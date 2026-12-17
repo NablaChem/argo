@@ -19,7 +19,7 @@ pub const SECONDS_PER_WORK3: f64 = 1.0e-8;
 const SECONDS_SETUP: f64 = 5e-3;
 
 /// Seconds per floating-point operation of dense matrix products (single core).
-pub const SECONDS_PER_FLOP: f64 = 3.0e-11;
+pub const SECONDS_PER_FLOP: f64 = 2.5e-11;
 
 /// Fitted three-index integrals.
 pub struct DfTensor {

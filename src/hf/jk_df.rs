@@ -48,11 +48,12 @@ impl Edge for JkDf {
     }
 }
 
-/// Cost of one J/K build.
+/// Cost of one J/K build: J, and K for a density of rank nocc. Averaged over an SCF from atomic
+/// densities, about half of the K builds are in single precision at half the cost.
 pub fn cost(nbf: usize, naux: usize, nocc: usize) -> Estimate {
     let (n, na, no) = (nbf as f64, naux as f64, nocc as f64);
     Estimate {
-        time_s: SECONDS_PER_FLOP * n * n * na * (4.0 + 3.0 * no),
+        time_s: SECONDS_PER_FLOP * n * n * na * (4.0 + 0.75 * 3.0 * no),
         memory_bytes: (n * na * no * 8.0 + 4.0 * n * n * 8.0) as u64,
     }
 }

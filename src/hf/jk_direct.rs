@@ -13,8 +13,9 @@ use faer::Mat;
 use crate::integrals::{Direct, EriWork};
 use crate::planner::{Edge, Eri, EriLayout, Estimate, Kind, PlanCtx, RunCtx, Shape, Value};
 
-/// Seconds per kept integral value read and added to J and K. Rough; to be calibrated.
-const SECONDS_PER_VALUE: f64 = 1.5e-9;
+/// Seconds per kept integral value read and added to J and K: measured 2.2e-9 (benzene,
+/// cc-pVTZ, all integrals kept).
+const SECONDS_PER_VALUE: f64 = 2.2e-9;
 
 pub struct JkDirect;
 
