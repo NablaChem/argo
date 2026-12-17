@@ -11,7 +11,7 @@
 
 use std::f64::consts::PI;
 
-use super::basis::Basis;
+use super::basis::{Basis, Shell};
 use super::boys::boys;
 use super::recur::{PAIR_CUTOFF, PRIM_CUTOFF, hrr, ncart, ncum, sph};
 use super::rys;
@@ -50,7 +50,19 @@ pub struct Pair {
 impl Pair {
     pub fn new(basis: &Basis, a: usize, b: usize) -> Pair {
         let (a, b) = if basis.shells[a].l >= basis.shells[b].l { (a, b) } else { (b, a) };
-        let (sa, sb) = (&basis.shells[a], &basis.shells[b]);
+        Pair::of(&basis.shells[a], &basis.shells[b], a, b)
+    }
+
+    /// Shell `a` of `basis` times the constant function 1 (an s Gaussian of exponent 0): the
+    /// pair that turns the quartet code into two- and three-centre integrals over `a`.
+    pub fn with_unit(basis: &Basis, a: usize) -> Pair {
+        let sa = &basis.shells[a];
+        let unit =
+            Shell { l: 0, atom: sa.atom, center: sa.center, exps: vec![0.0], nctr: 1, coefs: vec![1.0], start: 0 };
+        Pair::of(sa, &unit, a, usize::MAX)
+    }
+
+    fn of(sa: &Shell, sb: &Shell, a: usize, b: usize) -> Pair {
         let ab: [f64; 3] = std::array::from_fn(|k| sa.center[k] - sb.center[k]);
         let r2 = ab[0] * ab[0] + ab[1] * ab[1] + ab[2] * ab[2];
         let mut prims = Vec::new();
@@ -491,6 +503,11 @@ impl Direct {
 
     pub fn pairs(&self) -> &[PairInfo] {
         &self.info
+    }
+
+    /// The shell pair behind `pairs()[i]`.
+    pub fn pair(&self, i: usize) -> &Pair {
+        &self.pairs[i]
     }
 
     /// Integrals (ab|cd) for pairs `bra` and `ket`, row-major over the functions of

@@ -26,6 +26,8 @@ pub use solve::{NoPlan, Outcome, Plan, PlanCtx, Planner, Step, Trace};
 pub enum Kind {
     Molecule,
     Basis,
+    /// Auxiliary basis for density fitting (given when it covers every element).
+    AuxBasis,
     Overlap,
     Hcore,
     Eri,
@@ -42,6 +44,8 @@ pub enum EriLayout {
     S8Packed,
     /// Computed on demand by the J/K builders.
     Direct,
+    /// Density-fitted three-index integrals.
+    Df,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -73,6 +77,8 @@ pub enum Shape {
         nbf: usize,
         nshell: usize,
         lmax: usize,
+        /// Σ over shells of primitives × Cartesian functions (the work of a shell on its own).
+        work: f64,
         pair_work: f64,
         screened_pair_work: f64,
         screened_pair_functions: f64,
@@ -104,6 +110,7 @@ pub enum Shape {
 pub enum Eri {
     S8Packed(Vec<f64>),
     Direct(crate::integrals::Direct),
+    Df(crate::integrals::DfTensor),
 }
 
 /// A piece of information.
@@ -153,6 +160,7 @@ impl Value {
                 nbf: b.nbf,
                 nshell: b.shells.len(),
                 lmax: b.lmax(),
+                work: b.work(),
                 pair_work: b.pair_work(),
                 screened_pair_work: b.screened_pair_work(),
                 screened_pair_functions: b.screened_pair_functions(),
@@ -176,6 +184,7 @@ impl Value {
                 screened_pair_work: 0.0,
                 cached_fraction: d.cached_fraction(),
             }),
+            Value::Eri(Eri::Df(t)) => Shape::Eri(crate::integrals::eri_df_shape(t.nbf, t.naux, 0.0)),
             Value::Jk { j, .. } => Shape::Jk { nbf: j.nrows() },
             Value::Scf(r) => Shape::Scf { nbf: r.mo_coeff.nrows(), nmo: r.mo_coeff.ncols(), nocc: r.nocc },
         }

@@ -25,6 +25,7 @@ algorithm faster follows from the cost models and is not coded by hand.
 ```
 basis ──[ints.eri.s8.hgp]──→ ERI{stored, n⁴/8 values}                 ──[hf.jk.s8]─────→ J,K
 basis ──[ints.eri.direct]──→ ERI{direct, significant pairs, kept share} ──[hf.jk.direct]─→ J,K
+basis + aux basis ──[ints.eri.df]──→ ERI{fitted, n² naux values}       ──[hf.jk.df]─────→ J,K
 ```
 
 `argo --dry-run` draws the whole network; `argo --dry-run <input>` draws what the planner estimated

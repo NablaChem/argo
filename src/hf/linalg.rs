@@ -36,3 +36,32 @@ pub fn sym_from_accumulator(buf: &[f64], n: usize) -> Mat<f64> {
 pub const fn pair(i: usize, j: usize) -> usize {
     i * (i + 1) / 2 + j
 }
+
+/// Pivoted Cholesky factor L (n × rank) of a symmetric positive semidefinite matrix, A ≈ L Lᵀ,
+/// stopping when the largest remaining diagonal element is below 10⁻¹² of the largest one.
+pub fn pivoted_cholesky(a: &Mat<f64>) -> Mat<f64> {
+    let n = a.nrows();
+    let mut diag: Vec<f64> = (0..n).map(|i| a[(i, i)]).collect();
+    let tol = 1e-12 * diag.iter().fold(0.0f64, |m, &x| m.max(x));
+    let mut cols: Vec<Vec<f64>> = Vec::new();
+    loop {
+        let (p, &dp) = match diag.iter().enumerate().max_by(|x, y| x.1.total_cmp(y.1)) {
+            Some(m) => m,
+            None => break,
+        };
+        if dp <= tol || cols.len() == n {
+            break;
+        }
+        let s = 1.0 / dp.sqrt();
+        let mut c: Vec<f64> = col(a, p).to_vec();
+        for prev in &cols {
+            let f = prev[p];
+            c.iter_mut().zip(prev).for_each(|(x, y)| *x -= f * y);
+        }
+        c.iter_mut().for_each(|x| *x *= s);
+        diag.iter_mut().zip(&c).for_each(|(d, x)| *d -= x * x);
+        diag[p] = 0.0;
+        cols.push(c);
+    }
+    Mat::from_fn(n, cols.len(), |i, k| cols[k][i])
+}

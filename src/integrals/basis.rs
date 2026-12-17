@@ -18,9 +18,13 @@ const DATA: &[(&str, &str)] = &[
     ("aug-cc-pvdz", include_str!("../../data/basis/aug-cc-pvdz.nw")),
     ("def2-svp", include_str!("../../data/basis/def2-svp.nw")),
     ("def2-tzvp", include_str!("../../data/basis/def2-tzvp.nw")),
+    ("def2-universal-jkfit", include_str!("../../data/basis/def2-universal-jkfit.nw")),
 ];
 
 const LETTERS: &str = "SPDFGHI";
+
+/// Auxiliary basis for density-fitted J and K, used with every orbital basis.
+pub const JKFIT: &str = "def2-universal-jkfit";
 
 /// Names of the available basis sets.
 pub fn names() -> Vec<&'static str> {
@@ -132,6 +136,11 @@ impl Basis {
             nbf += columns.len() * (2 * l + 1);
         }
         Basis { name: "custom".into(), shells: out, nbf }
+    }
+
+    /// Σ over shells of primitives × Cartesian functions.
+    pub fn work(&self) -> f64 {
+        self.shells.iter().map(|s| (s.nprim() * ncart(s.l)) as f64).sum()
     }
 
     pub fn lmax(&self) -> usize {

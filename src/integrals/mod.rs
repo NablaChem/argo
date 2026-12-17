@@ -6,6 +6,7 @@
 //! | `ints.hcore.os`      | Molecule, Basis    | Hcore    | `hcore.rs`    |
 //! | `ints.eri.s8.hgp`    | Basis              | Eri      | `eri_s8.rs`   |
 //! | `ints.eri.direct`    | Basis              | Eri      | `eri_direct.rs` |
+//! | `ints.eri.df`        | Basis, AuxBasis    | Eri      | `eri_df.rs`   |
 //!
 //! The basis on the atoms ([`Basis`]) is built from the input before planning; its shape (number
 //! of functions, work measure) feeds the cost models. Shared building blocks: `boys.rs` (Boys
@@ -16,6 +17,7 @@
 mod basis;
 mod boys;
 mod eri;
+mod eri_df;
 mod eri_direct;
 mod eri_s8;
 mod hcore;
@@ -27,8 +29,9 @@ mod vrr_gen;
 #[cfg(test)]
 mod tests;
 
-pub use basis::{Basis, Shell, names as basis_names};
+pub use basis::{Basis, JKFIT, Shell, names as basis_names};
 pub use eri::{Direct, PairInfo, Work as EriWork};
+pub use eri_df::{DfTensor, SECONDS_PER_FLOP, shape as eri_df_shape};
 pub use eri_direct::SECONDS_PER_WORK2;
 pub use eri_s8::eri_s8;
 pub use hcore::hcore;
@@ -38,5 +41,11 @@ use crate::planner::Edge;
 
 /// Every integral edge. The planner decides which are used.
 pub fn edges() -> Vec<Box<dyn Edge>> {
-    vec![Box::new(overlap::Overlap), Box::new(hcore::Hcore), Box::new(eri_s8::EriS8), Box::new(eri_direct::EriDirect)]
+    vec![
+        Box::new(overlap::Overlap),
+        Box::new(hcore::Hcore),
+        Box::new(eri_s8::EriS8),
+        Box::new(eri_direct::EriDirect),
+        Box::new(eri_df::EriDf),
+    ]
 }

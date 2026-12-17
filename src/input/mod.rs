@@ -51,10 +51,17 @@ pub struct Request {
 }
 
 impl Request {
-    /// The given nodes of the plan: the molecule and its basis functions.
+    /// The given nodes of the plan: the molecule, its basis functions and, where the fitting set
+    /// covers every element, the auxiliary basis for density fitting.
     pub fn given(&self) -> Result<Vec<(Kind, Value)>, String> {
-        let basis = crate::integrals::Basis::new(&self.molecule, &self.basis)?;
-        Ok(vec![(Kind::Molecule, Value::Molecule(self.molecule.clone())), (Kind::Basis, Value::Basis(basis))])
+        use crate::integrals::{Basis, JKFIT};
+        let basis = Basis::new(&self.molecule, &self.basis)?;
+        let mut given =
+            vec![(Kind::Molecule, Value::Molecule(self.molecule.clone())), (Kind::Basis, Value::Basis(basis))];
+        if let Ok(aux) = Basis::new(&self.molecule, JKFIT) {
+            given.push((Kind::AuxBasis, Value::Basis(aux)));
+        }
+        Ok(given)
     }
 
     /// Planner targets, one per property.

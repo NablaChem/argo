@@ -124,8 +124,10 @@ fn distinguishing(ts: &[&Trace], ninputs: usize) -> Vec<usize> {
 pub fn estimated(planner: &Planner, given: &[(Kind, Shape)], targets: &[Kind]) -> (String, Result<Plan, NoPlan>) {
     let (plan, trace) = planner.solve_traced(given, targets);
     let mut picked = Vec::new();
+    let mut repetitions = Vec::new();
     if let Ok(p) = &plan {
         chosen(p, None, &mut picked);
+        repetitions = p.steps.iter().flat_map(|s| s.sub.iter().map(move |(_, _, n)| (s.id, *n))).collect();
     }
     let title = match &plan {
         Ok(p) => format!(
@@ -161,8 +163,11 @@ pub fn estimated(planner: &Planner, given: &[(Kind, Shape)], targets: &[Kind]) -
         let indent = if scope.is_some() { "    " } else { "  " };
         if let Some(s) = scope {
             writeln!(out, "  subgraph \"cluster_{s}\" {{").unwrap();
-            writeln!(out, r##"    label="inner sub-problem of {s} (per repetition)"; style=dashed; color="#888888";"##)
-                .unwrap();
+            let label = match repetitions.iter().find(|(id, _)| *id == s) {
+                Some((_, n)) => format!("inner sub-problem of {s} (cost per repetition, repeated {n}×)"),
+                None => format!("inner sub-problem of {s} (cost per repetition)"),
+            };
+            writeln!(out, r##"    label="{label}"; style=dashed; color="#888888";"##).unwrap();
         }
         let mut kinds: Vec<Kind> = Vec::new();
         for (_, id, _) in nodes.iter().filter(|n| n.0 == scope) {

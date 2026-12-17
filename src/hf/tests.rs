@@ -103,7 +103,7 @@ fn direct_jk_matches_stored_integrals() {
 }
 
 /// With ample memory the planner stores the integrals; when they do not fit it computes them on
-/// demand. Both give the same energy.
+/// demand. Both give the same energy. (Density fitting is forbidden: exact integrals are tested.)
 #[test]
 fn integrals_are_computed_on_demand_when_storing_them_does_not_fit() {
     let request = crate::input::parse(WATER).unwrap();
@@ -112,7 +112,8 @@ fn integrals_are_computed_on_demand_when_storing_them_does_not_fit() {
     for (memory, eri_edge, jk_edge) in
         [(u64::MAX, "ints.eri.s8.hgp", "hf.jk.s8"), (4_000_000, "ints.eri.direct", "hf.jk.direct")]
     {
-        let planner = Planner::new(&edges, Accuracy::Chemical, memory, &Steering::default()).unwrap();
+        let steering = Steering { forbid: vec!["ints.eri.df".into()], ..Steering::default() };
+        let planner = Planner::new(&edges, Accuracy::Chemical, memory, &steering).unwrap();
         let given = request.given().unwrap();
         let shapes: Vec<_> = given.iter().map(|(k, v)| (*k, v.shape())).collect();
         let plan = planner.solve(&shapes, &[Kind::Scf]).unwrap();
@@ -151,14 +152,14 @@ fn kept_integrals_give_the_same_jk_as_recomputed_ones() {
 }
 
 /// The planner starts from superposed atomic densities, which converge in fewer iterations than
-/// the core guess, to the same energy.
+/// the core guess, to the same energy (with exact integrals).
 #[test]
 fn atomic_density_guess_is_chosen_and_converges_faster_than_the_core_guess() {
     let request = crate::input::parse(WATER).unwrap();
     let edges = crate::edges();
     let mut runs = Vec::new();
     for force in [vec![], vec!["hf.guess.core".to_string()]] {
-        let steering = Steering { force, ..Steering::default() };
+        let steering = Steering { force, forbid: vec!["ints.eri.df".into()] };
         let planner = Planner::new(&edges, Accuracy::Chemical, u64::MAX, &steering).unwrap();
         let given = request.given().unwrap();
         let shapes: Vec<_> = given.iter().map(|(k, v)| (*k, v.shape())).collect();
@@ -192,6 +193,22 @@ fn inner_estimates_name_the_outer_producer_of_their_inputs() {
     assert_eq!(line("hf.scf").matches("(chosen)").count(), 1);
 }
 
+/// The dry run states how often the SCF repeats its inner J/K build, the count its estimate uses.
+#[test]
+fn dry_run_shows_how_often_the_scf_repeats_its_inner_step() {
+    let request = crate::input::parse(WATER).unwrap();
+    let edges = crate::edges();
+    let planner = Planner::new(&edges, Accuracy::Chemical, u64::MAX, &Steering::default()).unwrap();
+    let given = request.given().unwrap();
+    let shapes: Vec<_> = given.iter().map(|(k, v)| (*k, v.shape())).collect();
+    let (dot, plan) = crate::planner::graph::estimated(&planner, &shapes, &[Kind::Scf]);
+    let plan = plan.unwrap();
+    let scf = plan.steps.iter().find(|s| s.id == "hf.scf").unwrap();
+    let (_, _, n) = scf.sub[0];
+    assert!(n > 1);
+    assert!(dot.contains(&format!("inner sub-problem of hf.scf (cost per repetition, repeated {n}×)")), "{dot}");
+}
+
 /// Restricted HF matches PySCF and Psi4 in every case of tests/hf/: total, nuclear repulsion and
 /// one-electron energies, HOMO and LUMO. Run at spectroscopic accuracy, so that the comparison
 /// tests the method and not the convergence threshold.
@@ -214,4 +231,41 @@ fn rhf_matches_the_reference_codes() {
         report.compare(case, "lumo", r.mo_energy[r.nocc]);
     }
     report.finish();
+}
+
+/// Density fitting is used for chemical accuracy where it is cheaper (water in cc-pVQZ) and gives
+/// the energy to well within chemical accuracy; for spectroscopic accuracy fitted J/K are never
+/// used.
+#[test]
+fn fitted_integrals_are_used_for_chemical_but_not_for_spectroscopic_accuracy() {
+    let request = crate::input::parse(&WATER.replace("cc-pvtz", "cc-pvqz")).unwrap();
+    let edges = crate::edges();
+    let given = request.given().unwrap();
+    let shapes: Vec<_> = given.iter().map(|(k, v)| (*k, v.shape())).collect();
+    let spectroscopic = Planner::new(&edges, Accuracy::Spectroscopic, u64::MAX, &Steering::default()).unwrap();
+    assert!(!spectroscopic.solve(&shapes, &[Kind::Scf]).unwrap().ids().contains(&"hf.jk.df"));
+    let planner = Planner::new(&edges, Accuracy::Chemical, u64::MAX, &Steering::default()).unwrap();
+    let plan = planner.solve(&shapes, &[Kind::Scf]).unwrap();
+    assert!(plan.ids().contains(&"hf.jk.df"), "{:?}", plan.ids());
+    let out = planner.execute(&plan, given).unwrap();
+    let Value::Scf(r) = &out[0].1 else { panic!() };
+    let reference = crate::reference::load("hf").into_iter().find(|c| c.name == "water-cc-pvqz").unwrap();
+    let error = r.energy - reference.value("energy", "pyscf");
+    assert!(error.abs() < 1e-4, "fitting error {error}");
+}
+
+/// The pivoted Cholesky factor reproduces a positive semidefinite matrix of lower rank.
+#[test]
+fn pivoted_cholesky_reproduces_a_low_rank_density() {
+    let (n, r) = (9, 4);
+    let c = Mat::from_fn(n, r, |i, k| ((i * i * 5 + k * 3 + i * k) as f64 * 0.41).sin());
+    let d = &c * c.transpose() * faer::Scale(2.0);
+    let l = super::linalg::pivoted_cholesky(&d);
+    assert_eq!(l.ncols(), r);
+    let back = &l * l.transpose();
+    for i in 0..n {
+        for j in 0..n {
+            assert!((back[(i, j)] - d[(i, j)]).abs() < 1e-12);
+        }
+    }
 }

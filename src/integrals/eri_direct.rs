@@ -9,8 +9,10 @@
 use super::eri::Direct;
 use crate::planner::{Edge, Eri, EriLayout, EriShape, Estimate, Kind, PlanCtx, RunCtx, Shape, Value};
 
-/// Seconds per (screened pair work)² / 2 for computing integrals. Rough; to be calibrated.
-pub const SECONDS_PER_WORK2: f64 = 2.6e-9;
+/// Seconds per (pair work)² / 2 for computing integrals, single core. Measured on an Apple M4 over
+/// all significant quartets: 2.3e-9 (benzene, cc-pVDZ) to 3.6e-9 (water, cc-pVQZ); higher angular
+/// momentum costs more per unit of work.
+pub const SECONDS_PER_WORK2: f64 = 3.0e-9;
 
 /// Share of the plan's memory budget the cache may use.
 const BUDGET_SHARE: f64 = 0.8;

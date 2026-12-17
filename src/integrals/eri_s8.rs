@@ -6,9 +6,6 @@ use super::basis::Basis;
 use super::eri::{Pair, Work, quartet};
 use crate::planner::{Edge, Eri, EriLayout, EriShape, Estimate, Kind, PlanCtx, RunCtx, Shape, Value};
 
-/// Seconds per (pair work)² / 2, single core.
-const SECONDS_PER_PAIR_WORK2: f64 = 2.6e-9;
-
 pub struct EriS8;
 
 impl Edge for EriS8 {
@@ -29,7 +26,7 @@ impl Edge for EriS8 {
         let np = nbf * (nbf + 1) / 2;
         let values = np * (np + 1) / 2;
         let cost = Estimate {
-            time_s: SECONDS_PER_PAIR_WORK2 * pair_work * pair_work / 2.0,
+            time_s: super::SECONDS_PER_WORK2 * pair_work * pair_work / 2.0,
             memory_bytes: (values * 8) as u64,
         };
         Some((

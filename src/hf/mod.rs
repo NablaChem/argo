@@ -11,6 +11,7 @@
 //! | `hf.guess.sad`       | Molecule, Basis, Orthogonalizer               | Density         | `guess_sad.rs`     |
 //! | `hf.jk.s8`           | Eri, Density                                  | Jk              | `jk_s8.rs`         |
 //! | `hf.jk.direct`       | Eri, Density                                  | Jk              | `jk_direct.rs`     |
+//! | `hf.jk.df`           | Eri, Density                                  | Jk              | `jk_df.rs`         |
 //! | `hf.scf`             | Molecule, Overlap, Hcore, Eri, Orthogonalizer, Density | Scf    | this file          |
 //!
 //! `hf.scf` is a composite edge: its J/K builds are a sub-problem (Eri + Density → Jk) that the
@@ -23,6 +24,7 @@
 mod diis;
 mod guess_core;
 mod guess_sad;
+mod jk_df;
 mod jk_direct;
 mod jk_s8;
 mod linalg;
@@ -32,7 +34,7 @@ mod tests;
 
 use faer::{Mat, Scale};
 
-use crate::planner::{Edge, Estimate, Kind, PlanCtx, RunCtx, Shape, Value};
+use crate::planner::{Edge, Eri, Estimate, Kind, PlanCtx, RunCtx, Shape, Value};
 use diis::Diis;
 use linalg::{dot, max_abs};
 
@@ -44,6 +46,7 @@ pub fn edges() -> Vec<Box<dyn Edge>> {
         Box::new(guess_sad::SadGuess),
         Box::new(jk_s8::S8Packed),
         Box::new(jk_direct::JkDirect),
+        Box::new(jk_df::JkDf),
         Box::new(Scf),
     ]
 }
@@ -129,10 +132,13 @@ impl Edge for Scf {
         let mut diis = Diis::new(DIIS_SPACE);
         let mut e_old = 0.0;
         let (mut d_built, mut j, mut k) = (Mat::zeros(n, n), Mat::zeros(n, n), Mat::zeros(n, n));
+        // Fitted J/K cost the same for any density and need a positive semidefinite one: no
+        // incremental builds.
+        let incremental = !matches!(eri, Value::Eri(Eri::Df(_)));
         for iter in 1..=MAX_ITER {
             let t_iter = std::time::Instant::now();
             // J and K from the J/K edge the planner chose for this loop.
-            if (iter - 1) % REBUILD == 0 {
+            if !incremental || (iter - 1) % REBUILD == 0 {
                 (d_built, j, k) = (Mat::zeros(n, n), Mat::zeros(n, n), Mat::zeros(n, n));
             }
             let dv = Value::Mat(&d - &d_built);
