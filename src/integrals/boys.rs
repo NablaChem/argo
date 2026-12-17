@@ -1,0 +1,131 @@
+//! Boys function F_n(T) = ∫₀¹ t²ⁿ exp(−T t²) dt.
+//!
+//! T < 36: F_nmax from an eight-term Taylor expansion around the nearest point of a 0.1-spaced
+//! table (truncation error below 10⁻¹⁵ relative), then downward recursion (stable).
+//! T ≥ 36: F_0 from its asymptotic form (erf(√T) = 1 to machine precision) and upward
+//! recursion; absolute errors shrink along it while 2n + 1 < 2T.
+//! The table itself is filled from the series, which is also the fallback for very high n.
+
+use std::sync::OnceLock;
+
+const T_LARGE: f64 = 36.0;
+const STEP: f64 = 0.1;
+const NPOINT: usize = 361;
+const TAYLOR: usize = 8;
+/// Orders the table serves directly.
+pub const NMAX: usize = 24;
+const NCOL: usize = NMAX + TAYLOR;
+
+fn table() -> &'static [f64] {
+    static T: OnceLock<Vec<f64>> = OnceLock::new();
+    T.get_or_init(|| {
+        let mut t = vec![0.0; NPOINT * NCOL];
+        for i in 0..NPOINT {
+            series(NCOL - 1, i as f64 * STEP, &mut t[i * NCOL..(i + 1) * NCOL]);
+        }
+        t
+    })
+}
+
+/// Fill `out[0..=nmax]` with F_0(T) … F_nmax(T).
+#[inline]
+pub fn boys(nmax: usize, t: f64, out: &mut [f64]) {
+    debug_assert!(out.len() > nmax && t >= 0.0);
+    if t >= T_LARGE {
+        out[0] = 0.5 * (std::f64::consts::PI / t).sqrt();
+        if nmax > 0 {
+            let e = (-t).exp();
+            let h = 0.5 / t;
+            for n in 0..nmax {
+                out[n + 1] = h * ((2 * n + 1) as f64 * out[n] - e);
+            }
+        }
+        return;
+    }
+    if nmax > NMAX {
+        series(nmax, t, out);
+        return;
+    }
+    let i = (t * (1.0 / STEP) + 0.5) as usize;
+    let d = i as f64 * STEP - t;
+    let row = &table()[i * NCOL + nmax..][..TAYLOR];
+    // Σ_k F_{n+k}(T₀) (T₀ − T)^k / k!, Horner.
+    let mut f = row[TAYLOR - 1];
+    for k in (0..TAYLOR - 1).rev() {
+        f = row[k] + f * d * (1.0 / (k + 1) as f64);
+    }
+    out[nmax] = f;
+    if nmax > 0 {
+        let e = (-t).exp();
+        let t2 = 2.0 * t;
+        for n in (0..nmax).rev() {
+            out[n] = (t2 * out[n + 1] + e) * (1.0 / (2 * n + 1) as f64);
+        }
+    }
+}
+
+/// Series for the highest order, then downward recursion: accurate for any T, slow for large T.
+pub fn series(nmax: usize, t: f64, out: &mut [f64]) {
+    // F_n(T) = e^{−T} Σ_k (2T)^k / ((2n+1)(2n+3)…(2n+2k+1)).
+    let e = (-t).exp();
+    let mut term = 1.0 / (2 * nmax + 1) as f64;
+    let mut sum = term;
+    let mut k = 1;
+    while term > 1e-17 * sum {
+        term *= 2.0 * t / (2 * nmax + 2 * k + 1) as f64;
+        sum += term;
+        k += 1;
+    }
+    out[nmax] = e * sum;
+    for n in (0..nmax).rev() {
+        out[n] = (2.0 * t * out[n + 1] + e) / (2 * n + 1) as f64;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// F_n by numerical quadrature (composite Simpson, fine grid).
+    fn quad(n: usize, t: f64) -> f64 {
+        let m = 20000;
+        let h = 1.0 / m as f64;
+        let f = |x: f64| x.powi(2 * n as i32) * (-t * x * x).exp();
+        let mut s = f(0.0) + f(1.0);
+        for i in 1..m {
+            s += f(i as f64 * h) * if i % 2 == 1 { 4.0 } else { 2.0 };
+        }
+        s * h / 3.0
+    }
+
+    #[test]
+    fn series_matches_quadrature_across_regimes() {
+        let mut out = [0.0; 17];
+        for &t in &[0.0, 1e-8, 0.3, 2.0, 9.5, 20.0, 35.9, 36.1, 50.0, 120.0] {
+            series(16, t, &mut out);
+            for (n, &f) in out.iter().enumerate() {
+                let r = quad(n, t);
+                assert!((f - r).abs() <= 1e-13 * r.max(1e-300) + 1e-16, "n={n} T={t}: {f} vs {r}");
+            }
+        }
+    }
+
+    #[test]
+    fn fast_boys_matches_series_to_near_machine_precision() {
+        let mut fast = [0.0; 33];
+        let mut slow = [0.0; 33];
+        for i in 0..4000 {
+            let t = i as f64 * 0.0137;
+            for nmax in [0, 1, 2, 5, 8, 16, 24, 30] {
+                boys(nmax, t, &mut fast);
+                series(nmax, t, &mut slow);
+                for n in 0..=nmax {
+                    // Relative inside the table range; above it absolute (F_n is not yet
+                    // asymptotic for n close to T, errors there are ~1e-18).
+                    let tol = 2e-14 * slow[n] + if t >= T_LARGE { 1e-17 } else { 0.0 };
+                    assert!((fast[n] - slow[n]).abs() <= tol, "n={n} nmax={nmax} T={t}: {} vs {}", fast[n], slow[n]);
+                }
+            }
+        }
+    }
+}

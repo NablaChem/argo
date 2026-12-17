@@ -1,0 +1,227 @@
+//! Reference values from other codes, for tests.
+//!
+//! Each case is a directory `tests/<module>/<case>/` with an argo input `argo.inp` and, per
+//! reference code, a self-contained input `run_<code>.py` and its output `<code>.out`: a line
+//! `# <Code> <version>`, then one `<property> <value>` line per property. `tools/references.py`
+//! writes and runs the inputs; only these text files are kept.
+//!
+//! Tests load a module's cases with [`load`], compare argo's values through a [`Report`], and
+//! [`Report::finish`] writes the comparison to `target/references/<module>.jsonl`, one line per
+//! case and property with the value of every code, argo included.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use serde_json::json;
+
+/// Directory holding the cases of all modules.
+pub fn root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests")
+}
+
+/// One reference case.
+pub struct Case {
+    pub name: String,
+    /// Contents of `argo.inp`.
+    pub input: String,
+    /// Code name → version.
+    pub versions: BTreeMap<String, String>,
+    /// Property → (code → value).
+    pub values: BTreeMap<String, BTreeMap<String, f64>>,
+}
+
+impl Case {
+    pub fn request(&self) -> crate::input::Request {
+        crate::input::parse(&self.input).unwrap_or_else(|e| panic!("{}: {e}", self.name))
+    }
+
+    /// The value of `property` from `code`.
+    pub fn value(&self, property: &str, code: &str) -> f64 {
+        self.values[property][code]
+    }
+}
+
+/// All cases of `module`, sorted by name.
+pub fn load(module: &str) -> Vec<Case> {
+    let dir = root().join(module);
+    let mut dirs: Vec<PathBuf> = std::fs::read_dir(&dir)
+        .unwrap_or_else(|e| panic!("{}: {e}", dir.display()))
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.is_dir())
+        .collect();
+    dirs.sort();
+    dirs.iter().map(|d| read_case(d)).collect()
+}
+
+fn read_case(dir: &Path) -> Case {
+    let name = dir.file_name().unwrap().to_string_lossy().into_owned();
+    let input = std::fs::read_to_string(dir.join("argo.inp")).unwrap_or_else(|e| panic!("{name}/argo.inp: {e}"));
+    let mut case = Case { name, input, versions: BTreeMap::new(), values: BTreeMap::new() };
+    let mut outs: Vec<PathBuf> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|x| x == "out"))
+        .collect();
+    outs.sort();
+    for out in outs {
+        let code = out.file_stem().unwrap().to_string_lossy().into_owned();
+        let (version, values) = parse_output(&std::fs::read_to_string(&out).unwrap())
+            .unwrap_or_else(|e| panic!("{}/{code}.out: {e}", case.name));
+        case.versions.insert(code.clone(), version);
+        for (property, v) in values {
+            case.values.entry(property).or_default().insert(code.clone(), v);
+        }
+    }
+    case
+}
+
+/// Version and `(property, value)` lines of one output.
+pub fn parse_output(text: &str) -> Result<(String, Vec<(String, f64)>), String> {
+    let mut lines = text.lines().filter(|l| !l.trim().is_empty());
+    let version =
+        lines.next().and_then(|l| l.strip_prefix("# ")).ok_or("first line must be '# <code> <version>'")?.to_string();
+    let mut values = Vec::new();
+    for line in lines {
+        let mut words = line.split_whitespace();
+        let (Some(p), Some(v), None) = (words.next(), words.next(), words.next()) else {
+            return Err(format!("not '<property> <value>': {line}"));
+        };
+        let v: f64 = v.parse().map_err(|_| format!("not a number: {line}"))?;
+        if values.iter().any(|(q, _)| q == p) {
+            return Err(format!("{p} given twice"));
+        }
+        values.push((p.to_string(), v));
+    }
+    Ok((version, values))
+}
+
+/// How closely argo (and the reference codes among themselves) must agree, per property.
+pub fn tolerance(property: &str, reference: f64) -> f64 {
+    match property {
+        "nbf" => 0.0,
+        // Integral norms: relative.
+        "overlap_norm" | "hcore_norm" | "eri_norm" => 1e-10 * reference.abs(),
+        // Quadratic in the density error.
+        "energy" | "nuclear_repulsion" => 1e-9,
+        // Linear in the density error.
+        "one_electron_energy" | "homo" | "lumo" => 1e-7,
+        other => panic!("no tolerance for property '{other}'"),
+    }
+}
+
+/// Collects argo's values for one module, compares them with every reference code, and writes the
+/// comparison. Every reference property of every case must be compared.
+pub struct Report {
+    module: String,
+    rows: Vec<serde_json::Value>,
+    failures: Vec<String>,
+    unchecked: Vec<String>,
+}
+
+impl Report {
+    pub fn new(module: &str, cases: &[Case]) -> Self {
+        let unchecked =
+            cases.iter().flat_map(|c| c.values.keys().map(move |p| format!("{}/{p}", c.name))).collect::<Vec<_>>();
+        Self { module: module.to_string(), rows: Vec::new(), failures: Vec::new(), unchecked }
+    }
+
+    /// Compare argo's `value` of `property` with every code that computed it.
+    pub fn compare(&mut self, case: &Case, property: &str, value: f64) {
+        let Some(refs) = case.values.get(property) else {
+            self.failures.push(format!("{}: no reference for {property}", case.name));
+            return;
+        };
+        self.unchecked.retain(|u| *u != format!("{}/{property}", case.name));
+        let mut row = json!({ "case": case.name, "property": property, "argo": value });
+        for (code, &r) in refs {
+            row[code] = r.into();
+            let tol = tolerance(property, r);
+            if (value - r).abs() > tol {
+                self.failures.push(format!(
+                    "{}: {property} = {value:.12} vs {code} {r:.12} (diff {:.1e}, tolerance {tol:.0e})",
+                    case.name,
+                    value - r
+                ));
+            }
+        }
+        self.rows.push(row);
+    }
+
+    /// Write `target/references/<module>.jsonl` and fail on any mismatch or unchecked property.
+    pub fn finish(self) {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("target/references");
+        std::fs::create_dir_all(&dir).unwrap();
+        let text: String = self.rows.iter().map(|r| format!("{r}\n")).collect();
+        std::fs::write(dir.join(format!("{}.jsonl", self.module)), text).unwrap();
+        assert!(self.unchecked.is_empty(), "reference values never compared: {:?}", self.unchecked);
+        assert!(self.failures.is_empty(), "{} mismatches:\n{}", self.failures.len(), self.failures.join("\n"));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const MODULES: &[&str] = &["integrals", "hf"];
+    const CODES: &[&str] = &["pyscf", "psi4"];
+
+    /// The case directories hold small text files only: an argo input, and per reference code a
+    /// script and its output. Nothing else is committed.
+    #[test]
+    fn reference_cases_are_small_complete_text_files() {
+        for module in MODULES {
+            for entry in std::fs::read_dir(root().join(module)).unwrap() {
+                let dir = entry.unwrap().path();
+                assert!(dir.is_dir(), "{} is not a case directory", dir.display());
+                let mut expected = vec!["argo.inp".to_string()];
+                for code in CODES {
+                    expected.push(format!("run_{code}.py"));
+                    expected.push(format!("{code}.out"));
+                }
+                let mut found: Vec<String> =
+                    std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into()).collect();
+                found.sort();
+                expected.sort();
+                assert_eq!(found, expected, "{}", dir.display());
+                for f in &found {
+                    let bytes = std::fs::read(dir.join(f)).unwrap();
+                    assert!(bytes.len() < 16_000, "{}/{f} is {} bytes", dir.display(), bytes.len());
+                    assert!(std::str::from_utf8(&bytes).is_ok(), "{}/{f} is not text", dir.display());
+                }
+            }
+        }
+    }
+
+    /// The reference codes agree with each other on every property, within argo's tolerances: the
+    /// references are consistent before argo is compared with them.
+    #[test]
+    fn reference_codes_agree_with_each_other() {
+        let mut failures = Vec::new();
+        for module in MODULES {
+            for case in load(module) {
+                for (property, refs) in &case.values {
+                    for code in CODES {
+                        assert!(refs.contains_key(*code), "{module}/{}: {code} lacks {property}", case.name);
+                    }
+                    let (p, q) = (refs["pyscf"], refs["psi4"]);
+                    if (p - q).abs() > tolerance(property, p) {
+                        failures.push(format!("{module}/{}: {property} pyscf {p} vs psi4 {q}", case.name));
+                    }
+                }
+            }
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+    }
+
+    #[test]
+    fn outputs_are_parsed_strictly() {
+        let (v, values) = parse_output("# PySCF 2.13.1\nenergy -1.5\nnbf 7\n").unwrap();
+        assert_eq!(v, "PySCF 2.13.1");
+        assert_eq!(values, [("energy".to_string(), -1.5), ("nbf".to_string(), 7.0)]);
+        assert!(parse_output("energy -1.5\n").is_err());
+        assert!(parse_output("# X 1\nenergy\n").is_err());
+        assert!(parse_output("# X 1\nenergy one\n").is_err());
+        assert!(parse_output("# X 1\nenergy 1 2\n").is_err());
+        assert!(parse_output("# X 1\nenergy 1\nenergy 2\n").is_err());
+    }
+}

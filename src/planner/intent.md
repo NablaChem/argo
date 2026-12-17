@@ -1,0 +1,118 @@
+# Planner: intent
+
+The planner finds the cheapest way to compute what the user asked for, within the resources
+provided, before any expensive work starts.
+
+## Model
+
+- **Nodes are information.** The molecule, the overlap matrix, the core Hamiltonian, the
+  two-electron integrals, a density, converged orbitals, an energy, an IR spectrum.
+- **Every node has a shape.** The shape is what is known about the information before it is
+  computed: sizes, storage form, number of significant elements, sparsity, accuracy.
+- **Edges are algorithms.** An edge consumes one or more input nodes and produces one output node.
+- **Every edge has a cost model.** Given the shapes of its inputs, it predicts its time and memory
+  and the shape of its output, or reports that it does not apply.
+- **The given nodes** come from the input (molecule, basis). **The target node** is the requested
+  property.
+- **A plan** is a set of edges that produces the target from the given nodes. Its cost is the sum
+  of its edge costs, with every node computed once even if several edges use it.
+- **The planner** returns the cheapest plan whose memory fits the resources.
+
+Output shapes are what make choices interact. A screening edge predicts how many integrals survive;
+every edge downstream computes its cost from that number. Whether screening makes a different
+algorithm faster follows from the cost models and is not coded by hand.
+
+```
+basis ──[ints.eri.s8.hgp]──→ ERI{stored, n⁴/8 values}                 ──[hf.jk.s8]─────→ J,K
+basis ──[ints.eri.direct]──→ ERI{direct, significant pairs, kept share} ──[hf.jk.direct]─→ J,K
+```
+
+`argo --dry-run` draws the whole network; `argo --dry-run <input>` draws what the planner estimated
+for one request (see *Inspecting the graph*).
+
+## Rules
+
+**Multiple inputs.** Edges may need several inputs (a Fock build needs integrals and a density), so
+the graph is a hypergraph. Shared nodes count once in the cost of a plan.
+
+**Search by enumeration.** The graph is small (tens of nodes, a few edges per node). The planner
+enumerates all plans for the target by depth-first search, evaluates the exact
+cost of each with shared nodes counted once, and keeps the cheapest that fits in memory. Should this
+become slow, best-first search replaces it behind the same interface.
+
+**No cycles.** Iterative procedures (SCF, CC amplitude equations) are composite edges. Their cost
+is the cost of a sub-problem solved by the same planner (for SCF: J and K from the integrals and a
+given density), multiplied by the expected number of iterations. The inner choice therefore depends
+on the shapes produced outside the loop.
+
+**Parameters are edge instances.** An edge with a parameter (a screening threshold, a block size)
+registers one instance per allowed value. The global accuracy level (spectroscopic, chemical,
+screening) determines which values are allowed.
+
+**Cheap probes are allowed.** Planning may compute information that is cheap and much better than
+an estimate, such as Schwarz-screened shell pairs (O(n²)), to obtain the number of significant
+integrals. Probes become part of the shapes of the given nodes (`Shape::Basis` carries the screened
+pair work), so every cost model sees the same numbers.
+
+**Only cost models are called.** The planner walks back from the target and calls `estimate` with
+predicted shapes. It never runs an algorithm to find out its cost.
+
+## Code
+
+```rust
+pub enum Kind  { Molecule, Overlap, Hcore, Eri, Density, Jk, Orbitals, Energy /* … */ }
+pub enum Shape { Mat { n: usize }, Eri(EriShape), Orbitals { nmo: usize, nocc: usize } /* … */ }
+pub enum Value { Mat(Mat), Eri(EriStore), Orbitals(Orbitals), Scalar(f64) /* … */ }
+
+pub trait Edge {
+    fn id(&self) -> &'static str;
+    fn inputs(&self) -> &'static [Kind];
+    fn output(&self) -> Kind;
+    /// Kinds a composite edge plans in inner sub-problems (SCF: Jk). Default: none.
+    fn inner(&self) -> &'static [Kind] { &[] }
+    /// Predicted cost and output shape for the given input shapes; None if not applicable.
+    /// Composite edges plan their inner steps with ctx.subplan(target, given, repetitions).
+    fn estimate(&self, inputs: &[&Shape], ctx: &mut PlanCtx) -> Option<(Estimate, Shape)>;
+    /// Composite edges run their inner steps with ctx.run_sub(target, given).
+    fn run(&self, inputs: &[&Value], ctx: &mut RunCtx) -> Result<Value, String>;
+}
+```
+
+- **Kinds are a closed enum.** A new kind of information is rare and deliberate.
+- **Edges are trait objects in explicit lists.** A new algorithm is one file plus one line in a
+  list. No reflection and no registration by linker tricks.
+- **One module per method.** `hf/mod.rs` contains `pub fn edges() -> Vec<Box<dyn Edge>>` with
+  every edge that can take part in Hartree-Fock, including the composite SCF edge. It shows in one
+  place what HF can be made of; the planner decides which path is taken. `crate::edges()` joins the
+  lists of all modules and is the single source of truth for what argo supports.
+- **Inner kinds are declared.** A composite edge lists the kinds it plans in sub-problems, so the
+  network can be drawn without calling cost models. Planning an undeclared kind is a bug and
+  panics.
+
+## Steering, replay and output
+
+- **Plan output:** the chosen edges with their estimates are printed before execution and written
+  to the result JSON.
+- **Force:** a forced edge must be used, and no other edge connecting the same nodes may be used.
+- **Forbid:** an edge id is removed from the graph before planning.
+- **Replay:** a stored plan fixes every edge and parameter.
+- **Pareto check:** estimated edge costs are compared with measured ones. An edge that is never on
+  a winning path is deleted.
+
+## Inspecting the graph
+
+`argo --dry-run [input]` prints Graphviz text to standard output and computes nothing. Rendering is
+left to Graphviz (`argo --dry-run in.inp | dot -Tpdf -o plan.pdf`); argo does not link it.
+
+- **Without input: the network.** Every edge of `crate::edges()` and every kind it consumes,
+  produces or plans inside. Kinds no edge produces are inputs, drawn darker. Node names are the
+  edge ids and kind names used by steering.
+- **With input: the estimated graph.** The planner solves the request while recording every cost
+  estimate it makes. Each estimated edge is drawn once per place (top level, or inside the
+  sub-problem of a composite, drawn as a cluster). Its label lists the outcomes: the cost
+  (`time · memory`), *not applicable*, or *exceeds memory*. When the outcome depends on which
+  algorithm produced an input, the line names those producers (`via ints.eri.direct: …`);
+  producers that do not change the outcome are omitted, and identical lines merge. The chosen plan
+  is bold and green, and among several lines the chosen one is marked. A request without a plan is
+  still drawn, so it shows why, and the command fails.
+- **Tracing never changes the plan.** Recording is off unless requested and does not alter search.

@@ -1,0 +1,217 @@
+//! Hartree-Fock behaviour pinned by tests.
+
+use faer::Mat;
+
+use super::jk_s8::jk_s8;
+use super::linalg::{pair, sym_from_accumulator};
+use crate::input::Molecule;
+use crate::planner::{Accuracy, Eri, Kind, Planner, Steering, Value};
+
+/// J/K kernel against the definition J_ij = Σ (ij|kl) D_kl, K_ij = Σ (ik|jl) D_kl.
+#[test]
+fn jk_s8_matches_definition() {
+    for n in [1, 2, 3, 7, 13] {
+        let np = n * (n + 1) / 2;
+        let eri: Vec<f64> = (0..np * (np + 1) / 2).map(|x| (0.37 * x as f64).sin()).collect();
+        let g = |i: usize, j: usize, k: usize, l: usize| {
+            let (a, b) = (pair(i.max(j), i.min(j)), pair(k.max(l), k.min(l)));
+            eri[pair(a.max(b), a.min(b))]
+        };
+        let d = Mat::from_fn(n, n, |i, j| ((i + j) as f64 * 0.7).cos() + (i * j) as f64 * 0.01);
+        let (mut jt, mut kt) = (vec![0.0; n * n], vec![0.0; n * n]);
+        jk_s8(n, &eri, &d, &mut jt, &mut kt);
+        let (j, k) = (sym_from_accumulator(&jt, n), sym_from_accumulator(&kt, n));
+        for a in 0..n {
+            for b in 0..n {
+                let (mut jr, mut kr) = (0.0, 0.0);
+                for c in 0..n {
+                    for e in 0..n {
+                        jr += g(a, b, c, e) * d[(c, e)];
+                        kr += g(a, c, b, e) * d[(c, e)];
+                    }
+                }
+                assert!((j[(a, b)] - jr).abs() < 1e-11 * (1.0 + (n * n) as f64), "J n={n}");
+                assert!((k[(a, b)] - kr).abs() < 1e-11 * (1.0 + (n * n) as f64), "K n={n}");
+            }
+        }
+    }
+}
+
+/// H2/STO-3G at R = 1.4 bohr, integrals from Szabo & Ostlund (1989), §3.5.2: E = -1.1167 Eh.
+#[test]
+fn h2_sto3g_through_the_planner() {
+    let mol =
+        Molecule::new(vec!["H".into(), "H".into()], vec![[0.0; 3], [0.0, 0.0, 1.4]], 0, 1, "sto-3g".into()).unwrap();
+    let s = Mat::from_fn(2, 2, |i, j| if i == j { 1.0 } else { 0.6593 });
+    let h = Mat::from_fn(2, 2, |i, j| if i == j { -1.1204 } else { -0.9584 });
+    // Packed order (00|00) (10|00) (10|10) (11|00) (11|10) (11|11).
+    let eri = vec![0.7746, 0.4441, 0.2970, 0.5697, 0.4441, 0.7746];
+    let given = vec![
+        (Kind::Molecule, Value::Molecule(mol)),
+        (Kind::Overlap, Value::Mat(s)),
+        (Kind::Hcore, Value::Mat(h)),
+        (Kind::Eri, Value::Eri(Eri::S8Packed(eri))),
+    ];
+    let shapes: Vec<_> = given.iter().map(|(k, v)| (*k, v.shape())).collect();
+
+    let edges = super::edges();
+    let planner = Planner::new(&edges, Accuracy::Chemical, u64::MAX, &Steering::default()).unwrap();
+    let plan = planner.solve(&shapes, &[Kind::Scf]).unwrap();
+    assert_eq!(plan.ids(), ["hf.orth.canonical", "hf.guess.core", "hf.scf", "hf.jk.s8"]);
+
+    let out = planner.execute(&plan, given).unwrap();
+    let Value::Scf(r) = &out[0].1 else { panic!("not an SCF result") };
+    assert!((r.energy - -1.1167).abs() < 2e-4, "E = {}", r.energy);
+}
+
+/// Restricted closed-shell HF has no plan for a triplet, even with an even electron count.
+#[test]
+fn rhf_refuses_open_shells() {
+    let mol =
+        Molecule::new(vec!["H".into(), "H".into()], vec![[0.0; 3], [0.0, 0.0, 1.4]], 0, 3, "sto-3g".into()).unwrap();
+    let shapes = vec![
+        (Kind::Molecule, Value::Molecule(mol).shape()),
+        (Kind::Overlap, crate::planner::Shape::Mat { n: 2 }),
+        (Kind::Hcore, crate::planner::Shape::Mat { n: 2 }),
+        (Kind::Eri, Value::Eri(Eri::S8Packed(vec![0.0; 6])).shape()),
+    ];
+    let edges = super::edges();
+    let planner = Planner::new(&edges, Accuracy::Chemical, u64::MAX, &Steering::default()).unwrap();
+    assert!(planner.solve(&shapes, &[Kind::Scf]).is_err());
+}
+
+const WATER: &str = "hf/cc-pvtz\n0 1\nO 0.0 0.0 0.1173\nH 0.0 0.7572 -0.4692\nH 0.0 -0.7572 -0.4692\n";
+
+/// J/K from integrals computed on demand (no screening) equal J/K from stored integrals.
+#[test]
+fn direct_jk_matches_stored_integrals() {
+    let request = crate::input::parse(WATER).unwrap();
+    let basis = crate::integrals::Basis::new(&request.molecule, &request.basis).unwrap();
+    let n = basis.nbf;
+    let d = Mat::from_fn(n, n, |i, j| ((i + j) as f64 * 0.7).cos() * 0.3 + (i * j % 5) as f64 * 0.01);
+    let (jd, kd) = super::jk_direct::jk_direct(&crate::integrals::Direct::new(&basis), &d, 0.0);
+    let eri = crate::integrals::eri_s8(&basis);
+    let (mut jt, mut kt) = (vec![0.0; n * n], vec![0.0; n * n]);
+    jk_s8(n, &eri, &d, &mut jt, &mut kt);
+    let (js, ks) = (sym_from_accumulator(&jt, n), sym_from_accumulator(&kt, n));
+    for a in 0..n {
+        for b in 0..n {
+            assert!((jd[(a, b)] - js[(a, b)]).abs() < 1e-11, "J[{a},{b}]: {} vs {}", jd[(a, b)], js[(a, b)]);
+            assert!((kd[(a, b)] - ks[(a, b)]).abs() < 1e-11, "K[{a},{b}]: {} vs {}", kd[(a, b)], ks[(a, b)]);
+        }
+    }
+}
+
+/// With ample memory the planner stores the integrals; when they do not fit it computes them on
+/// demand. Both give the same energy.
+#[test]
+fn integrals_are_computed_on_demand_when_storing_them_does_not_fit() {
+    let request = crate::input::parse(WATER).unwrap();
+    let edges = crate::edges();
+    let mut energies = Vec::new();
+    for (memory, eri_edge, jk_edge) in
+        [(u64::MAX, "ints.eri.s8.hgp", "hf.jk.s8"), (4_000_000, "ints.eri.direct", "hf.jk.direct")]
+    {
+        let planner = Planner::new(&edges, Accuracy::Chemical, memory, &Steering::default()).unwrap();
+        let given = request.given().unwrap();
+        let shapes: Vec<_> = given.iter().map(|(k, v)| (*k, v.shape())).collect();
+        let plan = planner.solve(&shapes, &[Kind::Scf]).unwrap();
+        let ids = plan.ids();
+        assert!(ids.contains(&eri_edge) && ids.contains(&jk_edge), "memory {memory}: {ids:?}");
+        let out = planner.execute(&plan, given).unwrap();
+        let Value::Scf(r) = &out[0].1 else { panic!() };
+        energies.push(r.energy);
+    }
+    let reference = crate::reference::load("hf").into_iter().find(|c| c.name == "water-cc-pvtz").unwrap();
+    assert!((energies[0] - reference.value("energy", "pyscf")).abs() < 1e-8, "{energies:?}");
+    assert!((energies[1] - energies[0]).abs() < 1e-9, "{energies:?}");
+}
+
+/// Kept (semi-direct) integral blocks give the same J/K as blocks computed on demand, whether all
+/// or only part of them fit the memory budget.
+#[test]
+fn kept_integrals_give_the_same_jk_as_recomputed_ones() {
+    let request = crate::input::parse(WATER).unwrap();
+    let basis = crate::integrals::Basis::new(&request.molecule, &request.basis).unwrap();
+    let n = basis.nbf;
+    let d = Mat::from_fn(n, n, |i, j| ((i * 3 + j) as f64 * 0.3).sin() * 0.2);
+    let direct = crate::integrals::Direct::new(&basis);
+    let (j0, k0) = super::jk_direct::jk_direct(&direct, &d, 1e-12);
+    for budget in [usize::MAX / 2, 2_000_000] {
+        let kept = crate::integrals::Direct::with_cache(&basis, 1e-13, budget);
+        assert!(kept.cached_values() > 0);
+        assert!((budget == 2_000_000) == (kept.cached_fraction() < 1.0), "budget {budget}: {}", kept.cached_fraction());
+        let (j1, k1) = super::jk_direct::jk_direct(&kept, &d, 1e-12);
+        for a in 0..n {
+            for b in 0..n {
+                assert!((j1[(a, b)] - j0[(a, b)]).abs() < 1e-13 && (k1[(a, b)] - k0[(a, b)]).abs() < 1e-13);
+            }
+        }
+    }
+}
+
+/// The planner starts from superposed atomic densities, which converge in fewer iterations than
+/// the core guess, to the same energy.
+#[test]
+fn atomic_density_guess_is_chosen_and_converges_faster_than_the_core_guess() {
+    let request = crate::input::parse(WATER).unwrap();
+    let edges = crate::edges();
+    let mut runs = Vec::new();
+    for force in [vec![], vec!["hf.guess.core".to_string()]] {
+        let steering = Steering { force, ..Steering::default() };
+        let planner = Planner::new(&edges, Accuracy::Chemical, u64::MAX, &steering).unwrap();
+        let given = request.given().unwrap();
+        let shapes: Vec<_> = given.iter().map(|(k, v)| (*k, v.shape())).collect();
+        let plan = planner.solve(&shapes, &[Kind::Scf]).unwrap();
+        let sad = plan.ids().contains(&"hf.guess.sad");
+        let out = planner.execute(&plan, given).unwrap();
+        let Value::Scf(r) = &out[0].1 else { panic!() };
+        runs.push((sad, r.iterations, r.energy));
+    }
+    assert!(runs[0].0 && !runs[1].0, "{runs:?}");
+    assert!(runs[0].1 < runs[1].1, "{runs:?}");
+    assert!((runs[0].2 - runs[1].2).abs() < 1e-9, "{runs:?}");
+}
+
+/// Inner J/K estimates are traced back to the integral source that feeds the SCF.
+#[test]
+fn inner_estimates_name_the_outer_producer_of_their_inputs() {
+    let request = crate::input::parse(WATER).unwrap();
+    let edges = crate::edges();
+    let planner = Planner::new(&edges, Accuracy::Chemical, u64::MAX, &Steering::default()).unwrap();
+    let given = request.given().unwrap();
+    let shapes: Vec<_> = given.iter().map(|(k, v)| (*k, v.shape())).collect();
+    let (dot, plan) = crate::planner::graph::estimated(&planner, &shapes, &[Kind::Scf]);
+    assert!(plan.is_ok());
+    let line = |id: &str| dot.lines().find(|l| l.trim_start().starts_with(&format!("\"{id}\" ["))).unwrap();
+    let s8 = line("hf.scf/hf.jk.s8");
+    assert!(s8.contains("via ints.eri.direct: not applicable"), "{s8}");
+    let direct = line("hf.scf/hf.jk.direct");
+    assert!(direct.contains("via ints.eri.s8.hgp: not applicable"), "{direct}");
+    // Exactly one hf.scf variant is the chosen one.
+    assert_eq!(line("hf.scf").matches("(chosen)").count(), 1);
+}
+
+/// Restricted HF matches PySCF and Psi4 in every case of tests/hf/: total, nuclear repulsion and
+/// one-electron energies, HOMO and LUMO. Run at spectroscopic accuracy, so that the comparison
+/// tests the method and not the convergence threshold.
+#[test]
+fn rhf_matches_the_reference_codes() {
+    let cases = crate::reference::load("hf");
+    let mut report = crate::reference::Report::new("hf", &cases);
+    let edges = crate::edges();
+    let planner = Planner::new(&edges, Accuracy::Spectroscopic, u64::MAX, &Steering::default()).unwrap();
+    for case in &cases {
+        let given = case.request().given().unwrap();
+        let shapes: Vec<_> = given.iter().map(|(k, v)| (*k, v.shape())).collect();
+        let plan = planner.solve(&shapes, &[Kind::Scf]).unwrap();
+        let out = planner.execute(&plan, given).unwrap();
+        let Value::Scf(r) = &out[0].1 else { panic!() };
+        report.compare(case, "energy", r.energy);
+        report.compare(case, "nuclear_repulsion", r.enuc);
+        report.compare(case, "one_electron_energy", r.e_one);
+        report.compare(case, "homo", r.mo_energy[r.nocc - 1]);
+        report.compare(case, "lumo", r.mo_energy[r.nocc]);
+    }
+    report.finish();
+}

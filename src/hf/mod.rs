@@ -1,0 +1,186 @@
+//! Closed-shell restricted Hartree-Fock.
+//!
+//! Hartree-Fock is a set of edges in the planner graph (see `src/planner/intent.md`). This file
+//! lists them and contains the core algorithm, the SCF iteration. Every other routine is an edge in
+//! its own file:
+//!
+//! | edge                 | inputs                                        | output          | file               |
+//! |----------------------|-----------------------------------------------|-----------------|--------------------|
+//! | `hf.orth.canonical`  | Overlap                                       | Orthogonalizer  | `orthogonalize.rs` |
+//! | `hf.guess.core`      | Molecule, Hcore, Orthogonalizer               | Density         | `guess_core.rs`    |
+//! | `hf.guess.sad`       | Molecule, Basis, Orthogonalizer               | Density         | `guess_sad.rs`     |
+//! | `hf.jk.s8`           | Eri, Density                                  | Jk              | `jk_s8.rs`         |
+//! | `hf.jk.direct`       | Eri, Density                                  | Jk              | `jk_direct.rs`     |
+//! | `hf.scf`             | Molecule, Overlap, Hcore, Eri, Orthogonalizer, Density | Scf    | this file          |
+//!
+//! `hf.scf` is a composite edge: its J/K builds are a sub-problem (Eri + Density → Jk) that the
+//! planner solves with whichever J/K edge is cheapest for the given integral shape, so screening or
+//! a different integral layout upstream changes the J/K choice inside the loop.
+//!
+//! To add an algorithm from a paper: write a new file with a type that implements `Edge`, declare
+//! the module below and add it to [`edges`].
+
+mod diis;
+mod guess_core;
+mod guess_sad;
+mod jk_direct;
+mod jk_s8;
+mod linalg;
+mod orthogonalize;
+#[cfg(test)]
+mod tests;
+
+use faer::{Mat, Scale};
+
+use crate::planner::{Edge, Estimate, Kind, PlanCtx, RunCtx, Shape, Value};
+use diis::Diis;
+use linalg::{dot, max_abs};
+
+/// Every edge that can take part in Hartree-Fock. The planner decides which are used.
+pub fn edges() -> Vec<Box<dyn Edge>> {
+    vec![
+        Box::new(orthogonalize::Canonical),
+        Box::new(guess_core::CoreGuess),
+        Box::new(guess_sad::SadGuess),
+        Box::new(jk_s8::S8Packed),
+        Box::new(jk_direct::JkDirect),
+        Box::new(Scf),
+    ]
+}
+
+/// Converged closed-shell RHF solution.
+#[derive(Clone, Debug)]
+pub struct ScfResult {
+    pub energy: f64,
+    pub e_one: f64,
+    pub e_two: f64,
+    pub enuc: f64,
+    pub mo_energy: Vec<f64>,
+    pub mo_coeff: Mat<f64>,
+    pub iterations: usize,
+    pub nocc: usize,
+}
+
+const MAX_ITER: usize = 128;
+/// J and K are built from the density change since the previous iteration (they are linear in
+/// the density), which lets integral screening tighten as the SCF converges; every REBUILD
+/// iterations they are rebuilt from the full density to stop screening errors accumulating.
+const REBUILD: usize = 8;
+const DIIS_SPACE: usize = 8;
+
+/// Dense linear algebra per iteration (Fock, commutator, DIIS, diagonalization): seconds per n³.
+/// Rough; to be calibrated.
+const SECONDS_PER_N3: f64 = 1.0e-9;
+
+/// The SCF iteration: DIIS on the orthogonalized commutator Xᵀ(FDS − SDF)X, incremental J/K.
+///
+/// Converged when the largest commutator element is below the orbital-gradient threshold of the
+/// accuracy level. The energy error is quadratic in this error, so there is no separate energy
+/// criterion.
+pub struct Scf;
+
+impl Edge for Scf {
+    fn id(&self) -> &'static str {
+        "hf.scf"
+    }
+
+    fn inputs(&self) -> &'static [Kind] {
+        &[Kind::Molecule, Kind::Overlap, Kind::Hcore, Kind::Eri, Kind::Orthogonalizer, Kind::Density]
+    }
+
+    fn output(&self) -> Kind {
+        Kind::Scf
+    }
+
+    fn inner(&self) -> &'static [Kind] {
+        &[Kind::Jk]
+    }
+
+    fn estimate(&self, inputs: &[&Shape], ctx: &mut PlanCtx) -> Option<(Estimate, Shape)> {
+        let [_, _, _, Shape::Eri(eri), Shape::Orthogonalizer { nbf, nmo }, density] = inputs else {
+            return None;
+        };
+        let Shape::Density { nocc, scf_iterations, .. } = **density else { return None };
+        let jk = ctx.subplan(
+            Kind::Jk,
+            &[(Kind::Eri, Shape::Eri(eri.clone())), (Kind::Density, (*density).clone())],
+            scf_iterations,
+        )?;
+        let n = *nbf as f64;
+        let dense = Estimate {
+            time_s: scf_iterations as f64 * SECONDS_PER_N3 * n.powi(3),
+            memory_bytes: ((2 * DIIS_SPACE + 8) as f64 * n * n * 8.0) as u64,
+        };
+        Some((jk.then(dense), Shape::Scf { nbf: *nbf, nmo: *nmo, nocc }))
+    }
+
+    fn run(&self, inputs: &[&Value], ctx: &mut RunCtx) -> Result<Value, String> {
+        let [mol, s, h, eri, x, d0] = inputs else { unreachable!() };
+        let (mol, s, h, x) = (mol.molecule(), s.mat(), h.mat(), x.mat());
+        let enuc = mol.nuclear_repulsion();
+        let nocc = mol.nelec() / 2;
+        if x.ncols() < x.nrows() {
+            ctx.warn(&format!("removed {} near-linearly dependent functions", x.nrows() - x.ncols()));
+        }
+        let conv = ctx.accuracy().scf_gradient();
+
+        let mut d = d0.mat().clone();
+        let n = d.nrows();
+        let mut diis = Diis::new(DIIS_SPACE);
+        let mut e_old = 0.0;
+        let (mut d_built, mut j, mut k) = (Mat::zeros(n, n), Mat::zeros(n, n), Mat::zeros(n, n));
+        for iter in 1..=MAX_ITER {
+            let t_iter = std::time::Instant::now();
+            // J and K from the J/K edge the planner chose for this loop.
+            if (iter - 1) % REBUILD == 0 {
+                (d_built, j, k) = (Mat::zeros(n, n), Mat::zeros(n, n), Mat::zeros(n, n));
+            }
+            let dv = Value::Mat(&d - &d_built);
+            let jk = ctx.run_sub(Kind::Jk, &[(Kind::Eri, eri), (Kind::Density, &dv)])?;
+            let (dj, dk) = jk.jk();
+            j += dj;
+            k += dk;
+            d_built = d.clone();
+
+            let g = &j - &k * Scale(0.5);
+            let f = h + &g;
+            let e_one = dot(&d, h);
+            let e_two = 0.5 * dot(&d, &g);
+            let e = e_one + e_two + enuc;
+            let fds = &f * &d * s;
+            let err = x.transpose() * (&fds - fds.transpose()) * x;
+            let err_max = max_abs(&err);
+            ctx.progress(&format!(
+                "  it {iter:>3}  E={e:.12}  dE={:+.2e}  err={err_max:.2e}  {:.2} s",
+                e - e_old,
+                t_iter.elapsed().as_secs_f64()
+            ));
+            e_old = e;
+
+            if iter > 1 && err_max < conv {
+                let (mo_energy, mo_coeff) = orthogonalize::solve(x, &f);
+                return Ok(Value::Scf(Box::new(ScfResult {
+                    energy: e,
+                    e_one,
+                    e_two,
+                    enuc,
+                    mo_energy,
+                    mo_coeff,
+                    iterations: iter,
+                    nocc,
+                })));
+            }
+
+            let f = diis.extrapolate(f, err);
+            let (_, c) = orthogonalize::solve(x, &f);
+            d = density(&c, nocc);
+        }
+        Err(format!("SCF did not converge in {MAX_ITER} iterations"))
+    }
+}
+
+/// Closed-shell density D = 2 C_occ C_occᵀ.
+fn density(c: &Mat<f64>, nocc: usize) -> Mat<f64> {
+    let cocc = c.subcols(0, nocc);
+    cocc * cocc.transpose() * Scale(2.0)
+}

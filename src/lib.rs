@@ -1,0 +1,25 @@
+//! argo: fastest quantum chemistry within the resources provided. See `docs/specs.md`.
+//!
+//! Modules:
+//! - `planner`   — nodes (information), edges (algorithms), the solver and the executor
+//! - `input`     — reading the input file into a request
+//! - `integrals` — edges that produce overlap, core Hamiltonian and two-electron integrals
+//! - `hf`        — Hartree-Fock edges
+//! - `machine`   — resources of the machine we run on
+
+pub mod hf;
+pub mod input;
+pub mod integrals;
+pub mod machine;
+pub mod planner;
+#[cfg(test)]
+mod reference;
+
+use planner::Edge;
+
+/// Every edge known to the program. The planner decides which are used.
+pub fn edges() -> Vec<Box<dyn Edge>> {
+    let mut all = integrals::edges();
+    all.extend(hf::edges());
+    all
+}

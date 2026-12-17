@@ -1,0 +1,70 @@
+//! Input: reads the input file into a [`Request`]. The format is described in `intent.md`.
+
+mod molecule;
+mod parse;
+#[cfg(test)]
+mod tests;
+
+use std::path::Path;
+
+pub use molecule::{Molecule, atomic_number};
+pub use parse::{ANGSTROM_PER_BOHR, parse};
+
+use crate::planner::{Accuracy, Kind, Steering, Value};
+
+/// Methods (overall physical models) that can be requested.
+pub const METHODS: &[&str] = &["hf"];
+
+/// Properties and their optional flavors (treatments).
+pub const PROPERTIES: &[(&str, &[&str])] = &[("energy", &[]), ("ir_spectrum", &["harmonic", "anharmonic"])];
+
+/// Always computed, whether requested or not.
+pub const DEFAULT_PROPERTY: &str = "energy";
+
+/// A requested property, e.g. `ir_spectrum.harmonic`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Property {
+    pub name: String,
+    /// `None` lets the code choose the treatment.
+    pub flavor: Option<String>,
+}
+
+impl Property {
+    /// The node of the planner graph that holds this property.
+    pub fn target(&self, method: &str) -> Result<Kind, String> {
+        match (method, self.name.as_str()) {
+            ("hf", "energy") => Ok(Kind::Scf),
+            (m, p) => Err(format!("{p} with {m} is not available yet")),
+        }
+    }
+}
+
+/// Everything the planner needs from the user.
+#[derive(Clone, Debug)]
+pub struct Request {
+    pub method: String,
+    pub basis: String,
+    pub accuracy: Accuracy,
+    pub properties: Vec<Property>,
+    pub molecule: Molecule,
+    pub steering: Steering,
+}
+
+impl Request {
+    /// The given nodes of the plan: the molecule and its basis functions.
+    pub fn given(&self) -> Result<Vec<(Kind, Value)>, String> {
+        let basis = crate::integrals::Basis::new(&self.molecule, &self.basis)?;
+        Ok(vec![(Kind::Molecule, Value::Molecule(self.molecule.clone())), (Kind::Basis, Value::Basis(basis))])
+    }
+
+    /// Planner targets, one per property.
+    pub fn targets(&self) -> Result<Vec<Kind>, String> {
+        self.properties.iter().map(|p| p.target(&self.method)).collect()
+    }
+}
+
+/// Read and validate an input file.
+pub fn read(path: &Path) -> Result<Request, String> {
+    let text = std::fs::read_to_string(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+    parse(&text)
+}

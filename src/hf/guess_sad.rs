@@ -1,0 +1,134 @@
+//! `hf.guess.sad`: superposition of atomic densities.
+//!
+//! For every element, a spherically averaged atomic SCF in the molecule's basis set: electrons
+//! fill orbitals by energy, the last partly filled degenerate shell fractionally and evenly. The
+//! molecular guess is the block-diagonal sum of the atomic densities, scaled to the molecule's
+//! electron count. Much closer to the solution than the core guess, so the SCF needs fewer
+//! iterations; the atomic calculations are small.
+
+use std::collections::HashMap;
+
+use faer::{Mat, Scale};
+
+use super::diis::Diis;
+use super::jk_s8::jk_s8;
+use super::linalg::{eigh, max_abs, sym_from_accumulator};
+use super::orthogonalize;
+use crate::input::Molecule;
+use crate::integrals::{Basis, eri_s8, hcore, overlap};
+use crate::planner::{Edge, Estimate, Kind, PlanCtx, RunCtx, Shape, Value};
+
+/// Typical SCF iterations from this guess.
+const SCF_ITERATIONS: usize = 13;
+
+/// Seconds per atom (atomic SCF in the largest basis sets). Rough.
+const SECONDS_PER_ATOM: f64 = 1.0e-3;
+
+pub struct SadGuess;
+
+impl Edge for SadGuess {
+    fn id(&self) -> &'static str {
+        "hf.guess.sad"
+    }
+
+    fn inputs(&self) -> &'static [Kind] {
+        &[Kind::Molecule, Kind::Basis, Kind::Orthogonalizer]
+    }
+
+    fn output(&self) -> Kind {
+        Kind::Density
+    }
+
+    fn estimate(&self, inputs: &[&Shape], _: &mut PlanCtx) -> Option<(Estimate, Shape)> {
+        let [Shape::Molecule { natm, nelec, multiplicity }, _, Shape::Orthogonalizer { nbf, nmo }] = inputs else {
+            return None;
+        };
+        if *multiplicity != 1 || nelec % 2 != 0 || nelec / 2 > *nmo {
+            return None;
+        }
+        let n = *nbf as f64;
+        let cost = Estimate { time_s: SECONDS_PER_ATOM * *natm as f64, memory_bytes: (2.0 * n * n * 8.0) as u64 };
+        Some((cost, Shape::Density { nbf: *nbf, nocc: nelec / 2, scf_iterations: SCF_ITERATIONS }))
+    }
+
+    fn run(&self, inputs: &[&Value], _: &mut RunCtx) -> Result<Value, String> {
+        let [mol, basis, _] = inputs else { unreachable!() };
+        let (mol, basis) = (mol.molecule(), basis.basis());
+        let n = basis.nbf;
+        let mut d = Mat::zeros(n, n);
+        let mut atomic: HashMap<String, Mat<f64>> = HashMap::new();
+        let mut protons = 0.0;
+        for (atom, symbol) in mol.symbols.iter().enumerate() {
+            let key = symbol.to_ascii_lowercase();
+            if !atomic.contains_key(&key) {
+                atomic.insert(key.clone(), atomic_density(symbol, &mol.basis)?);
+            }
+            let da = &atomic[&key];
+            let start = basis.shells.iter().find(|s| s.atom == atom).map_or(0, |s| s.start);
+            for i in 0..da.nrows() {
+                for j in 0..da.ncols() {
+                    d[(start + i, start + j)] = da[(i, j)];
+                }
+            }
+            protons += crate::input::atomic_number(symbol).unwrap() as f64;
+        }
+        Ok(Value::Mat(d * Scale(mol.nelec() as f64 / protons)))
+    }
+}
+
+/// Spherically averaged density of a neutral atom (total density, trace(DS) = Z).
+fn atomic_density(symbol: &str, basis_name: &str) -> Result<Mat<f64>, String> {
+    let atom = Molecule {
+        symbols: vec![symbol.to_string()],
+        coords_bohr: vec![[0.0; 3]],
+        charge: 0,
+        multiplicity: 1,
+        basis: basis_name.to_string(),
+    };
+    let basis = Basis::new(&atom, basis_name)?;
+    let n = basis.nbf;
+    let z = crate::input::atomic_number(symbol).unwrap() as f64;
+    let (s, h, eri) = (overlap(&basis), hcore(&atom, &basis), eri_s8(&basis));
+    let (sv, su) = eigh(&s);
+    let keep: Vec<usize> = (0..n).filter(|&i| sv[i] > 1e-8).collect();
+    let x = Mat::from_fn(n, keep.len(), |i, k| su[(i, keep[k])] / sv[keep[k]].sqrt());
+    let occupy = |e: &[f64], c: &Mat<f64>| {
+        let mut d = Mat::zeros(n, n);
+        let mut left = z;
+        let mut i = 0;
+        while left > 1e-12 && i < e.len() {
+            let mut g = i + 1;
+            while g < e.len() && (e[g] - e[i]).abs() < 1e-4 * (1.0 + e[i].abs()) {
+                g += 1;
+            }
+            let occ = (left / (g - i) as f64).min(2.0);
+            for k in i..g {
+                for a in 0..n {
+                    for b in 0..n {
+                        d[(a, b)] += occ * c[(a, k)] * c[(b, k)];
+                    }
+                }
+            }
+            left -= occ * (g - i) as f64;
+            i = g;
+        }
+        d
+    };
+    let (e, c) = orthogonalize::solve(&x, &h);
+    let mut d = occupy(&e, &c);
+    let mut diis = Diis::new(8);
+    for _ in 0..100 {
+        let (mut jt, mut kt) = (vec![0.0; n * n], vec![0.0; n * n]);
+        jk_s8(n, &eri, &d, &mut jt, &mut kt);
+        let f = &h + sym_from_accumulator(&jt, n) - sym_from_accumulator(&kt, n) * Scale(0.5);
+        let fds = &f * &d * &s;
+        let err = x.transpose() * (&fds - fds.transpose()) * &x;
+        if max_abs(&err) < 1e-6 {
+            break;
+        }
+        let f = diis.extrapolate(f, err);
+        let (e, c) = orthogonalize::solve(&x, &f);
+        d = occupy(&e, &c);
+    }
+    Ok(d)
+}

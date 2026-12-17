@@ -1,0 +1,288 @@
+//! Planner: nodes are information, edges are algorithms. See `intent.md`.
+//!
+//! - this file: the vocabulary (kinds, shapes, values, estimates) and the `Edge` trait
+//! - `solve.rs`: finds the cheapest plan from shapes alone
+//! - `execute.rs`: runs a plan
+//! - `graph.rs`: the network and the estimated graph of a request, as Graphviz text
+
+mod execute;
+pub mod graph;
+mod solve;
+#[cfg(test)]
+mod tests;
+
+use faer::Mat;
+use serde_json::{Value as Json, json};
+
+use crate::hf::ScfResult;
+use crate::input::Molecule;
+use crate::integrals::Basis;
+
+pub use execute::RunCtx;
+pub use solve::{NoPlan, Outcome, Plan, PlanCtx, Planner, Step, Trace};
+
+/// Kinds of information. A closed set: a new kind is rare and deliberate.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
+pub enum Kind {
+    Molecule,
+    Basis,
+    Overlap,
+    Hcore,
+    Eri,
+    Orthogonalizer,
+    Density,
+    Jk,
+    Scf,
+}
+
+/// How two-electron integrals are held.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum EriLayout {
+    /// All unique (ij|kl) with i≥j, k≥l, ij≥kl, packed in that order.
+    S8Packed,
+    /// Computed on demand by the J/K builders.
+    Direct,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct EriShape {
+    pub nbf: usize,
+    pub layout: EriLayout,
+    /// Number of stored values.
+    pub values: usize,
+    /// Pair work of the significant shell pairs; the work of one pass over all significant
+    /// integrals grows with its square.
+    pub screened_pair_work: f64,
+    /// Share of the significant integrals held in memory (layout Direct); the rest is computed
+    /// on demand.
+    pub cached_fraction: f64,
+}
+
+/// What is known about a piece of information before it is computed.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Shape {
+    Molecule {
+        natm: usize,
+        nelec: usize,
+        multiplicity: u32,
+    },
+    /// Basis functions on the atoms; `pair_work` measures the cost of all two-electron
+    /// integrals, `screened_pair_work` that of the significant ones.
+    /// `screened_pair_functions` counts the function pairs of significant shell pairs.
+    Basis {
+        nbf: usize,
+        nshell: usize,
+        lmax: usize,
+        pair_work: f64,
+        screened_pair_work: f64,
+        screened_pair_functions: f64,
+    },
+    Mat {
+        n: usize,
+    },
+    Eri(EriShape),
+    Orthogonalizer {
+        nbf: usize,
+        nmo: usize,
+    },
+    /// A density together with the SCF iterations expected when starting from it.
+    Density {
+        nbf: usize,
+        nocc: usize,
+        scf_iterations: usize,
+    },
+    Jk {
+        nbf: usize,
+    },
+    Scf {
+        nbf: usize,
+        nmo: usize,
+        nocc: usize,
+    },
+}
+
+pub enum Eri {
+    S8Packed(Vec<f64>),
+    Direct(crate::integrals::Direct),
+}
+
+/// A piece of information.
+pub enum Value {
+    Molecule(Molecule),
+    Basis(Basis),
+    Mat(Mat<f64>),
+    Eri(Eri),
+    Jk { j: Mat<f64>, k: Mat<f64> },
+    Scf(Box<ScfResult>),
+}
+
+impl Value {
+    pub fn molecule(&self) -> &Molecule {
+        match self {
+            Value::Molecule(m) => m,
+            _ => panic!("planner bug: expected a molecule"),
+        }
+    }
+
+    pub fn basis(&self) -> &Basis {
+        match self {
+            Value::Basis(b) => b,
+            _ => panic!("planner bug: expected a basis"),
+        }
+    }
+
+    pub fn mat(&self) -> &Mat<f64> {
+        match self {
+            Value::Mat(m) => m,
+            _ => panic!("planner bug: expected a matrix"),
+        }
+    }
+
+    pub fn jk(&self) -> (&Mat<f64>, &Mat<f64>) {
+        match self {
+            Value::Jk { j, k } => (j, k),
+            _ => panic!("planner bug: expected J and K"),
+        }
+    }
+
+    /// Shape of a value that is given rather than planned.
+    pub fn shape(&self) -> Shape {
+        match self {
+            Value::Molecule(m) => Shape::Molecule { natm: m.natm(), nelec: m.nelec(), multiplicity: m.multiplicity },
+            Value::Basis(b) => Shape::Basis {
+                nbf: b.nbf,
+                nshell: b.shells.len(),
+                lmax: b.lmax(),
+                pair_work: b.pair_work(),
+                screened_pair_work: b.screened_pair_work(),
+                screened_pair_functions: b.screened_pair_functions(),
+            },
+            Value::Mat(m) => Shape::Mat { n: m.nrows() },
+            Value::Eri(Eri::S8Packed(v)) => {
+                let npair = ((8 * v.len() + 1) as f64).sqrt() as usize / 2;
+                let nbf = ((8 * npair + 1) as f64).sqrt() as usize / 2;
+                Shape::Eri(EriShape {
+                    nbf,
+                    layout: EriLayout::S8Packed,
+                    values: v.len(),
+                    screened_pair_work: 0.0,
+                    cached_fraction: 1.0,
+                })
+            }
+            Value::Eri(Eri::Direct(d)) => Shape::Eri(EriShape {
+                nbf: d.nbf(),
+                layout: EriLayout::Direct,
+                values: d.cached_values(),
+                screened_pair_work: 0.0,
+                cached_fraction: d.cached_fraction(),
+            }),
+            Value::Jk { j, .. } => Shape::Jk { nbf: j.nrows() },
+            Value::Scf(r) => Shape::Scf { nbf: r.mo_coeff.nrows(), nmo: r.mo_coeff.ncols(), nocc: r.nocc },
+        }
+    }
+
+    /// Machine-readable result.
+    pub fn to_json(&self) -> Json {
+        match self {
+            Value::Scf(r) => json!({
+                "kind": "scf",
+                "energy": r.energy,
+                "one_electron_energy": r.e_one,
+                "two_electron_energy": r.e_two,
+                "nuclear_repulsion_energy": r.enuc,
+                "iterations": r.iterations,
+                "nocc": r.nocc,
+                "mo_energies": r.mo_energy,
+            }),
+            other => json!({ "kind": format!("{:?}", other.kind()) }),
+        }
+    }
+
+    fn kind(&self) -> &'static str {
+        match self {
+            Value::Molecule(_) => "Molecule",
+            Value::Basis(_) => "Basis",
+            Value::Mat(_) => "Mat",
+            Value::Eri(_) => "Eri",
+            Value::Jk { .. } => "Jk",
+            Value::Scf(_) => "Scf",
+        }
+    }
+}
+
+/// Predicted cost of an edge or plan.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Estimate {
+    pub time_s: f64,
+    pub memory_bytes: u64,
+}
+
+impl Estimate {
+    /// Sequential composition: times add, peak memory is the larger one.
+    pub fn then(self, o: Estimate) -> Estimate {
+        Estimate { time_s: self.time_s + o.time_s, memory_bytes: self.memory_bytes.max(o.memory_bytes) }
+    }
+
+    /// The same work repeated `n` times.
+    pub fn times(self, n: usize) -> Estimate {
+        Estimate { time_s: self.time_s * n as f64, ..self }
+    }
+}
+
+/// The global accuracy level, named by intent. Every threshold is derived from it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Accuracy {
+    /// Spectroscopic accuracy: tight thresholds, e.g. for frequencies and spectra.
+    Spectroscopic,
+    /// Chemical accuracy: reaction and conformer energies.
+    Chemical,
+    /// Screening: ranking many candidates quickly.
+    Screening,
+}
+
+impl Accuracy {
+    /// Largest allowed element of the orthogonalized SCF commutator. The energy error is roughly
+    /// its square.
+    pub fn scf_gradient(&self) -> f64 {
+        match self {
+            Accuracy::Spectroscopic => 1e-8,
+            Accuracy::Chemical => 1e-6,
+            Accuracy::Screening => 1e-5,
+        }
+    }
+
+    /// Integral screening: contributions (bound × density) below this are skipped.
+    pub fn integral_threshold(&self) -> f64 {
+        match self {
+            Accuracy::Spectroscopic => 1e-13,
+            Accuracy::Chemical => 1e-11,
+            Accuracy::Screening => 1e-9,
+        }
+    }
+}
+
+/// Which edges the user forces or forbids. A forced edge must be used, and no other edge connecting
+/// the same nodes may be used. Replaying a plan forces all of its edges.
+#[derive(Clone, Debug, Default)]
+pub struct Steering {
+    pub force: Vec<String>,
+    pub forbid: Vec<String>,
+}
+
+/// An algorithm: consumes input nodes, produces one output node.
+pub trait Edge {
+    fn id(&self) -> &'static str;
+    fn inputs(&self) -> &'static [Kind];
+    fn output(&self) -> Kind;
+    /// Kinds a composite edge produces in inner sub-problems (e.g. J/K once per SCF iteration),
+    /// planned with [`PlanCtx::subplan`]. Declared so the network can be drawn without running
+    /// cost models; the planner refuses undeclared sub-problems.
+    fn inner(&self) -> &'static [Kind] {
+        &[]
+    }
+    /// Predicted cost and output shape for the given input shapes; `None` if not applicable.
+    /// Composite edges plan their inner steps with [`PlanCtx::subplan`].
+    fn estimate(&self, inputs: &[&Shape], ctx: &mut PlanCtx) -> Option<(Estimate, Shape)>;
+    /// Do the work. Composite edges run their inner steps with [`RunCtx::run_sub`].
+    fn run(&self, inputs: &[&Value], ctx: &mut RunCtx) -> Result<Value, String>;
+}
