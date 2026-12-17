@@ -47,12 +47,16 @@ impl Edge for EriDf {
     }
 
     fn estimate(&self, inputs: &[&Shape], _: &mut PlanCtx) -> Option<(Estimate, Shape)> {
-        let [Shape::Basis { nbf, screened_pair_work, .. }, Shape::Basis { nbf: naux, work: aux_work, .. }] = inputs
+        let [
+            Shape::Basis { nbf, screened_pair_work, screened_pair_functions, .. },
+            Shape::Basis { nbf: naux, work: aux_work, .. },
+        ] = inputs
         else {
             return None;
         };
         let (n, na) = (*nbf as f64, *naux as f64);
-        Some((cost(n, na, *screened_pair_work, *aux_work), Shape::Eri(shape(*nbf, *naux, *screened_pair_work))))
+        let cost = cost(n, na, *screened_pair_work, *aux_work, *screened_pair_functions);
+        Some((cost, Shape::Eri(shape(*nbf, *naux, *screened_pair_work))))
     }
 
     fn run(&self, inputs: &[&Value], ctx: &mut RunCtx) -> Result<Value, String> {
@@ -62,12 +66,11 @@ impl Edge for EriDf {
     }
 }
 
-/// Cost of building the fitted integrals.
-pub fn cost(n: f64, naux: f64, pair_work: f64, aux_work: f64) -> Estimate {
-    let npair = n * (n + 1.0) / 2.0;
+/// Cost of building the fitted integrals; `pairs` is the number of significant function pairs.
+pub fn cost(n: f64, naux: f64, pair_work: f64, aux_work: f64, pairs: f64) -> Estimate {
     Estimate {
-        time_s: SECONDS_SETUP + SECONDS_PER_WORK3 * pair_work * aux_work + SECONDS_PER_FLOP * naux * naux * npair,
-        memory_bytes: ((1.5 * n * n + npair) * naux * 8.0) as u64,
+        time_s: SECONDS_SETUP + SECONDS_PER_WORK3 * pair_work * aux_work + SECONDS_PER_FLOP * naux * naux * pairs,
+        memory_bytes: ((1.5 * n * n + pairs) * naux * 8.0) as u64,
     }
 }
 
@@ -104,9 +107,25 @@ pub fn build(basis: &Basis, aux: &Basis, threshold: f64) -> DfTensor {
         .map(|p| (0..ap[p].nfunc().0).map(|i| v[(start[p] + i, start[p] + i)]).fold(0.0, f64::max).sqrt())
         .collect();
 
-    // (P|μν) for μ ≥ ν, column per function pair.
+    // (P|μν) for μ ≥ ν, a column per function pair of the significant shell pairs only (the
+    // fitting acts on the auxiliary index, so negligible pairs stay negligible).
     let orbital = Direct::new(basis);
-    let mut t = Mat::<f64>::zeros(na, npair);
+    let qmax = qaux.iter().fold(0.0f64, |a, &b| a.max(b));
+    let mut column = vec![u32::MAX; npair];
+    let mut ncol = 0;
+    for pi in orbital.pairs().iter().filter(|pi| pi.bound * qmax >= threshold) {
+        for i in 0..pi.nfa {
+            for j in 0..pi.nfb {
+                let (mu, nu) = (pi.start_a + i, pi.start_b + j);
+                let c = &mut column[if mu >= nu { mu * (mu + 1) / 2 + nu } else { nu * (nu + 1) / 2 + mu }];
+                if *c == u32::MAX {
+                    *c = ncol;
+                    ncol += 1;
+                }
+            }
+        }
+    }
+    let mut t = Mat::<f64>::zeros(na, ncol as usize);
     for (ib, pi) in orbital.pairs().iter().enumerate() {
         for p in 0..ap.len() {
             if pi.bound * qaux[p] < threshold {
@@ -117,7 +136,7 @@ pub fn build(basis: &Basis, aux: &Basis, threshold: f64) -> DfTensor {
             for i in 0..pi.nfa {
                 for j in 0..pi.nfb {
                     let (mu, nu) = (pi.start_a + i, pi.start_b + j);
-                    let col = if mu >= nu { mu * (mu + 1) / 2 + nu } else { nu * (nu + 1) / 2 + mu };
+                    let col = column[if mu >= nu { mu * (mu + 1) / 2 + nu } else { nu * (nu + 1) / 2 + mu }] as usize;
                     let src = &block[(i * pi.nfb + j) * fp..][..fp];
                     for (k, &x) in src.iter().enumerate() {
                         t[(start[p] + k, col)] = x;
@@ -149,8 +168,11 @@ pub fn build(basis: &Basis, aux: &Basis, threshold: f64) -> DfTensor {
     for nu in 0..n {
         let dst = &mut b[n * naux * nu..][..n * naux];
         for mu in 0..n {
-            let col = if mu >= nu { mu * (mu + 1) / 2 + nu } else { nu * (nu + 1) / 2 + mu };
-            for (p, &x) in t.col_as_slice(col).iter().enumerate() {
+            let col = column[if mu >= nu { mu * (mu + 1) / 2 + nu } else { nu * (nu + 1) / 2 + mu }];
+            if col == u32::MAX {
+                continue;
+            }
+            for (p, &x) in t.col_as_slice(col as usize).iter().enumerate() {
                 dst[mu + n * p] = x;
             }
         }
