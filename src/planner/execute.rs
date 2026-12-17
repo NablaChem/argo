@@ -8,6 +8,7 @@ use super::{Accuracy, Kind, Plan, Planner, Value};
 pub struct RunCtx<'r, 'a> {
     planner: &'r Planner<'a>,
     sub: &'r [(Kind, Plan, usize)],
+    tolerance: f64,
 }
 
 impl RunCtx<'_, '_> {
@@ -18,6 +19,18 @@ impl RunCtx<'_, '_> {
     /// Memory a plan may use.
     pub fn memory_bytes(&self) -> u64 {
         self.planner.memory_bytes
+    }
+
+    /// Absolute error the result of this step may have, beyond the accuracy level's thresholds:
+    /// zero, unless a composite edge allows more for its inner steps (an SCF far from convergence
+    /// does not need precise J and K).
+    pub fn tolerance(&self) -> f64 {
+        self.tolerance
+    }
+
+    /// Set the tolerance for the inner steps run next.
+    pub fn set_tolerance(&mut self, tolerance: f64) {
+        self.tolerance = tolerance;
     }
 
     /// Human-readable progress line on stdout.
@@ -36,7 +49,7 @@ impl RunCtx<'_, '_> {
             .iter()
             .find(|(k, _, _)| *k == target)
             .ok_or_else(|| format!("planner bug: no inner plan for {target:?}"))?;
-        let mut out = self.planner.run(plan, given, false)?;
+        let mut out = self.planner.run(plan, given, false, self.tolerance)?;
         Ok(out.remove(0).1)
     }
 }
@@ -46,10 +59,16 @@ impl Planner<'_> {
     /// `plan.targets`.
     pub fn execute(&self, plan: &Plan, given: Vec<(Kind, Value)>) -> Result<Vec<(Kind, Value)>, String> {
         let refs: Vec<(Kind, &Value)> = given.iter().map(|(k, v)| (*k, v)).collect();
-        self.run(plan, &refs, true)
+        self.run(plan, &refs, true, 0.0)
     }
 
-    fn run(&self, plan: &Plan, given: &[(Kind, &Value)], report: bool) -> Result<Vec<(Kind, Value)>, String> {
+    fn run(
+        &self,
+        plan: &Plan,
+        given: &[(Kind, &Value)],
+        report: bool,
+        tolerance: f64,
+    ) -> Result<Vec<(Kind, Value)>, String> {
         let mut produced: Vec<(Kind, Value)> = Vec::new();
         for step in &plan.steps {
             let edge = &self.edges[step.edge];
@@ -67,7 +86,7 @@ impl Planner<'_> {
                             .expect("planner bug: input neither given nor produced")
                     })
                     .collect();
-                let mut ctx = RunCtx { planner: self, sub: &step.sub };
+                let mut ctx = RunCtx { planner: self, sub: &step.sub, tolerance };
                 edge.run(&inputs, &mut ctx)?
             };
             if report {

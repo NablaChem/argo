@@ -44,11 +44,7 @@ pub fn pivoted_cholesky(a: &Mat<f64>) -> Mat<f64> {
     let mut diag: Vec<f64> = (0..n).map(|i| a[(i, i)]).collect();
     let tol = 1e-12 * diag.iter().fold(0.0f64, |m, &x| m.max(x));
     let mut cols: Vec<Vec<f64>> = Vec::new();
-    loop {
-        let (p, &dp) = match diag.iter().enumerate().max_by(|x, y| x.1.total_cmp(y.1)) {
-            Some(m) => m,
-            None => break,
-        };
+    while let Some((p, &dp)) = diag.iter().enumerate().max_by(|x, y| x.1.total_cmp(y.1)) {
         if dp <= tol || cols.len() == n {
             break;
         }

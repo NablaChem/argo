@@ -91,8 +91,8 @@ impl Edge for DfRefined {
         let (mut d_built, mut j, mut k) = (zero(), zero(), zero());
         let mut inner = CONV_FIRST;
         for build in 0..MAX_ITER {
-            let r = iterate(ctx, mol, s, h, x, &d, inner, false, |_, dd| {
-                let (jf, kf) = jk_df(&t, dd);
+            let r = iterate(ctx, mol, s, h, x, &d, inner, false, |ctx, dd| {
+                let (jf, kf) = jk_df(&t, dd, ctx.tolerance() >= jk_df::SINGLE_TOLERANCE);
                 Ok((jf + &dj, kf + &dk))
             })?;
             d = density(&r.mo_coeff, r.nocc);
@@ -131,7 +131,7 @@ impl Edge for DfRefined {
                 };
                 return Ok(Value::Scf(Box::new(result)));
             }
-            let (jf, kf) = jk_df(&t, &d);
+            let (jf, kf) = jk_df(&t, &d, false);
             (dj, dk) = (&j - jf, &k - kf);
             inner = (CONV_SHARE * err).max(0.1 * conv);
         }

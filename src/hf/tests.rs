@@ -287,3 +287,26 @@ fn refined_fitted_scf_reaches_the_exact_energy_in_few_exact_builds() {
     assert!((r.energy - reference.value("energy", "pyscf")).abs() < 1e-9, "{}", r.energy);
     assert!(r.iterations <= 4, "{} exact builds", r.iterations);
 }
+
+/// Single-precision K (used only far from convergence) is within its stated tolerance of the
+/// double-precision one; J is always double precision.
+#[test]
+fn single_precision_exchange_is_within_its_tolerance() {
+    let request = crate::input::parse(WATER).unwrap();
+    let basis = crate::integrals::Basis::new(&request.molecule, &request.basis).unwrap();
+    let aux = crate::integrals::Basis::new(&request.molecule, crate::integrals::JKFIT).unwrap();
+    let t = crate::integrals::eri_df::build(&basis, &aux, 1e-12);
+    let d = super::guess_sad::sad(&request.molecule, &basis).unwrap();
+    let (j64, k64) = super::jk_df::jk_df(&t, &d, false);
+    let (j32, k32) = super::jk_df::jk_df(&t, &d, true);
+    let n = basis.nbf;
+    let (mut dj, mut dk) = (0.0f64, 0.0f64);
+    for a in 0..n {
+        for b in 0..n {
+            dj = dj.max((j64[(a, b)] - j32[(a, b)]).abs());
+            dk = dk.max((k64[(a, b)] - k32[(a, b)]).abs());
+        }
+    }
+    assert_eq!(dj, 0.0);
+    assert!(dk > 0.0 && dk < 0.1 * super::jk_df::SINGLE_TOLERANCE, "K error {dk}");
+}

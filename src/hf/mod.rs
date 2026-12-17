@@ -75,6 +75,9 @@ pub(crate) const MAX_ITER: usize = 128;
 pub(crate) const REBUILD: usize = 8;
 const DIIS_SPACE: usize = 8;
 
+/// J and K may be built with an error of this share of the previous iteration's commutator.
+const TOLERANCE_SHARE: f64 = 0.01;
+
 /// Dense linear algebra per iteration (Fock, commutator, DIIS, diagonalization): seconds per n³.
 /// Rough; to be calibrated.
 pub(crate) const SECONDS_PER_N3: f64 = 1.0e-9;
@@ -163,12 +166,19 @@ fn iterate(
     let mut diis = Diis::new(DIIS_SPACE);
     let mut e_old = 0.0;
     let (mut d_built, mut j, mut k) = (Mat::zeros(n, n), Mat::zeros(n, n), Mat::zeros(n, n));
+    let mut err_max = f64::INFINITY;
     for iter in 1..=MAX_ITER {
         let t_iter = std::time::Instant::now();
         if !incremental || (iter - 1) % REBUILD == 0 {
             (d_built, j, k) = (Mat::zeros(n, n), Mat::zeros(n, n), Mat::zeros(n, n));
         }
+        // J/K errors well below the current commutator do not slow convergence. Builds that use
+        // this (lower precision) are not accumulated incrementally, and convergence is only
+        // accepted from a build accurate to a tenth of the threshold.
+        let tolerance = if incremental { 0.0 } else { (TOLERANCE_SHARE * err_max).min(1.0) };
+        ctx.set_tolerance(tolerance);
         let (dj, dk) = jk(ctx, &(&d - &d_built))?;
+        ctx.set_tolerance(0.0);
         j += dj;
         k += dk;
         d_built = d.clone();
@@ -180,7 +190,7 @@ fn iterate(
         let e = e_one + e_two + enuc;
         let fds = &f * &d * s;
         let err = x.transpose() * (&fds - fds.transpose()) * x;
-        let err_max = max_abs(&err);
+        err_max = max_abs(&err);
         ctx.progress(&format!(
             "  it {iter:>3}  E={e:.12}  dE={:+.2e}  err={err_max:.2e}  {:.2} s",
             e - e_old,
@@ -188,7 +198,7 @@ fn iterate(
         ));
         e_old = e;
 
-        if iter > 1 && err_max < conv {
+        if iter > 1 && err_max < conv && tolerance < 0.1 * conv {
             let (mo_energy, mo_coeff) = orthogonalize::solve(x, &f);
             return Ok(ScfResult { energy: e, e_one, e_two, enuc, mo_energy, mo_coeff, iterations: iter, nocc });
         }

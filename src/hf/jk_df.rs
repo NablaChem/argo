@@ -14,6 +14,10 @@ use super::linalg::pivoted_cholesky;
 use crate::integrals::{DfTensor, SECONDS_PER_FLOP};
 use crate::planner::{Accuracy, Edge, Eri, EriLayout, Estimate, Kind, PlanCtx, RunCtx, Shape, Value};
 
+/// Smallest error tolerance at which K is built in single precision (errors about 10⁻⁵;
+/// mixed precision as in Vysotskiy, Cederbaum, JCTC 7, 320 (2011)): twice as fast.
+pub const SINGLE_TOLERANCE: f64 = 1e-4;
+
 pub struct JkDf;
 
 impl Edge for JkDf {
@@ -37,9 +41,9 @@ impl Edge for JkDf {
         Some((cost(*nbf, eri.values / (nbf * nbf), *nocc), Shape::Jk { nbf: *nbf }))
     }
 
-    fn run(&self, inputs: &[&Value], _: &mut RunCtx) -> Result<Value, String> {
+    fn run(&self, inputs: &[&Value], ctx: &mut RunCtx) -> Result<Value, String> {
         let [Value::Eri(Eri::Df(t)), d] = inputs else { unreachable!() };
-        let (j, k) = jk_df(t, d.mat());
+        let (j, k) = jk_df(t, d.mat(), ctx.tolerance() >= SINGLE_TOLERANCE);
         Ok(Value::Jk { j, k })
     }
 }
@@ -53,10 +57,33 @@ pub fn cost(nbf: usize, naux: usize, nocc: usize) -> Estimate {
     }
 }
 
-/// J and K for a symmetric positive semidefinite density.
-pub fn jk_df(t: &DfTensor, d: &Mat<f64>) -> (Mat<f64>, Mat<f64>) {
-    let (n, na) = (t.nbf, t.naux);
-    let block = |nu: usize| &t.b[n * na * nu..][..n * na];
+/// J and K for a symmetric positive semidefinite density, in single precision if `single`.
+pub fn jk_df(t: &DfTensor, d: &Mat<f64>, single: bool) -> (Mat<f64>, Mat<f64>) {
+    let j = coulomb(&t.b, t.nbf, t.naux, d);
+    let k = if single { exchange(&t.b32, t.nbf, t.naux, d) } else { exchange(&t.b, t.nbf, t.naux, d) };
+    (j, k)
+}
+
+/// Floating-point types the fitted J/K can be built in.
+trait Real: faer::traits::RealField + Copy + Into<f64> {
+    fn of(x: f64) -> Self;
+}
+
+impl Real for f32 {
+    fn of(x: f64) -> f32 {
+        x as f32
+    }
+}
+
+impl Real for f64 {
+    fn of(x: f64) -> f64 {
+        x
+    }
+}
+
+/// J in double precision: it is large, and cheap next to K.
+fn coulomb(b: &[f64], n: usize, na: usize, d: &Mat<f64>) -> Mat<f64> {
+    let block = |nu: usize| &b[n * na * nu..][..n * na];
     let mut gamma = vec![0.0; na];
     for nu in 0..n {
         let (b, dc) = (block(nu), d.col_as_slice(nu));
@@ -73,30 +100,30 @@ pub fn jk_df(t: &DfTensor, d: &Mat<f64>) -> (Mat<f64>, Mat<f64>) {
             }
         }
     }
+    j
+}
 
+fn exchange<T: Real>(b: &[T], n: usize, na: usize, d: &Mat<f64>) -> Mat<f64> {
     let l = pivoted_cholesky(d);
     let r = l.ncols();
-    let mut x = vec![0.0; n * na * r];
+    let l = Mat::<T>::from_fn(n, r, |i, k| T::of(l[(i, k)]));
+    let mut x = vec![T::of(0.0); n * na * r];
     let xm = MatMut::from_column_major_slice_mut(&mut x, n * na, r);
-    faer::linalg::matmul::matmul(xm, Accum::Replace, t.mat(), l.as_ref(), 1.0, Par::Seq);
+    let bm = MatRef::from_column_major_slice(b, n * na, n);
+    faer::linalg::matmul::matmul(xm, Accum::Replace, bm, l.as_ref(), T::of(1.0), Par::Seq);
     // X[μ + n P, i] is the n × (naux r) matrix Y[μ, P + naux i]; K = Y Yᵀ (lower half, mirrored).
     let y = MatRef::from_column_major_slice(&x, n, na * r);
-    let mut k = Mat::<f64>::zeros(n, n);
+    let mut kt = Mat::<T>::zeros(n, n);
     matmul(
-        k.as_mut(),
+        kt.as_mut(),
         BlockStructure::TriangularLower,
         Accum::Replace,
         y,
         BlockStructure::Rectangular,
         y.transpose(),
         BlockStructure::Rectangular,
-        1.0,
+        T::of(1.0),
         Par::Seq,
     );
-    for c in 0..n {
-        for rr in 0..c {
-            k[(rr, c)] = k[(c, rr)];
-        }
-    }
-    (j, k)
+    Mat::from_fn(n, n, |a, c| kt[(a.max(c), a.min(c))].into())
 }

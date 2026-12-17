@@ -27,6 +27,8 @@ pub struct DfTensor {
     pub naux: usize,
     /// B^P_μν at `b[μ + n P + n naux ν]`: column-major (n naux) × n, row μ + n P.
     pub b: Vec<f64>,
+    /// The same in single precision, for J/K builds that may be less precise.
+    pub b32: Vec<f32>,
 }
 
 pub struct EriDf;
@@ -65,7 +67,7 @@ pub fn cost(n: f64, naux: f64, pair_work: f64, aux_work: f64) -> Estimate {
     let npair = n * (n + 1.0) / 2.0;
     Estimate {
         time_s: SECONDS_SETUP + SECONDS_PER_WORK3 * pair_work * aux_work + SECONDS_PER_FLOP * naux * naux * npair,
-        memory_bytes: ((n * n + npair) * naux * 8.0) as u64,
+        memory_bytes: ((1.5 * n * n + npair) * naux * 8.0) as u64,
     }
 }
 
@@ -153,7 +155,8 @@ pub fn build(basis: &Basis, aux: &Basis, threshold: f64) -> DfTensor {
             }
         }
     }
-    DfTensor { nbf: n, naux, b }
+    let b32 = b.iter().map(|&x| x as f32).collect();
+    DfTensor { nbf: n, naux, b, b32 }
 }
 
 impl DfTensor {
