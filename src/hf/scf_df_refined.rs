@@ -1,0 +1,140 @@
+//! `hf.scf.df_refined`: the exact SCF solution by iterative refinement of a density-fitted one.
+//!
+//! The fitted Fock matrix F_DF(D) is cheap (n² naux nocc per build) and differs from the exact
+//! one by a small, slowly varying error. Iterate:
+//!
+//! 1. converge the SCF with F(D) = F_DF(D) + ΔF, ΔF fixed (zero at first);
+//! 2. build the exact F(D) once (the J/K edge the planner chose, incremental between builds),
+//!    stop if its commutator is converged, else set ΔF = F(D) − F_DF(D) and repeat.
+//!
+//! The model is exact at the density of the last exact build and its error grows only with the
+//! fitting error times the density change, so each round reduces the orbital gradient by about
+//! the relative fitting error: a few exact builds instead of the dozen of an SCF with exact
+//! integrals throughout (defect correction; compare the DF guess of Psi4's direct SCF, which
+//! continues with plain exact iterations).
+
+use faer::{Mat, Scale};
+
+use super::jk_df::{self, jk_df};
+use super::linalg::{dot, max_abs};
+use super::{MAX_ITER, REBUILD, SECONDS_PER_N3, ScfResult, density, guess_sad, iterate, orthogonalize};
+use crate::integrals::eri_df;
+use crate::planner::{Edge, Estimate, Kind, PlanCtx, RunCtx, Shape, Value};
+
+/// Expected fitted SCF iterations (from superposed atomic densities, then per refinement) and
+/// exact J/K builds.
+const DF_ITERATIONS: usize = 24;
+const EXACT_BUILDS: usize = 3;
+
+/// The first fitted SCF is converged to this commutator: its distance from the exact solution is
+/// set by the fitting error anyway. Later ones go to this share of the last exact commutator, which
+/// a round reduces by about the relative fitting error (measured: 3e-3), but no further than a
+/// tenth of the threshold.
+const CONV_FIRST: f64 = 1e-5;
+const CONV_SHARE: f64 = 1e-3;
+
+pub struct DfRefined;
+
+impl Edge for DfRefined {
+    fn id(&self) -> &'static str {
+        "hf.scf.df_refined"
+    }
+
+    fn inputs(&self) -> &'static [Kind] {
+        &[Kind::Molecule, Kind::Basis, Kind::AuxBasis, Kind::Overlap, Kind::Hcore, Kind::Eri, Kind::Orthogonalizer]
+    }
+
+    fn output(&self) -> Kind {
+        Kind::Scf
+    }
+
+    fn inner(&self) -> &'static [Kind] {
+        &[Kind::Jk]
+    }
+
+    fn estimate(&self, inputs: &[&Shape], ctx: &mut PlanCtx) -> Option<(Estimate, Shape)> {
+        let [
+            Shape::Molecule { nelec, multiplicity, .. },
+            Shape::Basis { nbf, screened_pair_work, .. },
+            Shape::Basis { nbf: naux, work: aux_work, .. },
+            _,
+            _,
+            Shape::Eri(eri),
+            Shape::Orthogonalizer { nmo, .. },
+        ] = inputs
+        else {
+            return None;
+        };
+        if *multiplicity != 1 || nelec % 2 != 0 || nelec / 2 > *nmo {
+            return None;
+        }
+        let (n, nocc) = (*nbf as f64, nelec / 2);
+        let density = Shape::Density { nbf: *nbf, nocc, scf_iterations: EXACT_BUILDS };
+        let exact =
+            ctx.subplan(Kind::Jk, &[(Kind::Eri, Shape::Eri(eri.clone())), (Kind::Density, density)], EXACT_BUILDS)?;
+        let dense = Estimate { time_s: SECONDS_PER_N3 * n.powi(3), memory_bytes: 0 };
+        let fitted = jk_df::cost(*nbf, *naux, nocc).then(dense).times(DF_ITERATIONS);
+        let cost = eri_df::cost(n, *naux as f64, *screened_pair_work, *aux_work).then(fitted).then(exact);
+        Some((cost, Shape::Scf { nbf: *nbf, nmo: *nmo, nocc }))
+    }
+
+    fn run(&self, inputs: &[&Value], ctx: &mut RunCtx) -> Result<Value, String> {
+        let [mol, basis, aux, s, h, eri, x] = inputs else { unreachable!() };
+        let (mol, basis, s, h, x) = (mol.molecule(), basis.basis(), s.mat(), h.mat(), x.mat());
+        let conv = ctx.accuracy().scf_gradient();
+        let t = eri_df::build(basis, aux.basis(), ctx.accuracy().integral_threshold());
+        ctx.progress(&format!("  fitted SCF ({} auxiliary functions)", t.naux));
+        let mut d = guess_sad::sad(mol, basis)?;
+        let n = d.nrows();
+        let zero = || Mat::<f64>::zeros(n, n);
+        let (mut dj, mut dk) = (zero(), zero());
+        let (mut d_built, mut j, mut k) = (zero(), zero(), zero());
+        let mut inner = CONV_FIRST;
+        for build in 0..MAX_ITER {
+            let r = iterate(ctx, mol, s, h, x, &d, inner, false, |_, dd| {
+                let (jf, kf) = jk_df(&t, dd);
+                Ok((jf + &dj, kf + &dk))
+            })?;
+            d = density(&r.mo_coeff, r.nocc);
+
+            // Exact J and K at d, incremental from the previous exact build.
+            if build % REBUILD == 0 {
+                (d_built, j, k) = (zero(), zero(), zero());
+            }
+            let change = Value::Mat(&d - &d_built);
+            let Value::Jk { j: cj, k: ck } = ctx.run_sub(Kind::Jk, &[(Kind::Eri, eri), (Kind::Density, &change)])?
+            else {
+                unreachable!()
+            };
+            j += cj;
+            k += ck;
+            d_built = d.clone();
+
+            let g = &j - &k * Scale(0.5);
+            let f = h + &g;
+            let (e_one, e_two) = (dot(&d, h), 0.5 * dot(&d, &g));
+            let energy = e_one + e_two + r.enuc;
+            let fds = &f * &d * s;
+            let err = max_abs(&(x.transpose() * (&fds - fds.transpose()) * x));
+            ctx.progress(&format!("  exact build {:>2}  E={energy:.12}  err={err:.2e}", build + 1));
+            if err < conv {
+                let (mo_energy, mo_coeff) = orthogonalize::solve(x, &f);
+                let result = ScfResult {
+                    energy,
+                    e_one,
+                    e_two,
+                    enuc: r.enuc,
+                    mo_energy,
+                    mo_coeff,
+                    iterations: build + 1,
+                    nocc: r.nocc,
+                };
+                return Ok(Value::Scf(Box::new(result)));
+            }
+            let (jf, kf) = jk_df(&t, &d);
+            (dj, dk) = (&j - jf, &k - kf);
+            inner = (CONV_SHARE * err).max(0.1 * conv);
+        }
+        Err(format!("refined SCF did not converge in {MAX_ITER} exact builds"))
+    }
+}

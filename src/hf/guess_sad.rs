@@ -53,27 +53,31 @@ impl Edge for SadGuess {
 
     fn run(&self, inputs: &[&Value], _: &mut RunCtx) -> Result<Value, String> {
         let [mol, basis, _] = inputs else { unreachable!() };
-        let (mol, basis) = (mol.molecule(), basis.basis());
-        let n = basis.nbf;
-        let mut d = Mat::zeros(n, n);
-        let mut atomic: HashMap<String, Mat<f64>> = HashMap::new();
-        let mut protons = 0.0;
-        for (atom, symbol) in mol.symbols.iter().enumerate() {
-            let key = symbol.to_ascii_lowercase();
-            if !atomic.contains_key(&key) {
-                atomic.insert(key.clone(), atomic_density(symbol, &mol.basis)?);
-            }
-            let da = &atomic[&key];
-            let start = basis.shells.iter().find(|s| s.atom == atom).map_or(0, |s| s.start);
-            for i in 0..da.nrows() {
-                for j in 0..da.ncols() {
-                    d[(start + i, start + j)] = da[(i, j)];
-                }
-            }
-            protons += crate::input::atomic_number(symbol).unwrap() as f64;
-        }
-        Ok(Value::Mat(d * Scale(mol.nelec() as f64 / protons)))
+        Ok(Value::Mat(sad(mol.molecule(), basis.basis())?))
     }
+}
+
+/// The superposed atomic densities of `mol` in `basis`, scaled to its electron count.
+pub fn sad(mol: &Molecule, basis: &Basis) -> Result<Mat<f64>, String> {
+    let n = basis.nbf;
+    let mut d = Mat::zeros(n, n);
+    let mut atomic: HashMap<String, Mat<f64>> = HashMap::new();
+    let mut protons = 0.0;
+    for (atom, symbol) in mol.symbols.iter().enumerate() {
+        let key = symbol.to_ascii_lowercase();
+        if !atomic.contains_key(&key) {
+            atomic.insert(key.clone(), atomic_density(symbol, &mol.basis)?);
+        }
+        let da = &atomic[&key];
+        let start = basis.shells.iter().find(|s| s.atom == atom).map_or(0, |s| s.start);
+        for i in 0..da.nrows() {
+            for j in 0..da.ncols() {
+                d[(start + i, start + j)] = da[(i, j)];
+            }
+        }
+        protons += crate::input::atomic_number(symbol).unwrap() as f64;
+    }
+    Ok(d * Scale(mol.nelec() as f64 / protons))
 }
 
 /// Spherically averaged density of a neutral atom (total density, trace(DS) = Z).

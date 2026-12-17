@@ -17,7 +17,7 @@
 mod basis;
 mod boys;
 mod eri;
-mod eri_df;
+pub mod eri_df;
 mod eri_direct;
 mod eri_s8;
 mod hcore;

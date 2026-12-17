@@ -269,3 +269,21 @@ fn pivoted_cholesky_reproduces_a_low_rank_density() {
         }
     }
 }
+
+/// Refining a density-fitted SCF with exact J/K builds reaches the exact solution (spectroscopic
+/// accuracy, PySCF reference) in a few exact builds.
+#[test]
+fn refined_fitted_scf_reaches_the_exact_energy_in_few_exact_builds() {
+    let request = crate::input::parse(&WATER.replace("cc-pvtz", "cc-pvqz")).unwrap();
+    let edges = crate::edges();
+    let steering = Steering { force: vec!["hf.scf.df_refined".into()], ..Steering::default() };
+    let planner = Planner::new(&edges, Accuracy::Spectroscopic, u64::MAX, &steering).unwrap();
+    let given = request.given().unwrap();
+    let shapes: Vec<_> = given.iter().map(|(k, v)| (*k, v.shape())).collect();
+    let plan = planner.solve(&shapes, &[Kind::Scf]).unwrap();
+    let out = planner.execute(&plan, given).unwrap();
+    let Value::Scf(r) = &out[0].1 else { panic!() };
+    let reference = crate::reference::load("hf").into_iter().find(|c| c.name == "water-cc-pvqz").unwrap();
+    assert!((r.energy - reference.value("energy", "pyscf")).abs() < 1e-9, "{}", r.energy);
+    assert!(r.iterations <= 4, "{} exact builds", r.iterations);
+}

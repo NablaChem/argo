@@ -13,6 +13,7 @@
 //! | `hf.jk.direct`       | Eri, Density                                  | Jk              | `jk_direct.rs`     |
 //! | `hf.jk.df`           | Eri, Density                                  | Jk              | `jk_df.rs`         |
 //! | `hf.scf`             | Molecule, Overlap, Hcore, Eri, Orthogonalizer, Density | Scf    | this file          |
+//! | `hf.scf.df_refined`  | Molecule, Basis, AuxBasis, Overlap, Hcore, Eri, Orthogonalizer | Scf | `scf_df_refined.rs` |
 //!
 //! `hf.scf` is a composite edge: its J/K builds are a sub-problem (Eri + Density → Jk) that the
 //! planner solves with whichever J/K edge is cheapest for the given integral shape, so screening or
@@ -29,11 +30,13 @@ mod jk_direct;
 mod jk_s8;
 mod linalg;
 mod orthogonalize;
+mod scf_df_refined;
 #[cfg(test)]
 mod tests;
 
 use faer::{Mat, Scale};
 
+use crate::input::Molecule;
 use crate::planner::{Edge, Eri, Estimate, Kind, PlanCtx, RunCtx, Shape, Value};
 use diis::Diis;
 use linalg::{dot, max_abs};
@@ -48,6 +51,7 @@ pub fn edges() -> Vec<Box<dyn Edge>> {
         Box::new(jk_direct::JkDirect),
         Box::new(jk_df::JkDf),
         Box::new(Scf),
+        Box::new(scf_df_refined::DfRefined),
     ]
 }
 
@@ -64,16 +68,16 @@ pub struct ScfResult {
     pub nocc: usize,
 }
 
-const MAX_ITER: usize = 128;
+pub(crate) const MAX_ITER: usize = 128;
 /// J and K are built from the density change since the previous iteration (they are linear in
 /// the density), which lets integral screening tighten as the SCF converges; every REBUILD
 /// iterations they are rebuilt from the full density to stop screening errors accumulating.
-const REBUILD: usize = 8;
+pub(crate) const REBUILD: usize = 8;
 const DIIS_SPACE: usize = 8;
 
 /// Dense linear algebra per iteration (Fock, commutator, DIIS, diagonalization): seconds per n³.
 /// Rough; to be calibrated.
-const SECONDS_PER_N3: f64 = 1.0e-9;
+pub(crate) const SECONDS_PER_N3: f64 = 1.0e-9;
 
 /// The SCF iteration: DIIS on the orthogonalized commutator Xᵀ(FDS − SDF)X, incremental J/K.
 ///
@@ -119,70 +123,81 @@ impl Edge for Scf {
 
     fn run(&self, inputs: &[&Value], ctx: &mut RunCtx) -> Result<Value, String> {
         let [mol, s, h, eri, x, d0] = inputs else { unreachable!() };
-        let (mol, s, h, x) = (mol.molecule(), s.mat(), h.mat(), x.mat());
-        let enuc = mol.nuclear_repulsion();
-        let nocc = mol.nelec() / 2;
+        let x = x.mat();
         if x.ncols() < x.nrows() {
             ctx.warn(&format!("removed {} near-linearly dependent functions", x.nrows() - x.ncols()));
         }
-        let conv = ctx.accuracy().scf_gradient();
-
-        let mut d = d0.mat().clone();
-        let n = d.nrows();
-        let mut diis = Diis::new(DIIS_SPACE);
-        let mut e_old = 0.0;
-        let (mut d_built, mut j, mut k) = (Mat::zeros(n, n), Mat::zeros(n, n), Mat::zeros(n, n));
         // Fitted J/K cost the same for any density and need a positive semidefinite one: no
         // incremental builds.
         let incremental = !matches!(eri, Value::Eri(Eri::Df(_)));
-        for iter in 1..=MAX_ITER {
-            let t_iter = std::time::Instant::now();
-            // J and K from the J/K edge the planner chose for this loop.
-            if !incremental || (iter - 1) % REBUILD == 0 {
-                (d_built, j, k) = (Mat::zeros(n, n), Mat::zeros(n, n), Mat::zeros(n, n));
+        let conv = ctx.accuracy().scf_gradient();
+        let r = iterate(ctx, mol.molecule(), s.mat(), h.mat(), x, d0.mat(), conv, incremental, |ctx, dv| {
+            match ctx.run_sub(Kind::Jk, &[(Kind::Eri, eri), (Kind::Density, &Value::Mat(dv.clone()))])? {
+                Value::Jk { j, k } => Ok((j, k)),
+                _ => unreachable!(),
             }
-            let dv = Value::Mat(&d - &d_built);
-            let jk = ctx.run_sub(Kind::Jk, &[(Kind::Eri, eri), (Kind::Density, &dv)])?;
-            let (dj, dk) = jk.jk();
-            j += dj;
-            k += dk;
-            d_built = d.clone();
-
-            let g = &j - &k * Scale(0.5);
-            let f = h + &g;
-            let e_one = dot(&d, h);
-            let e_two = 0.5 * dot(&d, &g);
-            let e = e_one + e_two + enuc;
-            let fds = &f * &d * s;
-            let err = x.transpose() * (&fds - fds.transpose()) * x;
-            let err_max = max_abs(&err);
-            ctx.progress(&format!(
-                "  it {iter:>3}  E={e:.12}  dE={:+.2e}  err={err_max:.2e}  {:.2} s",
-                e - e_old,
-                t_iter.elapsed().as_secs_f64()
-            ));
-            e_old = e;
-
-            if iter > 1 && err_max < conv {
-                let (mo_energy, mo_coeff) = orthogonalize::solve(x, &f);
-                return Ok(Value::Scf(Box::new(ScfResult {
-                    energy: e,
-                    e_one,
-                    e_two,
-                    enuc,
-                    mo_energy,
-                    mo_coeff,
-                    iterations: iter,
-                    nocc,
-                })));
-            }
-
-            let f = diis.extrapolate(f, err);
-            let (_, c) = orthogonalize::solve(x, &f);
-            d = density(&c, nocc);
-        }
-        Err(format!("SCF did not converge in {MAX_ITER} iterations"))
+        })?;
+        Ok(Value::Scf(Box::new(r)))
     }
+}
+
+/// The SCF iteration from density `d0` until the largest commutator element is below `conv`.
+/// `jk` builds J and K for a density or, when `incremental`, for the change of the density since
+/// the previous build.
+#[allow(clippy::too_many_arguments)]
+fn iterate(
+    ctx: &mut RunCtx,
+    mol: &Molecule,
+    s: &Mat<f64>,
+    h: &Mat<f64>,
+    x: &Mat<f64>,
+    d0: &Mat<f64>,
+    conv: f64,
+    incremental: bool,
+    mut jk: impl FnMut(&mut RunCtx, &Mat<f64>) -> Result<(Mat<f64>, Mat<f64>), String>,
+) -> Result<ScfResult, String> {
+    let enuc = mol.nuclear_repulsion();
+    let nocc = mol.nelec() / 2;
+    let mut d = d0.clone();
+    let n = d.nrows();
+    let mut diis = Diis::new(DIIS_SPACE);
+    let mut e_old = 0.0;
+    let (mut d_built, mut j, mut k) = (Mat::zeros(n, n), Mat::zeros(n, n), Mat::zeros(n, n));
+    for iter in 1..=MAX_ITER {
+        let t_iter = std::time::Instant::now();
+        if !incremental || (iter - 1) % REBUILD == 0 {
+            (d_built, j, k) = (Mat::zeros(n, n), Mat::zeros(n, n), Mat::zeros(n, n));
+        }
+        let (dj, dk) = jk(ctx, &(&d - &d_built))?;
+        j += dj;
+        k += dk;
+        d_built = d.clone();
+
+        let g = &j - &k * Scale(0.5);
+        let f = h + &g;
+        let e_one = dot(&d, h);
+        let e_two = 0.5 * dot(&d, &g);
+        let e = e_one + e_two + enuc;
+        let fds = &f * &d * s;
+        let err = x.transpose() * (&fds - fds.transpose()) * x;
+        let err_max = max_abs(&err);
+        ctx.progress(&format!(
+            "  it {iter:>3}  E={e:.12}  dE={:+.2e}  err={err_max:.2e}  {:.2} s",
+            e - e_old,
+            t_iter.elapsed().as_secs_f64()
+        ));
+        e_old = e;
+
+        if iter > 1 && err_max < conv {
+            let (mo_energy, mo_coeff) = orthogonalize::solve(x, &f);
+            return Ok(ScfResult { energy: e, e_one, e_two, enuc, mo_energy, mo_coeff, iterations: iter, nocc });
+        }
+
+        let f = diis.extrapolate(f, err);
+        let (_, c) = orthogonalize::solve(x, &f);
+        d = density(&c, nocc);
+    }
+    Err(format!("SCF did not converge in {MAX_ITER} iterations"))
 }
 
 /// Closed-shell density D = 2 C_occ C_occᵀ.
