@@ -224,11 +224,13 @@ fn quartet_with(kernel: Kernel, bra: &Pair, ket: &Pair, w: &mut Work, out: &mut 
     let (la, lb, lc, ld) = (bra.la, bra.lb, ket.la, ket.lb);
     let (fa, fb) = bra.nfunc();
     let (fc, fd) = ket.nfunc();
-    out.clear();
-    out.resize(fa * fb * fc * fd, 0.0);
     if bra.is_empty() || ket.is_empty() {
+        out.clear();
+        out.resize(fa * fb * fc * fd, 0.0);
         return;
     }
+    // Every element is written by `finish`.
+    out.resize(fa * fb * fc * fd, 0.0);
     let ne = ncum(la + lb + 1) - ncum(la);
     let nf = ncum(lc + ld + 1) - ncum(lc);
     let nef = ne * nf;
@@ -302,8 +304,7 @@ fn finish(bra: &Pair, ket: &Pair, w: &mut Work, out: &mut [f64]) {
     if nl == 1 {
         std::mem::swap(&mut w.t0, &mut w.cbuf);
     } else {
-        w.t0.clear();
-        w.t0.resize(nef * nl, 0.0);
+        w.t0.resize(nef * nl, 0.0); // every element is written below
         for l in 0..nl {
             for (i, &v) in w.cbuf[l * nef..][..nef].iter().enumerate() {
                 w.t0[i * nl + l] = v;
@@ -312,21 +313,21 @@ fn finish(bra: &Pair, ket: &Pair, w: &mut Work, out: &mut [f64]) {
     }
     // Bra: [e][f·lane] → [a][b][f·lane] → [ma][mb][f][lane].
     let col = nf * nl;
-    hrr(&w.t0, la, lb, bra.ab, col, &mut w.t2, &mut w.t1);
-    sph(&w.t1, lb, ncart(la), col, &mut w.t0);
-    sph(&w.t0, la, 1, sb * col, &mut w.t1);
+    // (Steps that are the identity, lb = 0 or l ≤ 1, swap buffers instead of copying.)
+    step(&mut w.t0, &mut w.t1, lb == 0, |s, o, t| hrr(s, la, lb, bra.ab, col, t, o), &mut w.t2);
+    step(&mut w.t1, &mut w.t0, lb <= 1, |s, o, _| sph(s, lb, ncart(la), col, o), &mut w.t2);
+    step(&mut w.t0, &mut w.t1, la <= 1, |s, o, _| sph(s, la, 1, sb * col, o), &mut w.t2);
     // [x][f][lane] → [f][x][lane].
-    w.t0.clear();
-    w.t0.resize(nf * nsab * nl, 0.0);
+    w.t0.resize(nf * nsab * nl, 0.0); // every element is written below
     for x in 0..nsab {
         for f in 0..nf {
             w.t0[(f * nsab + x) * nl..][..nl].copy_from_slice(&w.t1[(x * nf + f) * nl..][..nl]);
         }
     }
     let col = nsab * nl;
-    hrr(&w.t0, lc, ld, ket.ab, col, &mut w.t2, &mut w.t1);
-    sph(&w.t1, ld, ncart(lc), col, &mut w.t0);
-    sph(&w.t0, lc, 1, sd * col, &mut w.t1);
+    step(&mut w.t0, &mut w.t1, ld == 0, |s, o, t| hrr(s, lc, ld, ket.ab, col, t, o), &mut w.t2);
+    step(&mut w.t1, &mut w.t0, ld <= 1, |s, o, _| sph(s, ld, ncart(lc), col, o), &mut w.t2);
+    step(&mut w.t0, &mut w.t1, lc <= 1, |s, o, _| sph(s, lc, 1, sd * col, o), &mut w.t2);
     // [mc][md][ma][mb][lane] → out[i][j][k][l].
     let g = &w.t1;
     for cab in 0..nab {
@@ -349,6 +350,22 @@ fn finish(bra: &Pair, ket: &Pair, w: &mut Work, out: &mut [f64]) {
                 }
             }
         }
+    }
+}
+
+/// out = f(src), or a swap of the buffers when f is the identity.
+#[inline]
+fn step(
+    src: &mut Vec<f64>,
+    out: &mut Vec<f64>,
+    identity: bool,
+    f: impl FnOnce(&[f64], &mut Vec<f64>, &mut Vec<f64>),
+    tmp: &mut Vec<f64>,
+) {
+    if identity {
+        std::mem::swap(src, out);
+    } else {
+        f(src, out, tmp);
     }
 }
 
