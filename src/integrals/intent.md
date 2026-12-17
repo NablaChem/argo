@@ -25,12 +25,14 @@ their own estimates.
 | class | algorithm |
 |---|---|
 | all shells ≤ d | Head-Gordon–Pople: generated Obara–Saika recurrence (`vrr_gen.rs`), HRR on contracted integrals |
-| any shell ≥ f | Head-Gordon–Pople with the generic, table-driven recurrence |
+| any shell ≥ f | Rys quadrature (`rys.rs`) for [e0\|f0], HRR on contracted integrals |
 
-In quadruple-zeta bases the f-containing classes dominate, spread over many classes with ~1
-primitive quartet each, and the vertical recurrence takes most of the time. For these
-intermediate classes the matrix form of McMurchie–Davidson needs 10–20× the
-floating-point operations of the recurrence (e.g. ~66k vs ~3k per (fd|dp) primitive quartet), so
-it only pays off at high l with large batches. The next candidate is a compact one: the
-recurrence compiled at run time into a per-class operation list (only needed intermediates,
-reused slots) and executed across a batch of primitive quartets of one class.
+Measured per class on benzene (cc-pVTZ, def2-TZVP, cc-pVQZ), single core: the generated
+recurrence beats Rys on every class up to d by 10–50%; Rys beats the generic recurrence it
+replaced on every class with f or higher by 2–7×. Generated code for f classes would be about 20%
+faster than Rys there, but not small (rule 5).
+
+Shared by both: contraction over the non-zero coefficients only (general contractions are
+sparse), primitive quartets skipped below a Schwarz bound of 1e-15, horizontal recurrences and
+spherical transforms once per shell quartet for all contraction pairs, and fused multiply-adds
+(argo requires FMA; on x86-64 that is x86-64-v3).

@@ -1,0 +1,4 @@
+# argo requires fused multiply-add. On x86-64 that means x86-64-v3 (Intel Haswell 2013+, AMD
+# Piledriver 2012+); aarch64 always has it.
+[target.'cfg(target_arch = "x86_64")']
+rustflags = ["-C", "target-cpu=x86-64-v3"]

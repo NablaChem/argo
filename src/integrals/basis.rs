@@ -111,6 +111,29 @@ impl Basis {
         Ok(Basis { name, shells, nbf })
     }
 
+    /// A hand-made basis: per shell (atom, l, exponents, coefficient columns), coefficients
+    /// referring to normalized primitives.
+    #[cfg(test)]
+    #[allow(clippy::type_complexity)]
+    pub fn custom(mol: &Molecule, shells: &[(usize, usize, &[f64], &[&[f64]])]) -> Self {
+        let mut out = Vec::new();
+        let mut nbf = 0;
+        for &(atom, l, exps, columns) in shells {
+            let coefs = columns.iter().flat_map(|c| normalize(l, exps, c)).collect();
+            out.push(Shell {
+                l,
+                atom,
+                center: mol.coords_bohr[atom],
+                exps: exps.to_vec(),
+                nctr: columns.len(),
+                coefs,
+                start: nbf,
+            });
+            nbf += columns.len() * (2 * l + 1);
+        }
+        Basis { name: "custom".into(), shells: out, nbf }
+    }
+
     pub fn lmax(&self) -> usize {
         self.shells.iter().map(|s| s.l).max().unwrap_or(0)
     }

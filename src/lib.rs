@@ -7,6 +7,9 @@
 //! - `hf`        — Hartree-Fock edges
 //! - `machine`   — resources of the machine we run on
 
+#[cfg(all(target_arch = "x86_64", not(target_feature = "fma")))]
+compile_error!("argo requires FMA: build for x86-64-v3 or newer (see .cargo/config.toml)");
+
 pub mod hf;
 pub mod input;
 pub mod integrals;

@@ -98,3 +98,87 @@ fn integrals_match_the_reference_codes() {
     }
     report.finish();
 }
+
+/// Three light atoms at a low-symmetry geometry with a small hand-made basis reaching g functions,
+/// with general contractions, two shells on one centre and primitives of mixed size: every
+/// integral path (generated Obara–Saika, Rys, shared centres) in a system of 40 functions.
+pub(super) fn tiny() -> (crate::input::Molecule, Basis) {
+    let mol = crate::input::Molecule::new(
+        vec!["H".into(), "He".into(), "Li".into()],
+        vec![[0.1, -0.2, 0.3], [1.3, 0.4, -0.5], [-0.6, 1.1, 0.9]],
+        0,
+        1,
+        "custom".into(),
+    )
+    .unwrap();
+    let basis = Basis::custom(
+        &mol,
+        &[
+            (0, 0, &[3.0, 0.8, 0.2], &[&[0.3, 0.6, 0.2], &[0.0, -0.5, 1.0]]),
+            (0, 1, &[1.1, 0.35], &[&[0.5, 0.6]]),
+            (0, 2, &[0.9], &[&[1.0]]),
+            (1, 3, &[1.4, 0.5], &[&[0.4, 0.7]]),
+            (1, 4, &[0.8], &[&[1.0]]),
+            (2, 0, &[0.5], &[&[1.0]]),
+            (2, 1, &[0.7], &[&[1.0]]),
+            (2, 2, &[1.2, 0.4], &[&[0.6, 0.5], &[1.0, -0.7]]),
+        ],
+    );
+    (mol, basis)
+}
+
+/// Functions of `tiny()`: s 0–1 (two contractions), p 2–4, d 5–9 on H; f 10–16, g 17–25 on He;
+/// s 26, p 27–29, d 30–39 (two contractions) on Li. Reference values from libcint 6 (PySCF 2.13.1,
+/// `mol.intor`), which uses the same function order and signs: all 40² one-electron and 40⁴
+/// two-electron integrals agree to 3e-13.
+const LIBCINT_TOL: f64 = 1e-12;
+
+fn close(name: &str, got: f64, want: f64) {
+    assert!((got - want).abs() < LIBCINT_TOL, "{name}: argo {got:e}, libcint {want:e}");
+}
+
+/// (ij|kl) from the 8-fold packed tensor.
+fn eri_at(eri: &[f64], i: usize, j: usize, k: usize, l: usize) -> f64 {
+    let p = |i: usize, j: usize| if i >= j { i * (i + 1) / 2 + j } else { j * (j + 1) / 2 + i };
+    eri[p(p(i, j), p(k, l))]
+}
+
+#[test]
+fn overlap_matches_libcint() {
+    let (_, basis) = tiny();
+    let s = super::overlap(&basis);
+    close("S(d,g)", s[(37, 25)], 0.01863538809542832);
+    close("S(g,d)", s[(23, 31)], -0.07276397036693089);
+    close("S(d,d)", s[(33, 9)], 0.16978493314005472);
+}
+
+#[test]
+fn core_hamiltonian_matches_libcint() {
+    let (mol, basis) = tiny();
+    let h = super::hcore(&mol, &basis);
+    close("H(p,f)", h[(2, 12)], 0.06818420375106449);
+    close("H(f,d)", h[(11, 34)], 0.23313155165133936);
+    close("H(d,s)", h[(36, 0)], -0.026392441052653953);
+}
+
+/// Classes of s, p and d shells: the generated Obara–Saika recurrences.
+#[test]
+fn eri_up_to_d_matches_libcint() {
+    let (_, basis) = tiny();
+    let eri = eri_s8(&basis);
+    close("(pd|dp)", eri_at(&eri, 3, 7, 38, 27), 0.020902282381679165);
+    close("(dd|ss)", eri_at(&eri, 38, 8, 0, 26), -0.02053280091208328);
+    close("(dd|ps)", eri_at(&eri, 8, 9, 28, 1), 0.0038327831641566668);
+}
+
+/// Classes with f and g shells: Rys quadrature, up to 9 roots.
+#[test]
+fn eri_with_f_and_g_matches_libcint() {
+    let (_, basis) = tiny();
+    let eri = eri_s8(&basis);
+    close("(dg|gf)", eri_at(&eri, 30, 21, 19, 12), -0.002384677734490274);
+    close("(dp|fd)", eri_at(&eri, 36, 4, 16, 38), 0.002816501498993587);
+    close("(ps|pg)", eri_at(&eri, 4, 26, 29, 17), 0.005502649780823639);
+    close("(gg|dg)", eri_at(&eri, 23, 23, 33, 17), -0.003262138931652521);
+    close("(dg|dg)", eri_at(&eri, 9, 17, 6, 20), 0.005024910852243673);
+}

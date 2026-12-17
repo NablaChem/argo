@@ -3,7 +3,7 @@
 One function per shell-quartet class (la, lb, lc, ld) with la ≥ lb, lc ≥ ld, all ≤ LMAX. Each
 adds the primitive integrals [e0|f0] for e in levels la..=la+lb and f in levels lc..=lc+ld to
 `acc` (row-major [e][f], in the Cartesian order of recur.rs). Only intermediates the targets
-need are emitted. The recurrence matches eri.rs::vrr (direction: first non-zero component).
+need are emitted, as fused multiply-adds. The recurrence direction is the first non-zero component.
 
 Usage: python tools/gen_vrr.py > src/integrals/vrr_gen.rs
 """
@@ -53,24 +53,29 @@ def gen(la, lb, lc, ld):
         if sum(f) == 0:
             i = first_dir(e)
             a = minus(e, i)
-            terms = [f"pa[{i}] * {var(a, f, m)}", f"wp[{i}] * {var(a, f, m + 1)}"]
+            terms = [(f"pa[{i}]", var(a, f, m)), (f"wp[{i}]", var(a, f, m + 1))]
             n = e[i] - 1
             if n > 0:
                 aa = minus(e, i, 2)
-                terms.append(f"{float(n)!r} * i2p * ({var(aa, f, m)} - rp * {var(aa, f, m + 1)})")
+                terms.append((f"{float(n)!r} * i2p", f"nrp.mul_add({var(aa, f, m + 1)}, {var(aa, f, m)})"))
         else:
             i = first_dir(f)
             g = minus(f, i)
-            terms = [f"qc[{i}] * {var(e, g, m)}", f"wq[{i}] * {var(e, g, m + 1)}"]
+            terms = [(f"qc[{i}]", var(e, g, m)), (f"wq[{i}]", var(e, g, m + 1))]
             n = f[i] - 1
             if n > 0:
                 gg = minus(f, i, 2)
-                terms.append(f"{float(n)!r} * i2q * ({var(e, gg, m)} - rq * {var(e, gg, m + 1)})")
+                terms.append((f"{float(n)!r} * i2q", f"nrq.mul_add({var(e, gg, m + 1)}, {var(e, gg, m)})"))
             if e[i] > 0:
-                terms.append(f"{float(e[i])!r} * i2pq * {var(minus(e, i), g, m + 1)}")
+                terms.append((f"{float(e[i])!r} * i2pq", var(minus(e, i), g, m + 1)))
         name = f"v{len(names)}"
         names[key] = name
-        lines.append(f"    let {name} = {' + '.join(terms)};")
+        # Fused multiply-adds: c0 x0 + c1 x1 + ... as nested mul_add.
+        expr = f"{terms[0][0]} * {terms[0][1]}"
+        for c, x in terms[1:]:
+            c = c if re.fullmatch(r"[\w\[\]]+", c) else f"({c})"
+            expr = f"{c}.mul_add({x}, {expr})"
+        lines.append(f"    let {name} = {expr};")
         return name
 
     e0, f0 = ncum(la), ncum(lc)
@@ -82,6 +87,10 @@ def gen(la, lb, lc, ld):
                 for f in cart(lf):
                     v = var(e, f, 0)
                     acc.append(f"    acc[{(index(e) - e0) * nf + index(f) - f0}] += {v};")
+    if any("nrp" in x for x in lines):
+        lines.insert(0, "    let nrp = -rp;")
+    if any("nrq" in x for x in lines):
+        lines.insert(0, "    let nrq = -rq;")
     body = "\n".join(lines + acc)
     used = lambda s: re.search(rf"\b{s}\b", body) is not None
     params = ["f: &[f64]"]

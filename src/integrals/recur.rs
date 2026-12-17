@@ -11,6 +11,10 @@ use super::basis::cart_to_sph;
 /// Primitive pairs with c_a c_b exp(−μ R²) below e^{−PAIR_CUTOFF} (about 10⁻²⁰) are dropped.
 pub const PAIR_CUTOFF: f64 = 46.0;
 
+/// Primitive quartets whose Schwarz bound (with coefficients) is below this are skipped: far below
+/// any integral threshold, and summed over all skipped quartets still negligible.
+pub const PRIM_CUTOFF: f64 = 1e-15;
+
 /// Highest angular momentum (of a single index after recurrences) the tables cover.
 pub const LMAX: usize = 16;
 
@@ -123,6 +127,21 @@ pub fn hrr(src: &[f64], la: usize, lb: usize, ab: [f64; 3], ncol: usize, tmp: &m
         return;
     }
     let t = tables();
+    if ab == [0.0; 3] {
+        // A = B: (a, b| = (a+b, 0|, one gather.
+        let (na, nb) = (ncart(la), ncart(lb));
+        out.clear();
+        out.resize(na * nb * ncol, 0.0);
+        for ia in 0..na {
+            let ca = t.comp[base + ia];
+            for ib in 0..nb {
+                let cb = t.comp[ncum(lb) + ib];
+                let e = index(std::array::from_fn(|k| (ca[k] + cb[k]) as usize)) - base;
+                out[(ia * nb + ib) * ncol..][..ncol].copy_from_slice(&src[e * ncol..][..ncol]);
+            }
+        }
+        return;
+    }
     // cur: [a in levels la..=la+lb-(j-1)][b in level j-1][col]
     let mut cur = std::mem::take(tmp);
     cur.clear();
@@ -144,7 +163,7 @@ pub fn hrr(src: &[f64], la: usize, lb: usize, ab: [f64; 3], ncol: usize, tmp: &m
                 let s0 = &cur[(ia * nbp + ibp) * ncol..][..ncol];
                 let d = &mut next[(ia * nb + ib) * ncol..][..ncol];
                 for c in 0..ncol {
-                    d[c] = s1[c] + x * s0[c];
+                    d[c] = x.mul_add(s0[c], s1[c]);
                 }
             }
         }
@@ -172,7 +191,7 @@ pub fn sph(src: &[f64], l: usize, outer: usize, inner: usize, out: &mut Vec<f64>
             for &(c, w) in row {
                 let s = &src[(o * nc + c) * inner..][..inner];
                 for k in 0..inner {
-                    d[k] += w * s[k];
+                    d[k] = w.mul_add(s[k], d[k]);
                 }
             }
         }

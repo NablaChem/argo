@@ -3,7 +3,8 @@
 //! T < 36: F_nmax from an eight-term Taylor expansion around the nearest point of a 0.1-spaced
 //! table (truncation error below 10⁻¹⁵ relative), then downward recursion (stable).
 //! T ≥ 36: F_0 from its asymptotic form (erf(√T) = 1 to machine precision) and upward
-//! recursion; absolute errors shrink along it while 2n + 1 < 2T.
+//! recursion; absolute errors shrink along it while 2n + 1 < 2T. Where e^{−T} is below the last
+//! bit of every recursion step it is left out.
 //! The table itself is filled from the series, which is also the fallback for very high n.
 
 use std::sync::OnceLock;
@@ -15,6 +16,27 @@ const TAYLOR: usize = 8;
 /// Orders the table serves directly.
 pub const NMAX: usize = 24;
 const NCOL: usize = NMAX + TAYLOR;
+
+const NO_EXP: usize = 16;
+
+/// Per order n: the T (≥ T_LARGE) from which e^{−T} < 2⁻⁵⁴ · 2T F_n(T) in the upward recursion
+/// (F_n from its asymptotic form), so the exponential can be left out.
+fn no_exp_from() -> &'static [f64; NO_EXP] {
+    static T: OnceLock<[f64; NO_EXP]> = OnceLock::new();
+    T.get_or_init(|| {
+        std::array::from_fn(|n| {
+            let ln_f = |t: f64| {
+                let dfact: f64 = (1..=n).map(|k| ((2 * k - 1) as f64).ln()).sum();
+                dfact - n as f64 * (2.0 * t).ln() + (0.5 * (std::f64::consts::PI / t).sqrt()).ln()
+            };
+            let mut t = T_LARGE;
+            while -t >= -54.0 * std::f64::consts::LN_2 + (2.0 * t).ln() + ln_f(t) {
+                t += 0.5;
+            }
+            t
+        })
+    })
+}
 
 fn table() -> &'static [f64] {
     static T: OnceLock<Vec<f64>> = OnceLock::new();
@@ -34,7 +56,8 @@ pub fn boys(nmax: usize, t: f64, out: &mut [f64]) {
     if t >= T_LARGE {
         out[0] = 0.5 * (std::f64::consts::PI / t).sqrt();
         if nmax > 0 {
-            let e = (-t).exp();
+            // e^{−T} only matters while it reaches the last bit of 2T F_nmax.
+            let e = if nmax < NO_EXP && t >= no_exp_from()[nmax] { 0.0 } else { (-t).exp() };
             let h = 0.5 / t;
             for n in 0..nmax {
                 out[n + 1] = h * ((2 * n + 1) as f64 * out[n] - e);

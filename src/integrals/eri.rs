@@ -13,7 +13,8 @@ use std::f64::consts::PI;
 
 use super::basis::Basis;
 use super::boys::boys;
-use super::recur::{PAIR_CUTOFF, hrr, ncart, ncum, sph, tables};
+use super::recur::{PAIR_CUTOFF, PRIM_CUTOFF, hrr, ncart, ncum, sph};
+use super::rys;
 use super::vrr_gen::{self, Vrr};
 
 pub struct Prim {
@@ -37,8 +38,13 @@ pub struct Pair {
     /// A − B.
     ab: [f64; 3],
     prims: Vec<Prim>,
-    /// Per kept primitive pair: nca × ncb coefficient products.
-    coef: Vec<f64>,
+    /// Per kept primitive pair i: its non-zero coefficient products (contraction pair ca·ncb + cb,
+    /// value) are nz[nz_off[i]..nz_off[i + 1]].
+    nz_off: Vec<u32>,
+    nz: Vec<(u32, f64)>,
+    /// Per kept primitive pair: Schwarz bound √max (ab|ab) of the primitive pair times its largest
+    /// coefficient product. A primitive quartet contributes at most the product of two bounds.
+    bound: Vec<f64>,
 }
 
 impl Pair {
@@ -48,7 +54,7 @@ impl Pair {
         let ab: [f64; 3] = std::array::from_fn(|k| sa.center[k] - sb.center[k]);
         let r2 = ab[0] * ab[0] + ab[1] * ab[1] + ab[2] * ab[2];
         let mut prims = Vec::new();
-        let mut coef = Vec::new();
+        let (mut nz_off, mut nz) = (vec![0], Vec::new());
         for (i, &ea) in sa.exps.iter().enumerate() {
             for (j, &eb) in sb.exps.iter().enumerate() {
                 let p = ea + eb;
@@ -62,12 +68,64 @@ impl Pair {
                 prims.push(Prim { p, center, pa, k });
                 for ca in 0..sa.nctr {
                     for cb in 0..sb.nctr {
-                        coef.push(sa.coef(ca)[i] * sb.coef(cb)[j]);
+                        let c = sa.coef(ca)[i] * sb.coef(cb)[j];
+                        if c != 0.0 {
+                            nz.push(((ca * sb.nctr + cb) as u32, c));
+                        }
                     }
                 }
+                nz_off.push(nz.len() as u32);
             }
         }
-        Pair { a, b, la: sa.l, lb: sb.l, nca: sa.nctr, ncb: sb.nctr, ab, prims, coef }
+        let n = prims.len();
+        let mut pair = Pair {
+            a,
+            b,
+            la: sa.l,
+            lb: sb.l,
+            nca: sa.nctr,
+            ncb: sb.nctr,
+            ab,
+            prims,
+            nz_off,
+            nz,
+            bound: vec![f64::INFINITY; n],
+        };
+        pair.bound = pair.prim_bounds();
+        pair
+    }
+
+    /// Schwarz bound per primitive pair (see `bound`).
+    fn prim_bounds(&self) -> Vec<f64> {
+        let (mut w, mut out) = (Work::default(), Vec::new());
+        let n = (2 * self.la + 1) * (2 * self.lb + 1);
+        (0..self.prims.len())
+            .map(|i| {
+                let p = &self.prims[i];
+                let one = Pair {
+                    a: self.a,
+                    b: self.b,
+                    la: self.la,
+                    lb: self.lb,
+                    nca: 1,
+                    ncb: 1,
+                    ab: self.ab,
+                    prims: vec![Prim { p: p.p, center: p.center, pa: p.pa, k: p.k }],
+                    nz_off: vec![0, 1],
+                    nz: vec![(0, 1.0)],
+                    bound: vec![f64::INFINITY],
+                };
+                quartet(&one, &one, &mut w, &mut out);
+                let diag = (0..n).map(|x| out[x * n + x].abs()).fold(0.0, f64::max);
+                let cmax = self.coefs(i).iter().map(|c| c.1.abs()).fold(0.0, f64::max);
+                diag.sqrt() * cmax
+            })
+            .collect()
+    }
+
+    #[inline]
+    fn coefs(&self, i: usize) -> &[(u32, f64)] {
+        &self.nz[self.nz_off[i] as usize..self.nz_off[i + 1] as usize]
     }
 
     pub fn is_empty(&self) -> bool {
@@ -86,15 +144,71 @@ pub struct Work {
     v: Vec<f64>,
     prim: Vec<f64>,
     kbuf: Vec<f64>,
+    touched: Vec<bool>,
     cbuf: Vec<f64>,
     t0: Vec<f64>,
     t1: Vec<f64>,
     t2: Vec<f64>,
 }
 
+/// How [e0|f0] of a primitive quartet is computed: the generated Obara–Saika recurrences for
+/// classes of s, p and d shells, Rys quadrature for anything with an f shell or higher. Measured
+/// per class on benzene in cc-pVTZ, def2-TZVP and cc-pVQZ: the generated recurrences are faster
+/// for every class up to d (by 10–50%), Rys for every class beyond (2–7× against the generic
+/// recurrence it replaced).
+#[derive(Clone, Copy)]
+enum Kernel {
+    /// Recurrence and total angular momentum L.
+    Hgp(Vrr, usize),
+    Rys(&'static rys::Plan),
+}
+
+impl Kernel {
+    fn new(la: usize, lb: usize, lc: usize, ld: usize) -> Kernel {
+        if la.max(lc) <= vrr_gen::LMAX {
+            Kernel::Hgp(vrr_gen::get(la, lb, lc, ld), la + lb + lc + ld)
+        } else {
+            Kernel::Rys(rys::plan(la, lb, lc, ld))
+        }
+    }
+
+    /// acc += scale · [e0|f0] for one primitive quartet.
+    #[inline]
+    fn add(self, pp: &Prim, qq: &Prim, scale: f64, g: &mut Vec<f64>, acc: &mut [f64]) {
+        match self {
+            Kernel::Hgp(vrr, l) => {
+                let (p, q) = (pp.p, qq.p);
+                let pq = p + q;
+                let rho = p * q / pq;
+                let d: [f64; 3] = std::array::from_fn(|k| pp.center[k] - qq.center[k]);
+                let t = rho * (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+                let pref = scale * pp.k * qq.k / pq.sqrt();
+                let mut f = [0.0; 4 * vrr_gen::LMAX + 1];
+                boys(l, t, &mut f);
+                for x in &mut f[..=l] {
+                    *x *= pref;
+                }
+                // W − P = −q/(p+q) (P − Q), W − Q = p/(p+q) (P − Q).
+                let wp: [f64; 3] = std::array::from_fn(|k| -q / pq * d[k]);
+                let wq: [f64; 3] = std::array::from_fn(|k| p / pq * d[k]);
+                vrr(&f, pp.pa, wp, qq.pa, wq, 0.5 / p, 0.5 / q, 0.5 / pq, rho / p, rho / q, acc);
+            }
+            Kernel::Rys(plan) => {
+                let pq: [f64; 3] = std::array::from_fn(|k| pp.center[k] - qq.center[k]);
+                let u = scale * pp.k * qq.k / (pp.p + qq.p).sqrt();
+                rys::add(plan, &rys::Prims { p: pp.p, q: qq.p, pq, pa: &pp.pa, qc: &qq.pa, u }, g, acc);
+            }
+        }
+    }
+}
+
 /// Contracted spherical integrals (ab|cd) for shells (bra.a, bra.b, ket.a, ket.b), row-major
 /// over their functions, written to `out` (resized).
 pub fn quartet(bra: &Pair, ket: &Pair, w: &mut Work, out: &mut Vec<f64>) {
+    quartet_with(Kernel::new(bra.la, bra.lb, ket.la, ket.lb), bra, ket, w, out);
+}
+
+fn quartet_with(kernel: Kernel, bra: &Pair, ket: &Pair, w: &mut Work, out: &mut Vec<f64>) {
     let (la, lb, lc, ld) = (bra.la, bra.lb, ket.la, ket.lb);
     let (fa, fb) = bra.nfunc();
     let (fc, fd) = ket.nfunc();
@@ -107,71 +221,107 @@ pub fn quartet(bra: &Pair, ket: &Pair, w: &mut Work, out: &mut Vec<f64>) {
     let nf = ncum(lc + ld + 1) - ncum(lc);
     let nef = ne * nf;
     let (nab, ncd) = (bra.nca * bra.ncb, ket.nca * ket.ncb);
-    let g = if la.max(lc) <= vrr_gen::LMAX { Some(vrr_gen::get(la, lb, lc, ld)) } else { None };
 
-    // Primitive loop and contraction into cbuf: [cab][ccd][e][f].
+    // Contract: kbuf[ccd][e][f] over ket primitives, then cbuf[cab][ccd][e][f] over bra ones,
+    // with only the non-zero coefficients and without primitive quartets below PRIM_CUTOFF.
     w.cbuf.clear();
     w.cbuf.resize(nab * ncd * nef, 0.0);
-    if nab == 1 && ncd == 1 {
-        for (pp, cp) in bra.prims.iter().zip(&bra.coef) {
-            for (qq, cq) in ket.prims.iter().zip(&ket.coef) {
-                vrr(pp, qq, cp * cq, la, lb, lc, ld, g, &mut w.v, &mut w.cbuf);
+    w.kbuf.clear();
+    w.kbuf.resize(ncd * nef, 0.0);
+    w.prim.resize(nef, 0.0);
+    w.touched.clear();
+    w.touched.resize(ncd, false);
+    for (ip, pp) in bra.prims.iter().enumerate() {
+        let bound = bra.bound[ip];
+        for (iq, qq) in ket.prims.iter().enumerate() {
+            if bound * ket.bound[iq] < PRIM_CUTOFF {
+                continue;
+            }
+            let cq = ket.coefs(iq);
+            if ncd == 1 {
+                if let Some(&(_, c)) = cq.first() {
+                    kernel.add(pp, qq, c, &mut w.v, &mut w.kbuf);
+                    w.touched[0] = true;
+                }
+                continue;
+            }
+            w.prim.iter_mut().for_each(|x| *x = 0.0);
+            kernel.add(pp, qq, 1.0, &mut w.v, &mut w.prim);
+            for &(c, cv) in cq {
+                let c = c as usize;
+                w.touched[c] = true;
+                for (k, &x) in w.kbuf[c * nef..(c + 1) * nef].iter_mut().zip(&w.prim) {
+                    *k = cv.mul_add(x, *k);
+                }
             }
         }
-    } else {
-        w.kbuf.resize(ncd * nef, 0.0);
-        w.prim.resize(nef, 0.0);
-        for (ip, pp) in bra.prims.iter().enumerate() {
-            w.kbuf.iter_mut().for_each(|x| *x = 0.0);
-            for (iq, qq) in ket.prims.iter().enumerate() {
-                let cq = &ket.coef[iq * ncd..(iq + 1) * ncd];
-                if ncd == 1 {
-                    vrr(pp, qq, cq[0], la, lb, lc, ld, g, &mut w.v, &mut w.kbuf);
-                } else {
-                    w.prim.iter_mut().for_each(|x| *x = 0.0);
-                    vrr(pp, qq, 1.0, la, lb, lc, ld, g, &mut w.v, &mut w.prim);
-                    for (c, &cv) in cq.iter().enumerate() {
-                        let k = &mut w.kbuf[c * nef..(c + 1) * nef];
-                        for (x, &y) in k.iter_mut().zip(&w.prim) {
-                            *x += cv * y;
-                        }
-                    }
+        for c in 0..ncd {
+            if !w.touched[c] {
+                continue;
+            }
+            w.touched[c] = false;
+            let kb = &mut w.kbuf[c * nef..(c + 1) * nef];
+            for &(cab, cv) in bra.coefs(ip) {
+                let dst = &mut w.cbuf[(cab as usize * ncd + c) * nef..][..nef];
+                for (x, &y) in dst.iter_mut().zip(kb.iter()) {
+                    *x = cv.mul_add(y, *x);
                 }
             }
-            let cp = &bra.coef[ip * nab..(ip + 1) * nab];
-            for (c, &cv) in cp.iter().enumerate() {
-                let dst = &mut w.cbuf[c * ncd * nef..(c + 1) * ncd * nef];
-                for (x, &y) in dst.iter_mut().zip(&w.kbuf) {
-                    *x += cv * y;
-                }
+            kb.iter_mut().for_each(|x| *x = 0.0);
+        }
+    }
+    finish(bra, ket, w, out);
+}
+
+/// Horizontal recurrences and spherical transforms of the contracted [e0|f0] in w.cbuf
+/// ([cab][ccd][e][f]) into `out`, once for all contraction pairs (they form the inner dimension).
+fn finish(bra: &Pair, ket: &Pair, w: &mut Work, out: &mut [f64]) {
+    let (la, lb, lc, ld) = (bra.la, bra.lb, ket.la, ket.lb);
+    let (_, fb) = bra.nfunc();
+    let (fc, fd) = ket.nfunc();
+    let (nab, ncd) = (bra.nca * bra.ncb, ket.nca * ket.ncb);
+    let nl = nab * ncd;
+    let ne = ncum(la + lb + 1) - ncum(la);
+    let nf = ncum(lc + ld + 1) - ncum(lc);
+    let nef = ne * nf;
+    let (sa, sb, sc, sd) = (2 * la + 1, 2 * lb + 1, 2 * lc + 1, 2 * ld + 1);
+    let nsab = sa * sb;
+    // [lane][e][f] → [e][f][lane].
+    if nl == 1 {
+        std::mem::swap(&mut w.t0, &mut w.cbuf);
+    } else {
+        w.t0.clear();
+        w.t0.resize(nef * nl, 0.0);
+        for l in 0..nl {
+            for (i, &v) in w.cbuf[l * nef..][..nef].iter().enumerate() {
+                w.t0[i * nl + l] = v;
             }
         }
     }
-
-    // HRR and spherical transformation per contraction combination.
-    let (sa, sb, sc, sd) = (2 * la + 1, 2 * lb + 1, 2 * lc + 1, 2 * ld + 1);
-    let (nsab, nscd) = (sa * sb, sc * sd);
+    // Bra: [e][f·lane] → [a][b][f·lane] → [ma][mb][f][lane].
+    let col = nf * nl;
+    hrr(&w.t0, la, lb, bra.ab, col, &mut w.t2, &mut w.t1);
+    sph(&w.t1, lb, ncart(la), col, &mut w.t0);
+    sph(&w.t0, la, 1, sb * col, &mut w.t1);
+    // [x][f][lane] → [f][x][lane].
+    w.t0.clear();
+    w.t0.resize(nf * nsab * nl, 0.0);
+    for x in 0..nsab {
+        for f in 0..nf {
+            w.t0[(f * nsab + x) * nl..][..nl].copy_from_slice(&w.t1[(x * nf + f) * nl..][..nl]);
+        }
+    }
+    let col = nsab * nl;
+    hrr(&w.t0, lc, ld, ket.ab, col, &mut w.t2, &mut w.t1);
+    sph(&w.t1, ld, ncart(lc), col, &mut w.t0);
+    sph(&w.t0, lc, 1, sd * col, &mut w.t1);
+    // [mc][md][ma][mb][lane] → out[i][j][k][l].
+    let g = &w.t1;
     for cab in 0..nab {
         let (ca, cb) = (cab / bra.ncb, cab % bra.ncb);
         for ccd in 0..ncd {
-            let (cc, cd) = (ccd / ket.ncb, ccd % ket.ncb);
-            let src = &w.cbuf[(cab * ncd + ccd) * nef..][..nef];
-            // Bra: [e][f] → [a][b][f] → spherical [ma][mb][f].
-            hrr(src, la, lb, bra.ab, nf, &mut w.t1, &mut w.t0);
-            sph(&w.t0, lb, ncart(la), nf, &mut w.t1);
-            sph(&w.t1, la, 1, sb * nf, &mut w.t0);
-            // Transpose to [f][ab].
-            w.t1.clear();
-            w.t1.resize(nf * nsab, 0.0);
-            for x in 0..nsab {
-                for f in 0..nf {
-                    w.t1[f * nsab + x] = w.t0[x * nf + f];
-                }
-            }
-            // Ket: [f][ab] → [c][d][ab] → spherical [mc][md][ab].
-            hrr(&w.t1, lc, ld, ket.ab, nsab, &mut w.t2, &mut w.t0);
-            sph(&w.t0, ld, ncart(lc), nsab, &mut w.t1);
-            sph(&w.t1, lc, 1, sd * nsab, &mut w.t0);
+            let (cc, cdd) = (ccd / ket.ncb, ccd % ket.ncb);
+            let lane = cab * ncd + ccd;
             for ma in 0..sa {
                 let i = ca * sa + ma;
                 for mb in 0..sb {
@@ -179,139 +329,13 @@ pub fn quartet(bra: &Pair, ket: &Pair, w: &mut Work, out: &mut Vec<f64>) {
                     let x = ma * sb + mb;
                     for mc in 0..sc {
                         let k = cc * sc + mc;
-                        let row = &mut out[((i * fb + j) * fc + k) * fd + cd * sd..][..sd];
+                        let row = &mut out[((i * fb + j) * fc + k) * fd + cdd * sd..][..sd];
                         for (md, o) in row.iter_mut().enumerate() {
-                            *o = w.t0[(mc * sd + md) * nsab + x];
+                            *o = g[((mc * sd + md) * nsab + x) * nl + lane];
                         }
                     }
                 }
             }
-        }
-    }
-    debug_assert_eq!(nscd * nsab, w.t0.len());
-}
-
-/// Add scale · [e0|f0] for one primitive quartet to `acc` ([e][f], e in la ..= la+lb,
-/// f in lc ..= lc+ld), by the generated recurrence `g` when there is one.
-#[allow(clippy::too_many_arguments)]
-#[inline]
-fn vrr(
-    pp: &Prim,
-    qq: &Prim,
-    scale: f64,
-    la: usize,
-    lb: usize,
-    lc: usize,
-    ld: usize,
-    g: Option<Vrr>,
-    v: &mut Vec<f64>,
-    acc: &mut [f64],
-) {
-    let (p, q) = (pp.p, qq.p);
-    let pq = p + q;
-    let rho = p * q / pq;
-    let d: [f64; 3] = std::array::from_fn(|k| pp.center[k] - qq.center[k]);
-    let t = rho * (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
-    let lbra = la + lb;
-    let lket = lc + ld;
-    let l = lbra + lket;
-    let pref = scale * pp.k * qq.k / pq.sqrt();
-    let mut f = [0.0; 33];
-    boys(l, t, &mut f);
-    if l == 0 {
-        acc[0] += pref * f[0];
-        return;
-    }
-    // W − P = −q/(p+q) (P − Q), W − Q = p/(p+q) (P − Q).
-    let wp: [f64; 3] = std::array::from_fn(|k| -q / pq * d[k]);
-    let wq: [f64; 3] = std::array::from_fn(|k| p / pq * d[k]);
-    let pa = pp.pa;
-    let qc = qq.pa;
-    let (i2p, i2q, i2pq) = (0.5 / p, 0.5 / q, 0.5 / pq);
-    let (rp, rq) = (rho / p, rho / q);
-    if let Some(g) = g {
-        for x in &mut f[..=l] {
-            *x *= pref;
-        }
-        g(&f, pa, wp, qc, wq, i2p, i2q, i2pq, rp, rq, acc);
-        return;
-    }
-    let tb = tables();
-    let ms = l + 1;
-    let ne_all = ncum(lbra + 1);
-    let sf = ne_all * ms;
-    let nf_all = ncum(lket + 1);
-    v.resize(nf_all * sf, 0.0);
-    let v = &mut v[..];
-
-    for m in 0..=l {
-        v[m] = pref * f[m];
-    }
-    // Bra: [e+1_i 0|00]^(m) = PA_i [e]^(m) + WP_i [e]^(m+1) + e_i/(2p) ([e−1_i]^(m) − ρ/p [e−1_i]^(m+1)).
-    for le in 1..=lbra {
-        for e in ncum(le)..ncum(le + 1) {
-            let i = tb.dir[e] as usize;
-            let a = tb.m1[e] as usize * ms;
-            let o = e * ms;
-            let (x, y) = (pa[i], wp[i]);
-            let n = tb.comp[e][i] as usize - 1;
-            if n == 0 {
-                for m in 0..=l - le {
-                    v[o + m] = x * v[a + m] + y * v[a + m + 1];
-                }
-            } else {
-                let aa = tb.m2[e] as usize * ms;
-                let c = n as f64 * i2p;
-                for m in 0..=l - le {
-                    v[o + m] = x * v[a + m] + y * v[a + m + 1] + c * (v[aa + m] - rp * v[aa + m + 1]);
-                }
-            }
-        }
-    }
-    // Ket: [e|f+1_i]^(m) = QC_i [e|f]^(m) + WQ_i [e|f]^(m+1)
-    //      + f_i/(2q) ([e|f−1_i]^(m) − ρ/q [e|f−1_i]^(m+1)) + e_i/(2(p+q)) [e−1_i|f]^(m+1).
-    for lf in 1..=lket {
-        let emin = la.saturating_sub(lket - lf);
-        for fi in ncum(lf)..ncum(lf + 1) {
-            let i = tb.dir[fi] as usize;
-            let fr = tb.m1[fi] as usize * sf;
-            let nfi = tb.comp[fi][i] as usize - 1;
-            let frr = if nfi > 0 { tb.m2[fi] as usize * sf } else { 0 };
-            let cf = nfi as f64 * i2q;
-            let (x, y) = (qc[i], wq[i]);
-            let base = fi * sf;
-            for e in ncum(emin)..ne_all {
-                let le = tb.level[e] as usize;
-                let mmax = l - le - lf;
-                let o = base + e * ms;
-                let s = fr + e * ms;
-                let ei = tb.comp[e][i] as usize;
-                for m in 0..=mmax {
-                    v[o + m] = x * v[s + m] + y * v[s + m + 1];
-                }
-                if nfi > 0 {
-                    let s2 = frr + e * ms;
-                    for m in 0..=mmax {
-                        v[o + m] += cf * (v[s2 + m] - rq * v[s2 + m + 1]);
-                    }
-                }
-                if ei > 0 {
-                    let s3 = fr + tb.minus[e][i] as usize * ms;
-                    let ce = ei as f64 * i2pq;
-                    for m in 0..=mmax {
-                        v[o + m] += ce * v[s3 + m + 1];
-                    }
-                }
-            }
-        }
-    }
-    let (e0, e1) = (ncum(la), ne_all);
-    let (f0, f1) = (ncum(lc), nf_all);
-    let nf = f1 - f0;
-    for e in e0..e1 {
-        let row = &mut acc[(e - e0) * nf..(e - e0 + 1) * nf];
-        for (k, fi) in (f0..f1).enumerate() {
-            row[k] += v[fi * sf + e * ms];
         }
     }
 }
@@ -473,5 +497,78 @@ impl Direct {
     /// (a, b, c, d) as given by [`PairInfo`].
     pub fn quartet(&self, bra: usize, ket: usize, work: &mut Work, out: &mut Vec<f64>) {
         quartet(&self.pairs[bra], &self.pairs[ket], work, out);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Rys quadrature and the generated recurrences agree on every class both can do.
+    #[test]
+    fn rys_agrees_with_obara_saika_up_to_d() {
+        let (_, basis) = super::super::tests::tiny();
+        let ns = basis.shells.len();
+        let pairs: Vec<Pair> =
+            (0..ns).flat_map(|a| (0..=a).map(move |b| (a, b))).map(|(a, b)| Pair::new(&basis, a, b)).collect();
+        let (mut w, mut hgp, mut rys) = (Work::default(), Vec::new(), Vec::new());
+        let mut n = 0;
+        for p in pairs.iter().filter(|p| p.la <= 2) {
+            for q in pairs.iter().filter(|q| q.la <= 2) {
+                quartet_with(Kernel::new(p.la, p.lb, q.la, q.lb), p, q, &mut w, &mut hgp);
+                quartet_with(Kernel::Rys(rys::plan(p.la, p.lb, q.la, q.lb)), p, q, &mut w, &mut rys);
+                for (a, b) in hgp.iter().zip(&rys) {
+                    assert!((a - b).abs() < 1e-14, "({}{}|{}{}): {a} vs {b}", p.la, p.lb, q.la, q.lb);
+                }
+                n += 1;
+            }
+        }
+        assert_eq!(n, 21 * 21);
+    }
+
+    /// Skipping primitive quartets below PRIM_CUTOFF changes no integral by more than about it
+    /// (two atoms 6 bohr apart, so that products of distant primitive pairs are negligible).
+    #[test]
+    fn primitive_screening_is_below_the_cutoff() {
+        let mol = crate::input::Molecule::new(
+            vec!["H".into(), "H".into()],
+            vec![[0.0; 3], [1.0, 2.0, 5.5]],
+            0,
+            1,
+            "custom".into(),
+        )
+        .unwrap();
+        let exps: &[f64] = &[8.0, 1.5, 0.3];
+        let basis = Basis::custom(
+            &mol,
+            &[(0, 0, exps, &[&[0.2, 0.5, 0.5]]), (0, 1, exps, &[&[0.3, 0.6, 0.4]]), (1, 2, exps, &[&[0.4, 0.5, 0.3]])],
+        );
+        let ns = basis.shells.len();
+        let mut pairs: Vec<Pair> =
+            (0..ns).flat_map(|a| (0..=a).map(move |b| (a, b))).map(|(a, b)| Pair::new(&basis, a, b)).collect();
+        let (mut w, mut screened, mut full) = (Work::default(), Vec::new(), Vec::new());
+        let mut skipped = 0;
+        for i in 0..pairs.len() {
+            for j in 0..=i {
+                let (p, q) = (&pairs[i], &pairs[j]);
+                skipped += p
+                    .bound
+                    .iter()
+                    .flat_map(|a| q.bound.iter().map(move |b| a * b))
+                    .filter(|&x| x < PRIM_CUTOFF)
+                    .count();
+                quartet(p, q, &mut w, &mut screened);
+                let saved = (pairs[i].bound.clone(), pairs[j].bound.clone());
+                pairs[i].bound.iter_mut().for_each(|x| *x = f64::INFINITY);
+                pairs[j].bound.iter_mut().for_each(|x| *x = f64::INFINITY);
+                quartet(&pairs[i], &pairs[j], &mut w, &mut full);
+                pairs[i].bound = saved.0;
+                pairs[j].bound = saved.1;
+                for (a, b) in screened.iter().zip(&full) {
+                    assert!((a - b).abs() < 10.0 * PRIM_CUTOFF, "{a} vs {b}");
+                }
+            }
+        }
+        assert!(skipped > 0, "nothing screened: the test would not test anything");
     }
 }
