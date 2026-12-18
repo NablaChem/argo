@@ -140,7 +140,7 @@ impl Edge for EriDf {
         };
         let (na, pairs) = (*naux as f64, *screened_pair_functions);
         let full = cost(na, *screened_pair_work, *aux_work, pairs, ctx.cores());
-        let whole = shape(*nbf, *naux, pairs as usize, *screened_pair_work);
+        let whole = shape(*nbf, *naux, pairs as usize, *screened_pair_work, *aux_work);
         let mut out = vec![(full, Shape::Eri(whole.clone()))];
         // With the tensor well within memory the disk would only cost time (and measuring it);
         // above half of it, other steps' memory may not fit next to it.
@@ -216,7 +216,7 @@ pub fn cost(naux: f64, pair_work: f64, aux_work: f64, pairs: f64, cores: usize) 
     }
 }
 
-pub fn shape(nbf: usize, naux: usize, pairs: usize, screened_pair_work: f64) -> EriShape {
+pub fn shape(nbf: usize, naux: usize, pairs: usize, screened_pair_work: f64, aux_work: f64) -> EriShape {
     EriShape {
         nbf,
         layout: EriLayout::Df,
@@ -225,6 +225,7 @@ pub fn shape(nbf: usize, naux: usize, pairs: usize, screened_pair_work: f64) -> 
         screened_pair_work,
         cached_fraction: 1.0,
         disk_values: 0,
+        aux_work,
     }
 }
 

@@ -19,6 +19,7 @@ mod boys;
 pub mod deriv;
 pub(crate) mod eri;
 pub mod eri_df;
+mod eri_df_direct;
 mod eri_direct;
 mod eri_s8;
 mod hcore;
@@ -33,6 +34,7 @@ mod tests;
 
 pub use basis::{Basis, JKFIT, Shell, names as basis_names};
 pub use eri::{Direct, PairInfo, Work as EriWork};
+pub use eri_df_direct::{DfDirect, EriDfDirect, shape as eri_df_direct_shape};
 pub use eri_df::{DfTensor, SECONDS_PER_FLOP, SECONDS_PER_WORK3, shape as eri_df_shape};
 pub use eri_direct::SECONDS_PER_WORK2;
 pub use eri_s8::eri_s8;
@@ -49,5 +51,6 @@ pub fn edges() -> Vec<Box<dyn Edge>> {
         Box::new(eri_s8::EriS8),
         Box::new(eri_direct::EriDirect),
         Box::new(eri_df::EriDf),
+        Box::new(eri_df_direct::EriDfDirect),
     ]
 }

@@ -72,6 +72,7 @@ impl Edge for EriDirect {
                 screened_pair_work: w,
                 cached_fraction: fraction,
                 disk_values: 0,
+                aux_work: 0.0,
             };
             out.push((cost, Shape::Eri(shape)));
         }

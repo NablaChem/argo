@@ -68,6 +68,11 @@ impl Edge for DfRefined {
         if *multiplicity != 1 || nelec % 2 != 0 || nelec / 2 > *nmo {
             return None;
         }
+        // The refinement's builds must be exact: on fitted integrals they would give the fitted
+        // energy under the exact model's name.
+        if matches!(eri.layout, crate::planner::EriLayout::Df | crate::planner::EriLayout::DfDirect) {
+            return None;
+        }
         let nocc = nelec / 2;
         let density = Shape::Density { nbf: *nbf, nocc, scf_iterations: EXACT_BUILDS };
         let exact =

@@ -38,6 +38,7 @@ mod guess_core;
 mod guess_sad;
 mod hess_cphf;
 mod jk_df;
+mod jk_df_direct;
 mod jk_direct;
 mod jk_s8;
 mod linalg;
@@ -64,6 +65,7 @@ pub fn edges() -> Vec<Box<dyn Edge>> {
         Box::new(jk_s8::S8Packed),
         Box::new(jk_direct::JkDirect),
         Box::new(jk_df::JkDf),
+        Box::new(jk_df_direct::JkDfDirect),
         Box::new(Scf),
         Box::new(scf_df_refined::DfRefined),
         Box::new(grad::GradExact),
@@ -152,7 +154,8 @@ impl Edge for Scf {
         ctx.use_cores(cores);
         let dense =
             Estimate { disk_bytes: 0, time_s: time, memory_bytes: ((2 * DIIS_SPACE + 8) as f64 * n * n * 8.0) as u64 };
-        let model = if eri.layout == crate::planner::EriLayout::Df { Model::Fitted } else { Model::Exact };
+        let fitted = matches!(eri.layout, crate::planner::EriLayout::Df | crate::planner::EriLayout::DfDirect);
+        let model = if fitted { Model::Fitted } else { Model::Exact };
         Some((jk.then(dense), Shape::Scf { nbf: *nbf, nmo: *nmo, nocc, model }))
     }
 
@@ -164,7 +167,7 @@ impl Edge for Scf {
         }
         // Fitted J/K cost the same for any density and need a positive semidefinite one: no
         // incremental builds.
-        let incremental = !matches!(eri, Value::Eri(Eri::Df(_)));
+        let incremental = !matches!(eri, Value::Eri(Eri::Df(_) | Eri::DfDirect(_)));
         let conv = ctx.accuracy().scf_gradient();
         let mut r =
             iterate(ctx, mol.molecule(), s.mat(), h.mat(), x, d0.mat(), conv, incremental, |ctx, dv| {

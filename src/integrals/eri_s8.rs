@@ -41,6 +41,7 @@ impl Edge for EriS8 {
                 screened_pair_work: *screened_pair_work,
                 cached_fraction: 1.0,
                 disk_values: 0,
+                aux_work: 0.0,
             }),
         ))
     }

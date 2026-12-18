@@ -19,27 +19,12 @@
 
 use faer::linalg::matmul::matmul;
 use faer::linalg::triangular_solve::{solve_lower_triangular_in_place, solve_upper_triangular_in_place};
-use faer::{Accum, Mat, MatMut, MatRef, Par, Side};
+use faer::{Accum, Mat, MatMut, MatRef, Par};
 
 use super::derivs::add_hessian;
 use crate::integrals::deriv::{self, Work};
-use crate::integrals::eri::{Pair, quartet};
-use crate::integrals::{Basis, Direct, EriWork};
-
-/// Three-index integral setup over the orbital and auxiliary bases.
-pub struct Fitting<'a> {
-    basis: &'a Basis,
-    orbital: Direct,
-    ap: Vec<Pair>,
-    astart: Vec<usize>,
-    aatom: Vec<usize>,
-    qaux: Vec<f64>,
-    naux: usize,
-    /// Cholesky factor of the metric, V = L Lᵀ.
-    l: Mat<f64>,
-    /// Integrals left out of the fitted energy (as `ints.eri.df` does).
-    threshold: f64,
-}
+pub use crate::integrals::DfDirect as Fitting;
+use crate::integrals::EriWork;
 
 /// MO quantities of the fitted energy.
 pub struct Fitted {
@@ -96,76 +81,7 @@ fn packed(nocc: usize) -> Vec<(usize, usize, f64)> {
         .collect()
 }
 
-impl<'a> Fitting<'a> {
-    pub fn new(basis: &'a Basis, aux: &Basis, threshold: f64) -> Result<Fitting<'a>, String> {
-        let ap: Vec<Pair> = (0..aux.shells.len()).map(|p| Pair::with_unit(aux, p)).collect();
-        let astart: Vec<usize> = aux.shells.iter().map(|s| s.start).collect();
-        let aatom: Vec<usize> = aux.shells.iter().map(|s| s.atom).collect();
-        let na = aux.nbf;
-        let rows = crate::par::map(ap.len(), |p| {
-            let (mut w, mut block) = (EriWork::default(), Vec::new());
-            let mut row = Vec::new();
-            for q in 0..=p {
-                quartet(&ap[p], &ap[q], &mut w, &mut block);
-                row.extend_from_slice(&block);
-            }
-            row
-        });
-        let mut v = Mat::<f64>::zeros(na, na);
-        for (p, row) in rows.iter().enumerate() {
-            let mut x = row.iter();
-            for q in 0..=p {
-                for i in 0..ap[p].nfunc().0 {
-                    for j in 0..ap[q].nfunc().0 {
-                        let x = *x.next().unwrap();
-                        v[(astart[p] + i, astart[q] + j)] = x;
-                        v[(astart[q] + j, astart[p] + i)] = x;
-                    }
-                }
-            }
-        }
-        let qaux = (0..ap.len())
-            .map(|p| (0..ap[p].nfunc().0).map(|i| v[(astart[p] + i, astart[p] + i)]).fold(0.0, f64::max).sqrt())
-            .collect();
-        let l = v
-            .llt(Side::Lower)
-            .map_err(|_| "fitted derivatives need a positive definite auxiliary metric".to_string())?
-            .L()
-            .to_owned();
-        Ok(Fitting { basis, orbital: Direct::new(basis), ap, astart, aatom, qaux, naux: na, l, threshold })
-    }
-
-    /// Orbital shell pairs kept with auxiliary shell p.
-    fn kept(&self, p: usize) -> impl Iterator<Item = usize> + '_ {
-        let q = self.qaux[p];
-        (0..self.orbital.pairs().len()).filter(move |&ib| self.orbital.pairs()[ib].bound * q >= self.threshold)
-    }
-
-    fn nf(&self, p: usize) -> usize {
-        self.ap[p].nfunc().0
-    }
-
-    /// (P|μν) of aux shell p as dense symmetric n × n matrices, one per function of the shell.
-    fn ao_blocks(&self, p: usize, w: &mut EriWork, block: &mut Vec<f64>) -> Vec<Mat<f64>> {
-        let (n, fp) = (self.basis.nbf, self.nf(p));
-        let mut m = vec![Mat::<f64>::zeros(n, n); fp];
-        for ib in self.kept(p) {
-            let pi = &self.orbital.pairs()[ib];
-            quartet(self.orbital.pair(ib), &self.ap[p], w, block);
-            for i in 0..pi.nfa {
-                for j in 0..pi.nfb {
-                    let (mu, nu) = (pi.start_a + i, pi.start_b + j);
-                    for (k, mk) in m.iter_mut().enumerate() {
-                        let x = block[(i * pi.nfb + j) * fp + k];
-                        mk[(mu, nu)] = x;
-                        mk[(nu, mu)] = x;
-                    }
-                }
-            }
-        }
-        m
-    }
-
+impl Fitting {
     /// The MO quantities of the fitted energy: (P|pq) for p over all MOs with `all_rows` (else
     /// the occupied block only, all the gradient needs), the virtual–virtual block only with `vv`.
     pub fn fitted(&self, cmat: &Mat<f64>, nocc: usize, all_rows: bool, vv: bool) -> Fitted {

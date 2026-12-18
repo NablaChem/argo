@@ -112,7 +112,8 @@ fn integrals_are_computed_on_demand_when_storing_them_does_not_fit() {
     for (memory, eri_edge, jk_edge) in
         [(u64::MAX, "ints.eri.s8.hgp", "hf.jk.s8"), (4_000_000, "ints.eri.direct", "hf.jk.direct")]
     {
-        let steering = Steering { forbid: vec!["ints.eri.df".into()], ..Steering::default() };
+        let steering =
+            Steering { forbid: vec!["ints.eri.df".into(), "ints.eri.df.direct".into()], ..Steering::default() };
         let planner = Planner::new(&edges, Accuracy::Chemical, memory, &steering).unwrap();
         let given = request.given().unwrap();
         let shapes: Vec<_> = given.iter().map(|(k, v)| (*k, v.shape())).collect();
@@ -338,6 +339,26 @@ fn fitted_jk_from_rows_on_disk_equals_jk_from_memory() {
             let diff = |a: &faer::Mat<f64>, b: &faer::Mat<f64>| (a - b).norm_max();
             assert!(diff(&j, &j0) < 1e-11 && diff(&k, &k0) < 1e-11, "share {share}, {cores} cores");
         }
+    }
+}
+
+/// Fitted J and K with the three-index integrals computed again (all columns of the density's
+/// factor in one pass, and one per pass) equal those from the stored tensor.
+#[test]
+fn fitted_jk_computed_again_equals_jk_from_the_tensor() {
+    let request = crate::input::parse(WATER).unwrap();
+    let basis = crate::integrals::Basis::new(&request.molecule, &request.basis).unwrap();
+    let aux = crate::integrals::Basis::new(&request.molecule, crate::integrals::JKFIT).unwrap();
+    let d = super::guess_sad::sad(&request.molecule, &basis).unwrap();
+    let t = crate::integrals::eri_df::build(&basis, &aux, 1e-12, 1.0, 0).unwrap();
+    let (j0, k0) = super::jk_df::jk_df(&t, &d, false).unwrap();
+    let direct = crate::integrals::DfDirect::new(&basis, &aux, 1e-12).unwrap();
+    let one_column = (aux.nbf * basis.nbf * 8 * 2) as u64;
+    for (memory, cores) in [(u64::MAX, 1), (one_column, 1), (one_column, 3)] {
+        let pool = rayon::ThreadPoolBuilder::new().num_threads(cores).build().unwrap();
+        let (j, k) = pool.install(|| super::jk_df_direct::jk_df_direct(&direct, &d, memory));
+        let diff = |a: &faer::Mat<f64>, b: &faer::Mat<f64>| (a - b).norm_max();
+        assert!(diff(&j, &j0) < 1e-11 && diff(&k, &k0) < 1e-11, "memory {memory}, {cores} cores: {} {}", diff(&j, &j0), diff(&k, &k0));
     }
 }
 

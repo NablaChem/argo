@@ -62,6 +62,9 @@ pub enum EriLayout {
     Direct,
     /// Density-fitted three-index integrals.
     Df,
+    /// Density fitting with the three-index integrals computed again by every J/K build: only
+    /// the auxiliary metric is stored.
+    DfDirect,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -80,6 +83,9 @@ pub struct EriShape {
     pub cached_fraction: f64,
     /// Values held in scratch files on disk, not counted in `values`.
     pub disk_values: usize,
+    /// Work of the auxiliary basis (fitted layouts): a pass over all three-index integrals takes
+    /// about `SECONDS_PER_WORK3 · screened_pair_work · aux_work`.
+    pub aux_work: f64,
 }
 
 /// What is known about a piece of information before it is computed.
@@ -175,6 +181,7 @@ pub enum Eri {
     S8Packed(Vec<f64>),
     Direct(crate::integrals::Direct),
     Df(crate::integrals::DfTensor),
+    DfDirect(crate::integrals::DfDirect),
 }
 
 /// A piece of information.
@@ -256,6 +263,7 @@ impl Value {
                     screened_pair_work: 0.0,
                     cached_fraction: 1.0,
                     disk_values: 0,
+                    aux_work: 0.0,
                 })
             }
             Value::Eri(Eri::Direct(d)) => Shape::Eri(EriShape {
@@ -266,11 +274,13 @@ impl Value {
                 screened_pair_work: 0.0,
                 cached_fraction: d.cached_fraction(),
                 disk_values: 0,
+                aux_work: 0.0,
             }),
+            Value::Eri(Eri::DfDirect(t)) => Shape::Eri(crate::integrals::eri_df_direct_shape(t.basis.nbf, t.naux, 0.0, 0.0)),
             Value::Eri(Eri::Df(t)) => Shape::Eri(EriShape {
                 values: t.b.len(),
                 disk_values: t.disk.as_ref().map_or(0, |d| d.len()),
-                ..crate::integrals::eri_df_shape(t.nbf, t.naux, t.pairs.len(), 0.0)
+                ..crate::integrals::eri_df_shape(t.nbf, t.naux, t.pairs.len(), 0.0, 0.0)
             }),
             Value::Jk { j, .. } => Shape::Jk { nbf: j.nrows() },
             Value::Scf(r) => {
