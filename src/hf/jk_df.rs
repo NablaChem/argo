@@ -115,7 +115,15 @@ fn exchange<T: Real>(t: &DfTensor, d: &Mat<f64>) -> Mat<f64> {
     let (n, na) = (t.nbf, t.naux);
     let l = pivoted_cholesky(d);
     let r = l.ncols();
-    let l = Mat::<T>::from_fn(n, r, |i, k| T::of(l[(i, k)]));
+    // Functions in the tensor's band order (`o`): S's nonzero columns for a block of rows are
+    // in a band, and X_p = S L is formed a block of rows at a time over that band only.
+    let o = &t.order;
+    let mut lp = Mat::<T>::zeros(n, r);
+    for nu in 0..n {
+        for k in 0..r {
+            lp[(o[nu] as usize, k)] = T::of(l[(nu, k)]);
+        }
+    }
     let m = (BLOCK / (n * r.max(1))).clamp(1, na);
     let np = t.pairs.len();
     let mut x = vec![T::of(0.0); n * m * r];
@@ -127,15 +135,23 @@ fn exchange<T: Real>(t: &DfTensor, d: &Mat<f64>) -> Mat<f64> {
     while p0 < na {
         let mm = m.min(na - p0);
         for p in 0..mm {
-            for (&v, &(mu, nu)) in t.b[np * (p0 + p)..][..np].iter().zip(&t.pairs) {
-                let (mu, nu, v) = (mu as usize, nu as usize, T::of(v));
-                slice[mu + n * nu] = v;
-                slice[nu + n * mu] = v;
+            for (&v, &(lower, upper)) in t.b[np * (p0 + p)..][..np].iter().zip(&t.slots) {
+                slice[lower as usize] = T::of(v);
+                slice[upper as usize] = T::of(v);
             }
             let s = MatRef::from_column_major_slice(&slice, n, n);
             let len = n * mm * (r.max(1) - 1) + n;
-            let xp = MatMut::from_column_major_slice_with_stride_mut(&mut x[n * p..][..len], n, r, n * mm);
-            faer::linalg::matmul::matmul(xp, Accum::Replace, s, l.as_ref(), T::of(1.0), Par::Seq);
+            let mut xp = MatMut::from_column_major_slice_with_stride_mut(&mut x[n * p..][..len], n, r, n * mm);
+            for &(r0, r1, lo, hi) in &t.blocks {
+                faer::linalg::matmul::matmul(
+                    xp.as_mut().subrows_mut(r0, r1 - r0),
+                    Accum::Replace,
+                    s.submatrix(r0, lo, r1 - r0, hi - lo),
+                    lp.subrows(lo, hi - lo),
+                    T::of(1.0),
+                    Par::Seq,
+                );
+            }
         }
         let y = MatRef::from_column_major_slice(&x[..n * mm * r], n, mm * r);
         matmul(
@@ -151,5 +167,8 @@ fn exchange<T: Real>(t: &DfTensor, d: &Mat<f64>) -> Mat<f64> {
         );
         p0 += mm;
     }
-    Mat::from_fn(n, n, |a, c| kt[(a.max(c), a.min(c))].into())
+    Mat::from_fn(n, n, |a, c| {
+        let (a, c) = (o[a] as usize, o[c] as usize);
+        kt[(a.max(c), a.min(c))].into()
+    })
 }

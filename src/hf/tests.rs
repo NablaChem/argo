@@ -310,3 +310,26 @@ fn single_precision_exchange_is_within_its_tolerance() {
     assert_eq!(dj, 0.0);
     assert!(dk > 0.0 && dk < 0.1 * super::jk_df::SINGLE_TOLERANCE, "K error {dk}");
 }
+
+/// For an extended molecule (a chain of 24 hydrogen molecules, cc-pVDZ) fitted K multiplies only
+/// a band of each auxiliary function's matrix, with the same K as over the whole matrix.
+#[test]
+fn fitted_exchange_over_a_band_equals_the_full_product() {
+    let mut input = String::from("hf/cc-pvdz\n0 1\n");
+    for i in 0..48 {
+        input += &format!("H {:.2} 0.0 0.0\n", i as f64 * 1.1 + (i % 2) as f64 * 0.3);
+    }
+    let request = crate::input::parse(&input).unwrap();
+    let basis = crate::integrals::Basis::new(&request.molecule, &request.basis).unwrap();
+    let aux = crate::integrals::Basis::new(&request.molecule, crate::integrals::JKFIT).unwrap();
+    let mut t = crate::integrals::eri_df::build(&basis, &aux, 1e-11);
+    assert!(t.blocks.len() > 1, "no band");
+    let d = super::guess_sad::sad(&request.molecule, &basis).unwrap();
+    let (_, k_band) = super::jk_df::jk_df(&t, &d, false);
+    let n = basis.nbf;
+    t.order = (0..n as u32).collect();
+    t.slots = t.pairs.iter().map(|&(mu, nu)| (mu + n as u32 * nu, nu + n as u32 * mu)).collect();
+    t.blocks = vec![(0, n, 0, n)];
+    let (_, k_full) = super::jk_df::jk_df(&t, &d, false);
+    assert!(super::linalg::max_abs(&(&k_band - &k_full)) < 1e-12);
+}

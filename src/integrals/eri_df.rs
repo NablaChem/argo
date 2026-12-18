@@ -40,7 +40,18 @@ pub struct DfTensor {
     /// B^P_μν at `b[c + npair P]` for pair c: auxiliary-major, so that the pairs of one
     /// auxiliary function are contiguous.
     pub b: Vec<f64>,
+    /// Position of each function in an order that keeps the pairs in a narrow band (the
+    /// identity if that saves little).
+    pub order: Vec<u32>,
+    /// For pair c = (μ, ν), the offsets of (μ, ν) and (ν, μ) in an n × n column-major matrix
+    /// over positions in that order.
+    pub slots: Vec<(u32, u32)>,
+    /// Blocks of rows of such a matrix (start, end) with the range of columns their pairs are in.
+    pub blocks: Vec<(usize, usize, usize, usize)>,
 }
+
+/// Rows in a block of [`DfTensor::blocks`].
+const ROWS: usize = 64;
 
 pub struct EriDf;
 
@@ -193,5 +204,80 @@ pub fn build(basis: &Basis, aux: &Basis, threshold: f64) -> DfTensor {
         }
         (first, c0) = (last, c0 + width);
     }
-    DfTensor { nbf: n, naux, pairs, b }
+    let (mut order, band) = band_order(n, &pairs);
+    let mut blocks: Vec<_> = (0..n)
+        .step_by(ROWS)
+        .map(|r0| {
+            let r1 = (r0 + ROWS).min(n);
+            let lo = band[r0..r1].iter().map(|b| b.0).min().unwrap_or(0) as usize;
+            let hi = band[r0..r1].iter().map(|b| b.1).max().unwrap_or(0) as usize;
+            (r0, r1, lo, hi)
+        })
+        .collect();
+    // Products of smaller blocks are slower: only where the band saves enough.
+    let banded: usize = blocks.iter().map(|&(r0, r1, lo, hi)| (r1 - r0) * (hi - lo)).sum();
+    if banded as f64 > 0.8 * (n * n) as f64 {
+        order = (0..n as u32).collect();
+        blocks = vec![(0, n, 0, n)];
+    }
+    let slots = (pairs.iter())
+        .map(|&(mu, nu)| {
+            let (a, c) = (order[mu as usize], order[nu as usize]);
+            (a + n as u32 * c, c + n as u32 * a)
+        })
+        .collect();
+    DfTensor { nbf: n, naux, pairs, b, order, slots, blocks }
+}
+
+/// Reverse Cuthill–McKee order of the functions on the graph of significant pairs (Cuthill,
+/// McKee 1969; George 1971), and the band of each position: for an extended molecule each
+/// function is paired with few others, and products with an auxiliary function's matrix can
+/// skip all but a band of it.
+fn band_order(n: usize, pairs: &[(u32, u32)]) -> (Vec<u32>, Vec<(u32, u32)>) {
+    let mut adj = vec![Vec::new(); n];
+    for &(a, b) in pairs {
+        if a != b {
+            adj[a as usize].push(b);
+            adj[b as usize].push(a);
+        }
+    }
+    let degree: Vec<usize> = adj.iter().map(Vec::len).collect();
+    for v in &mut adj {
+        v.sort_by_key(|&x| degree[x as usize]);
+    }
+    let mut by_degree: Vec<usize> = (0..n).collect();
+    by_degree.sort_by_key(|&i| degree[i]);
+    let (mut seq, mut seen) = (Vec::with_capacity(n), vec![false; n]);
+    // Breadth first from a function of least degree in each connected part.
+    for &first in &by_degree {
+        if seen[first] {
+            continue;
+        }
+        seen[first] = true;
+        let mut head = seq.len();
+        seq.push(first as u32);
+        while head < seq.len() {
+            let u = seq[head] as usize;
+            head += 1;
+            for &v in &adj[u] {
+                if !std::mem::replace(&mut seen[v as usize], true) {
+                    seq.push(v);
+                }
+            }
+        }
+    }
+    seq.reverse();
+    let mut order = vec![0u32; n];
+    for (i, &f) in seq.iter().enumerate() {
+        order[f as usize] = i as u32;
+    }
+    let mut band: Vec<(u32, u32)> = (0..n as u32).map(|i| (i, i + 1)).collect();
+    for &(a, b) in pairs {
+        let (pa, pb) = (order[a as usize], order[b as usize]);
+        for (r, c) in [(pa, pb), (pb, pa)] {
+            let e = &mut band[r as usize];
+            (e.0, e.1) = (e.0.min(c), e.1.max(c + 1));
+        }
+    }
+    (order, band)
 }
