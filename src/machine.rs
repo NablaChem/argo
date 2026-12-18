@@ -87,6 +87,15 @@ fn free_disk_bytes() -> u64 {
 pub struct DiskSpeed {
     pub read_s_per_byte: f64,
     pub write_s_per_byte: f64,
+    /// Extra seconds of each separate write (small scattered writes cost more than their bytes).
+    pub write_latency_s: f64,
+}
+
+impl DiskSpeed {
+    /// Seconds to write `bytes` in `writes` separate writes.
+    pub fn write_s(&self, bytes: f64, writes: f64) -> f64 {
+        bytes * self.write_s_per_byte + writes * self.write_latency_s
+    }
 }
 
 /// Bytes the disk probe writes and reads back.
@@ -103,7 +112,11 @@ pub fn disk_speed() -> Result<DiskSpeed, String> {
             Ok(v) => {
                 let b = parse_bytes(&v)
                     .ok_or_else(|| format!("ARGO_DISK_SPEED must be bytes per second such as 2GB, not '{v}'"))?;
-                Ok(DiskSpeed { read_s_per_byte: 1.0 / b as f64, write_s_per_byte: 1.0 / b as f64 })
+                Ok(DiskSpeed {
+                    read_s_per_byte: 1.0 / b as f64,
+                    write_s_per_byte: 1.0 / b as f64,
+                    write_latency_s: 0.0,
+                })
             }
             Err(_) => probe_disk(),
         })
@@ -125,8 +138,21 @@ fn probe_disk() -> Result<DiskSpeed, String> {
     f.stream(&pieces, |_, _| -> Result<(), String> { Ok(()) })?;
     let read = t.elapsed().as_secs_f64();
     let b = PROBE_BYTES as f64;
-    Ok(DiskSpeed { read_s_per_byte: read / b, write_s_per_byte: write / b })
+    let (read_s_per_byte, write_s_per_byte) = (read / b, write / b);
+    // Separate writes of 16 kB, a strip per 1 MB, as rows of a matrix written a block of columns
+    // at a time.
+    let small = 2048;
+    let t = std::time::Instant::now();
+    for i in 0..LATENCY_WRITES {
+        f.write(i * (1 << 17), &data[..small])?;
+    }
+    let each = t.elapsed().as_secs_f64() / LATENCY_WRITES as f64;
+    let write_latency_s = (each - (small * 8) as f64 * write_s_per_byte).max(0.0);
+    Ok(DiskSpeed { read_s_per_byte, write_s_per_byte, write_latency_s })
 }
+
+/// Small writes the disk probe times.
+const LATENCY_WRITES: usize = 200;
 
 /// A size in bytes: a number, optionally followed by kB, MB, GB or TB (powers of 1000; KiB, MiB,
 /// GiB, TiB for powers of 1024). The letters are not case sensitive and the B may be left out.

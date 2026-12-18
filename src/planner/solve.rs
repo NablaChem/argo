@@ -351,11 +351,11 @@ impl<'a> Planner<'a> {
     pub fn solve(&self, given: &[(Kind, Shape)], targets: &[Kind]) -> Result<Plan, NoPlan> {
         let plan = self.best(given, targets).ok_or_else(|| {
             let kinds: Vec<Kind> = given.iter().map(|g| g.0).collect();
-            match self.unlimited().best(given, targets) {
-                Some(p) => NoPlan(format!(
-                    "cannot produce {targets:?} within {:.2} GB of memory; the cheapest plan needs {:.2} GB",
+            match self.unlimited().least_memory(given, targets) {
+                Some(bytes) => NoPlan(format!(
+                    "cannot produce {targets:?} within {:.2} GB of memory; the plan with the least memory needs {:.2} GB",
                     self.memory_bytes as f64 * 1e-9,
-                    p.cost().memory_bytes as f64 * 1e-9
+                    bytes as f64 * 1e-9
                 )),
                 None => NoPlan(format!("cannot produce {targets:?} from {kinds:?}")),
             }
@@ -381,6 +381,21 @@ impl<'a> Planner<'a> {
             trace: Mutex::new(None),
             timings: Mutex::new(Vec::new()),
         }
+    }
+
+    /// Least memory of any plan that uses every forced edge.
+    fn least_memory(&self, given: &[(Kind, Shape)], targets: &[Kind]) -> Option<u64> {
+        let mut partials = vec![Partial { known: given.to_vec(), steps: Vec::new() }];
+        let mut stack = Vec::new();
+        for &target in targets {
+            partials = partials.into_iter().flat_map(|p| self.expand(target, p, &mut stack)).collect();
+        }
+        let given_bytes = given.iter().map(|(_, s)| s.bytes()).sum();
+        (partials.into_iter())
+            .map(|p| Plan { targets: targets.to_vec(), steps: p.steps, given_bytes })
+            .filter(|p| self.missing(p).is_empty())
+            .map(|p| p.cost().memory_bytes)
+            .min()
     }
 
     /// Best plan: fewest unused forced edges first, then least time. Inner plans use this too, so a
@@ -425,7 +440,7 @@ impl<'a> Planner<'a> {
             for &input in edge.inputs() {
                 partials = partials.into_iter().flat_map(|p| self.expand(input, p, stack)).collect();
             }
-            for mut p in partials {
+            for p in partials {
                 let shapes: Vec<&Shape> =
                     edge.inputs().iter().map(|k| &p.known.iter().find(|(kk, _)| kk == k).unwrap().1).collect();
                 let via: Vec<&'static str> = edge
@@ -434,34 +449,37 @@ impl<'a> Planner<'a> {
                     .map(|k| p.steps.iter().find(|s| s.kind == *k).map_or_else(|| outer_producer(*k), |s| s.id))
                     .collect();
                 let mut ctx = PlanCtx { planner: self, owner: idx, via: via.clone(), sub: Vec::new(), use_cores: None };
-                let Some((estimate, shape)) =
-                    edge.estimate(&shapes, &mut ctx).filter(|(_, out)| consistent(&shapes, out))
-                else {
-                    self.record(edge.id(), via, Outcome::NotApplicable);
-                    continue;
-                };
-                if estimate.memory_bytes > self.memory_bytes {
-                    self.record(edge.id(), via, Outcome::OverMemory(estimate));
-                    continue;
+                let variants: Vec<(Estimate, Shape)> =
+                    edge.variants(&shapes, &mut ctx).into_iter().filter(|(_, out)| consistent(&shapes, out)).collect();
+                assert!(variants.len() <= 1 || ctx.sub.is_empty(), "edge {}: variants with inner plans", edge.id());
+                if variants.is_empty() {
+                    self.record(edge.id(), via.clone(), Outcome::NotApplicable);
                 }
-                if estimate.disk_bytes > self.disk_bytes {
-                    self.record(edge.id(), via, Outcome::OverDisk(estimate));
-                    continue;
-                }
-                self.record(edge.id(), via, Outcome::Estimated(estimate));
                 let (sub, cores) = (ctx.sub, ctx.use_cores.unwrap_or(self.cores));
-                p.known.push((kind, shape.clone()));
-                p.steps.push(Step {
-                    kind,
-                    id: edge.id(),
-                    edge: idx,
-                    inputs: edge.inputs(),
-                    estimate,
-                    shape,
-                    cores,
-                    sub,
-                });
-                out.push(p);
+                for (estimate, shape) in variants {
+                    if estimate.memory_bytes > self.memory_bytes {
+                        self.record(edge.id(), via.clone(), Outcome::OverMemory(estimate));
+                        continue;
+                    }
+                    if estimate.disk_bytes > self.disk_bytes {
+                        self.record(edge.id(), via.clone(), Outcome::OverDisk(estimate));
+                        continue;
+                    }
+                    self.record(edge.id(), via.clone(), Outcome::Estimated(estimate));
+                    let mut p = p.clone();
+                    p.known.push((kind, shape.clone()));
+                    p.steps.push(Step {
+                        kind,
+                        id: edge.id(),
+                        edge: idx,
+                        inputs: edge.inputs(),
+                        estimate,
+                        shape,
+                        cores,
+                        sub: sub.clone(),
+                    });
+                    out.push(p);
+                }
             }
         }
         stack.pop();

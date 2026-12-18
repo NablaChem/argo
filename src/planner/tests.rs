@@ -279,7 +279,7 @@ fn outputs_kept_for_later_steps_count_towards_the_plan_memory() {
     // A budget for the largest single step only is not enough.
     let tight = Planner::new(&edges, Accuracy::Chemical, given + 1500, &Steering::default()).unwrap();
     let err = tight.solve(&molecule(), &[Kind::Orthogonalizer]).unwrap_err().to_string();
-    assert!(err.contains("the cheapest plan needs"), "{err}");
+    assert!(err.contains("the plan with the least memory needs"), "{err}");
 }
 
 #[test]
@@ -327,6 +327,46 @@ fn plans_that_exceed_the_disk_space_are_rejected() {
     // Without disk space (the default) the plan does without.
     assert_eq!(p(999).solve(&molecule(), &[Kind::Overlap]).unwrap().ids(), ["s"]);
     assert_eq!(p(0).solve(&molecule(), &[Kind::Overlap]).unwrap().ids(), ["s"]);
+}
+
+/// Two ways to the overlap: fast with 1000 bytes (a 2 × 2 output) or slow with none (1 × 1).
+struct TwoWays;
+
+impl Edge for TwoWays {
+    fn id(&self) -> &'static str {
+        "two.ways"
+    }
+    fn inputs(&self) -> &'static [Kind] {
+        DIRECT
+    }
+    fn output(&self) -> Kind {
+        Kind::Overlap
+    }
+    fn estimate(&self, i: &[&Shape], ctx: &mut PlanCtx) -> Option<(Estimate, Shape)> {
+        self.variants(i, ctx).into_iter().next()
+    }
+    fn variants(&self, _: &[&Shape], _: &mut PlanCtx) -> Vec<(Estimate, Shape)> {
+        vec![
+            (Estimate { time_s: 0.5, memory_bytes: 1000, disk_bytes: 0 }, Shape::Mat { n: 2 }),
+            (Estimate { time_s: 0.9, memory_bytes: 0, disk_bytes: 0 }, Shape::Mat { n: 1 }),
+        ]
+    }
+    fn run(&self, _: &[&Value], ctx: &mut RunCtx) -> Result<Value, String> {
+        let Shape::Mat { n } = ctx.shape() else { unreachable!() };
+        Ok(Value::Mat(Mat::zeros(*n, *n)))
+    }
+}
+
+#[test]
+fn the_planner_picks_among_the_variants_of_an_edge_and_the_edge_runs_the_chosen_one() {
+    let edges: Vec<Box<dyn Edge>> = vec![Box::new(TwoWays)];
+    let mol = || crate::input::Molecule::new(vec!["H".into()], vec![[0.0; 3]], 0, 2, "x".into()).unwrap();
+    for (memory, n) in [(u64::MAX, 2), (900, 1)] {
+        let p = Planner::new(&edges, Accuracy::Chemical, memory, &Steering::default()).unwrap();
+        let plan = p.solve(&molecule(), &[Kind::Overlap]).unwrap();
+        let out = p.execute(&plan, vec![(Kind::Molecule, Value::Molecule(mol()))]).unwrap();
+        assert_eq!(out[0].1.mat().nrows(), n, "memory {memory}");
+    }
 }
 
 #[test]

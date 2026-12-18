@@ -11,6 +11,7 @@ use faer::linalg::matmul::triangular::{BlockStructure, matmul};
 use faer::{Accum, Mat, MatMut, MatRef, Par};
 
 use super::linalg::pivoted_cholesky;
+use crate::integrals::eri_df::PIECE_BYTES;
 use crate::integrals::{DfTensor, SECONDS_PER_FLOP};
 use crate::planner::{Accuracy, Edge, Eri, EriLayout, Estimate, Kind, PlanCtx, RunCtx, Shape, Value};
 
@@ -42,14 +43,24 @@ impl Edge for JkDf {
         if eri.layout != EriLayout::Df || ctx.accuracy() == Accuracy::Spectroscopic {
             return None;
         }
-        let (cores, _) = crate::par::best_cores(ctx.cores(), |c| cost(*nbf, eri.aux, *nocc, c).time_s);
+        // Rows on disk are read once per build, while the rows before them are worked on.
+        let read_s =
+            if eri.disk_values > 0 { eri.disk_values as f64 * 8.0 * ctx.disk_speed()?.read_s_per_byte } else { 0.0 };
+        let disk_share = eri.disk_values as f64 / (eri.values + eri.disk_values) as f64;
+        let wall = |c: usize| {
+            let e = cost(*nbf, eri.aux, *nocc, c);
+            let t = e.time_s * (1.0 - disk_share) + (e.time_s * disk_share).max(read_s);
+            let pieces = if eri.disk_values > 0 { 2 * PIECE_BYTES as u64 } else { 0 };
+            Estimate { time_s: t, memory_bytes: e.memory_bytes + pieces, ..e }
+        };
+        let (cores, _) = crate::par::best_cores(ctx.cores(), |c| wall(c).time_s);
         ctx.use_cores(cores);
-        Some((cost(*nbf, eri.aux, *nocc, cores), Shape::Jk { nbf: *nbf }))
+        Some((wall(cores), Shape::Jk { nbf: *nbf }))
     }
 
     fn run(&self, inputs: &[&Value], ctx: &mut RunCtx) -> Result<Value, String> {
         let [Value::Eri(Eri::Df(t)), d] = inputs else { unreachable!() };
-        let (j, k) = jk_df(t, d.mat(), ctx.tolerance() >= SINGLE_TOLERANCE);
+        let (j, k) = jk_df(t, d.mat(), ctx.tolerance() >= SINGLE_TOLERANCE)?;
         Ok(Value::Jk { j, k })
     }
 }
@@ -68,11 +79,10 @@ pub fn cost(nbf: usize, naux: usize, nocc: usize, cores: usize) -> Estimate {
     }
 }
 
-/// J and K for a symmetric positive semidefinite density, K in single precision if `single`.
-pub fn jk_df(t: &DfTensor, d: &Mat<f64>, single: bool) -> (Mat<f64>, Mat<f64>) {
-    let j = coulomb(t, d);
-    let k = if single { exchange::<f32>(t, d) } else { exchange::<f64>(t, d) };
-    (j, k)
+/// J and K for a symmetric positive semidefinite density, K in single precision if `single`: one
+/// pass over the fitted integrals (rows on disk are read once).
+pub fn jk_df(t: &DfTensor, d: &Mat<f64>, single: bool) -> Result<(Mat<f64>, Mat<f64>), String> {
+    if single { jk::<f32>(t, d) } else { jk::<f64>(t, d) }
 }
 
 /// Σ a_i b_i over eight independent partial sums (a single running sum is a chain of dependent
@@ -106,41 +116,21 @@ impl Real for f64 {
     }
 }
 
-/// J in double precision (it is large, and cheap next to K), on the packed pairs:
-/// γ_P = Σ_c B^P_c D_c w_c (w = 2 off the diagonal), J_c = Σ_P B^P_c γ_P.
-fn coulomb(t: &DfTensor, d: &Mat<f64>) -> Mat<f64> {
-    let np = t.pairs.len();
-    let w: Vec<f64> =
-        t.pairs.iter().map(|&(mu, nu)| if mu == nu { 1.0 } else { 2.0 } * d[(mu as usize, nu as usize)]).collect();
-    let jc = crate::par::accumulate(
-        t.naux,
-        || vec![0.0; np],
-        |jc, p| {
-            let row = &t.b[np * p..][..np];
-            let gamma = dot(row, &w);
-            for (o, &x) in jc.iter_mut().zip(row) {
-                *o = gamma.mul_add(x, *o);
-            }
-        },
-        |a, b| crate::par::add_into(a, &b),
-    );
-    let mut j = Mat::zeros(t.nbf, t.nbf);
-    for (&v, &(mu, nu)) in jc.iter().zip(&t.pairs) {
-        j[(mu as usize, nu as usize)] = v;
-        j[(nu as usize, mu as usize)] = v;
-    }
-    j
-}
-
 /// Elements of the half-transformed block of auxiliary functions K works on (32 MB in double
 /// precision).
 const BLOCK: usize = 1 << 22;
 
-/// K = Σ_P (B^P L)(B^P L)ᵀ with D = L Lᵀ, over blocks of auxiliary functions: X[μ + n p, i] =
-/// (B^p L)_μi is the n × (m r) matrix Y[μ, p + m i], and K += Y Yᵀ (lower half, mirrored at the
-/// end).
-fn exchange<T: Real>(t: &DfTensor, d: &Mat<f64>) -> Mat<f64> {
-    let (n, na) = (t.nbf, t.naux);
+/// Over blocks of m auxiliary functions, on all cores:
+///
+/// J in double precision on the packed pairs: γ_P = Σ_c B^P_c D_c w_c (w = 2 off the diagonal),
+/// J_c = Σ_P B^P_c γ_P.
+///
+/// K = Σ_P (B^P L)(B^P L)ᵀ with D = L Lᵀ: X[μ + n p, i] = (B^p L)_μi is the n × (m r) matrix
+/// Y[μ, p + m i], and K += Y Yᵀ (lower half, mirrored at the end).
+fn jk<T: Real>(t: &DfTensor, d: &Mat<f64>) -> Result<(Mat<f64>, Mat<f64>), String> {
+    let (n, na, np) = (t.nbf, t.naux, t.pairs.len());
+    let w: Vec<f64> =
+        t.pairs.iter().map(|&(mu, nu)| if mu == nu { 1.0 } else { 2.0 } * d[(mu as usize, nu as usize)]).collect();
     let l = pivoted_cholesky(d);
     let r = l.ncols();
     // Functions in the tensor's band order (`o`): S's nonzero columns for a block of rows are
@@ -155,24 +145,26 @@ fn exchange<T: Real>(t: &DfTensor, d: &Mat<f64>) -> Mat<f64> {
     // Blocks of m auxiliary functions; on several cores at least four blocks per core, so that
     // cores finishing early can take over work.
     let cores = crate::par::cores();
-    let mut m = (BLOCK / (n * r.max(1))).clamp(1, na);
+    let mut m = (BLOCK / (n * r.max(1))).clamp(1, na.max(1));
     if cores > 1 {
         m = m.min(na.div_ceil(4 * cores));
     }
-    let np = t.pairs.len();
-    let blocks = na.div_ceil(m);
     // Per core: X, one auxiliary function at a time as a dense n × n matrix S (its zeros are never
-    // written), and its share of K.
-    let zero = || (vec![T::of(0.0); n * m * r], vec![T::of(0.0); n * n], Mat::<T>::zeros(n, n));
-    let (_, _, kt) = crate::par::accumulate(
-        blocks,
+    // written), its share of K and of J.
+    let zero = || (vec![T::of(0.0); n * m * r], vec![T::of(0.0); n * n], Mat::<T>::zeros(n, n), vec![0.0; np]);
+    let (_, _, kt, jc) = t.for_row_blocks(
+        m,
         zero,
-        |(x, slice, kt), b| {
-            let p0 = b * m;
-            let mm = m.min(na - p0);
-            // X_p = S L goes to the rows μ + n p of X.
+        |(x, slice, kt, jc), _, rows| {
+            let mm = rows.len() / np.max(1);
             for p in 0..mm {
-                for (&v, &(lower, upper)) in t.b[np * (p0 + p)..][..np].iter().zip(&t.slots) {
+                let row = &rows[np * p..][..np];
+                let gamma = dot(row, &w);
+                for (o, &x) in jc.iter_mut().zip(row) {
+                    *o = gamma.mul_add(x, *o);
+                }
+                // X_p = S L goes to the rows μ + n p of X.
+                for (&v, &(lower, upper)) in row.iter().zip(&t.slots) {
                     slice[lower as usize] = T::of(v);
                     slice[upper as usize] = T::of(v);
                 }
@@ -190,6 +182,9 @@ fn exchange<T: Real>(t: &DfTensor, d: &Mat<f64>) -> Mat<f64> {
                     );
                 }
             }
+            if r == 0 {
+                return;
+            }
             let y = MatRef::from_column_major_slice(&x[..n * mm * r], n, mm * r);
             matmul(
                 kt.as_mut(),
@@ -203,16 +198,23 @@ fn exchange<T: Real>(t: &DfTensor, d: &Mat<f64>) -> Mat<f64> {
                 Par::Seq,
             );
         },
-        |(_, _, a), (_, _, b)| {
+        |(_, _, a, ja), (_, _, b, jb)| {
             for c in 0..n {
                 for (x, &y) in a.col_as_slice_mut(c)[c..].iter_mut().zip(&b.col_as_slice(c)[c..]) {
                     *x += y;
                 }
             }
+            crate::par::add_into(ja, &jb);
         },
-    );
-    Mat::from_fn(n, n, |a, c| {
+    )?;
+    let mut j = Mat::zeros(n, n);
+    for (&v, &(mu, nu)) in jc.iter().zip(&t.pairs) {
+        j[(mu as usize, nu as usize)] = v;
+        j[(nu as usize, mu as usize)] = v;
+    }
+    let k = Mat::from_fn(n, n, |a, c| {
         let (a, c) = (o[a] as usize, o[c] as usize);
         kt[(a.max(c), a.min(c))].into()
-    })
+    });
+    Ok((j, k))
 }

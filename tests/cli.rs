@@ -108,7 +108,7 @@ fn argo_memory_sets_the_memory_a_plan_may_use() {
     // Too little for any plan: the error says how much the cheapest one needs.
     let out = argo_env(&["--dry-run", i], &[("ARGO_MEMORY", "100")]);
     assert!(!out.status.success());
-    assert!(String::from_utf8_lossy(&out.stderr).contains("the cheapest plan needs"));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("the plan with the least memory needs"));
     let out = argo_env(&["--dry-run", i], &[("ARGO_MEMORY", "plenty")]);
     assert!(String::from_utf8_lossy(&out.stderr).contains("ARGO_MEMORY must be a size"));
 }

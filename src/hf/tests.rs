@@ -188,7 +188,8 @@ fn inner_estimates_name_the_outer_producer_of_their_inputs() {
     let s8 = line("hf.scf/hf.jk.s8");
     assert!(s8.contains("via ints.eri.direct: not applicable"), "{s8}");
     let direct = line("hf.scf/hf.jk.direct");
-    assert!(direct.contains("via ints.eri.s8.hgp: not applicable"), "{direct}");
+    assert!(direct.contains("via ints.eri.s8.hgp") && direct.contains("via ints.eri.direct"), "{direct}");
+    assert!(!direct.contains("via ints.eri.direct: not applicable"), "{direct}");
     // Exactly one hf.scf variant is the chosen one.
     assert_eq!(line("hf.scf").matches("(chosen)").count(), 1);
 }
@@ -296,10 +297,10 @@ fn single_precision_exchange_is_within_its_tolerance() {
     let request = crate::input::parse(WATER).unwrap();
     let basis = crate::integrals::Basis::new(&request.molecule, &request.basis).unwrap();
     let aux = crate::integrals::Basis::new(&request.molecule, crate::integrals::JKFIT).unwrap();
-    let t = crate::integrals::eri_df::build(&basis, &aux, 1e-12);
+    let t = crate::integrals::eri_df::build(&basis, &aux, 1e-12, 1.0, 0).unwrap();
     let d = super::guess_sad::sad(&request.molecule, &basis).unwrap();
-    let (j64, k64) = super::jk_df::jk_df(&t, &d, false);
-    let (j32, k32) = super::jk_df::jk_df(&t, &d, true);
+    let (j64, k64) = super::jk_df::jk_df(&t, &d, false).unwrap();
+    let (j32, k32) = super::jk_df::jk_df(&t, &d, true).unwrap();
     let n = basis.nbf;
     let (mut dj, mut dk) = (0.0f64, 0.0f64);
     for a in 0..n {
@@ -310,6 +311,34 @@ fn single_precision_exchange_is_within_its_tolerance() {
     }
     assert!(dj < 1e-12, "J error {dj}");
     assert!(dk > 0.0 && dk < 0.1 * super::jk_df::SINGLE_TOLERANCE, "K error {dk}");
+}
+
+/// Fitted integrals partly or wholly on disk (written in several stages) give the J and K of
+/// those held in memory, on one core and on several.
+#[test]
+fn fitted_jk_from_rows_on_disk_equals_jk_from_memory() {
+    let request = crate::input::parse(WATER).unwrap();
+    let basis = crate::integrals::Basis::new(&request.molecule, &request.basis).unwrap();
+    let aux = crate::integrals::Basis::new(&request.molecule, crate::integrals::JKFIT).unwrap();
+    let d = super::guess_sad::sad(&request.molecule, &basis).unwrap();
+    let build = |share, stage| crate::integrals::eri_df::build(&basis, &aux, 1e-12, share, stage).unwrap();
+    let t = build(1.0, 0);
+    assert!(t.disk.is_none());
+    let (j0, k0) = super::jk_df::jk_df(&t, &d, false).unwrap();
+    for cores in [1, 3] {
+        let pool = rayon::ThreadPoolBuilder::new().num_threads(cores).build().unwrap();
+        for share in [0.5, 0.0] {
+            let (t, (j, k)) = pool.install(|| {
+                let t = build(share, 4096);
+                let jk = super::jk_df::jk_df(&t, &d, false).unwrap();
+                (t, jk)
+            });
+            assert_eq!(t.mem_rows, (share * t.naux as f64).round() as usize);
+            assert_eq!(t.disk.as_ref().unwrap().len(), (t.naux - t.mem_rows) * t.pairs.len());
+            let diff = |a: &faer::Mat<f64>, b: &faer::Mat<f64>| (a - b).norm_max();
+            assert!(diff(&j, &j0) < 1e-11 && diff(&k, &k0) < 1e-11, "share {share}, {cores} cores");
+        }
+    }
 }
 
 /// For an extended molecule (a chain of 24 hydrogen molecules, cc-pVDZ) fitted K multiplies only
@@ -323,15 +352,15 @@ fn fitted_exchange_over_a_band_equals_the_full_product() {
     let request = crate::input::parse(&input).unwrap();
     let basis = crate::integrals::Basis::new(&request.molecule, &request.basis).unwrap();
     let aux = crate::integrals::Basis::new(&request.molecule, crate::integrals::JKFIT).unwrap();
-    let mut t = crate::integrals::eri_df::build(&basis, &aux, 1e-11);
+    let mut t = crate::integrals::eri_df::build(&basis, &aux, 1e-11, 1.0, 0).unwrap();
     assert!(t.blocks.len() > 1, "no band");
     let d = super::guess_sad::sad(&request.molecule, &basis).unwrap();
-    let (_, k_band) = super::jk_df::jk_df(&t, &d, false);
+    let (_, k_band) = super::jk_df::jk_df(&t, &d, false).unwrap();
     let n = basis.nbf;
     t.order = (0..n as u32).collect();
     t.slots = t.pairs.iter().map(|&(mu, nu)| (mu + n as u32 * nu, nu + n as u32 * mu)).collect();
     t.blocks = vec![(0, n, 0, n)];
-    let (_, k_full) = super::jk_df::jk_df(&t, &d, false);
+    let (_, k_full) = super::jk_df::jk_df(&t, &d, false).unwrap();
     assert!(super::linalg::max_abs(&(&k_band - &k_full)) < 1e-12);
 }
 

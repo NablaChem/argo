@@ -61,14 +61,11 @@ impl Scratch {
 
     /// Read the pieces (position, length) in order and hand each to `f`, reading the next piece
     /// while `f` works on the current one, so that reading and computing overlap.
-    pub fn stream<E: Send>(
+    pub fn stream<E: Send + From<String>>(
         &self,
         pieces: &[(usize, usize)],
         mut f: impl FnMut(usize, &[f64]) -> Result<(), E>,
-    ) -> Result<(), E>
-    where
-        E: From<String>,
-    {
+    ) -> Result<(), E> {
         let largest = pieces.iter().map(|p| p.1).max().unwrap_or(0);
         let (full_tx, full_rx) = std::sync::mpsc::sync_channel::<Result<Vec<f64>, String>>(1);
         let (empty_tx, empty_rx) = std::sync::mpsc::channel::<Vec<f64>>();

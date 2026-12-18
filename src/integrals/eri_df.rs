@@ -6,12 +6,17 @@
 //! with the constant function 1. Orbital shell pairs are Schwarz-screened against the auxiliary
 //! shells. The fitted tensor is stored for the significant function pairs only (μ ≥ ν), which
 //! the fit keeps significant: memory grows with the number of significant pairs, not with n².
+//!
+//! When the tensor does not fit in memory, its last rows (auxiliary functions) go to a scratch
+//! file: the planner picks the share kept in memory among the edge's variants, and the J/K
+//! builders read the rest once per build ([`DfTensor::for_row_blocks`]).
 
 use faer::{Mat, Par, Side};
 
 use super::basis::Basis;
 use super::eri::{Direct, Pair, Work, quartet};
 use crate::planner::{Edge, Eri, EriLayout, EriShape, Estimate, Kind, PlanCtx, RunCtx, Shape, Value};
+use crate::scratch::Scratch;
 
 /// Seconds per (orbital pair work × auxiliary shell work) for the three-centre integrals.
 pub const SECONDS_PER_WORK3: f64 = 1.0e-8;
@@ -41,9 +46,12 @@ pub struct DfTensor {
     pub naux: usize,
     /// Function pairs (μ, ν), μ ≥ ν.
     pub pairs: Vec<(u32, u32)>,
-    /// B^P_μν at `b[c + npair P]` for pair c: auxiliary-major, so that the pairs of one
-    /// auxiliary function are contiguous.
+    /// B^P_μν at `b[c + npair P]` for pair c and P below `mem_rows`: auxiliary-major, so that the
+    /// pairs of one auxiliary function are contiguous.
     pub b: Vec<f64>,
+    /// Rows (auxiliary functions) held in memory; the others are in `disk`, in the same layout.
+    pub mem_rows: usize,
+    pub disk: Option<Scratch>,
     /// Position of each function in an order that keeps the pairs in a narrow band (the
     /// identity if that saves little).
     pub order: Vec<u32>,
@@ -52,6 +60,51 @@ pub struct DfTensor {
     pub slots: Vec<(u32, u32)>,
     /// Blocks of rows of such a matrix (start, end) with the range of columns their pairs are in.
     pub blocks: Vec<(usize, usize, usize, usize)>,
+}
+
+/// Bytes of a piece of the tensor read from disk at a time (two pieces are in memory: the one
+/// worked on and the one being read).
+pub const PIECE_BYTES: usize = 32 << 20;
+
+impl DfTensor {
+    /// Hand blocks of at most `m` consecutive rows of B (first row, values of the rows) to `f`, on
+    /// all cores, each adding into an accumulator of its own (made by `zero`); returns their sum
+    /// (`add`). Rows in memory come first; rows on disk are read a piece at a time while the
+    /// previous piece is worked on.
+    pub fn for_row_blocks<A: Send>(
+        &self,
+        m: usize,
+        zero: impl Fn() -> A + Sync + Send,
+        f: impl Fn(&mut A, usize, &[f64]) + Sync + Send,
+        add: impl Fn(&mut A, A) + Sync + Send,
+    ) -> Result<A, String> {
+        let np = self.pairs.len();
+        let acc = crate::par::Accumulators::new();
+        let (mem, m) = (self.mem_rows, m.max(1));
+        acc.run(mem.div_ceil(m), &zero, |a, x| {
+            let p0 = x * m;
+            let rows = m.min(mem - p0);
+            f(a, p0, &self.b[p0 * np..][..rows * np]);
+        });
+        if let Some(d) = &self.disk {
+            let rows = d.len() / np.max(1);
+            let piece = (PIECE_BYTES / (8 * np.max(1))).max(1);
+            let pieces: Vec<(usize, usize)> =
+                (0..rows).step_by(piece).map(|r| (r * np, piece.min(rows - r) * np)).collect();
+            // Every core gets work from each piece.
+            let sub = piece.div_ceil(2 * crate::par::cores()).clamp(1, m);
+            d.stream(&pieces, |i, data| -> Result<(), String> {
+                let nrows = data.len() / np;
+                acc.run(nrows.div_ceil(sub), &zero, |a, x| {
+                    let q0 = x * sub;
+                    let q = sub.min(nrows - q0);
+                    f(a, mem + i * piece + q0, &data[q0 * np..][..q * np]);
+                });
+                Ok(())
+            })?;
+        }
+        Ok(acc.finish(zero, add))
+    }
 }
 
 /// Rows in a block of [`DfTensor::blocks`].
@@ -73,33 +126,91 @@ impl Edge for EriDf {
     }
 
     fn estimate(&self, inputs: &[&Shape], ctx: &mut PlanCtx) -> Option<(Estimate, Shape)> {
+        self.variants(inputs, ctx).into_iter().next()
+    }
+
+    /// All in memory, or a share of the rows on disk (when the plan has disk space).
+    fn variants(&self, inputs: &[&Shape], ctx: &mut PlanCtx) -> Vec<(Estimate, Shape)> {
         let [
             Shape::Basis { nbf, screened_pair_work, screened_pair_functions, .. },
             Shape::Basis { nbf: naux, work: aux_work, .. },
         ] = inputs
         else {
-            return None;
+            return Vec::new();
         };
-        let na = *naux as f64;
-        let cost = cost(na, *screened_pair_work, *aux_work, *screened_pair_functions, ctx.cores());
-        Some((cost, Shape::Eri(shape(*nbf, *naux, *screened_pair_functions as usize, *screened_pair_work))))
+        let (na, pairs) = (*naux as f64, *screened_pair_functions);
+        let full = cost(na, *screened_pair_work, *aux_work, pairs, ctx.cores());
+        let whole = shape(*nbf, *naux, pairs as usize, *screened_pair_work);
+        let mut out = vec![(full, Shape::Eri(whole.clone()))];
+        if full.memory_bytes <= ctx.memory_bytes() {
+            return out; // the disk would only cost time
+        }
+        let Some(speed) = ctx.disk_speed() else { return out };
+        for share in MEMORY_SHARES {
+            let mem_rows = (share * na) as usize;
+            let disk_values = (naux - mem_rows) * pairs as usize;
+            let disk_bytes = disk_values as u64 * 8;
+            let rest = full.memory_bytes - disk_bytes;
+            let stage = stage_bytes(disk_bytes, ctx.memory_bytes(), rest);
+            // A strip per row on disk and stage.
+            let writes = disk_bytes.div_ceil(stage) as f64 * (naux - mem_rows) as f64;
+            let estimate = Estimate {
+                time_s: full.time_s + speed.write_s(disk_bytes as f64, writes),
+                memory_bytes: rest + stage,
+                disk_bytes,
+            };
+            let shape = EriShape { values: mem_rows * pairs as usize, disk_values, ..whole.clone() };
+            out.push((estimate, Shape::Eri(shape)));
+        }
+        out
     }
 
     fn run(&self, inputs: &[&Value], ctx: &mut RunCtx) -> Result<Value, String> {
-        let t = build(inputs[0].basis(), inputs[1].basis(), ctx.accuracy().integral_threshold());
-        ctx.progress(&format!("  {} auxiliary functions, {:.2} GB fitted integrals", t.naux, t.b.len() as f64 * 8e-9));
+        let share = match ctx.shape() {
+            Shape::Eri(e) if e.disk_values > 0 => e.values as f64 / (e.values + e.disk_values) as f64,
+            _ => 1.0,
+        };
+        let stage = match ctx.shape() {
+            Shape::Eri(e) => {
+                let (na, pairs) = (e.aux as f64, (e.values + e.disk_values) as f64 / e.aux.max(1) as f64);
+                let full = cost(na, 0.0, 0.0, pairs, ctx.cores()).memory_bytes;
+                stage_bytes(e.disk_values as u64 * 8, ctx.memory_bytes(), full - e.disk_values as u64 * 8)
+            }
+            _ => 0,
+        } as usize;
+        let t = build(inputs[0].basis(), inputs[1].basis(), ctx.accuracy().integral_threshold(), share, stage)?;
+        let on_disk = t.disk.as_ref().map_or(0, |d| d.len());
+        ctx.progress(&format!(
+            "  {} auxiliary functions, {:.2} GB fitted integrals in memory, {:.2} GB on disk",
+            t.naux,
+            t.b.len() as f64 * 8e-9,
+            on_disk as f64 * 8e-9
+        ));
         Ok(Value::Eri(Eri::Df(t)))
     }
 }
 
-/// Cost of building the fitted integrals on `cores`; `pairs` is the number of significant function
-/// pairs.
+/// Shares of the tensor's rows kept in memory when the rest goes to disk.
+const MEMORY_SHARES: [f64; 6] = [0.75, 0.5, 0.25, 0.125, 0.0625, 0.0];
+
+/// Memory for rows on their way to disk: they are written a strip per row, and wider strips write
+/// faster. What the build leaves of three quarters of the plan's memory (`rest` is the build's
+/// own), at least 16 MB, at most what goes to disk.
+fn stage_bytes(disk_bytes: u64, memory_bytes: u64, rest: u64) -> u64 {
+    let free = (memory_bytes as f64 * 0.75) as u64;
+    disk_bytes.min(free.saturating_sub(rest).max(16 << 20)).max(1)
+}
+
+/// Cost of building the fitted integrals on `cores`, all in memory; `pairs` is the number of
+/// significant function pairs. Memory: the tensor, the metric and its factor, and a block of
+/// three-index integrals per core.
 pub fn cost(naux: f64, pair_work: f64, aux_work: f64, pairs: f64, cores: usize) -> Estimate {
     let serial = SECONDS_PER_WORK3 * pair_work * aux_work + SECONDS_PER_FLOP * naux * naux * pairs;
+    let blocks = cores as f64 * naux * BLOCK_COLUMNS.min(pairs as usize) as f64;
     Estimate {
         disk_bytes: 0,
         time_s: SECONDS_SETUP + crate::par::wall_time(serial, cores, EFFICIENCY),
-        memory_bytes: (pairs * naux * 8.0) as u64,
+        memory_bytes: ((pairs * naux + 2.0 * naux * naux + blocks) * 8.0) as u64,
     }
 }
 
@@ -117,7 +228,10 @@ pub fn shape(nbf: usize, naux: usize, pairs: usize, screened_pair_work: f64) -> 
 
 /// The fitted integrals of `basis` with auxiliary basis `aux`. Three-centre integrals whose
 /// Schwarz bound is below `threshold` are left out.
-pub fn build(basis: &Basis, aux: &Basis, threshold: f64) -> DfTensor {
+///
+/// The first `share` of the rows (auxiliary functions) is kept in memory, the others are written
+/// to a scratch file, collected `stage_bytes` at a time.
+pub fn build(basis: &Basis, aux: &Basis, threshold: f64, share: f64, stage_bytes: usize) -> Result<DfTensor, String> {
     let n = basis.nbf;
     let ap: Vec<Pair> = (0..aux.shells.len()).map(|p| Pair::with_unit(aux, p)).collect();
     let start: Vec<usize> = aux.shells.iter().map(|s| s.start).collect();
@@ -201,51 +315,87 @@ pub fn build(basis: &Basis, aux: &Basis, threshold: f64) -> DfTensor {
         fit_blocks.push((first, last, c0, width));
         (first, c0) = (last, c0 + width);
     }
-    let mut b = vec![0.0; naux * ncol];
-    let out = crate::par::Disjoint::new(&mut b);
-    crate::par::for_each_with(
-        fit_blocks.len(),
-        || (Work::default(), Vec::new()),
-        |(w, block), x| {
-            let (first, last, c0, width) = fit_blocks[x];
-            let mut t = Mat::<f64>::zeros(na, width);
-            let mut c = 0;
-            for &ib in &significant[first..last] {
-                let pi = orbital.pairs()[ib];
-                let cols: Vec<(usize, usize)> = functions(ib).map(|(i, j, _, _)| (i, j)).collect();
-                for p in 0..ap.len() {
-                    if pi.bound * qaux[p] < threshold {
-                        continue;
+    let mem_rows = ((share * naux as f64).round() as usize).min(naux);
+    let disk_rows = naux - mem_rows;
+    let disk = if disk_rows > 0 { Some(Scratch::new(disk_rows * ncol)?) } else { None };
+    // Fit blocks in stages: the rows of a stage that go to disk are collected and written a strip
+    // of the stage's width per row.
+    let stage_width = if disk_rows > 0 { (stage_bytes / (8 * disk_rows)).max(columns) } else { usize::MAX };
+    let mut stages = Vec::new();
+    let mut x0 = 0;
+    while x0 < fit_blocks.len() {
+        let (mut x1, mut width) = (x0, 0);
+        while x1 < fit_blocks.len() && (x1 == x0 || width + fit_blocks[x1].3 <= stage_width) {
+            width += fit_blocks[x1].3;
+            x1 += 1;
+        }
+        stages.push((x0, x1, width));
+        x0 = x1;
+    }
+    let mut b = vec![0.0; mem_rows * ncol];
+    let mut stage =
+        vec![0.0; if disk_rows > 0 { disk_rows * stages.iter().map(|s| s.2).max().unwrap_or(0) } else { 0 }];
+    for &(x0, x1, sw) in &stages {
+        let s0 = fit_blocks[x0].2;
+        let (out, staged) = (crate::par::Disjoint::new(&mut b), crate::par::Disjoint::new(&mut stage));
+        crate::par::for_each_with(
+            x1 - x0,
+            || (Work::default(), Vec::new()),
+            |(w, block), xi| {
+                let (first, last, c0, width) = fit_blocks[x0 + xi];
+                let mut t = Mat::<f64>::zeros(na, width);
+                let mut c = 0;
+                for &ib in &significant[first..last] {
+                    let pi = orbital.pairs()[ib];
+                    let cols: Vec<(usize, usize)> = functions(ib).map(|(i, j, _, _)| (i, j)).collect();
+                    for p in 0..ap.len() {
+                        if pi.bound * qaux[p] < threshold {
+                            continue;
+                        }
+                        quartet(orbital.pair(ib), &ap[p], w, block);
+                        let fp = ap[p].nfunc().0;
+                        for (k, &(i, j)) in cols.iter().enumerate() {
+                            let src = &block[(i * pi.nfb + j) * fp..][..fp];
+                            t.col_as_slice_mut(c + k)[start[p]..][..fp].copy_from_slice(src);
+                        }
                     }
-                    quartet(orbital.pair(ib), &ap[p], w, block);
-                    let fp = ap[p].nfunc().0;
-                    for (k, &(i, j)) in cols.iter().enumerate() {
-                        let src = &block[(i * pi.nfb + j) * fp..][..fp];
-                        t.col_as_slice_mut(c + k)[start[p]..][..fp].copy_from_slice(src);
+                    c += cols.len();
+                }
+                let t = match &fit {
+                    Fit::Cholesky(l) => {
+                        faer::linalg::triangular_solve::solve_lower_triangular_in_place(
+                            l.as_ref(),
+                            t.as_mut(),
+                            Par::Seq,
+                        );
+                        t
+                    }
+                    Fit::Eigen(m) => {
+                        let mut f = Mat::zeros(m.nrows(), width);
+                        faer::linalg::matmul::matmul(f.as_mut(), faer::Accum::Replace, m, &t, 1.0, Par::Seq);
+                        f
+                    }
+                };
+                for p in 0..naux {
+                    // Columns c0..c0 + width of row p are this block's alone.
+                    let o = if p < mem_rows {
+                        unsafe { out.slice(c0 + ncol * p, width) }
+                    } else {
+                        unsafe { staged.slice((p - mem_rows) * sw + c0 - s0, width) }
+                    };
+                    for (k, o) in o.iter_mut().enumerate() {
+                        *o = t[(p, k)];
                     }
                 }
-                c += cols.len();
+            },
+        );
+        if let Some(d) = &disk {
+            for r in 0..disk_rows {
+                d.write(r * ncol + s0, &stage[r * sw..][..sw])?;
             }
-            let t = match &fit {
-                Fit::Cholesky(l) => {
-                    faer::linalg::triangular_solve::solve_lower_triangular_in_place(l.as_ref(), t.as_mut(), Par::Seq);
-                    t
-                }
-                Fit::Eigen(m) => {
-                    let mut f = Mat::zeros(m.nrows(), width);
-                    faer::linalg::matmul::matmul(f.as_mut(), faer::Accum::Replace, m, &t, 1.0, Par::Seq);
-                    f
-                }
-            };
-            for p in 0..naux {
-                // Columns c0..c0 + width of row p are this block's alone.
-                let o = unsafe { out.slice(c0 + ncol * p, width) };
-                for (k, o) in o.iter_mut().enumerate() {
-                    *o = t[(p, k)];
-                }
-            }
-        },
-    );
+        }
+    }
+    drop(stage);
     let (mut order, band) = band_order(n, &pairs);
     let mut blocks: Vec<_> = (0..n)
         .step_by(ROWS)
@@ -268,7 +418,7 @@ pub fn build(basis: &Basis, aux: &Basis, threshold: f64) -> DfTensor {
             (a + n as u32 * c, c + n as u32 * a)
         })
         .collect();
-    DfTensor { nbf: n, naux, pairs, b, order, slots, blocks }
+    Ok(DfTensor { nbf: n, naux, pairs, b, mem_rows, disk, order, slots, blocks })
 }
 
 /// Reverse Cuthill–McKee order of the functions on the graph of significant pairs (Cuthill,

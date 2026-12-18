@@ -88,7 +88,7 @@ impl Edge for DfRefined {
         let [mol, basis, aux, s, h, eri, x] = inputs else { unreachable!() };
         let (mol, basis, s, h, x) = (mol.molecule(), basis.basis(), s.mat(), h.mat(), x.mat());
         let conv = ctx.accuracy().scf_gradient();
-        let t = eri_df::build(basis, aux.basis(), ctx.accuracy().integral_threshold());
+        let t = eri_df::build(basis, aux.basis(), ctx.accuracy().integral_threshold(), 1.0, 0)?;
         ctx.progress(&format!("  fitted SCF ({} auxiliary functions)", t.naux));
         let mut d = guess_sad::sad(mol, basis)?;
         let n = d.nrows();
@@ -98,7 +98,7 @@ impl Edge for DfRefined {
         let mut inner = CONV_FIRST;
         for build in 0..MAX_ITER {
             let r = iterate(ctx, mol, s, h, x, &d, inner, false, |ctx, dd| {
-                let (jf, kf) = jk_df(&t, dd, ctx.tolerance() >= jk_df::SINGLE_TOLERANCE);
+                let (jf, kf) = jk_df(&t, dd, ctx.tolerance() >= jk_df::SINGLE_TOLERANCE)?;
                 Ok((jf + &dj, kf + &dk))
             })?;
             d = density(&r.mo_coeff, r.nocc);
@@ -138,7 +138,7 @@ impl Edge for DfRefined {
                 };
                 return Ok(Value::Scf(Box::new(result)));
             }
-            let (jf, kf) = jk_df(&t, &d, false);
+            let (jf, kf) = jk_df(&t, &d, false)?;
             (dj, dk) = (&j - jf, &k - kf);
             inner = (CONV_SHARE * err).max(0.1 * conv);
         }

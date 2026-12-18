@@ -267,7 +267,11 @@ impl Value {
                 cached_fraction: d.cached_fraction(),
                 disk_values: 0,
             }),
-            Value::Eri(Eri::Df(t)) => Shape::Eri(crate::integrals::eri_df_shape(t.nbf, t.naux, t.pairs.len(), 0.0)),
+            Value::Eri(Eri::Df(t)) => Shape::Eri(EriShape {
+                values: t.b.len(),
+                disk_values: t.disk.as_ref().map_or(0, |d| d.len()),
+                ..crate::integrals::eri_df_shape(t.nbf, t.naux, t.pairs.len(), 0.0)
+            }),
             Value::Jk { j, .. } => Shape::Jk { nbf: j.nrows() },
             Value::Scf(r) => {
                 Shape::Scf { nbf: r.mo_coeff.nrows(), nmo: r.mo_coeff.ncols(), nocc: r.nocc, model: r.model }
@@ -403,6 +407,12 @@ pub trait Edge: Sync {
     /// Predicted cost and output shape for the given input shapes; `None` if not applicable.
     /// Composite edges plan their inner steps with [`PlanCtx::subplan`].
     fn estimate(&self, inputs: &[&Shape], ctx: &mut PlanCtx) -> Option<(Estimate, Shape)>;
+    /// Alternative ways to run, each with its cost and output shape (e.g. how much of a large
+    /// output stays in memory and how much goes to disk). The planner picks one; `run` finds the
+    /// choice in [`RunCtx::shape`]. By default the one way of [`Edge::estimate`].
+    fn variants(&self, inputs: &[&Shape], ctx: &mut PlanCtx) -> Vec<(Estimate, Shape)> {
+        self.estimate(inputs, ctx).into_iter().collect()
+    }
     /// Do the work. Composite edges run their inner steps with [`RunCtx::run_sub`].
     fn run(&self, inputs: &[&Value], ctx: &mut RunCtx) -> Result<Value, String>;
 }

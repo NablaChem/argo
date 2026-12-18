@@ -76,6 +76,55 @@ pub fn accumulate<A: Send>(
         .unwrap_or_else(zero)
 }
 
+/// Accumulators of every core kept over several parallel loops (e.g. one loop per piece of data
+/// read from disk), added up once at the end.
+pub struct Accumulators<A> {
+    slots: Vec<Mutex<Option<A>>>,
+}
+
+impl<A: Send> Accumulators<A> {
+    pub fn new() -> Self {
+        Accumulators { slots: (0..cores()).map(|_| Mutex::new(None)).collect() }
+    }
+
+    /// Run `f(acc, i)` for every `i` in `0..n`, adding into the accumulator of the core that runs
+    /// it (made by `zero` when first needed).
+    pub fn run(&self, n: usize, zero: impl Fn() -> A + Sync + Send, f: impl Fn(&mut A, usize) + Sync + Send) {
+        let item = |i: usize| {
+            let core =
+                if cores() == 1 { 0 } else { rayon::current_thread_index().expect("par: loop outside its pool") };
+            let mut slot = self.slots[core].lock().unwrap();
+            f(slot.get_or_insert_with(&zero), i);
+        };
+        if cores() == 1 {
+            (0..n).for_each(item);
+        } else {
+            (0..n).into_par_iter().with_max_len(1).for_each(item);
+        }
+    }
+
+    /// The sum of all accumulators, or `zero()` if no item ran.
+    pub fn finish(self, zero: impl Fn() -> A, add: impl Fn(&mut A, A) + Sync + Send) -> A {
+        let parts: Vec<A> = self.slots.into_iter().filter_map(|s| s.into_inner().unwrap()).collect();
+        if parts.len() <= 1 {
+            return parts.into_iter().next().unwrap_or_else(zero);
+        }
+        parts
+            .into_par_iter()
+            .reduce_with(|mut a, b| {
+                add(&mut a, b);
+                a
+            })
+            .unwrap()
+    }
+}
+
+impl<A: Send> Default for Accumulators<A> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 /// Element-wise `a += b`, in parallel for long slices.
 pub fn add_into(a: &mut [f64], b: &[f64]) {
     const CHUNK: usize = 1 << 14;
@@ -159,6 +208,19 @@ mod tests {
                 accumulate(1000, || vec![0u64; 2], |a, i| a[i % 2] += i as u64, add)
             });
             assert_eq!(sum, [(0..1000).step_by(2).sum::<u64>(), (1..1000).step_by(2).sum::<u64>()]);
+        }
+    }
+
+    #[test]
+    fn accumulators_add_every_item_of_every_loop_once() {
+        for n in [1, 3] {
+            let sum = pool(n).install(|| {
+                let acc = Accumulators::new();
+                acc.run(100, || 0u64, |a, i| *a += i as u64);
+                acc.run(10, || 0u64, |a, i| *a += 1000 * i as u64);
+                acc.finish(|| 0, |a, b| *a += b)
+            });
+            assert_eq!(sum, 4950 + 45000);
         }
     }
 

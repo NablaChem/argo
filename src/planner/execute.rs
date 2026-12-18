@@ -13,6 +13,8 @@ pub struct RunCtx<'r, 'a> {
     tolerance: f64,
     /// Edge ids from the outermost step down to this one.
     path: Vec<&'static str>,
+    /// The output shape the plan chose for this step.
+    shape: &'r super::Shape,
 }
 
 impl RunCtx<'_, '_> {
@@ -23,6 +25,11 @@ impl RunCtx<'_, '_> {
     /// Memory a plan may use.
     pub fn memory_bytes(&self) -> u64 {
         self.planner.memory_bytes
+    }
+
+    /// The output shape the plan chose for this step (among the edge's variants).
+    pub fn shape(&self) -> &super::Shape {
+        self.shape
     }
 
     /// Scratch space a plan may use on disk.
@@ -122,7 +129,8 @@ impl Planner<'_> {
                     .collect();
                 // On the step's cores, dense matrix operations included.
                 let path = [path, &[step.id]].concat();
-                let mut ctx = RunCtx { planner: self, cores: step.cores, sub: &step.sub, tolerance, path };
+                let mut ctx =
+                    RunCtx { planner: self, cores: step.cores, sub: &step.sub, tolerance, path, shape: &step.shape };
                 let outer = faer::get_global_parallelism();
                 faer::set_global_parallelism(if step.cores == 1 {
                     faer::Par::Seq
