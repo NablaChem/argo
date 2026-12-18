@@ -142,8 +142,10 @@ impl Edge for EriDf {
         let full = cost(na, *screened_pair_work, *aux_work, pairs, ctx.cores());
         let whole = shape(*nbf, *naux, pairs as usize, *screened_pair_work);
         let mut out = vec![(full, Shape::Eri(whole.clone()))];
-        if full.memory_bytes <= ctx.memory_bytes() {
-            return out; // the disk would only cost time
+        // With the tensor well within memory the disk would only cost time (and measuring it);
+        // above half of it, other steps' memory may not fit next to it.
+        if full.memory_bytes <= ctx.memory_bytes() / 2 {
+            return out;
         }
         let Some(speed) = ctx.disk_speed() else { return out };
         for share in MEMORY_SHARES {

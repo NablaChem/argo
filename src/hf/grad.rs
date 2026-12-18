@@ -165,7 +165,8 @@ fn fitted_cost(inputs: &[&Shape], hessian: bool, ctx: &PlanCtx) -> Option<(Estim
             + nv * nv * no * no * na
             + (nv * no).powi(3) / 3.0
     } else {
-        na * 2.0 * n * n * nm
+        // Per auxiliary function: (P|μν) C_o, and Γ3 = c_P D − 2 C_o Z_P C_oᵀ.
+        na * 4.0 * n * n * no
     };
     let serial = ints + crate::integrals::SECONDS_PER_FLOP * flops;
     let memory = if hessian {
@@ -177,7 +178,9 @@ fn fitted_cost(inputs: &[&Shape], hessian: bool, ctx: &PlanCtx) -> Option<(Estim
             + 3.0 * na * na)
             + (ctx.cores() as f64) * 128e6
     } else {
-        8.0 * (3.0 * na * nm * no + na * na + ctx.cores() as f64 * 3.0 * n * n)
+        // Occupied-block MO integrals (B and Z), the metric and its factor, and per core the
+        // integrals of an auxiliary shell as dense matrices (up to 9 functions) and its Γ.
+        8.0 * (2.0 * na * no * no + 2.0 * na * na + ctx.cores() as f64 * 18.0 * n * n)
     };
     Some((
         Estimate {

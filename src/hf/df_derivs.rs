@@ -45,7 +45,8 @@ pub struct Fitting<'a> {
 pub struct Fitted {
     pub nmo: usize,
     pub nocc: usize,
-    /// B = L⁻¹ (P|pq) for p all MOs, q occupied: naux × nmo·nocc column-major, column p·nocc + q.
+    /// B = L⁻¹ (P|pq) for p all MOs (occupied only for the gradient), q occupied: naux × nmo·nocc
+    /// column-major, column p·nocc + q.
     pub bpo: Vec<f64>,
     /// Z = V⁻¹ (P|pq), same layout.
     zpo: Vec<f64>,
@@ -157,7 +158,9 @@ impl<'a> Fitting<'a> {
     pub fn fitted(&self, cmat: &Mat<f64>, nocc: usize, vv: bool) -> Fitted {
         let (n, nmo, naux) = (self.basis.nbf, cmat.ncols(), self.naux);
         let nvir = nmo - nocc;
-        let (npo, nvv) = (nmo * nocc, if vv { nvir * nvir } else { 0 });
+        // The gradient needs the occupied block only: rows p of (P|pq) for p < prows.
+        let prows = if vv { nmo } else { nocc };
+        let (npo, nvv) = (prows * nocc, if vv { nvir * nvir } else { 0 });
         let mut tpo = vec![0.0; naux * npo];
         let mut tvv = vec![0.0; naux * nvv];
         {
@@ -172,10 +175,17 @@ impl<'a> Fitting<'a> {
                         let pf = self.astart[p] + k;
                         let mut x = Mat::<f64>::zeros(n, cols);
                         matmul(x.as_mut(), Accum::Replace, m, cmat.subcols(0, cols), 1.0, Par::Seq);
-                        let mut po = Mat::<f64>::zeros(nmo, nocc);
-                        matmul(po.as_mut(), Accum::Replace, cmat.transpose(), x.subcols(0, nocc), 1.0, Par::Seq);
+                        let mut po = Mat::<f64>::zeros(prows, nocc);
+                        matmul(
+                            po.as_mut(),
+                            Accum::Replace,
+                            cmat.subcols(0, prows).transpose(),
+                            x.subcols(0, nocc),
+                            1.0,
+                            Par::Seq,
+                        );
                         for q in 0..nocc {
-                            for r in 0..nmo {
+                            for r in 0..prows {
                                 // SAFETY: row pf of the column-major arrays is this item's alone.
                                 unsafe { opo.write((r * nocc + q) * naux + pf, po[(r, q)]) };
                             }
