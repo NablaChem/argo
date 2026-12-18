@@ -22,17 +22,24 @@ const SECONDS_SETUP: f64 = 5e-3;
 /// Seconds per floating-point operation of dense matrix products (single core).
 pub const SECONDS_PER_FLOP: f64 = 2.5e-11;
 
+/// Columns of the three-index integrals fitted at a time.
+const BLOCK_COLUMNS: usize = 1024;
+
+/// The fitting operator applied to the three-index integrals.
+enum Fit {
+    Cholesky(Mat<f64>),
+    Eigen(Mat<f64>),
+}
+
 /// Fitted three-index integrals over the significant function pairs.
 pub struct DfTensor {
     pub nbf: usize,
     pub naux: usize,
-    /// Function pairs (μ, ν), μ ≥ ν, in increasing order of (μ, ν).
+    /// Function pairs (μ, ν), μ ≥ ν.
     pub pairs: Vec<(u32, u32)>,
     /// B^P_μν at `b[c + npair P]` for pair c: auxiliary-major, so that the pairs of one
     /// auxiliary function are contiguous.
     pub b: Vec<f64>,
-    /// The same in single precision, for J/K builds that may be less precise.
-    pub b32: Vec<f32>,
 }
 
 pub struct EriDf;
@@ -74,7 +81,7 @@ impl Edge for EriDf {
 pub fn cost(naux: f64, pair_work: f64, aux_work: f64, pairs: f64) -> Estimate {
     Estimate {
         time_s: SECONDS_SETUP + SECONDS_PER_WORK3 * pair_work * aux_work + SECONDS_PER_FLOP * naux * naux * pairs,
-        memory_bytes: (pairs * naux * 16.0) as u64, // T and B at once while fitting
+        memory_bytes: (pairs * naux * 8.0) as u64,
     }
 }
 
@@ -86,7 +93,6 @@ pub fn shape(nbf: usize, naux: usize, pairs: usize, screened_pair_work: f64) -> 
 /// Schwarz bound is below `threshold` are left out.
 pub fn build(basis: &Basis, aux: &Basis, threshold: f64) -> DfTensor {
     let n = basis.nbf;
-    let npair = n * (n + 1) / 2;
     let (mut w, mut block) = (Work::default(), Vec::new());
     let ap: Vec<Pair> = (0..aux.shells.len()).map(|p| Pair::with_unit(aux, p)).collect();
     let start: Vec<usize> = aux.shells.iter().map(|s| s.start).collect();
@@ -111,76 +117,81 @@ pub fn build(basis: &Basis, aux: &Basis, threshold: f64) -> DfTensor {
         .map(|p| (0..ap[p].nfunc().0).map(|i| v[(start[p] + i, start[p] + i)]).fold(0.0, f64::max).sqrt())
         .collect();
 
-    // (P|μν) for μ ≥ ν, a column per function pair of the significant shell pairs only (the
-    // fitting acts on the auxiliary index, so negligible pairs stay negligible).
-    let orbital = Direct::new(basis);
-    let qmax = qaux.iter().fold(0.0f64, |a, &b| a.max(b));
-    let mut column = vec![u32::MAX; npair];
-    for pi in orbital.pairs().iter().filter(|pi| pi.bound * qmax >= threshold) {
-        for i in 0..pi.nfa {
-            for j in 0..pi.nfb {
-                let (mu, nu) = (pi.start_a + i, pi.start_b + j);
-                column[if mu >= nu { mu * (mu + 1) / 2 + nu } else { nu * (nu + 1) / 2 + mu }] = 0;
-            }
-        }
-    }
-    // Columns in increasing (μ, ν), the order of the packed index.
-    let mut pairs = Vec::new();
-    for mu in 0..n {
-        for nu in 0..=mu {
-            let c = &mut column[mu * (mu + 1) / 2 + nu];
-            if *c == 0 {
-                *c = pairs.len() as u32;
-                pairs.push((mu as u32, nu as u32));
-            }
-        }
-    }
-    let ncol = pairs.len();
-    let mut t = Mat::<f64>::zeros(na, ncol);
-    for (ib, pi) in orbital.pairs().iter().enumerate() {
-        for p in 0..ap.len() {
-            if pi.bound * qaux[p] < threshold {
-                continue;
-            }
-            quartet(orbital.pair(ib), &ap[p], &mut w, &mut block);
-            let fp = ap[p].nfunc().0;
-            for i in 0..pi.nfa {
-                for j in 0..pi.nfb {
-                    let (mu, nu) = (pi.start_a + i, pi.start_b + j);
-                    let col = column[if mu >= nu { mu * (mu + 1) / 2 + nu } else { nu * (nu + 1) / 2 + mu }] as usize;
-                    let src = &block[(i * pi.nfb + j) * fp..][..fp];
-                    for (k, &x) in src.iter().enumerate() {
-                        t[(start[p] + k, col)] = x;
-                    }
-                }
-            }
-        }
-    }
-
-    // B = L⁻¹ T; if the metric is numerically singular, its eigenvectors above a cutoff instead.
-    let t = match v.llt(Side::Lower) {
-        Ok(llt) => {
-            faer::linalg::triangular_solve::solve_lower_triangular_in_place(llt.L(), t.as_mut(), Par::Seq);
-            t
-        }
+    // The fitting operator: L⁻¹ with (P|Q) = L Lᵀ or, if the metric is numerically singular,
+    // s^-½ Uᵀ over its eigenvectors above a cutoff.
+    let fit = match v.llt(Side::Lower) {
+        Ok(llt) => Fit::Cholesky(llt.L().to_owned()),
         Err(_) => {
             let evd = v.self_adjoint_eigen(Side::Lower).expect("symmetric eigensolver failed");
             let (s, u) = (evd.S().column_vector(), evd.U());
             let smax = (0..na).map(|k| s[k]).fold(0.0, f64::max);
             let keep: Vec<usize> = (0..na).filter(|&k| s[k] > 1e-12 * smax).collect();
-            let m = Mat::from_fn(keep.len(), na, |k, q| u[(q, keep[k])] / s[keep[k]].sqrt());
-            &m * &t
+            Fit::Eigen(Mat::from_fn(keep.len(), na, |k, q| u[(q, keep[k])] / s[keep[k]].sqrt()))
         }
     };
-    let naux = t.nrows();
+    let naux = match &fit {
+        Fit::Cholesky(_) => na,
+        Fit::Eigen(m) => m.nrows(),
+    };
 
+    // (P|μν) for μ ≥ ν, a column per function pair of the significant shell pairs only (the
+    // fitting acts on the auxiliary index, so negligible pairs stay negligible), in the order of
+    // the shell pairs.
+    let orbital = Direct::new(basis);
+    let qmax = qaux.iter().fold(0.0f64, |a, &b| a.max(b));
+    let significant: Vec<usize> =
+        (0..orbital.pairs().len()).filter(|&ib| orbital.pairs()[ib].bound * qmax >= threshold).collect();
+    let functions = |ib: usize| {
+        let pi = orbital.pairs()[ib];
+        (0..pi.nfa)
+            .flat_map(move |i| (0..pi.nfb).map(move |j| (i, j, pi.start_a + i, pi.start_b + j)))
+            .filter(move |&(i, j, _, _)| pi.a != pi.b || i >= j)
+            .map(|(i, j, mu, nu)| (i, j, mu.max(nu), mu.min(nu)))
+    };
+    let pairs: Vec<(u32, u32)> =
+        significant.iter().flat_map(|&ib| functions(ib)).map(|(_, _, mu, nu)| (mu as u32, nu as u32)).collect();
+    let ncol = pairs.len();
+
+    // Fitted in blocks of shell pairs, each written straight into B: T is never held whole.
     let mut b = vec![0.0; naux * ncol];
-    for c in 0..ncol {
-        for (p, &x) in t.col_as_slice(c).iter().enumerate() {
-            b[c + ncol * p] = x;
+    let (mut first, mut c0) = (0, 0);
+    while first < significant.len() {
+        let (mut last, mut width) = (first, 0);
+        while last < significant.len() && (width < BLOCK_COLUMNS || last == first) {
+            width += functions(significant[last]).count();
+            last += 1;
         }
+        let mut t = Mat::<f64>::zeros(na, width);
+        let mut c = 0;
+        for &ib in &significant[first..last] {
+            let pi = orbital.pairs()[ib];
+            let cols: Vec<(usize, usize)> = functions(ib).map(|(i, j, _, _)| (i, j)).collect();
+            for p in 0..ap.len() {
+                if pi.bound * qaux[p] < threshold {
+                    continue;
+                }
+                quartet(orbital.pair(ib), &ap[p], &mut w, &mut block);
+                let fp = ap[p].nfunc().0;
+                for (k, &(i, j)) in cols.iter().enumerate() {
+                    let src = &block[(i * pi.nfb + j) * fp..][..fp];
+                    t.col_as_slice_mut(c + k)[start[p]..][..fp].copy_from_slice(src);
+                }
+            }
+            c += cols.len();
+        }
+        let t = match &fit {
+            Fit::Cholesky(l) => {
+                faer::linalg::triangular_solve::solve_lower_triangular_in_place(l.as_ref(), t.as_mut(), Par::Seq);
+                t
+            }
+            Fit::Eigen(m) => m * &t,
+        };
+        for p in 0..naux {
+            for (k, o) in b[c0 + ncol * p..][..width].iter_mut().enumerate() {
+                *o = t[(p, k)];
+            }
+        }
+        (first, c0) = (last, c0 + width);
     }
-    drop(t);
-    let b32 = b.iter().map(|&x| x as f32).collect();
-    DfTensor { nbf: n, naux, pairs, b, b32 }
+    DfTensor { nbf: n, naux, pairs, b }
 }

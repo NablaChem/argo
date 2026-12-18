@@ -62,7 +62,7 @@ pub fn cost(nbf: usize, naux: usize, nocc: usize) -> Estimate {
 /// J and K for a symmetric positive semidefinite density, K in single precision if `single`.
 pub fn jk_df(t: &DfTensor, d: &Mat<f64>, single: bool) -> (Mat<f64>, Mat<f64>) {
     let j = coulomb(t, d);
-    let k = if single { exchange(&t.b32, t, d) } else { exchange(&t.b, t, d) };
+    let k = if single { exchange::<f32>(t, d) } else { exchange::<f64>(t, d) };
     (j, k)
 }
 
@@ -111,7 +111,7 @@ const BLOCK: usize = 1 << 22;
 /// K = Σ_P (B^P L)(B^P L)ᵀ with D = L Lᵀ, over blocks of auxiliary functions: X[μ + n p, i] =
 /// (B^p L)_μi is the n × (m r) matrix Y[μ, p + m i], and K += Y Yᵀ (lower half, mirrored at the
 /// end).
-fn exchange<T: Real>(b: &[T], t: &DfTensor, d: &Mat<f64>) -> Mat<f64> {
+fn exchange<T: Real>(t: &DfTensor, d: &Mat<f64>) -> Mat<f64> {
     let (n, na) = (t.nbf, t.naux);
     let l = pivoted_cholesky(d);
     let r = l.ncols();
@@ -127,8 +127,8 @@ fn exchange<T: Real>(b: &[T], t: &DfTensor, d: &Mat<f64>) -> Mat<f64> {
     while p0 < na {
         let mm = m.min(na - p0);
         for p in 0..mm {
-            for (&v, &(mu, nu)) in b[np * (p0 + p)..][..np].iter().zip(&t.pairs) {
-                let (mu, nu) = (mu as usize, nu as usize);
+            for (&v, &(mu, nu)) in t.b[np * (p0 + p)..][..np].iter().zip(&t.pairs) {
+                let (mu, nu, v) = (mu as usize, nu as usize, T::of(v));
                 slice[mu + n * nu] = v;
                 slice[nu + n * mu] = v;
             }
