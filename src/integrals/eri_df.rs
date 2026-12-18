@@ -20,7 +20,7 @@ pub const SECONDS_PER_WORK3: f64 = 1.0e-8;
 const SECONDS_SETUP: f64 = 5e-3;
 
 /// Seconds per floating-point operation of dense matrix products (single core).
-pub const SECONDS_PER_FLOP: f64 = 2.5e-11;
+pub const SECONDS_PER_FLOP: f64 = 2.0e-11;
 
 /// Columns of the three-index integrals fitted at a time.
 const BLOCK_COLUMNS: usize = 1024;
