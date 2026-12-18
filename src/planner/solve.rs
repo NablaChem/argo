@@ -21,6 +21,8 @@ pub struct Step {
     pub(super) edge: usize,
     pub estimate: Estimate,
     pub shape: Shape,
+    /// Cores the step runs on.
+    pub cores: usize,
     /// Plans of inner steps requested by a composite edge, by target kind.
     pub sub: Vec<(Kind, Plan, usize)>,
 }
@@ -65,6 +67,7 @@ impl Plan {
                     "edge": s.id,
                     "estimated_time_s": s.estimate.time_s,
                     "estimated_memory_bytes": s.estimate.memory_bytes,
+                    "cores": s.cores,
                     "shape": format!("{:?}", s.shape),
                     "sub": sub,
                 })
@@ -90,6 +93,8 @@ pub struct Planner<'a> {
     pub(super) memory_bytes: u64,
     /// Cores offered to every edge.
     pub(super) cores: usize,
+    /// Thread pools by size, made when first needed.
+    pub(super) pools: Mutex<Vec<(usize, std::sync::Arc<rayon::ThreadPool>)>>,
     pub(super) allowed: Vec<bool>,
     forced: Vec<&'static str>,
     /// When set, every cost estimate made while solving is recorded here.
@@ -123,6 +128,7 @@ pub struct PlanCtx<'p, 'a> {
     /// Producers of the owner's inputs (for tracing inner estimates back to them).
     via: Vec<&'static str>,
     sub: Vec<(Kind, Plan, usize)>,
+    use_cores: Option<usize>,
 }
 
 impl PlanCtx<'_, '_> {
@@ -135,10 +141,15 @@ impl PlanCtx<'_, '_> {
         self.planner.memory_bytes
     }
 
-    /// Cores the edge is offered. Its estimate is the wall time on these cores: how well its work
-    /// spreads over them is the edge's own model (see [`crate::par::wall_time`]).
+    /// Cores the edge is offered. Its estimate is its wall time on these, or on fewer if it says so
+    /// with [`PlanCtx::use_cores`].
     pub fn cores(&self) -> usize {
         self.planner.cores
+    }
+
+    /// Run this step on `cores` of the offered cores.
+    pub fn use_cores(&mut self, cores: usize) {
+        self.use_cores = Some(cores.clamp(1, self.planner.cores));
     }
 
     /// Cheapest way to produce `target` from `given`, repeated `repetitions` times (e.g. once per
@@ -206,7 +217,16 @@ impl<'a> Planner<'a> {
             })
             .collect();
         let forced = forced.iter().map(|e| e.id()).collect();
-        Ok(Self { edges, accuracy, memory_bytes, cores: 1, allowed, forced, trace: Mutex::new(None) })
+        Ok(Self {
+            edges,
+            accuracy,
+            memory_bytes,
+            cores: 1,
+            pools: Mutex::new(Vec::new()),
+            allowed,
+            forced,
+            trace: Mutex::new(None),
+        })
     }
 
     /// Offer `cores` cores to every edge (one by default).
@@ -306,7 +326,7 @@ impl<'a> Planner<'a> {
                     .iter()
                     .map(|k| p.steps.iter().find(|s| s.kind == *k).map_or_else(|| outer_producer(*k), |s| s.id))
                     .collect();
-                let mut ctx = PlanCtx { planner: self, owner: idx, via: via.clone(), sub: Vec::new() };
+                let mut ctx = PlanCtx { planner: self, owner: idx, via: via.clone(), sub: Vec::new(), use_cores: None };
                 let Some((estimate, shape)) = edge.estimate(&shapes, &mut ctx) else {
                     self.record(edge.id(), via, Outcome::NotApplicable);
                     continue;
@@ -316,9 +336,9 @@ impl<'a> Planner<'a> {
                     continue;
                 }
                 self.record(edge.id(), via, Outcome::Estimated(estimate));
-                let sub = ctx.sub;
+                let (sub, cores) = (ctx.sub, ctx.use_cores.unwrap_or(self.cores));
                 p.known.push((kind, shape.clone()));
-                p.steps.push(Step { kind, id: edge.id(), edge: idx, estimate, shape, sub });
+                p.steps.push(Step { kind, id: edge.id(), edge: idx, estimate, shape, cores, sub });
                 out.push(p);
             }
         }

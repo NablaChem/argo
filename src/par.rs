@@ -135,6 +135,14 @@ pub fn wall_time(serial_s: f64, cores: usize, efficiency: f64) -> f64 {
     serial_s / (1.0 + efficiency * (crate::machine::capacity(cores.max(1)) - 1.0))
 }
 
+/// The number of cores, up to `offered`, for which `time` is least, and that time.
+pub fn best_cores(offered: usize, time: impl Fn(usize) -> f64) -> (usize, f64) {
+    (1..=offered.max(1)).map(|c| (c, time(c))).min_by(|a, b| a.1.total_cmp(&b.1)).unwrap()
+}
+
+/// Time per element of an accumulator a further core zeroes and adds up.
+pub const SECONDS_PER_ACCUMULATED: f64 = 1e-9;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -165,6 +173,11 @@ mod tests {
         let d = Disjoint::new(&mut v);
         pool(3).install(|| for_each(1000, |i| unsafe { d.write(i, 2 * i) }));
         assert!(v.iter().enumerate().all(|(i, &x)| x == 2 * i));
+    }
+
+    #[test]
+    fn best_cores_minimize_the_time() {
+        assert_eq!(best_cores(10, |c| (c as f64 - 3.0).abs()), (3, 0.0));
     }
 
     #[test]

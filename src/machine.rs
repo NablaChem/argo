@@ -27,6 +27,12 @@ pub fn capacity(cores: usize) -> f64 {
     cores.min(fast) as f64 + EFFICIENCY_CORE_SPEED * cores.saturating_sub(fast) as f64
 }
 
+/// The same for loops split evenly over the cores (dense linear algebra): only the fastest cores
+/// add to it, slower ones would hold up the others.
+pub fn capacity_evenly_split(cores: usize) -> f64 {
+    cores.min(fast_cores().unwrap_or(cores)) as f64
+}
+
 /// Number of performance cores, if the machine has cores of different speeds.
 fn fast_cores() -> Option<usize> {
     #[cfg(target_os = "macos")]

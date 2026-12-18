@@ -82,9 +82,14 @@ const TOLERANCE_SHARE: f64 = 0.01;
 /// Rough; to be calibrated.
 pub(crate) const SECONDS_PER_N3: f64 = 1.0e-9;
 
-/// Share of every further core the dense linear algebra puts to use (the diagonalization scales
-/// poorly at these sizes): measured about 0.3 (decane, cc-pVDZ, on 4 and 10 cores).
-pub(crate) const DENSE_EFFICIENCY: f64 = 0.3;
+/// Wall time of the dense linear algebra of one iteration on `cores`. faer splits it evenly over
+/// the cores, and every further core costs synchronization: measured, the best is one core below
+/// n ≈ 60 and the performance cores above (Apple M4, n = 30 to 1000).
+pub(crate) fn dense_time(n: usize, cores: usize) -> f64 {
+    let n = n as f64;
+    let capacity = crate::machine::capacity_evenly_split(cores);
+    SECONDS_PER_N3 * n.powi(3) / (1.0 + 0.7 * (capacity - 1.0)) + (cores - 1) as f64 * (5e-5 + 1e-9 * n * n)
+}
 
 /// The SCF iteration: DIIS on the orthogonalized commutator Xᵀ(FDS − SDF)X, incremental J/K.
 ///
@@ -121,14 +126,9 @@ impl Edge for Scf {
             scf_iterations,
         )?;
         let n = *nbf as f64;
-        let dense = Estimate {
-            time_s: crate::par::wall_time(
-                scf_iterations as f64 * SECONDS_PER_N3 * n.powi(3),
-                ctx.cores(),
-                DENSE_EFFICIENCY,
-            ),
-            memory_bytes: ((2 * DIIS_SPACE + 8) as f64 * n * n * 8.0) as u64,
-        };
+        let (cores, time) = crate::par::best_cores(ctx.cores(), |c| scf_iterations as f64 * dense_time(*nbf, c));
+        ctx.use_cores(cores);
+        let dense = Estimate { time_s: time, memory_bytes: ((2 * DIIS_SPACE + 8) as f64 * n * n * 8.0) as u64 };
         Some((jk.then(dense), Shape::Scf { nbf: *nbf, nmo: *nmo, nocc }))
     }
 

@@ -42,30 +42,36 @@ impl Edge for S8Packed {
         }
         let n = *nbf as f64;
         // J and K, and an accumulator pair per core.
-        let cores = ctx.cores();
-        let cost = Estimate {
-            time_s: crate::par::wall_time(SECONDS_PER_N4 * n.powi(4), cores, EFFICIENCY),
-            memory_bytes: ((2 + 2 * cores) as f64 * n * n * 8.0) as u64,
-        };
+        let (cores, time) = crate::par::best_cores(ctx.cores(), |c| {
+            crate::par::wall_time(SECONDS_PER_N4 * n.powi(4), c, EFFICIENCY)
+                + (c - 1) as f64 * crate::par::SECONDS_PER_ACCUMULATED * 2.0 * n * n
+        });
+        ctx.use_cores(cores);
+        let cost = Estimate { time_s: time, memory_bytes: ((2 + 2 * cores) as f64 * n * n * 8.0) as u64 };
         Some((cost, Shape::Jk { nbf: *nbf }))
     }
 
     fn run(&self, inputs: &[&Value], _: &mut RunCtx) -> Result<Value, String> {
         let [Value::Eri(Eri::S8Packed(eri)), d] = inputs else { unreachable!() };
-        let d = d.mat();
-        let n = d.nrows();
-        // Rows i on all cores, the longest first, each core adding into J and K of its own.
-        let (jt, kt) = crate::par::accumulate(
-            n,
-            || (vec![0.0; n * n], vec![0.0; n * n]),
-            |(jt, kt), x| jk_s8_row(n - 1 - x, eri, d, jt, kt),
-            |(ja, ka), (jb, kb)| {
-                crate::par::add_into(ja, &jb);
-                crate::par::add_into(ka, &kb);
-            },
-        );
-        Ok(Value::Jk { j: sym_from_accumulator(&jt, n), k: sym_from_accumulator(&kt, n) })
+        let (j, k) = jk_s8_all(eri, d.mat());
+        Ok(Value::Jk { j, k })
     }
+}
+
+/// J and K on the cores of the pool the caller runs on.
+pub fn jk_s8_all(eri: &[f64], d: &Mat<f64>) -> (Mat<f64>, Mat<f64>) {
+    let n = d.nrows();
+    // Rows i on all cores, the longest first, each core adding into J and K of its own.
+    let (jt, kt) = crate::par::accumulate(
+        n,
+        || (vec![0.0; n * n], vec![0.0; n * n]),
+        |(jt, kt), x| jk_s8_row(n - 1 - x, eri, d, jt, kt),
+        |(ja, ka), (jb, kb)| {
+            crate::par::add_into(ja, &jb);
+            crate::par::add_into(ka, &kb);
+        },
+    );
+    (sym_from_accumulator(&jt, n), sym_from_accumulator(&kt, n))
 }
 
 const W: usize = 4;

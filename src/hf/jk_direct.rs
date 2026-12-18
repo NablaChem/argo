@@ -45,11 +45,12 @@ impl Edge for JkDirect {
         let n = *nbf as f64;
         let compute = crate::integrals::SECONDS_PER_WORK2 * w * w / 2.0 * (1.0 - eri.cached_fraction);
         // J and K, and an accumulator pair per core.
-        let cores = ctx.cores();
-        let cost = Estimate {
-            time_s: crate::par::wall_time(compute + SECONDS_PER_VALUE * eri.values as f64, cores, EFFICIENCY),
-            memory_bytes: ((2 + 2 * cores) as f64 * n * n * 8.0) as u64,
-        };
+        let (cores, time) = crate::par::best_cores(ctx.cores(), |c| {
+            crate::par::wall_time(compute + SECONDS_PER_VALUE * eri.values as f64, c, EFFICIENCY)
+                + (c - 1) as f64 * crate::par::SECONDS_PER_ACCUMULATED * 2.0 * n * n
+        });
+        ctx.use_cores(cores);
+        let cost = Estimate { time_s: time, memory_bytes: ((2 + 2 * cores) as f64 * n * n * 8.0) as u64 };
         Some((cost, Shape::Jk { nbf: *nbf }))
     }
 

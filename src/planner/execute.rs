@@ -1,5 +1,6 @@
 //! Running a plan.
 
+use std::sync::Arc;
 use std::time::Instant;
 
 use super::{Accuracy, Kind, Plan, Planner, Value};
@@ -7,6 +8,7 @@ use super::{Accuracy, Kind, Plan, Planner, Value};
 /// What an algorithm may ask of the executor while it runs.
 pub struct RunCtx<'r, 'a> {
     planner: &'r Planner<'a>,
+    cores: usize,
     sub: &'r [(Kind, Plan, usize)],
     tolerance: f64,
 }
@@ -23,7 +25,7 @@ impl RunCtx<'_, '_> {
 
     /// Cores the step runs on: it runs inside a thread pool of this size (see [`crate::par`]).
     pub fn cores(&self) -> usize {
-        self.planner.cores
+        self.cores
     }
 
     /// Absolute error the result of this step may have, beyond the accuracy level's thresholds:
@@ -62,13 +64,20 @@ impl RunCtx<'_, '_> {
 impl Planner<'_> {
     /// Execute `plan` on the given values; returns the value of every target, in the order of
     /// `plan.targets`.
-    /// Every step runs inside one thread pool with the cores offered to the edges; dense matrix
-    /// operations use the same pool.
     pub fn execute(&self, plan: &Plan, given: Vec<(Kind, Value)>) -> Result<Vec<(Kind, Value)>, String> {
         let refs: Vec<(Kind, &Value)> = given.iter().map(|(k, v)| (*k, v)).collect();
-        let pool = rayon::ThreadPoolBuilder::new().num_threads(self.cores).build().map_err(|e| e.to_string())?;
-        faer::set_global_parallelism(if self.cores == 1 { faer::Par::Seq } else { faer::Par::rayon(self.cores) });
-        pool.install(|| self.run(plan, &refs, true, 0.0))
+        self.pool(self.cores)?.install(|| self.run(plan, &refs, true, 0.0))
+    }
+
+    /// The thread pool with `cores` threads.
+    fn pool(&self, cores: usize) -> Result<Arc<rayon::ThreadPool>, String> {
+        let mut pools = self.pools.lock().unwrap();
+        if let Some((_, p)) = pools.iter().find(|(n, _)| *n == cores) {
+            return Ok(p.clone());
+        }
+        let p = Arc::new(rayon::ThreadPoolBuilder::new().num_threads(cores).build().map_err(|e| e.to_string())?);
+        pools.push((cores, p.clone()));
+        Ok(p)
     }
 
     fn run(
@@ -95,8 +104,21 @@ impl Planner<'_> {
                             .expect("planner bug: input neither given nor produced")
                     })
                     .collect();
-                let mut ctx = RunCtx { planner: self, sub: &step.sub, tolerance };
-                edge.run(&inputs, &mut ctx)?
+                // On the step's cores, dense matrix operations included.
+                let mut ctx = RunCtx { planner: self, cores: step.cores, sub: &step.sub, tolerance };
+                let outer = faer::get_global_parallelism();
+                faer::set_global_parallelism(if step.cores == 1 {
+                    faer::Par::Seq
+                } else {
+                    faer::Par::rayon(step.cores)
+                });
+                let value = if rayon::current_thread_index().is_some() && rayon::current_num_threads() == step.cores {
+                    edge.run(&inputs, &mut ctx) // already in a pool of this size
+                } else {
+                    self.pool(step.cores)?.install(|| edge.run(&inputs, &mut ctx))
+                };
+                faer::set_global_parallelism(outer);
+                value?
             };
             if report {
                 println!("  {:<20} {:>9.3} s", step.id, t.elapsed().as_secs_f64());

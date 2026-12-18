@@ -42,7 +42,9 @@ impl Edge for JkDf {
         if eri.layout != EriLayout::Df || ctx.accuracy() == Accuracy::Spectroscopic {
             return None;
         }
-        Some((cost(*nbf, eri.aux, *nocc, ctx.cores()), Shape::Jk { nbf: *nbf }))
+        let (cores, _) = crate::par::best_cores(ctx.cores(), |c| cost(*nbf, eri.aux, *nocc, c).time_s);
+        ctx.use_cores(cores);
+        Some((cost(*nbf, eri.aux, *nocc, cores), Shape::Jk { nbf: *nbf }))
     }
 
     fn run(&self, inputs: &[&Value], ctx: &mut RunCtx) -> Result<Value, String> {
@@ -59,7 +61,8 @@ pub fn cost(nbf: usize, naux: usize, nocc: usize, cores: usize) -> Estimate {
     // Per core: a block of X, an auxiliary function's matrix and a share of K.
     let block = (BLOCK as f64).min(n * no * na);
     Estimate {
-        time_s: crate::par::wall_time(SECONDS_PER_FLOP * n * n * na * (4.0 + 0.75 * 3.0 * no), cores, EFFICIENCY),
+        time_s: crate::par::wall_time(SECONDS_PER_FLOP * n * n * na * (4.0 + 0.75 * 3.0 * no), cores, EFFICIENCY)
+            + (cores - 1) as f64 * crate::par::SECONDS_PER_ACCUMULATED * 3.0 * n * n,
         memory_bytes: ((cores as f64 * (block + 2.0 * n * n) + 3.0 * n * n) * 8.0) as u64,
     }
 }

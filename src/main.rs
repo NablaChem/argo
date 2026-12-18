@@ -78,14 +78,16 @@ fn run(path: &str) -> Result<serde_json::Value, String> {
     let plan = planner.solve(&shapes, &targets).map_err(|e| e.to_string())?;
     println!("plan ({} estimated on {cores} cores)", planner::graph::time(plan.cost().time_s));
     for step in &plan.steps {
-        println!("  {:<14} {:<20} {}", format!("{:?}", step.kind), step.id, planner::graph::time(step.estimate.time_s));
+        let time = planner::graph::time(step.estimate.time_s);
+        println!("  {:<14} {:<20} {time:<9} ×{}", format!("{:?}", step.kind), step.id, step.cores);
         for (_, sub, n) in &step.sub {
             for inner in &sub.steps {
+                let time = planner::graph::time(inner.estimate.time_s);
                 println!(
-                    "    {:<12} {:<20} {} × {n}",
+                    "    {:<12} {:<20} {time:<9} ×{} {n} times",
                     format!("{:?}", inner.kind),
                     inner.id,
-                    planner::graph::time(inner.estimate.time_s)
+                    inner.cores
                 );
             }
         }

@@ -17,9 +17,7 @@ use faer::{Mat, Scale};
 
 use super::jk_df::{self, jk_df};
 use super::linalg::{dot, max_abs};
-use super::{
-    DENSE_EFFICIENCY, MAX_ITER, REBUILD, SECONDS_PER_N3, ScfResult, density, guess_sad, iterate, orthogonalize,
-};
+use super::{MAX_ITER, REBUILD, ScfResult, density, guess_sad, iterate, orthogonalize};
 use crate::integrals::eri_df;
 use crate::planner::{Edge, Estimate, Kind, PlanCtx, RunCtx, Shape, Value};
 
@@ -70,19 +68,19 @@ impl Edge for DfRefined {
         if *multiplicity != 1 || nelec % 2 != 0 || nelec / 2 > *nmo {
             return None;
         }
-        let (n, nocc) = (*nbf as f64, nelec / 2);
+        let nocc = nelec / 2;
         let density = Shape::Density { nbf: *nbf, nocc, scf_iterations: EXACT_BUILDS };
         let exact =
             ctx.subplan(Kind::Jk, &[(Kind::Eri, Shape::Eri(eri.clone())), (Kind::Density, density)], EXACT_BUILDS)?;
-        let cores = ctx.cores();
-        let dense = Estimate {
-            time_s: crate::par::wall_time(SECONDS_PER_N3 * n.powi(3), cores, DENSE_EFFICIENCY),
-            memory_bytes: 0,
+        // The fitted part runs on this step's cores: as many as make it fastest.
+        let fitted = |c: usize| {
+            let dense = Estimate { time_s: super::dense_time(*nbf, c), memory_bytes: 0 };
+            eri_df::cost(*naux as f64, *screened_pair_work, *aux_work, *screened_pair_functions, c)
+                .then(jk_df::cost(*nbf, *naux, nocc, c).then(dense).times(DF_ITERATIONS))
         };
-        let fitted = jk_df::cost(*nbf, *naux, nocc, cores).then(dense).times(DF_ITERATIONS);
-        let cost = eri_df::cost(*naux as f64, *screened_pair_work, *aux_work, *screened_pair_functions, cores)
-            .then(fitted)
-            .then(exact);
+        let (cores, _) = crate::par::best_cores(ctx.cores(), |c| fitted(c).time_s);
+        ctx.use_cores(cores);
+        let cost = fitted(cores).then(exact);
         Some((cost, Shape::Scf { nbf: *nbf, nmo: *nmo, nocc }))
     }
 
