@@ -35,6 +35,22 @@ pub enum Kind {
     Density,
     Jk,
     Scf,
+    /// Energy gradient with respect to the nuclear coordinates.
+    Gradient,
+    /// Second derivatives of the energy with respect to the nuclear coordinates.
+    Hessian,
+}
+
+/// Which energy an SCF solution, and every derivative of it, belongs to. Derivatives must
+/// differentiate the energy they are reported with (geometry optimizations and frequencies need
+/// one consistent surface), so an edge may only produce the model of its inputs: a fitted SCF
+/// only has fitted derivatives, an exact one only exact derivatives. The planner enforces this.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Model {
+    /// Exact two-electron integrals (up to screening at the accuracy level's threshold).
+    Exact,
+    /// Density-fitted J and K with the Coulomb metric (auxiliary basis `JKFIT`).
+    Fitted,
 }
 
 /// How two-electron integrals are held.
@@ -106,7 +122,26 @@ pub enum Shape {
         nbf: usize,
         nmo: usize,
         nocc: usize,
+        model: Model,
     },
+    Gradient {
+        natm: usize,
+        model: Model,
+    },
+    Hessian {
+        natm: usize,
+        model: Model,
+    },
+}
+
+impl Shape {
+    /// The energy model of information that belongs to one (SCF solutions and derivatives).
+    pub fn model(&self) -> Option<Model> {
+        match self {
+            Shape::Scf { model, .. } | Shape::Gradient { model, .. } | Shape::Hessian { model, .. } => Some(*model),
+            _ => None,
+        }
+    }
 }
 
 pub enum Eri {
@@ -123,6 +158,10 @@ pub enum Value {
     Eri(Eri),
     Jk { j: Mat<f64>, k: Mat<f64> },
     Scf(Box<ScfResult>),
+    /// Energy and its gradient (hartree/bohr), one row per atom.
+    Gradient { energy: f64, gradient: Vec<[f64; 3]>, model: Model },
+    /// Energy and the Hessian (hartree/bohr², coordinates 3·atom + direction).
+    Hessian { energy: f64, hessian: Mat<f64>, model: Model },
 }
 
 impl Value {
@@ -190,7 +229,9 @@ impl Value {
             }),
             Value::Eri(Eri::Df(t)) => Shape::Eri(crate::integrals::eri_df_shape(t.nbf, t.naux, t.pairs.len(), 0.0)),
             Value::Jk { j, .. } => Shape::Jk { nbf: j.nrows() },
-            Value::Scf(r) => Shape::Scf { nbf: r.mo_coeff.nrows(), nmo: r.mo_coeff.ncols(), nocc: r.nocc },
+            Value::Scf(r) => Shape::Scf { nbf: r.mo_coeff.nrows(), nmo: r.mo_coeff.ncols(), nocc: r.nocc, model: r.model },
+            Value::Gradient { gradient, model, .. } => Shape::Gradient { natm: gradient.len(), model: *model },
+            Value::Hessian { hessian, model, .. } => Shape::Hessian { natm: hessian.nrows() / 3, model: *model },
         }
     }
 
@@ -206,6 +247,20 @@ impl Value {
                 "iterations": r.iterations,
                 "nocc": r.nocc,
                 "mo_energies": r.mo_energy,
+                "model": format!("{:?}", r.model).to_lowercase(),
+            }),
+            Value::Gradient { energy, gradient, model } => json!({
+                "kind": "forces",
+                "energy": energy,
+                "model": format!("{model:?}").to_lowercase(),
+                "gradient": gradient,
+                "forces": gradient.iter().map(|g| g.map(|x| -x)).collect::<Vec<_>>(),
+            }),
+            Value::Hessian { energy, hessian, model } => json!({
+                "kind": "hessian",
+                "energy": energy,
+                "model": format!("{model:?}").to_lowercase(),
+                "hessian": (0..hessian.nrows()).map(|i| (0..hessian.ncols()).map(|j| hessian[(i, j)]).collect::<Vec<_>>()).collect::<Vec<_>>(),
             }),
             other => json!({ "kind": format!("{:?}", other.kind()) }),
         }
@@ -219,6 +274,8 @@ impl Value {
             Value::Eri(_) => "Eri",
             Value::Jk { .. } => "Jk",
             Value::Scf(_) => "Scf",
+            Value::Gradient { .. } => "Gradient",
+            Value::Hessian { .. } => "Hessian",
         }
     }
 }

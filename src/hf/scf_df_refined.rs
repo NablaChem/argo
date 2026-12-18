@@ -81,7 +81,7 @@ impl Edge for DfRefined {
         let (cores, _) = crate::par::best_cores(ctx.cores(), |c| fitted(c).time_s);
         ctx.use_cores(cores);
         let cost = fitted(cores).then(exact);
-        Some((cost, Shape::Scf { nbf: *nbf, nmo: *nmo, nocc }))
+        Some((cost, Shape::Scf { nbf: *nbf, nmo: *nmo, nocc, model: crate::planner::Model::Exact }))
     }
 
     fn run(&self, inputs: &[&Value], ctx: &mut RunCtx) -> Result<Value, String> {
@@ -134,6 +134,7 @@ impl Edge for DfRefined {
                     mo_coeff,
                     iterations: build + 1,
                     nocc: r.nocc,
+                    model: crate::planner::Model::Exact,
                 };
                 return Ok(Value::Scf(Box::new(result)));
             }

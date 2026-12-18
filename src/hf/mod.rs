@@ -14,6 +14,10 @@
 //! | `hf.jk.df`           | Eri, Density                                  | Jk              | `jk_df.rs`         |
 //! | `hf.scf`             | Molecule, Overlap, Hcore, Eri, Orthogonalizer, Density | Scf    | this file          |
 //! | `hf.scf.df_refined`  | Molecule, Basis, AuxBasis, Overlap, Hcore, Eri, Orthogonalizer | Scf | `scf_df_refined.rs` |
+//! | `hf.grad.exact`      | Molecule, Basis, Scf                          | Gradient        | `grad.rs`          |
+//! | `hf.hess.exact`      | Molecule, Basis, Scf                          | Hessian         | `grad.rs`          |
+//! | `hf.grad.df`         | Molecule, Basis, AuxBasis, Scf                | Gradient        | `grad.rs`          |
+//! | `hf.hess.df`         | Molecule, Basis, AuxBasis, Scf                | Hessian         | `grad.rs`          |
 //!
 //! `hf.scf` is a composite edge: its J/K builds are a sub-problem (Eri + Density → Jk) that the
 //! planner solves with whichever J/K edge is cheapest for the given integral shape, so screening or
@@ -22,14 +26,21 @@
 //! To add an algorithm from a paper: write a new file with a type that implements `Edge`, declare
 //! the module below and add it to [`edges`].
 
+mod derivs;
+mod df_derivs;
+#[cfg(test)]
+mod deriv_tests;
 mod diis;
+mod grad;
 mod guess_core;
 mod guess_sad;
 mod jk_df;
 mod jk_direct;
 mod jk_s8;
 mod linalg;
+mod mo_ints;
 mod orthogonalize;
+mod response;
 mod scf_df_refined;
 #[cfg(test)]
 mod tests;
@@ -37,7 +48,7 @@ mod tests;
 use faer::{Mat, Scale};
 
 use crate::input::Molecule;
-use crate::planner::{Edge, Eri, Estimate, Kind, PlanCtx, RunCtx, Shape, Value};
+use crate::planner::{Edge, Eri, Estimate, Kind, Model, PlanCtx, RunCtx, Shape, Value};
 use diis::Diis;
 use linalg::{dot, max_abs};
 
@@ -52,6 +63,10 @@ pub fn edges() -> Vec<Box<dyn Edge>> {
         Box::new(jk_df::JkDf),
         Box::new(Scf),
         Box::new(scf_df_refined::DfRefined),
+        Box::new(grad::GradExact),
+        Box::new(grad::HessExact),
+        Box::new(grad::GradDf),
+        Box::new(grad::HessDf),
     ]
 }
 
@@ -66,6 +81,8 @@ pub struct ScfResult {
     pub mo_coeff: Mat<f64>,
     pub iterations: usize,
     pub nocc: usize,
+    /// The energy this solution belongs to.
+    pub model: crate::planner::Model,
 }
 
 pub(crate) const MAX_ITER: usize = 128;
@@ -129,7 +146,8 @@ impl Edge for Scf {
         let (cores, time) = crate::par::best_cores(ctx.cores(), |c| scf_iterations as f64 * dense_time(*nbf, c));
         ctx.use_cores(cores);
         let dense = Estimate { time_s: time, memory_bytes: ((2 * DIIS_SPACE + 8) as f64 * n * n * 8.0) as u64 };
-        Some((jk.then(dense), Shape::Scf { nbf: *nbf, nmo: *nmo, nocc }))
+        let model = if eri.layout == crate::planner::EriLayout::Df { Model::Fitted } else { Model::Exact };
+        Some((jk.then(dense), Shape::Scf { nbf: *nbf, nmo: *nmo, nocc, model }))
     }
 
     fn run(&self, inputs: &[&Value], ctx: &mut RunCtx) -> Result<Value, String> {
@@ -142,12 +160,13 @@ impl Edge for Scf {
         // incremental builds.
         let incremental = !matches!(eri, Value::Eri(Eri::Df(_)));
         let conv = ctx.accuracy().scf_gradient();
-        let r = iterate(ctx, mol.molecule(), s.mat(), h.mat(), x, d0.mat(), conv, incremental, |ctx, dv| {
+        let mut r = iterate(ctx, mol.molecule(), s.mat(), h.mat(), x, d0.mat(), conv, incremental, |ctx, dv| {
             match ctx.run_sub(Kind::Jk, &[(Kind::Eri, eri), (Kind::Density, &Value::Mat(dv.clone()))])? {
                 Value::Jk { j, k } => Ok((j, k)),
                 _ => unreachable!(),
             }
         })?;
+        r.model = if incremental { Model::Exact } else { Model::Fitted };
         Ok(Value::Scf(Box::new(r)))
     }
 }
@@ -208,7 +227,7 @@ fn iterate(
 
         if iter > 1 && err_max < conv && tolerance < 0.1 * conv {
             let (mo_energy, mo_coeff) = orthogonalize::solve(x, &f);
-            return Ok(ScfResult { energy: e, e_one, e_two, enuc, mo_energy, mo_coeff, iterations: iter, nocc });
+            return Ok(ScfResult { energy: e, e_one, e_two, enuc, mo_energy, mo_coeff, iterations: iter, nocc, model: Model::Exact });
         }
 
         let f = diis.extrapolate(f, err);

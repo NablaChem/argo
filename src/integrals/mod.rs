@@ -16,11 +16,13 @@
 
 mod basis;
 mod boys;
-mod eri;
+pub mod deriv;
+pub(crate) mod eri;
 pub mod eri_df;
 mod eri_direct;
 mod eri_s8;
 mod hcore;
+pub mod one_deriv;
 mod overlap;
 mod recur;
 mod rys;
@@ -31,7 +33,7 @@ mod tests;
 
 pub use basis::{Basis, JKFIT, Shell, names as basis_names};
 pub use eri::{Direct, PairInfo, Work as EriWork};
-pub use eri_df::{DfTensor, SECONDS_PER_FLOP, shape as eri_df_shape};
+pub use eri_df::{DfTensor, SECONDS_PER_FLOP, SECONDS_PER_WORK3, shape as eri_df_shape};
 pub use eri_direct::SECONDS_PER_WORK2;
 pub use eri_s8::eri_s8;
 pub use hcore::hcore;

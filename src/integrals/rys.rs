@@ -251,13 +251,21 @@ pub struct Plan {
 }
 
 impl Plan {
-    fn new(la: usize, lb: usize, lc: usize, ld: usize) -> Plan {
-        let (lab, lcd) = (la + lb, lc + ld);
+    /// Targets [e0|f0] for the given Cartesian components (e, f), e up to level lab and f up to
+    /// level lcd, in this order.
+    pub fn from_points(points: &[([usize; 3], [usize; 3])], lab: usize, lcd: usize) -> Plan {
+        let off = |e: usize, f: usize| (e * (lcd + 1) + f) as u16;
+        let targets = points.iter().map(|(e, f)| [off(e[0], f[0]), off(e[1], f[1]), off(e[2], f[2])]).collect();
+        Plan { nroots: (lab + lcd) / 2 + 1, lab, lcd, targets }
+    }
+
+    /// Targets [e0|f0] for e in levels elo..=lab and f in levels flo..=lcd.
+    fn new(elo: usize, lab: usize, flo: usize, lcd: usize) -> Plan {
         let off = |e: usize, f: usize| (e * (lcd + 1) + f) as u16;
         let mut targets = Vec::new();
-        for le in la..=lab {
+        for le in elo..=lab {
             for e in cart(le) {
-                for lf in lc..=lcd {
+                for lf in flo..=lcd {
                     for f in cart(lf) {
                         targets.push([off(e[0], f[0]), off(e[1], f[1]), off(e[2], f[2])]);
                     }
@@ -270,10 +278,18 @@ impl Plan {
 
 /// The plan for class (la, lb, lc, ld), built at first use.
 pub fn plan(la: usize, lb: usize, lc: usize, ld: usize) -> &'static Plan {
-    const L: usize = 7;
-    static P: [OnceLock<Plan>; L * L * L * L] = [const { OnceLock::new() }; L * L * L * L];
-    assert!(la.max(lb).max(lc).max(ld) < L, "Rys: angular momentum above {}", L - 1);
-    P[((la * L + lb) * L + lc) * L + ld].get_or_init(|| Plan::new(la, lb, lc, ld))
+    plan_range(la, la + lb, lc, lc + ld)
+}
+
+/// The plan for [e0|f0] with e in levels elo..=ehi and f in flo..=fhi (derivative integrals need
+/// levels beyond a class), built at first use.
+pub fn plan_range(elo: usize, ehi: usize, flo: usize, fhi: usize) -> &'static Plan {
+    const L: usize = 15;
+    // On the heap, built at first use: a static array would be stored in the binary.
+    static P: OnceLock<Box<[OnceLock<Plan>]>> = OnceLock::new();
+    assert!(ehi.max(fhi) < L && elo <= ehi && flo <= fhi, "Rys: levels out of range");
+    let table = P.get_or_init(|| (0..L * L * L * L).map(|_| OnceLock::new()).collect());
+    table[((elo * L + ehi) * L + flo) * L + fhi].get_or_init(|| Plan::new(elo, ehi, flo, fhi))
 }
 
 /// The primitive quartet's geometry, as the Obara–Saika code sees it.

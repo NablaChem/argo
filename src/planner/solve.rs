@@ -185,6 +185,16 @@ fn outer_producer(k: Kind) -> &'static str {
     })
 }
 
+/// Inputs and output of an edge belong to one energy model (see [`super::Model`]): an edge never
+/// mixes models, nor turns one into another.
+fn consistent(inputs: &[&Shape], output: &Shape) -> bool {
+    let mut models = inputs.iter().filter_map(|s| s.model()).chain(output.model());
+    match models.next() {
+        Some(m) => models.all(|x| x == m),
+        None => true,
+    }
+}
+
 #[derive(Clone)]
 struct Partial {
     known: Vec<(Kind, Shape)>,
@@ -327,7 +337,8 @@ impl<'a> Planner<'a> {
                     .map(|k| p.steps.iter().find(|s| s.kind == *k).map_or_else(|| outer_producer(*k), |s| s.id))
                     .collect();
                 let mut ctx = PlanCtx { planner: self, owner: idx, via: via.clone(), sub: Vec::new(), use_cores: None };
-                let Some((estimate, shape)) = edge.estimate(&shapes, &mut ctx) else {
+                let Some((estimate, shape)) = edge.estimate(&shapes, &mut ctx).filter(|(_, out)| consistent(&shapes, out))
+                else {
                     self.record(edge.id(), via, Outcome::NotApplicable);
                     continue;
                 };

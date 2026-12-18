@@ -111,8 +111,14 @@ pub(super) fn tiny() -> (crate::input::Molecule, Basis) {
         "custom".into(),
     )
     .unwrap();
-    let basis = Basis::custom(
-        &mol,
+    let basis = tiny_on(&mol);
+    (mol, basis)
+}
+
+/// The basis of [`tiny`] on the atoms of `mol` (three atoms).
+pub(super) fn tiny_on(mol: &crate::input::Molecule) -> Basis {
+    Basis::custom(
+        mol,
         &[
             (0, 0, &[3.0, 0.8, 0.2], &[&[0.3, 0.6, 0.2], &[0.0, -0.5, 1.0]]),
             (0, 1, &[1.1, 0.35], &[&[0.5, 0.6]]),
@@ -123,8 +129,7 @@ pub(super) fn tiny() -> (crate::input::Molecule, Basis) {
             (2, 1, &[0.7], &[&[1.0]]),
             (2, 2, &[1.2, 0.4], &[&[0.6, 0.5], &[1.0, -0.7]]),
         ],
-    );
-    (mol, basis)
+    )
 }
 
 /// Functions of `tiny()`: s 0–1 (two contractions), p 2–4, d 5–9 on H; f 10–16, g 17–25 on He;

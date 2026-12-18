@@ -1,0 +1,266 @@
+//! Energy gradients and Hessians of closed-shell RHF with exact integrals.
+//!
+//! | edge             | inputs                | output   |
+//! |------------------|-----------------------|----------|
+//! | `hf.grad.exact`  | Molecule, Basis, Scf  | Gradient |
+//! | `hf.hess.exact`  | Molecule, Basis, Scf  | Hessian  |
+//! | `hf.grad.df`     | Molecule, Basis, AuxBasis, Scf | Gradient |
+//! | `hf.hess.df`     | Molecule, Basis, AuxBasis, Scf | Hessian  |
+//!
+//! The exact edges apply to the exact energy only, the fitted ones to the fitted energy only (the
+//! planner pairs models, see [`crate::planner::Model`]).
+
+use faer::Mat;
+
+use super::derivs::{densities, eri_gradient, eri_hessian_and_fock};
+use super::df_derivs::Fitting;
+use super::{mo_ints, response};
+use crate::integrals::one_deriv;
+use crate::planner::{Edge, Estimate, Kind, Model, PlanCtx, RunCtx, Shape, Value};
+
+/// Derivative contributions below this share of the integral threshold are skipped.
+const DERIV_SCREEN: f64 = 1e-2;
+
+/// Seconds per (pair work)² / 2 for a pass of first (second) derivative integrals: rough, relative
+/// to the integrals themselves.
+const FIRST_FACTOR: f64 = 6.0;
+const SECOND_FACTOR: f64 = 30.0;
+
+pub struct GradExact;
+
+impl Edge for GradExact {
+    fn id(&self) -> &'static str {
+        "hf.grad.exact"
+    }
+
+    fn inputs(&self) -> &'static [Kind] {
+        &[Kind::Molecule, Kind::Basis, Kind::Scf]
+    }
+
+    fn output(&self) -> Kind {
+        Kind::Gradient
+    }
+
+    fn estimate(&self, inputs: &[&Shape], ctx: &mut PlanCtx) -> Option<(Estimate, Shape)> {
+        let [Shape::Molecule { natm, .. }, Shape::Basis { nbf, screened_pair_work: w, .. }, Shape::Scf { .. }] = inputs
+        else {
+            return None;
+        };
+        let serial = FIRST_FACTOR * crate::integrals::SECONDS_PER_WORK2 * w * w / 2.0;
+        let cost = Estimate {
+            time_s: crate::par::wall_time(serial, ctx.cores(), 0.9),
+            memory_bytes: (ctx.cores() * 3 * natm * 8 + 4 * nbf * nbf * 8) as u64,
+        };
+        Some((cost, Shape::Gradient { natm: *natm, model: Model::Exact }))
+    }
+
+    fn run(&self, inputs: &[&Value], ctx: &mut RunCtx) -> Result<Value, String> {
+        let [mol, basis, Value::Scf(r)] = inputs else { unreachable!() };
+        let (mol, basis) = (mol.molecule(), basis.basis());
+        let natm = mol.natm();
+        let (d, w) = densities(&r.mo_coeff, &r.mo_energy, r.nocc);
+        let (s1, h1) = one_deriv::first(mol, basis);
+        let two = eri_gradient(basis, &d, natm, DERIV_SCREEN * ctx.accuracy().integral_threshold());
+        let nuc = one_deriv::nuclear_repulsion_gradient(mol);
+        let gradient = (0..natm)
+            .map(|a| {
+                std::array::from_fn(|k| {
+                    let x = 3 * a + k;
+                    dot(&d, &h1[x]) - dot(&w, &s1[x]) + two[x] + nuc[a][k]
+                })
+            })
+            .collect();
+        Ok(Value::Gradient { energy: r.energy, gradient, model: Model::Exact })
+    }
+}
+
+pub struct HessExact;
+
+impl Edge for HessExact {
+    fn id(&self) -> &'static str {
+        "hf.hess.exact"
+    }
+
+    fn inputs(&self) -> &'static [Kind] {
+        &[Kind::Molecule, Kind::Basis, Kind::Scf]
+    }
+
+    fn output(&self) -> Kind {
+        Kind::Hessian
+    }
+
+    fn estimate(&self, inputs: &[&Shape], ctx: &mut PlanCtx) -> Option<(Estimate, Shape)> {
+        let [Shape::Molecule { natm, .. }, Shape::Basis { nbf, screened_pair_work: w, .. }, Shape::Scf { nmo, nocc, .. }] =
+            inputs
+        else {
+            return None;
+        };
+        let (n, no, nm) = (*nbf as f64, *nocc as f64, *nmo as f64);
+        let nov = (nm - no) * no;
+        let ints = (FIRST_FACTOR + SECOND_FACTOR + 2.0) * crate::integrals::SECONDS_PER_WORK2 * w * w / 2.0;
+        let flops = 4.0 * n * n * n * n * no + nov * nov * nov / 3.0 + 2.0 * (nm * no).powi(2) * nov;
+        let serial = ints + crate::integrals::SECONDS_PER_FLOP * flops;
+        let memory = 8.0 * ((nm * no).powi(2) + 2.0 * nov * nm * no + n * n * nm * no / 2.0 + 6.0 * (*natm as f64) * n * n);
+        let cost = Estimate { time_s: crate::par::wall_time(serial, ctx.cores(), 0.8), memory_bytes: memory as u64 };
+        Some((cost, Shape::Hessian { natm: *natm, model: Model::Exact }))
+    }
+
+    fn run(&self, inputs: &[&Value], ctx: &mut RunCtx) -> Result<Value, String> {
+        let [mol, basis, Value::Scf(r)] = inputs else { unreachable!() };
+        let (mol, basis) = (mol.molecule(), basis.basis());
+        let natm = mol.natm();
+        let threshold = DERIV_SCREEN * ctx.accuracy().integral_threshold();
+        let t = std::time::Instant::now();
+        let (d, w) = densities(&r.mo_coeff, &r.mo_energy, r.nocc);
+        let mut hess = one_deriv::second_contracted(mol, basis, &d, &w) + one_deriv::nuclear_repulsion_hessian(mol);
+        let (s1, h1) = one_deriv::first(mol, basis);
+        ctx.progress(&format!("  one-electron derivatives {:.2} s", t.elapsed().as_secs_f64()));
+        let t = std::time::Instant::now();
+        let (h2, g1) = eri_hessian_and_fock(basis, &d, natm, threshold);
+        hess += h2;
+        let h1ao: Vec<Mat<f64>> = h1.iter().zip(&g1).map(|(a, b)| a + b).collect();
+        let h1mo = response::to_mo(&r.mo_coeff, r.nocc, &h1ao);
+        ctx.progress(&format!("  derivative integrals {:.2} s", t.elapsed().as_secs_f64()));
+        let t = std::time::Instant::now();
+        let ints = mo_ints::exact(basis, &r.mo_coeff, r.nocc);
+        ctx.progress(&format!("  MO integrals {:.2} s", t.elapsed().as_secs_f64()));
+        let t = std::time::Instant::now();
+        hess += response::hessian_response(&r.mo_coeff, &r.mo_energy, r.nocc, &h1mo, &s1, &ints)?;
+        ctx.progress(&format!("  response {:.2} s", t.elapsed().as_secs_f64()));
+        Ok(Value::Hessian { energy: r.energy, hessian: hess, model: Model::Exact })
+    }
+}
+
+/// Rough cost of the fitted derivatives: three-index derivative integrals (first and, for the
+/// Hessian, second) and the dense algebra over auxiliary functions.
+fn fitted_cost(inputs: &[&Shape], hessian: bool, ctx: &PlanCtx) -> Option<(Estimate, usize)> {
+    let [
+        Shape::Molecule { natm, .. },
+        Shape::Basis { nbf, screened_pair_work: w, .. },
+        Shape::Basis { nbf: naux, work: aux_work, .. },
+        Shape::Scf { nmo, nocc, .. },
+    ] = inputs
+    else {
+        return None;
+    };
+    let (n, na, no, nm, m) = (*nbf as f64, *naux as f64, *nocc as f64, *nmo as f64, 3.0 * *natm as f64);
+    let nv = nm - no;
+    let factor = if hessian { FIRST_FACTOR + SECOND_FACTOR + 1.0 } else { FIRST_FACTOR + 1.0 };
+    let ints = factor * crate::integrals::SECONDS_PER_WORK3 * w * aux_work;
+    let npair = no * (no + 1.0) / 2.0;
+    let flops = if hessian {
+        na * m * 4.0 * n * n * no + na * na * m * npair + m * m * na * npair + (nm * no).powi(2) * na + nv * nv * no * no * na
+            + (nv * no).powi(3) / 3.0
+    } else {
+        na * 2.0 * n * n * nm
+    };
+    let serial = ints + crate::integrals::SECONDS_PER_FLOP * flops;
+    let memory = if hessian {
+        8.0 * (2.0 * na * m * npair + 3.0 * na * nm * no + na * nv * nv + 2.0 * (nm * no).powi(2) + (nv * no).powi(2) + 3.0 * na * na)
+            + (ctx.cores() as f64) * 128e6
+    } else {
+        8.0 * (3.0 * na * nm * no + na * na + ctx.cores() as f64 * 3.0 * n * n)
+    };
+    Some((Estimate { time_s: crate::par::wall_time(serial, ctx.cores(), 0.8), memory_bytes: memory as u64 }, *natm))
+}
+
+pub struct GradDf;
+
+impl Edge for GradDf {
+    fn id(&self) -> &'static str {
+        "hf.grad.df"
+    }
+
+    fn inputs(&self) -> &'static [Kind] {
+        &[Kind::Molecule, Kind::Basis, Kind::AuxBasis, Kind::Scf]
+    }
+
+    fn output(&self) -> Kind {
+        Kind::Gradient
+    }
+
+    fn estimate(&self, inputs: &[&Shape], ctx: &mut PlanCtx) -> Option<(Estimate, Shape)> {
+        let (cost, natm) = fitted_cost(inputs, false, ctx)?;
+        Some((cost, Shape::Gradient { natm, model: Model::Fitted }))
+    }
+
+    fn run(&self, inputs: &[&Value], ctx: &mut RunCtx) -> Result<Value, String> {
+        let [mol, basis, aux, Value::Scf(r)] = inputs else { unreachable!() };
+        let (mol, basis, aux) = (mol.molecule(), basis.basis(), aux.basis());
+        let natm = mol.natm();
+        let threshold = ctx.accuracy().integral_threshold();
+        let (d, w) = densities(&r.mo_coeff, &r.mo_energy, r.nocc);
+        let (s1, h1) = one_deriv::first(mol, basis);
+        let fit = Fitting::new(basis, aux, threshold)?;
+        let f = fit.fitted(&r.mo_coeff, r.nocc, false);
+        let two = fit.gradient(&f, &r.mo_coeff, &d, natm, DERIV_SCREEN * threshold);
+        let nuc = one_deriv::nuclear_repulsion_gradient(mol);
+        let gradient = (0..natm)
+            .map(|a| {
+                std::array::from_fn(|k| {
+                    let x = 3 * a + k;
+                    dot(&d, &h1[x]) - dot(&w, &s1[x]) + two[x] + nuc[a][k]
+                })
+            })
+            .collect();
+        Ok(Value::Gradient { energy: r.energy, gradient, model: Model::Fitted })
+    }
+}
+
+pub struct HessDf;
+
+impl Edge for HessDf {
+    fn id(&self) -> &'static str {
+        "hf.hess.df"
+    }
+
+    fn inputs(&self) -> &'static [Kind] {
+        &[Kind::Molecule, Kind::Basis, Kind::AuxBasis, Kind::Scf]
+    }
+
+    fn output(&self) -> Kind {
+        Kind::Hessian
+    }
+
+    fn estimate(&self, inputs: &[&Shape], ctx: &mut PlanCtx) -> Option<(Estimate, Shape)> {
+        let (cost, natm) = fitted_cost(inputs, true, ctx)?;
+        Some((cost, Shape::Hessian { natm, model: Model::Fitted }))
+    }
+
+    fn run(&self, inputs: &[&Value], ctx: &mut RunCtx) -> Result<Value, String> {
+        let [mol, basis, aux, Value::Scf(r)] = inputs else { unreachable!() };
+        let (mol, basis, aux) = (mol.molecule(), basis.basis(), aux.basis());
+        let natm = mol.natm();
+        let threshold = ctx.accuracy().integral_threshold();
+        let (c, nocc) = (&r.mo_coeff, r.nocc);
+        let t = std::time::Instant::now();
+        let (d, w) = densities(c, &r.mo_energy, nocc);
+        let mut hess = one_deriv::second_contracted(mol, basis, &d, &w) + one_deriv::nuclear_repulsion_hessian(mol);
+        let (s1, h1) = one_deriv::first(mol, basis);
+        ctx.progress(&format!("  one-electron derivatives {:.2} s", t.elapsed().as_secs_f64()));
+        let t = std::time::Instant::now();
+        let fit = Fitting::new(basis, aux, threshold)?;
+        let f = fit.fitted(c, nocc, true);
+        ctx.progress(&format!("  fitted MO integrals {:.2} s", t.elapsed().as_secs_f64()));
+        let t = std::time::Instant::now();
+        let (h2, g2) = fit.hessian(&f, c, &d, natm, DERIV_SCREEN * threshold);
+        hess += h2;
+        let mut h1mo = response::to_mo(c, nocc, &h1);
+        for (a, b) in h1mo.iter_mut().zip(&g2) {
+            *a += b;
+        }
+        ctx.progress(&format!("  derivative integrals {:.2} s", t.elapsed().as_secs_f64()));
+        let t = std::time::Instant::now();
+        let (nmo, nvir, naux) = (f.nmo, f.nmo - nocc, aux.nbf);
+        let bpo = faer::MatRef::from_column_major_slice(&f.bpo, naux, nmo * nocc);
+        let bvv = faer::MatRef::from_column_major_slice(&f.bvv, naux, nvir * nvir);
+        let ints = mo_ints::fitted(bpo, bvv, bpo.subcols(0, nocc * nocc));
+        hess += response::hessian_response(c, &r.mo_energy, nocc, &h1mo, &s1, &ints)?;
+        ctx.progress(&format!("  response {:.2} s", t.elapsed().as_secs_f64()));
+        Ok(Value::Hessian { energy: r.energy, hessian: hess, model: Model::Fitted })
+    }
+}
+
+fn dot(a: &Mat<f64>, b: &Mat<f64>) -> f64 {
+    super::linalg::dot(a, b)
+}

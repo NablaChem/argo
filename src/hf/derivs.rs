@@ -1,0 +1,291 @@
+//! Two-electron parts of RHF energy derivatives with exact integrals, from derivative integrals over
+//! the unique shell quartets (8-fold permutational symmetry, translational invariance for the fourth
+//! center). Nothing here depends on point-group symmetry.
+//!
+//! With the symmetrized two-particle density Γ_μνλσ = D_μν D_λσ − ¼ (D_μλ D_νσ + D_μσ D_νλ), the
+//! two-electron energy is E₂ = ½ Σ (μν|λσ) Γ_μνλσ; its derivatives at fixed density are the
+//! derivative integrals contracted with Γ, quartet by quartet.
+
+use faer::Mat;
+
+use crate::integrals::deriv::{self, Work};
+use crate::integrals::{Basis, Direct, PairInfo};
+
+/// Closed-shell density D = 2 C_occ C_occᵀ and energy-weighted density W = 2 C_occ ε C_occᵀ.
+pub fn densities(c: &Mat<f64>, eps: &[f64], nocc: usize) -> (Mat<f64>, Mat<f64>) {
+    let n = c.nrows();
+    let d = Mat::from_fn(n, n, |i, j| 2.0 * (0..nocc).map(|k| c[(i, k)] * c[(j, k)]).sum::<f64>());
+    let w = Mat::from_fn(n, n, |i, j| 2.0 * (0..nocc).map(|k| eps[k] * c[(i, k)] * c[(j, k)]).sum::<f64>());
+    (d, w)
+}
+
+/// Shell-pair data of a quartet loop: the pairs, D row-major, and the largest |D| per shell block.
+struct Loop<'a> {
+    eri: &'a Direct,
+    n: usize,
+    ns: usize,
+    d: Vec<f64>,
+    dmax: Vec<f64>,
+    atom: Vec<usize>,
+}
+
+impl<'a> Loop<'a> {
+    fn new(eri: &'a Direct, basis: &Basis, d: &Mat<f64>) -> Loop<'a> {
+        let n = eri.nbf();
+        let shells = eri.shells();
+        let ns = shells.len();
+        let mut dmax = vec![0.0f64; ns * ns];
+        for (s, &(s0, sn)) in shells.iter().enumerate() {
+            for (t, &(t0, tn)) in shells.iter().enumerate() {
+                let mut m: f64 = 0.0;
+                for i in s0..s0 + sn {
+                    for j in t0..t0 + tn {
+                        m = m.max(d[(i, j)].abs());
+                    }
+                }
+                dmax[s * ns + t] = m;
+            }
+        }
+        let atom = basis.shells.iter().map(|s| s.atom).collect();
+        Loop { eri, n, ns, d: (0..n * n).map(|x| d[(x / n, x % n)]).collect(), dmax, atom }
+    }
+
+    /// Bound on |Γ| over the quartet, times its degeneracy.
+    fn gamma_bound(&self, p: &PairInfo, q: &PairInfo) -> f64 {
+        let dm = |s: usize, t: usize| self.dmax[s * self.ns + t];
+        let coul = dm(p.a, p.b) * dm(q.a, q.b);
+        let exch = (dm(p.a, q.a) * dm(p.b, q.b)).max(dm(p.a, q.b) * dm(p.b, q.a));
+        4.0 * (coul + 0.5 * exch)
+    }
+
+    /// Bound on the D blocks the J and K derivatives of quartet (p|q) contract with, times the
+    /// degeneracy: J needs D_ab and D_cd, K the four cross blocks.
+    fn fock_bound(&self, p: &PairInfo, q: &PairInfo) -> f64 {
+        let dm = |s: usize, t: usize| self.dmax[s * self.ns + t];
+        let j = dm(p.a, p.b).max(dm(q.a, q.b));
+        let k = dm(p.a, q.a).max(dm(p.b, q.b)).max(dm(p.a, q.b)).max(dm(p.b, q.a));
+        4.0 * j.max(0.5 * k)
+    }
+
+    /// Γ of quartet (p|q) times ½ · degeneracy, laid out like its integrals.
+    fn gamma(&self, ib: usize, ik: usize, out: &mut Vec<f64>) {
+        let (p, q) = (&self.eri.pairs()[ib], &self.eri.pairs()[ik]);
+        let deg = (if p.a == p.b { 1.0 } else { 2.0 }) * (if q.a == q.b { 1.0 } else { 2.0 }) * (if ib == ik { 1.0 } else { 2.0 });
+        let s = 0.5 * deg;
+        let (n, d) = (self.n, &self.d);
+        out.clear();
+        for i in p.start_a..p.start_a + p.nfa {
+            for j in p.start_b..p.start_b + p.nfb {
+                for k in q.start_a..q.start_a + q.nfa {
+                    for l in q.start_b..q.start_b + q.nfb {
+                        let g = d[i * n + j] * d[k * n + l] - 0.25 * (d[i * n + k] * d[j * n + l] + d[i * n + l] * d[j * n + k]);
+                        out.push(s * g);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Atoms of the four shells of quartet (p|q), in the order a, b, c, d.
+    fn atoms(&self, p: &PairInfo, q: &PairInfo) -> [usize; 4] {
+        [self.atom[p.a], self.atom[p.b], self.atom[q.a], self.atom[q.b]]
+    }
+
+    /// Unique quartets (bra pair ib ≥ ket pair ik) whose bound × `weight(p, q)` reaches
+    /// `threshold`, on all cores: f(state, ib, ik) per quartet, bra pairs with the most work first.
+    fn for_quartets<S: Send>(
+        &self,
+        threshold: f64,
+        weight: impl Fn(&PairInfo, &PairInfo) -> f64 + Sync,
+        init: impl Fn() -> S + Sync + Send,
+        f: impl Fn(&mut S, usize, usize) + Sync + Send,
+        add: impl Fn(&mut S, S) + Sync + Send,
+    ) -> S {
+        let pairs = self.eri.pairs();
+        let np = pairs.len();
+        crate::par::accumulate(
+            np,
+            init,
+            |state, x| {
+                let ib = np - 1 - x;
+                let p = &pairs[ib];
+                for (ik, q) in pairs[..=ib].iter().enumerate() {
+                    if p.bound * q.bound * weight(p, q) < threshold {
+                        continue;
+                    }
+                    f(state, ib, ik);
+                }
+            },
+            add,
+        )
+    }
+}
+
+/// Derivatives with respect to the centers a, b, c of a quartet extended to d by translational
+/// invariance: g[center][dir] for centers a, b, c, d.
+fn four_centers(g3: &[f64; 9]) -> [[f64; 3]; 4] {
+    let mut g = [[0.0; 3]; 4];
+    for c in 0..3 {
+        for k in 0..3 {
+            g[c][k] = g3[3 * c + k];
+            g[3][k] -= g3[3 * c + k];
+        }
+    }
+    g
+}
+
+/// Two-electron part of the energy gradient, ½ Σ (μν|λσ)^x Γ_μνλσ, for x = 3·atom + dir.
+pub fn eri_gradient(basis: &Basis, d: &Mat<f64>, natm: usize, threshold: f64) -> Vec<f64> {
+    let eri = Direct::new(basis);
+    let lp = Loop::new(&eri, basis, d);
+    let (grad, _, _) = lp.for_quartets(
+        threshold,
+        |p, q| lp.gamma_bound(p, q),
+        || (vec![0.0; 3 * natm], Work::default(), Vec::new()),
+        |(grad, w, gamma), ib, ik| {
+            lp.gamma(ib, ik, gamma);
+            let g3 = deriv::first_contracted(eri.pair(ib), eri.pair(ik), gamma, w);
+            let atoms = lp.atoms(&eri.pairs()[ib], &eri.pairs()[ik]);
+            for (c, gc) in four_centers(&g3).iter().enumerate() {
+                for k in 0..3 {
+                    grad[3 * atoms[c] + k] += gc[k];
+                }
+            }
+        },
+        |a, b| crate::par::add_into(&mut a.0, &b.0),
+    );
+    grad
+}
+
+/// Two-electron part of the Hessian at fixed density, ½ Σ (μν|λσ)^{xy} Γ_μνλσ (3N × 3N), and the
+/// derivatives of the two-electron Fock matrix at fixed density, G^x = J^x[D] − ½ K^x[D] with
+/// J^x_μν = Σ (μν|λσ)^x D_λσ and K^x_μν = Σ (μλ|νσ)^x D_λσ, from one pass over the quartets.
+pub fn eri_hessian_and_fock(basis: &Basis, d: &Mat<f64>, natm: usize, threshold: f64) -> (Mat<f64>, Vec<Mat<f64>>) {
+    let eri = Direct::new(basis);
+    let lp = Loop::new(&eri, basis, d);
+    let n = lp.n;
+    let m = 3 * natm;
+    let (h, jt, kt, _, _, _) = lp.for_quartets(
+        threshold,
+        |p, q| lp.gamma_bound(p, q).max(lp.fock_bound(p, q)),
+        || (vec![0.0; m * m], vec![0.0; m * n * n], vec![0.0; m * n * n], Work::default(), Vec::new(), Vec::new()),
+        |(h, jt, kt, w, gamma, d1), ib, ik| {
+            let (p, q) = (&eri.pairs()[ib], &eri.pairs()[ik]);
+            lp.gamma(ib, ik, gamma);
+            let h3 = deriv::second_contracted_and_first(eri.pair(ib), eri.pair(ik), gamma, w, d1);
+            let atoms = lp.atoms(p, q);
+            add_hessian(h, m, &h3, &atoms);
+            let deg = (if p.a == p.b { 1.0 } else { 2.0 }) * (if q.a == q.b { 1.0 } else { 2.0 }) * (if ib == ik { 1.0 } else { 2.0 });
+            digest_first(&lp, p, q, &atoms, deg, d1, jt, kt);
+        },
+        |a, b| {
+            crate::par::add_into(&mut a.0, &b.0);
+            crate::par::add_into(&mut a.1, &b.1);
+            crate::par::add_into(&mut a.2, &b.2);
+        },
+    );
+    (Mat::from_fn(m, m, |i, j| h[i * m + j]), fock_from(&jt, &kt, n, m))
+}
+
+/// Add a quartet's second derivatives over centers a, b, c ([X][Y]) to the Hessian, extended to d
+/// by translational invariance (row and column d are minus the sums over a, b, c).
+pub(super) fn add_hessian(h: &mut [f64], m: usize, h3: &[[f64; 9]; 9], atoms: &[usize; 4]) {
+    let mut h4 = [[0.0f64; 12]; 12];
+    for x in 0..9 {
+        h4[x][..9].copy_from_slice(&h3[x]);
+    }
+    for x in 0..9 {
+        for k in 0..3 {
+            let s: f64 = (0..3).map(|c| h3[x][3 * c + k]).sum();
+            h4[x][9 + k] = -s;
+            h4[9 + k][x] = -s;
+        }
+    }
+    for k in 0..3 {
+        for l in 0..3 {
+            h4[9 + k][9 + l] = (0..3).flat_map(|c| (0..3).map(move |e| (c, e))).map(|(c, e)| h3[3 * c + k][3 * e + l]).sum();
+        }
+    }
+    for x in 0..12 {
+        for y in 0..12 {
+            h[(3 * atoms[x / 3] + x % 3) * m + 3 * atoms[y / 3] + y % 3] += h4[x][y];
+        }
+    }
+}
+
+/// Digest a quartet's first derivative integrals (d1: [A_x … C_z][functions]) into the J and K
+/// derivative buffers of the atoms of its centers (d by translational invariance).
+#[allow(clippy::too_many_arguments)]
+fn digest_first(lp: &Loop, p: &PairInfo, q: &PairInfo, atoms: &[usize; 4], deg: f64, d1: &[f64], jt: &mut [f64], kt: &mut [f64]) {
+    let n = lp.n;
+    let nq = p.nfa * p.nfb * q.nfa * q.nfb;
+    let mut done = [false; 4];
+    let mut v = vec![0.0; nq];
+    for c in 0..4 {
+        if done[c] {
+            continue;
+        }
+        let on: Vec<usize> = (c..4).filter(|&e| atoms[e] == atoms[c]).collect();
+        on.iter().for_each(|&e| done[e] = true);
+        for k in 0..3 {
+            v.iter_mut().for_each(|x| *x = 0.0);
+            for &e in &on {
+                if e < 3 {
+                    for (x, &y) in v.iter_mut().zip(&d1[(3 * e + k) * nq..][..nq]) {
+                        *x += deg * y;
+                    }
+                } else {
+                    for e2 in 0..3 {
+                        for (x, &y) in v.iter_mut().zip(&d1[(3 * e2 + k) * nq..][..nq]) {
+                            *x -= deg * y;
+                        }
+                    }
+                }
+            }
+            let xo = (3 * atoms[c] + k) * n * n;
+            digest(&lp.d, n, p, q, &v, &mut jt[xo..xo + n * n], &mut kt[xo..xo + n * n]);
+        }
+    }
+}
+
+/// G^x = J^x − ½ K^x from the digest buffers (J = (jt + jtᵀ)/4, K = (kt + ktᵀ)/8).
+fn fock_from(jt: &[f64], kt: &[f64], n: usize, m: usize) -> Vec<Mat<f64>> {
+    (0..m)
+        .map(|x| {
+            let (j, k) = (&jt[x * n * n..][..n * n], &kt[x * n * n..][..n * n]);
+            Mat::from_fn(n, n, |a, b| 0.25 * (j[a * n + b] + j[b * n + a]) - 0.0625 * (k[a * n + b] + k[b * n + a]))
+        })
+        .collect()
+}
+
+/// Add the J and K contributions of one quartet's values v (already times the degeneracy) to the
+/// non-symmetric buffers jt and kt (J = (jt + jtᵀ)/4, K = (kt + ktᵀ)/8), as in `jk_direct`.
+fn digest(dense: &[f64], n: usize, p: &PairInfo, q: &PairInfo, v: &[f64], jt: &mut [f64], kt: &mut [f64]) {
+    let (nb, nc, nd) = (p.nfb, q.nfa, q.nfb);
+    for i in 0..p.nfa {
+        let f1 = p.start_a + i;
+        for j in 0..nb {
+            let f2 = p.start_b + j;
+            let d12 = dense[f1 * n + f2];
+            let mut j12 = 0.0;
+            for k in 0..nc {
+                let f3 = q.start_a + k;
+                let row = &v[((i * nb + j) * nc + k) * nd..][..nd];
+                let (d13, d23) = (dense[f1 * n + f3], dense[f2 * n + f3]);
+                let (mut k13, mut k23) = (0.0, 0.0);
+                for (l, &x) in row.iter().enumerate() {
+                    let f4 = q.start_b + l;
+                    j12 += dense[f3 * n + f4] * x;
+                    jt[f3 * n + f4] += d12 * x;
+                    k13 += dense[f2 * n + f4] * x;
+                    kt[f2 * n + f4] += d13 * x;
+                    k23 += dense[f1 * n + f4] * x;
+                    kt[f1 * n + f4] += d23 * x;
+                }
+                kt[f1 * n + f3] += k13;
+                kt[f2 * n + f3] += k23;
+            }
+            jt[f1 * n + f2] += j12;
+        }
+    }
+}

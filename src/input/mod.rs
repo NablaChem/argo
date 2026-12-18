@@ -16,7 +16,8 @@ use crate::planner::{Accuracy, Kind, Steering, Value};
 pub const METHODS: &[&str] = &["hf"];
 
 /// Properties and their optional flavors (treatments).
-pub const PROPERTIES: &[(&str, &[&str])] = &[("energy", &[]), ("ir_spectrum", &["harmonic", "anharmonic"])];
+pub const PROPERTIES: &[(&str, &[&str])] =
+    &[("energy", &[]), ("forces", &[]), ("hessian", &[]), ("ir_spectrum", &["harmonic", "anharmonic"])];
 
 /// Always computed, whether requested or not.
 pub const DEFAULT_PROPERTY: &str = "energy";
@@ -34,6 +35,8 @@ impl Property {
     pub fn target(&self, method: &str) -> Result<Kind, String> {
         match (method, self.name.as_str()) {
             ("hf", "energy") => Ok(Kind::Scf),
+            ("hf", "forces") => Ok(Kind::Gradient),
+            ("hf", "hessian") => Ok(Kind::Hessian),
             (m, p) => Err(format!("{p} with {m} is not available yet")),
         }
     }

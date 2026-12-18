@@ -18,33 +18,36 @@ use super::rys;
 use super::vrr_gen::{self, Vrr};
 
 pub struct Prim {
-    p: f64,
-    center: [f64; 3],
+    pub(super) p: f64,
+    pub(super) center: [f64; 3],
     /// P − A.
-    pa: [f64; 3],
+    pub(super) pa: [f64; 3],
     /// √2 π^{5/4} / p · exp(−μ R²).
-    k: f64,
+    pub(super) k: f64,
+    /// Exponents of the primitives on a and b (derivatives weight by them).
+    pub(super) ea: f64,
+    pub(super) eb: f64,
 }
 
 /// A shell pair with la ≥ lb (`a`, `b` are the shells in that order).
 pub struct Pair {
     pub a: usize,
     pub b: usize,
-    la: usize,
-    lb: usize,
+    pub(super) la: usize,
+    pub(super) lb: usize,
     /// Contractions of a and b.
-    nca: usize,
-    ncb: usize,
+    pub(super) nca: usize,
+    pub(super) ncb: usize,
     /// A − B.
-    ab: [f64; 3],
-    prims: Vec<Prim>,
+    pub(super) ab: [f64; 3],
+    pub(super) prims: Vec<Prim>,
     /// Per kept primitive pair i: its non-zero coefficient products (contraction pair ca·ncb + cb,
     /// value) are nz[nz_off[i]..nz_off[i + 1]].
     nz_off: Vec<u32>,
     nz: Vec<(u32, f64)>,
     /// Per kept primitive pair: Schwarz bound √max (ab|ab) of the primitive pair times its largest
     /// coefficient product. A primitive quartet contributes at most the product of two bounds.
-    bound: Vec<f64>,
+    pub(super) bound: Vec<f64>,
 }
 
 impl Pair {
@@ -77,7 +80,7 @@ impl Pair {
                 let center: [f64; 3] = std::array::from_fn(|k| (ea * sa.center[k] + eb * sb.center[k]) / p);
                 let pa = std::array::from_fn(|k| center[k] - sa.center[k]);
                 let k = 2f64.sqrt() * PI.powf(1.25) / p * (-mur2).exp();
-                prims.push(Prim { p, center, pa, k });
+                prims.push(Prim { p, center, pa, k, ea, eb });
                 for ca in 0..sa.nctr {
                     for cb in 0..sb.nctr {
                         let c = sa.coef(ca)[i] * sb.coef(cb)[j];
@@ -122,7 +125,7 @@ impl Pair {
                     nca: 1,
                     ncb: 1,
                     ab: self.ab,
-                    prims: vec![Prim { p: p.p, center: p.center, pa: p.pa, k: p.k }],
+                    prims: vec![Prim { p: p.p, center: p.center, pa: p.pa, k: p.k, ea: p.ea, eb: p.eb }],
                     nz_off: vec![0, 1],
                     nz: vec![(0, 1.0)],
                     bound: vec![f64::INFINITY],
@@ -136,7 +139,7 @@ impl Pair {
     }
 
     #[inline]
-    fn coefs(&self, i: usize) -> &[(u32, f64)] {
+    pub(super) fn coefs(&self, i: usize) -> &[(u32, f64)] {
         &self.nz[self.nz_off[i] as usize..self.nz_off[i + 1] as usize]
     }
 
