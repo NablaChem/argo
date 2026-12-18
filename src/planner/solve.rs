@@ -75,16 +75,25 @@ impl Plan {
     }
 
     pub fn to_json(&self) -> Json {
+        self.to_json_timed(&[], &[])
+    }
+
+    /// The plan with the measured wall time of each step (`timings` from [`Planner::timings`]):
+    /// `wall_s` in total over its `runs` (inner steps run once per repetition).
+    pub fn to_json_timed(&self, timings: &[(Vec<&'static str>, f64)], path: &[&'static str]) -> Json {
         let steps: Vec<Json> = self
             .steps
             .iter()
             .map(|s| {
+                let here = [path, &[s.id]].concat();
                 let sub: Vec<Json> = s
                     .sub
                     .iter()
-                    .map(|(k, p, n)| json!({ "target": format!("{k:?}"), "repetitions": n, "plan": p.to_json() }))
+                    .map(|(k, p, n)| {
+                        json!({ "target": format!("{k:?}"), "repetitions": n, "plan": p.to_json_timed(timings, &here) })
+                    })
                     .collect();
-                json!({
+                let mut step = json!({
                     "produces": format!("{:?}", s.kind),
                     "edge": s.id,
                     "estimated_time_s": s.estimate.time_s,
@@ -92,7 +101,13 @@ impl Plan {
                     "cores": s.cores,
                     "shape": format!("{:?}", s.shape),
                     "sub": sub,
-                })
+                });
+                let runs: Vec<f64> = timings.iter().filter(|(p, _)| *p == here).map(|(_, t)| *t).collect();
+                if !runs.is_empty() {
+                    step["wall_s"] = runs.iter().sum::<f64>().into();
+                    step["runs"] = runs.len().into();
+                }
+                step
             })
             .collect();
         let c = self.cost();
@@ -121,6 +136,8 @@ pub struct Planner<'a> {
     forced: Vec<&'static str>,
     /// When set, every cost estimate made while solving is recorded here.
     pub(super) trace: Mutex<Option<Vec<Trace>>>,
+    /// Wall time of every step run, by path of edge ids (see [`Planner::timings`]).
+    pub(super) timings: Mutex<Vec<(Vec<&'static str>, f64)>>,
 }
 
 /// Outcome of one cost estimate made while solving.
@@ -258,6 +275,7 @@ impl<'a> Planner<'a> {
             allowed,
             forced,
             trace: Mutex::new(None),
+            timings: Mutex::new(Vec::new()),
         })
     }
 
@@ -333,6 +351,7 @@ impl<'a> Planner<'a> {
             allowed: self.allowed.clone(),
             forced: self.forced.clone(),
             trace: Mutex::new(None),
+            timings: Mutex::new(Vec::new()),
         }
     }
 

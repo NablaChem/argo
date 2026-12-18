@@ -50,7 +50,11 @@ pub fn hessian_response(
     let amat = Mat::from_fn(npo, nov, |row, col| {
         let (p, k) = (row / nocc, row % nocc);
         let (b, j) = (nocc + col / nocc, col % nocc);
-        let pb_kj = if p >= nocc { ints.v[((p - nocc) * nvir + (b - nocc), k * nocc + j)] } else { w[(b * nocc + p, k * nocc + j)] };
+        let pb_kj = if p >= nocc {
+            ints.v[((p - nocc) * nvir + (b - nocc), k * nocc + j)]
+        } else {
+            w[(b * nocc + p, k * nocc + j)]
+        };
         4.0 * w[(p * nocc + k, b * nocc + j)] - pb_kj - w[(p * nocc + j, b * nocc + k)]
     });
     // B over all rows p·nocc + k and columns (l, m): −2 (pk|lm) + (pl|km).
@@ -73,7 +77,9 @@ pub fn hessian_response(
         let diag = if r == s { eps[nocc + r / nocc] - eps[r % nocc] } else { 0.0 };
         amat[(nocc * nocc + r, s)] + diag
     });
-    let llt = a.llt(Side::Lower).map_err(|_| "orbital Hessian not positive definite: the RHF solution is unstable".to_string())?;
+    let llt = a
+        .llt(Side::Lower)
+        .map_err(|_| "orbital Hessian not positive definite: the RHF solution is unstable".to_string())?;
     let l = llt.L();
     solve_lower_triangular_in_place(l, rhs.as_mut(), par);
     solve_upper_triangular_in_place(l.transpose(), rhs.as_mut(), par);
@@ -91,7 +97,9 @@ pub fn hessian_response(
         h1mo[x][(k, i)] + v[(r, x)] - 0.5 * s1mo[x][(k, i)] * (eps[k] + eps[i])
     });
     // H_xy = 4 Σ h1mo^x U^y − 4 Σ s1mo^x ε_i U^y − 2 Σ s1oo^x e1^y.
-    let hm = Mat::from_fn(npo, nx, |r, x| 4.0 * (h1mo[x][(r / nocc, r % nocc)] - s1mo[x][(r / nocc, r % nocc)] * eps[r % nocc]));
+    let hm = Mat::from_fn(npo, nx, |r, x| {
+        4.0 * (h1mo[x][(r / nocc, r % nocc)] - s1mo[x][(r / nocc, r % nocc)] * eps[r % nocc])
+    });
     let mut h = Mat::<f64>::zeros(nx, nx);
     matmul(h.as_mut(), Accum::Replace, hm.transpose(), &u, 1.0, par);
     matmul(h.as_mut(), Accum::Add, s1oo.transpose(), &e1, -2.0, par);

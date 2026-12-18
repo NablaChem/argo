@@ -78,7 +78,9 @@ fn view_mut(v: &mut [f64], r: usize, c: usize) -> MatMut<'_, f64> {
 /// Packed index of the occupied pair i ≤ j and its weight √2 off the diagonal, so that sums over
 /// all ordered pairs become plain dot products.
 fn packed(nocc: usize) -> Vec<(usize, usize, f64)> {
-    (0..nocc).flat_map(|i| (i..nocc).map(move |j| (i, j, if i == j { 1.0 } else { std::f64::consts::SQRT_2 }))).collect()
+    (0..nocc)
+        .flat_map(|i| (i..nocc).map(move |j| (i, j, if i == j { 1.0 } else { std::f64::consts::SQRT_2 })))
+        .collect()
 }
 
 impl<'a> Fitting<'a> {
@@ -109,8 +111,14 @@ impl<'a> Fitting<'a> {
                 }
             }
         }
-        let qaux = (0..ap.len()).map(|p| (0..ap[p].nfunc().0).map(|i| v[(astart[p] + i, astart[p] + i)]).fold(0.0, f64::max).sqrt()).collect();
-        let l = v.llt(Side::Lower).map_err(|_| "fitted derivatives need a positive definite auxiliary metric".to_string())?.L().to_owned();
+        let qaux = (0..ap.len())
+            .map(|p| (0..ap[p].nfunc().0).map(|i| v[(astart[p] + i, astart[p] + i)]).fold(0.0, f64::max).sqrt())
+            .collect();
+        let l = v
+            .llt(Side::Lower)
+            .map_err(|_| "fitted derivatives need a positive definite auxiliary metric".to_string())?
+            .L()
+            .to_owned();
         Ok(Fitting { basis, orbital: Direct::new(basis), ap, astart, aatom, qaux, naux: na, l, threshold })
     }
 
@@ -174,7 +182,14 @@ impl<'a> Fitting<'a> {
                         }
                         if vv {
                             let mut ab = Mat::<f64>::zeros(nvir, nvir);
-                            matmul(ab.as_mut(), Accum::Replace, cmat.subcols(nocc, nvir).transpose(), x.subcols(nocc, nvir), 1.0, Par::Seq);
+                            matmul(
+                                ab.as_mut(),
+                                Accum::Replace,
+                                cmat.subcols(nocc, nvir).transpose(),
+                                x.subcols(nocc, nvir),
+                                1.0,
+                                Par::Seq,
+                            );
                             for a in 0..nvir {
                                 for b in 0..nvir {
                                     unsafe { ovv.write((a * nvir + b) * naux + pf, ab[(a, b)]) };
@@ -186,7 +201,8 @@ impl<'a> Fitting<'a> {
             );
         }
         let par = faer::get_global_parallelism();
-        let d: Vec<f64> = (0..naux).map(|p| 2.0 * (0..nocc).map(|i| tpo[(i * nocc + i) * naux + p]).sum::<f64>()).collect();
+        let d: Vec<f64> =
+            (0..naux).map(|p| 2.0 * (0..nocc).map(|i| tpo[(i * nocc + i) * naux + p]).sum::<f64>()).collect();
         let mut c = d;
         solve_lower_triangular_in_place(self.l.as_ref(), view_mut(&mut c, naux, 1), par);
         solve_upper_triangular_in_place(self.l.transpose(), view_mut(&mut c, naux, 1), par);
@@ -303,7 +319,14 @@ impl<'a> Fitting<'a> {
 
     /// Two-electron part of the Hessian at fixed orbitals (3N × 3N), and the two-electron Fock
     /// derivatives in the MO basis G^x (nmo × nocc), for every coordinate.
-    pub fn hessian(&self, f: &Fitted, cmat: &Mat<f64>, d: &Mat<f64>, natm: usize, threshold: f64) -> (Mat<f64>, Vec<Mat<f64>>) {
+    pub fn hessian(
+        &self,
+        f: &Fitted,
+        cmat: &Mat<f64>,
+        d: &Mat<f64>,
+        natm: usize,
+        threshold: f64,
+    ) -> (Mat<f64>, Vec<Mat<f64>>) {
         let (n, naux, nocc, nmo) = (self.basis.nbf, self.naux, f.nocc, f.nmo);
         let m = 3 * natm;
         let pk = packed(nocc);
@@ -371,7 +394,11 @@ impl<'a> Fitting<'a> {
                     let mut tt = vec![Mat::<f64>::zeros(nocc, nocc); natm];
                     for pf in 0..fp {
                         let pg = self.astart[p] + pf;
-                        let wm = Mat::from_fn(nocc, nocc, |i, j| if i == j { f.c[pg] } else { 0.0 } - f.zpo[(i * nocc + j) * naux + pg]);
+                        let wm = Mat::from_fn(
+                            nocc,
+                            nocc,
+                            |i, j| if i == j { f.c[pg] } else { 0.0 } - f.zpo[(i * nocc + j) * naux + pg],
+                        );
                         for k in 0..3 {
                             let rk = &r[k * fp + pf];
                             matmul(y1.as_mut(), Accum::Replace, rk, co, 1.0, Par::Seq);
@@ -390,7 +417,14 @@ impl<'a> Fitting<'a> {
                                 matmul(cw.as_mut(), Accum::Replace, ca, &wm, 1.0, Par::Seq);
                                 let gx = &mut ga[x];
                                 matmul(gx.as_mut().subrows_mut(lo, hi - lo), Accum::Add, ya, &wm, 1.0, Par::Seq);
-                                matmul(gx.as_mut(), Accum::Add, rk.subrows(lo, hi - lo).transpose(), &cw, 1.0, Par::Seq);
+                                matmul(
+                                    gx.as_mut(),
+                                    Accum::Add,
+                                    rk.subrows(lo, hi - lo).transpose(),
+                                    &cw,
+                                    1.0,
+                                    Par::Seq,
+                                );
                             }
                             // The auxiliary center: −(R + Rᵀ) C_o.
                             matmul(y2.as_mut(), Accum::Replace, rk.transpose(), co, 1.0, Par::Seq);
@@ -475,7 +509,12 @@ impl<'a> Fitting<'a> {
             s * f.zpo[(i * nocc + j) * naux + pg]
         });
         let on_atom: Vec<Vec<usize>> = (0..natm)
-            .map(|a| (0..self.ap.len()).filter(|&p| self.aatom[p] == a).flat_map(|p| self.astart[p]..self.astart[p] + self.nf(p)).collect())
+            .map(|a| {
+                (0..self.ap.len())
+                    .filter(|&p| self.aatom[p] == a)
+                    .flat_map(|p| self.astart[p]..self.astart[p] + self.nf(p))
+                    .collect()
+            })
             .collect();
         {
             let mut uview = view_mut(&mut dx, naux, m);

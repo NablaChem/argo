@@ -90,8 +90,11 @@ impl Edge for HessExact {
     }
 
     fn estimate(&self, inputs: &[&Shape], ctx: &mut PlanCtx) -> Option<(Estimate, Shape)> {
-        let [Shape::Molecule { natm, .. }, Shape::Basis { nbf, screened_pair_work: w, .. }, Shape::Scf { nmo, nocc, .. }] =
-            inputs
+        let [
+            Shape::Molecule { natm, .. },
+            Shape::Basis { nbf, screened_pair_work: w, .. },
+            Shape::Scf { nmo, nocc, .. },
+        ] = inputs
         else {
             return None;
         };
@@ -100,7 +103,8 @@ impl Edge for HessExact {
         let ints = (FIRST_FACTOR + SECOND_FACTOR + 2.0) * crate::integrals::SECONDS_PER_WORK2 * w * w / 2.0;
         let flops = 4.0 * n * n * n * n * no + nov * nov * nov / 3.0 + 2.0 * (nm * no).powi(2) * nov;
         let serial = ints + crate::integrals::SECONDS_PER_FLOP * flops;
-        let memory = 8.0 * ((nm * no).powi(2) + 2.0 * nov * nm * no + n * n * nm * no / 2.0 + 6.0 * (*natm as f64) * n * n);
+        let memory =
+            8.0 * ((nm * no).powi(2) + 2.0 * nov * nm * no + n * n * nm * no / 2.0 + 6.0 * (*natm as f64) * n * n);
         let cost = Estimate { time_s: crate::par::wall_time(serial, ctx.cores(), 0.8), memory_bytes: memory as u64 };
         Some((cost, Shape::Hessian { natm: *natm, model: Model::Exact }))
     }
@@ -149,14 +153,23 @@ fn fitted_cost(inputs: &[&Shape], hessian: bool, ctx: &PlanCtx) -> Option<(Estim
     let ints = factor * crate::integrals::SECONDS_PER_WORK3 * w * aux_work;
     let npair = no * (no + 1.0) / 2.0;
     let flops = if hessian {
-        na * m * 4.0 * n * n * no + na * na * m * npair + m * m * na * npair + (nm * no).powi(2) * na + nv * nv * no * no * na
+        na * m * 4.0 * n * n * no
+            + na * na * m * npair
+            + m * m * na * npair
+            + (nm * no).powi(2) * na
+            + nv * nv * no * no * na
             + (nv * no).powi(3) / 3.0
     } else {
         na * 2.0 * n * n * nm
     };
     let serial = ints + crate::integrals::SECONDS_PER_FLOP * flops;
     let memory = if hessian {
-        8.0 * (2.0 * na * m * npair + 3.0 * na * nm * no + na * nv * nv + 2.0 * (nm * no).powi(2) + (nv * no).powi(2) + 3.0 * na * na)
+        8.0 * (2.0 * na * m * npair
+            + 3.0 * na * nm * no
+            + na * nv * nv
+            + 2.0 * (nm * no).powi(2)
+            + (nv * no).powi(2)
+            + 3.0 * na * na)
             + (ctx.cores() as f64) * 128e6
     } else {
         8.0 * (3.0 * na * nm * no + na * na + ctx.cores() as f64 * 3.0 * n * n)

@@ -74,3 +74,41 @@ fn compute_writes_the_result_file() {
     let e = json["results"][0]["value"]["energy"].as_f64().unwrap();
     assert!((e + 1.1167).abs() < 1e-3, "{e}");
 }
+
+fn argo_env(args: &[&str], env: &[(&str, &str)]) -> std::process::Output {
+    Command::new(env!("CARGO_BIN_EXE_argo")).args(args).envs(env.iter().copied()).output().unwrap()
+}
+
+#[test]
+fn every_step_of_the_plan_reports_its_measured_time() {
+    let input = scratch("h2t.inp", H2);
+    let result = input.with_extension("json");
+    assert!(argo(&[input.to_str().unwrap(), result.to_str().unwrap()]).status.success());
+    let json: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&result).unwrap()).unwrap();
+    for step in json["plan"]["steps"].as_array().unwrap() {
+        assert!(step["wall_s"].as_f64().unwrap() >= 0.0, "{step}");
+        assert_eq!(step["runs"], 1);
+        for sub in step["sub"].as_array().unwrap() {
+            for inner in sub["plan"]["steps"].as_array().unwrap() {
+                // Inner steps run once per SCF iteration.
+                assert!(inner["runs"].as_u64().unwrap() >= 1, "{inner}");
+            }
+        }
+    }
+}
+
+#[test]
+fn argo_memory_sets_the_memory_a_plan_may_use() {
+    let input = scratch("h2m.inp", H2);
+    let result = input.with_extension("json");
+    let (i, r) = (input.to_str().unwrap(), result.to_str().unwrap());
+    assert!(argo_env(&[i, r], &[("ARGO_MEMORY", "1GB")]).status.success());
+    let json: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&result).unwrap()).unwrap();
+    assert_eq!(json["memory_bytes"], 1_000_000_000u64);
+    // Too little for any plan: the error says how much the cheapest one needs.
+    let out = argo_env(&["--dry-run", i], &[("ARGO_MEMORY", "100")]);
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("the cheapest plan needs"));
+    let out = argo_env(&["--dry-run", i], &[("ARGO_MEMORY", "plenty")]);
+    assert!(String::from_utf8_lossy(&out.stderr).contains("ARGO_MEMORY must be a size"));
+}

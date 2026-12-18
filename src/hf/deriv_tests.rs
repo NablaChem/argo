@@ -94,15 +94,17 @@ fn fitted_derivatives_match_finite_differences() {
 /// its model (the exact one may still use fitted J/K on the way, refined to the exact energy).
 #[test]
 fn derivatives_use_the_model_of_their_energy() {
-    let request = crate::input::parse("hf/cc-pvdz\n0 1\nO 0 0 0.1173\nH 0 0.7572 -0.4692\nH 0 -0.7572 -0.4692\n").unwrap();
+    let request =
+        crate::input::parse("hf/cc-pvdz\n0 1\nO 0 0 0.1173\nH 0 0.7572 -0.4692\nH 0 -0.7572 -0.4692\n").unwrap();
     let edges = crate::edges();
     let given = request.given().unwrap();
     let shapes: Vec<_> = given.iter().map(|(k, v)| (*k, v.shape())).collect();
     let plan = |force: &[&str]| {
         let steering = Steering { force: force.iter().map(|s| s.to_string()).collect(), ..Steering::default() };
-        Planner::new(&edges, Accuracy::Chemical, u64::MAX, &steering).unwrap().solve(&shapes, &[Kind::Hessian]).map(|p| {
-            p.ids().iter().map(|s| s.to_string()).collect::<Vec<_>>()
-        })
+        Planner::new(&edges, Accuracy::Chemical, u64::MAX, &steering)
+            .unwrap()
+            .solve(&shapes, &[Kind::Hessian])
+            .map(|p| p.ids().iter().map(|s| s.to_string()).collect::<Vec<_>>())
     };
     let has = |p: &[String], id: &str| p.iter().any(|x| x == id);
     assert!(plan(&["hf.scf", "hf.jk.df", "hf.hess.exact"]).is_err());

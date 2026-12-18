@@ -11,6 +11,8 @@ pub struct RunCtx<'r, 'a> {
     cores: usize,
     sub: &'r [(Kind, Plan, usize)],
     tolerance: f64,
+    /// Edge ids from the outermost step down to this one.
+    path: Vec<&'static str>,
 }
 
 impl RunCtx<'_, '_> {
@@ -56,7 +58,7 @@ impl RunCtx<'_, '_> {
             .iter()
             .find(|(k, _, _)| *k == target)
             .ok_or_else(|| format!("planner bug: no inner plan for {target:?}"))?;
-        let mut out = self.planner.run(plan, given, false, self.tolerance)?;
+        let mut out = self.planner.run(plan, given, &self.path, self.tolerance)?;
         Ok(out.remove(0).1)
     }
 }
@@ -66,7 +68,14 @@ impl Planner<'_> {
     /// `plan.targets`.
     pub fn execute(&self, plan: &Plan, given: Vec<(Kind, Value)>) -> Result<Vec<(Kind, Value)>, String> {
         let refs: Vec<(Kind, &Value)> = given.iter().map(|(k, v)| (*k, v)).collect();
-        self.pool(self.cores)?.install(|| self.run(plan, &refs, true, 0.0))
+        self.timings.lock().unwrap().clear();
+        self.pool(self.cores)?.install(|| self.run(plan, &refs, &[], 0.0))
+    }
+
+    /// Wall time of every step run by the last `execute`, inner steps included, by the path of edge
+    /// ids from the outermost step down.
+    pub fn timings(&self) -> Vec<(Vec<&'static str>, f64)> {
+        self.timings.lock().unwrap().clone()
     }
 
     /// The thread pool with `cores` threads.
@@ -84,7 +93,7 @@ impl Planner<'_> {
         &self,
         plan: &Plan,
         given: &[(Kind, &Value)],
-        report: bool,
+        path: &[&'static str],
         tolerance: f64,
     ) -> Result<Vec<(Kind, Value)>, String> {
         let mut produced: Vec<(Kind, Value)> = Vec::new();
@@ -107,7 +116,8 @@ impl Planner<'_> {
                     })
                     .collect();
                 // On the step's cores, dense matrix operations included.
-                let mut ctx = RunCtx { planner: self, cores: step.cores, sub: &step.sub, tolerance };
+                let path = [path, &[step.id]].concat();
+                let mut ctx = RunCtx { planner: self, cores: step.cores, sub: &step.sub, tolerance, path };
                 let outer = faer::get_global_parallelism();
                 faer::set_global_parallelism(if step.cores == 1 {
                     faer::Par::Seq
@@ -122,9 +132,11 @@ impl Planner<'_> {
                 faer::set_global_parallelism(outer);
                 value?
             };
-            if report {
-                println!("  {:<20} {:>9.3} s", step.id, t.elapsed().as_secs_f64());
+            let elapsed = t.elapsed().as_secs_f64();
+            if path.is_empty() {
+                println!("  {:<20} {elapsed:>9.3} s", step.id);
             }
+            self.timings.lock().unwrap().push(([path, &[step.id]].concat(), elapsed));
             produced.push((step.kind, value));
         }
         let mut out = Vec::new();

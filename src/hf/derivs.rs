@@ -70,7 +70,9 @@ impl<'a> Loop<'a> {
     /// Γ of quartet (p|q) times ½ · degeneracy, laid out like its integrals.
     fn gamma(&self, ib: usize, ik: usize, out: &mut Vec<f64>) {
         let (p, q) = (&self.eri.pairs()[ib], &self.eri.pairs()[ik]);
-        let deg = (if p.a == p.b { 1.0 } else { 2.0 }) * (if q.a == q.b { 1.0 } else { 2.0 }) * (if ib == ik { 1.0 } else { 2.0 });
+        let deg = (if p.a == p.b { 1.0 } else { 2.0 })
+            * (if q.a == q.b { 1.0 } else { 2.0 })
+            * (if ib == ik { 1.0 } else { 2.0 });
         let s = 0.5 * deg;
         let (n, d) = (self.n, &self.d);
         out.clear();
@@ -78,7 +80,8 @@ impl<'a> Loop<'a> {
             for j in p.start_b..p.start_b + p.nfb {
                 for k in q.start_a..q.start_a + q.nfa {
                     for l in q.start_b..q.start_b + q.nfb {
-                        let g = d[i * n + j] * d[k * n + l] - 0.25 * (d[i * n + k] * d[j * n + l] + d[i * n + l] * d[j * n + k]);
+                        let g = d[i * n + j] * d[k * n + l]
+                            - 0.25 * (d[i * n + k] * d[j * n + l] + d[i * n + l] * d[j * n + k]);
                         out.push(s * g);
                     }
                 }
@@ -175,7 +178,9 @@ pub fn eri_hessian_and_fock(basis: &Basis, d: &Mat<f64>, natm: usize, threshold:
             let h3 = deriv::second_contracted_and_first(eri.pair(ib), eri.pair(ik), gamma, w, d1);
             let atoms = lp.atoms(p, q);
             add_hessian(h, m, &h3, &atoms);
-            let deg = (if p.a == p.b { 1.0 } else { 2.0 }) * (if q.a == q.b { 1.0 } else { 2.0 }) * (if ib == ik { 1.0 } else { 2.0 });
+            let deg = (if p.a == p.b { 1.0 } else { 2.0 })
+                * (if q.a == q.b { 1.0 } else { 2.0 })
+                * (if ib == ik { 1.0 } else { 2.0 });
             digest_first(&lp, p, q, &atoms, deg, d1, jt, kt);
         },
         |a, b| {
@@ -203,7 +208,8 @@ pub(super) fn add_hessian(h: &mut [f64], m: usize, h3: &[[f64; 9]; 9], atoms: &[
     }
     for k in 0..3 {
         for l in 0..3 {
-            h4[9 + k][9 + l] = (0..3).flat_map(|c| (0..3).map(move |e| (c, e))).map(|(c, e)| h3[3 * c + k][3 * e + l]).sum();
+            h4[9 + k][9 + l] =
+                (0..3).flat_map(|c| (0..3).map(move |e| (c, e))).map(|(c, e)| h3[3 * c + k][3 * e + l]).sum();
         }
     }
     for x in 0..12 {
@@ -216,7 +222,16 @@ pub(super) fn add_hessian(h: &mut [f64], m: usize, h3: &[[f64; 9]; 9], atoms: &[
 /// Digest a quartet's first derivative integrals (d1: [A_x … C_z][functions]) into the J and K
 /// derivative buffers of the atoms of its centers (d by translational invariance).
 #[allow(clippy::too_many_arguments)]
-fn digest_first(lp: &Loop, p: &PairInfo, q: &PairInfo, atoms: &[usize; 4], deg: f64, d1: &[f64], jt: &mut [f64], kt: &mut [f64]) {
+fn digest_first(
+    lp: &Loop,
+    p: &PairInfo,
+    q: &PairInfo,
+    atoms: &[usize; 4],
+    deg: f64,
+    d1: &[f64],
+    jt: &mut [f64],
+    kt: &mut [f64],
+) {
     let n = lp.n;
     let nq = p.nfa * p.nfb * q.nfa * q.nfb;
     let mut done = [false; 4];

@@ -26,10 +26,10 @@
 //! To add an algorithm from a paper: write a new file with a type that implements `Edge`, declare
 //! the module below and add it to [`edges`].
 
-mod derivs;
-mod df_derivs;
 #[cfg(test)]
 mod deriv_tests;
+mod derivs;
+mod df_derivs;
 mod diis;
 mod grad;
 mod guess_core;
@@ -160,12 +160,13 @@ impl Edge for Scf {
         // incremental builds.
         let incremental = !matches!(eri, Value::Eri(Eri::Df(_)));
         let conv = ctx.accuracy().scf_gradient();
-        let mut r = iterate(ctx, mol.molecule(), s.mat(), h.mat(), x, d0.mat(), conv, incremental, |ctx, dv| {
-            match ctx.run_sub(Kind::Jk, &[(Kind::Eri, eri), (Kind::Density, &Value::Mat(dv.clone()))])? {
-                Value::Jk { j, k } => Ok((j, k)),
-                _ => unreachable!(),
-            }
-        })?;
+        let mut r =
+            iterate(ctx, mol.molecule(), s.mat(), h.mat(), x, d0.mat(), conv, incremental, |ctx, dv| {
+                match ctx.run_sub(Kind::Jk, &[(Kind::Eri, eri), (Kind::Density, &Value::Mat(dv.clone()))])? {
+                    Value::Jk { j, k } => Ok((j, k)),
+                    _ => unreachable!(),
+                }
+            })?;
         r.model = if incremental { Model::Exact } else { Model::Fitted };
         Ok(Value::Scf(Box::new(r)))
     }
@@ -227,7 +228,17 @@ fn iterate(
 
         if iter > 1 && err_max < conv && tolerance < 0.1 * conv {
             let (mo_energy, mo_coeff) = orthogonalize::solve(x, &f);
-            return Ok(ScfResult { energy: e, e_one, e_two, enuc, mo_energy, mo_coeff, iterations: iter, nocc, model: Model::Exact });
+            return Ok(ScfResult {
+                energy: e,
+                e_one,
+                e_two,
+                enuc,
+                mo_energy,
+                mo_coeff,
+                iterations: iter,
+                nocc,
+                model: Model::Exact,
+            });
         }
 
         let f = diis.extrapolate(f, err);

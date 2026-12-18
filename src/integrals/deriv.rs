@@ -210,9 +210,27 @@ impl Class {
             r
         };
         let lane_runs = (0..lanes.len()).map(|l| runs(&|x| used[l][x])).collect();
-        let ket_runs = (0..=order).map(|k| runs(&|x| (0..lanes.len()).any(|l| lanes[l][2] == k && used[l][x]))).collect();
+        let ket_runs =
+            (0..=order).map(|k| runs(&|x| (0..lanes.len()).any(|l| lanes[l][2] == k && used[l][x]))).collect();
         let rys = rys::Plan::from_points(&points, ehi, fhi);
-        Class { order, la, lb, lc, ld, lanes, elo, flo, nfl, chunk_at, npts: points.len(), rys, lane_runs, ket_runs, blocks, comps }
+        Class {
+            order,
+            la,
+            lb,
+            lc,
+            ld,
+            lanes,
+            elo,
+            flo,
+            nfl,
+            chunk_at,
+            npts: points.len(),
+            rys,
+            lane_runs,
+            ket_runs,
+            blocks,
+            comps,
+        }
     }
 }
 
@@ -474,7 +492,13 @@ pub fn first_contracted(bra: &Pair, ket: &Pair, gamma: &[f64], w: &mut Work) -> 
 }
 
 /// Both [`second_contracted`] and [`first`] (into `d1`) from one pass over the primitives.
-pub fn second_contracted_and_first(bra: &Pair, ket: &Pair, gamma: &[f64], w: &mut Work, d1: &mut Vec<f64>) -> [[f64; 9]; 9] {
+pub fn second_contracted_and_first(
+    bra: &Pair,
+    ket: &Pair,
+    gamma: &[f64],
+    w: &mut Work,
+    d1: &mut Vec<f64>,
+) -> [[f64; 9]; 9] {
     let cl = prepare(bra, ket, 2, w);
     first_from(cl, &cl.comps[45..], bra, ket, w, d1);
     gamma_to_cart(bra, ket, gamma, w);
@@ -546,7 +570,8 @@ fn first_from(cl: &Class, comps: &[Vec<TermPlan>], bra: &Pair, ket: &Pair, w: &m
                             }
                             let f = t.sign * f_a * f_b * f_c;
                             let dst = &mut cart[(((c * nd + d) * nca + a) * ncb + b) * nl..][..nl];
-                            let src = &blk[(((c2 as usize * nd + d) * na2 + a2 as usize) * nb2 + b2 as usize) * nl..][..nl];
+                            let src =
+                                &blk[(((c2 as usize * nd + d) * na2 + a2 as usize) * nb2 + b2 as usize) * nl..][..nl];
                             for k in 0..nl {
                                 dst[k] = f.mul_add(src[k], dst[k]);
                             }
@@ -572,7 +597,8 @@ fn first_from(cl: &Class, comps: &[Vec<TermPlan>], bra: &Pair, ket: &Pair, w: &m
                         for mc in 0..sc {
                             for md in 0..sd {
                                 let (i, j, k, l) = (ca * sa + ma, cb * sb + mb, cc * sc + mc, cdd * sd + md);
-                                o[((i * fb + j) * fc + k) * fd + l] = g[((((mc * sd + md) * sa + ma) * sb + mb) * nl) + lane];
+                                o[((i * fb + j) * fc + k) * fd + l] =
+                                    g[((((mc * sd + md) * sa + ma) * sb + mb) * nl) + lane];
                             }
                         }
                     }
@@ -648,7 +674,10 @@ mod tests {
                         } else {
                             -(d1[dir * nq + k] + d1[(3 + dir) * nq + k] + d1[(6 + dir) * nq + k])
                         };
-                        assert!((want - fd).abs() < 1e-6 * (1.0 + fd.abs()), "{q:?} center {center} dir {dir}: {want} vs {fd}");
+                        assert!(
+                            (want - fd).abs() < 1e-6 * (1.0 + fd.abs()),
+                            "{q:?} center {center} dir {dir}: {want} vs {fd}"
+                        );
                     }
                     checked += 1;
                 }

@@ -38,7 +38,7 @@ fn main() -> ExitCode {
 fn dry_run(path: &str) -> Result<(), String> {
     let request = input::read(std::path::Path::new(path))?;
     let edges = edges();
-    let planner = planner::Planner::new(&edges, request.accuracy, machine::usable_memory_bytes(), &request.steering)?
+    let planner = planner::Planner::new(&edges, request.accuracy, machine::memory()?, &request.steering)?
         .with_cores(machine::cores()?);
     let given = request.given()?;
     let shapes: Vec<_> = given.iter().map(|(k, v)| (*k, v.shape())).collect();
@@ -69,7 +69,7 @@ fn compute(path: &str, result: &str) -> ExitCode {
 fn run(path: &str) -> Result<serde_json::Value, String> {
     let request = input::read(std::path::Path::new(path))?;
     let edges = edges();
-    let memory = machine::usable_memory_bytes();
+    let memory = machine::memory()?;
     let cores = machine::cores()?;
     let planner = planner::Planner::new(&edges, request.accuracy, memory, &request.steering)?.with_cores(cores);
     let targets = request.targets()?;
@@ -105,7 +105,7 @@ fn run(path: &str) -> Result<serde_json::Value, String> {
         "accuracy": format!("{:?}", request.accuracy).to_lowercase(),
         "memory_bytes": memory,
         "cores": cores,
-        "plan": plan.to_json(),
+        "plan": plan.to_json_timed(&planner.timings(), &[]),
         "results": results,
     }))
 }

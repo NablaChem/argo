@@ -144,7 +144,15 @@ fn shell_pairs(basis: &Basis) -> Vec<(usize, usize)> {
 
 /// Nuclear attraction of the nucleus (z, c) for a primitive pair of shells a, b: Cartesian blocks
 /// for levels la − order ..= la + order and lb − order ..= lb + order.
-fn nuclear(a: &Shell, b: &Shell, pp: &PrimPair, z: f64, c: [f64; 3], order: usize, tmp: &mut [Vec<f64>; 3]) -> NuclearTable {
+fn nuclear(
+    a: &Shell,
+    b: &Shell,
+    pp: &PrimPair,
+    z: f64,
+    c: [f64; 3],
+    order: usize,
+    tmp: &mut [Vec<f64>; 3],
+) -> NuclearTable {
     let t = tables();
     let (alpha, beta) = (pp.alpha, pp.beta);
     let p = alpha + beta;
@@ -229,7 +237,8 @@ fn scatter(a: &Shell, b: &Shell, cblock: &[f64], targets: &[usize], out: &mut [M
 pub fn first(mol: &Molecule, basis: &Basis) -> (Vec<Mat<f64>>, Vec<Mat<f64>>) {
     let n = basis.nbf;
     let natm = mol.natm();
-    let nuclei: Vec<(f64, [f64; 3])> = mol.charges().iter().zip(&mol.coords_bohr).map(|(&z, c)| (z as f64, *c)).collect();
+    let nuclei: Vec<(f64, [f64; 3])> =
+        mol.charges().iter().zip(&mol.coords_bohr).map(|(&z, c)| (z as f64, *c)).collect();
     let pairs = shell_pairs(basis);
     let t = tables();
     let ncomp_s = 6;
@@ -299,7 +308,8 @@ pub fn first(mol: &Molecule, basis: &Basis) -> (Vec<Mat<f64>>, Vec<Mat<f64>>) {
             let mut ts: [Vec<f64>; 3] = Default::default();
             let st: Vec<usize> = (0..6).map(|x| 3 * if x < 3 { a.atom } else { b.atom } + x % 3).collect();
             scatter(a, b, &cs, &st, s1, &mut ts);
-            let ht: Vec<usize> = (0..6).map(|x| 3 * if x < 3 { a.atom } else { b.atom } + x % 3).chain(0..3 * natm).collect();
+            let ht: Vec<usize> =
+                (0..6).map(|x| 3 * if x < 3 { a.atom } else { b.atom } + x % 3).chain(0..3 * natm).collect();
             scatter(a, b, &ch, &ht, h1, &mut ts);
         },
         |acc, other| {
@@ -318,7 +328,8 @@ pub fn first(mol: &Molecule, basis: &Basis) -> (Vec<Mat<f64>>, Vec<Mat<f64>>) {
 /// D and W symmetric.
 pub fn second_contracted(mol: &Molecule, basis: &Basis, d: &Mat<f64>, w: &Mat<f64>) -> Mat<f64> {
     let natm = mol.natm();
-    let nuclei: Vec<(f64, [f64; 3])> = mol.charges().iter().zip(&mol.coords_bohr).map(|(&z, c)| (z as f64, *c)).collect();
+    let nuclei: Vec<(f64, [f64; 3])> =
+        mol.charges().iter().zip(&mol.coords_bohr).map(|(&z, c)| (z as f64, *c)).collect();
     let pairs = shell_pairs(basis);
     let t = tables();
     crate::par::accumulate(
@@ -364,7 +375,10 @@ pub fn second_contracted(mol: &Molecule, basis: &Basis, d: &Mat<f64>, w: &Mat<f6
                                 for xb in 0..nb {
                                     let wt = weights[xa * nb + xb];
                                     if wt != 0.0 {
-                                        v += wt * apply(&ops, comp(ga + xa), comp(gb + xb), pp.alpha, pp.beta, &|p, q| get(p, q));
+                                        v += wt
+                                            * apply(&ops, comp(ga + xa), comp(gb + xb), pp.alpha, pp.beta, &|p, q| {
+                                                get(p, q)
+                                            });
                                     }
                                 }
                             }
@@ -492,8 +506,16 @@ mod tests {
                 let x = 3 * atom + dir;
                 for i in 0..basis.nbf {
                     for j in 0..basis.nbf {
-                        assert!((s1[x][(i, j)] - fs[(i, j)]).abs() < 1e-6 * (1.0 + fs[(i, j)].abs()), "S x={x} ({i},{j})");
-                        assert!((h1[x][(i, j)] - fh[(i, j)]).abs() < 1e-5 * (1.0 + fh[(i, j)].abs()), "H x={x} ({i},{j}): {} vs {}", h1[x][(i, j)], fh[(i, j)]);
+                        assert!(
+                            (s1[x][(i, j)] - fs[(i, j)]).abs() < 1e-6 * (1.0 + fs[(i, j)].abs()),
+                            "S x={x} ({i},{j})"
+                        );
+                        assert!(
+                            (h1[x][(i, j)] - fh[(i, j)]).abs() < 1e-5 * (1.0 + fh[(i, j)].abs()),
+                            "H x={x} ({i},{j}): {} vs {}",
+                            h1[x][(i, j)],
+                            fh[(i, j)]
+                        );
                     }
                 }
             }
