@@ -13,6 +13,18 @@ const BOHR: f64 = 0.529_177_210_903;
 
 /// The target of the plan for water with one coordinate displaced by `dx` Å.
 fn compute(target: Kind, accuracy: Accuracy, force: &[&str], shift: Option<(usize, usize, f64)>) -> Value {
+    compute_within(target, accuracy, force, shift, u64::MAX, 0)
+}
+
+/// The same within `memory` bytes and `disk` bytes of scratch files.
+fn compute_within(
+    target: Kind,
+    accuracy: Accuracy,
+    force: &[&str],
+    shift: Option<(usize, usize, f64)>,
+    memory: u64,
+    disk: u64,
+) -> Value {
     let mut text = String::from("hf/cc-pvdz\n0 1\n");
     for (i, (sym, r)) in ATOMS.iter().enumerate() {
         let mut r = *r;
@@ -26,7 +38,7 @@ fn compute(target: Kind, accuracy: Accuracy, force: &[&str], shift: Option<(usiz
     let request = crate::input::parse(&text).unwrap();
     let edges = crate::edges();
     let steering = Steering { force: force.iter().map(|s| s.to_string()).collect(), ..Steering::default() };
-    let planner = Planner::new(&edges, accuracy, u64::MAX, &steering).unwrap();
+    let planner = Planner::new(&edges, accuracy, memory, &steering).unwrap().with_disk(disk);
     let given = request.given().unwrap();
     let shapes: Vec<_> = given.iter().map(|(k, v)| (*k, v.shape())).collect();
     let plan = planner.solve(&shapes, &[target]).unwrap();
@@ -74,6 +86,44 @@ fn check(accuracy: Accuracy, energy_force: &[&str], grad_force: &[&str], hess_fo
             let (a, b) = (hessian[(x, y)], fd_h[(x, y)]);
             assert!((a - b).abs() < htol, "Hessian ({x}, {y}): analytic {a} finite differences {b}");
         }
+    }
+}
+
+/// The iterative route to the exact Hessian (integrals the SCF kept, Fock derivatives a batch of
+/// atoms at a time, J/K a batch of densities at a time) gives the Hessian of the direct route, with
+/// ample memory and with so little that the batches are small.
+#[test]
+fn exact_hessian_in_little_memory_equals_the_direct_one() {
+    let hessian = |force: &[&str], memory| match compute_within(Kind::Hessian, Accuracy::Spectroscopic, force, None, memory, 0) {
+        Value::Hessian { hessian, .. } => hessian,
+        _ => unreachable!(),
+    };
+    let reference = hessian(&["hf.hess.exact"], u64::MAX);
+    for memory in [u64::MAX, 240_000] {
+        let h = hessian(&["ints.eri.direct", "hf.hess.exact.cphf"], memory);
+        let err = (&h - &reference).norm_max();
+        assert!(err < 1e-7, "memory {memory}: largest difference {err}");
+    }
+}
+
+/// The same for the fitted Hessian: all atoms in one batch, and smaller batches (set directly:
+/// water's are too small to need them) with the ŵ of earlier batches made again (no disk) or
+/// read from a scratch file.
+#[test]
+fn fitted_hessian_in_little_memory_equals_the_direct_one() {
+    let hessian = |force: &[&str], memory, disk| match compute_within(Kind::Hessian, Accuracy::Chemical, force, None, memory, disk) {
+        Value::Hessian { hessian, .. } => hessian,
+        _ => unreachable!(),
+    };
+    let fitted = ["hf.jk.df", "hf.hess.df.cphf"];
+    let reference = hessian(&["hf.jk.df", "hf.hess.df"], u64::MAX, 0);
+    for (atoms, disk) in [(None, 0), (Some(1), 0), (Some(1), 1 << 30), (Some(2), 1 << 30)] {
+        let set = |a: usize| super::hess_cphf::TEST_ATOMS_PER_PASS.store(a, std::sync::atomic::Ordering::Relaxed);
+        set(atoms.unwrap_or(0));
+        let h = hessian(&fitted, u64::MAX, disk);
+        set(0);
+        let err = (&h - &reference).norm_max();
+        assert!(err < 1e-6, "{atoms:?} atoms per pass, disk {disk}: largest difference {err}");
     }
 }
 

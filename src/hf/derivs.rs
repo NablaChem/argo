@@ -181,7 +181,7 @@ pub fn eri_hessian_and_fock(basis: &Basis, d: &Mat<f64>, natm: usize, threshold:
             let deg = (if p.a == p.b { 1.0 } else { 2.0 })
                 * (if q.a == q.b { 1.0 } else { 2.0 })
                 * (if ib == ik { 1.0 } else { 2.0 });
-            digest_first(&lp, p, q, &atoms, deg, d1, jt, kt);
+            digest_first(&lp, p, q, &atoms, &(0..natm), deg, d1, jt, kt);
         },
         |a, b| {
             crate::par::add_into(&mut a.0, &b.0);
@@ -190,6 +190,56 @@ pub fn eri_hessian_and_fock(basis: &Basis, d: &Mat<f64>, natm: usize, threshold:
         },
     );
     (Mat::from_fn(m, m, |i, j| h[i * m + j]), fock_from(&jt, &kt, n, m))
+}
+
+/// Two-electron part of the Hessian at fixed density, ½ Σ (μν|λσ)^{xy} Γ_μνλσ (3N × 3N), alone.
+pub fn eri_hessian(basis: &Basis, d: &Mat<f64>, natm: usize, threshold: f64) -> Mat<f64> {
+    let eri = Direct::new(basis);
+    let lp = Loop::new(&eri, basis, d);
+    let m = 3 * natm;
+    let (h, _, _) = lp.for_quartets(
+        threshold,
+        |p, q| lp.gamma_bound(p, q),
+        || (vec![0.0; m * m], Work::default(), Vec::new()),
+        |(h, w, gamma), ib, ik| {
+            let (p, q) = (&eri.pairs()[ib], &eri.pairs()[ik]);
+            lp.gamma(ib, ik, gamma);
+            let h3 = deriv::second_contracted(eri.pair(ib), eri.pair(ik), gamma, w);
+            add_hessian(h, m, &h3, &lp.atoms(p, q));
+        },
+        |a, b| crate::par::add_into(&mut a.0, &b.0),
+    );
+    Mat::from_fn(m, m, |i, j| h[i * m + j])
+}
+
+/// Derivatives of the two-electron Fock matrix at fixed density, G^x = J^x[D] − ½ K^x[D], for the
+/// coordinates of the atoms in `atoms` only (3 per atom, in order), from the quartets with a
+/// center on one of them. Memory per core: two n × n buffers per coordinate.
+pub fn eri_fock_derivatives(basis: &Basis, d: &Mat<f64>, atoms: std::ops::Range<usize>, threshold: f64) -> Vec<Mat<f64>> {
+    let eri = Direct::new(basis);
+    let lp = Loop::new(&eri, basis, d);
+    let n = lp.n;
+    let m = 3 * atoms.len();
+    let (jt, kt, _, _) = lp.for_quartets(
+        threshold,
+        |p, q| lp.fock_bound(p, q),
+        || (vec![0.0; m * n * n], vec![0.0; m * n * n], Work::default(), Vec::new()),
+        |(jt, kt, w, d1), ib, ik| {
+            let (p, q) = (&eri.pairs()[ib], &eri.pairs()[ik]);
+            let at = lp.atoms(p, q);
+            if !at.iter().any(|a| atoms.contains(a)) {
+                return;
+            }
+            deriv::first(eri.pair(ib), eri.pair(ik), w, d1);
+            let deg = (if p.a == p.b { 1.0 } else { 2.0 }) * (if q.a == q.b { 1.0 } else { 2.0 }) * (if ib == ik { 1.0 } else { 2.0 });
+            digest_first(&lp, p, q, &at, &atoms, deg, d1, jt, kt);
+        },
+        |a, b| {
+            crate::par::add_into(&mut a.0, &b.0);
+            crate::par::add_into(&mut a.1, &b.1);
+        },
+    );
+    fock_from(&jt, &kt, n, m)
 }
 
 /// Add a quartet's second derivatives over centers a, b, c ([X][Y]) to the Hessian, extended to d
@@ -227,6 +277,7 @@ fn digest_first(
     p: &PairInfo,
     q: &PairInfo,
     atoms: &[usize; 4],
+    range: &std::ops::Range<usize>,
     deg: f64,
     d1: &[f64],
     jt: &mut [f64],
@@ -242,6 +293,9 @@ fn digest_first(
         }
         let on: Vec<usize> = (c..4).filter(|&e| atoms[e] == atoms[c]).collect();
         on.iter().for_each(|&e| done[e] = true);
+        if !range.contains(&atoms[c]) {
+            continue;
+        }
         for k in 0..3 {
             v.iter_mut().for_each(|x| *x = 0.0);
             for &e in &on {
@@ -257,7 +311,7 @@ fn digest_first(
                     }
                 }
             }
-            let xo = (3 * atoms[c] + k) * n * n;
+            let xo = (3 * (atoms[c] - range.start) + k) * n * n;
             digest(&lp.d, n, p, q, &v, &mut jt[xo..xo + n * n], &mut kt[xo..xo + n * n]);
         }
     }

@@ -351,11 +351,11 @@ impl<'a> Planner<'a> {
     pub fn solve(&self, given: &[(Kind, Shape)], targets: &[Kind]) -> Result<Plan, NoPlan> {
         let plan = self.best(given, targets).ok_or_else(|| {
             let kinds: Vec<Kind> = given.iter().map(|g| g.0).collect();
-            match self.unlimited().least_memory(given, targets) {
+            match self.least_memory(given, targets) {
                 Some(bytes) => NoPlan(format!(
-                    "cannot produce {targets:?} within {:.2} GB of memory; the plan with the least memory needs {:.2} GB",
-                    self.memory_bytes as f64 * 1e-9,
-                    bytes as f64 * 1e-9
+                    "cannot produce {targets:?} within {} of memory; the plan with the least memory needs {}",
+                    super::graph::memory(self.memory_bytes),
+                    super::graph::memory(bytes)
                 )),
                 None => NoPlan(format!("cannot produce {targets:?} from {kinds:?}")),
             }
@@ -367,12 +367,12 @@ impl<'a> Planner<'a> {
         Ok(plan)
     }
 
-    /// The same planner without a memory limit (to tell how much memory a request would need).
-    fn unlimited(&self) -> Planner<'a> {
+    /// The same planner with another memory limit.
+    fn with_memory(&self, memory_bytes: u64) -> Planner<'a> {
         Planner {
             edges: self.edges,
             accuracy: self.accuracy,
-            memory_bytes: u64::MAX,
+            memory_bytes,
             disk_bytes: self.disk_bytes,
             cores: self.cores,
             pools: Mutex::new(Vec::new()),
@@ -383,19 +383,21 @@ impl<'a> Planner<'a> {
         }
     }
 
-    /// Least memory of any plan that uses every forced edge.
+    /// About the least memory with which a plan exists: limits growing by a quarter from this
+    /// planner's (edges adapt their batches to the memory offered, so the plan with the least
+    /// memory under an unlimited offer is not the least they can do with).
     fn least_memory(&self, given: &[(Kind, Shape)], targets: &[Kind]) -> Option<u64> {
-        let mut partials = vec![Partial { known: given.to_vec(), steps: Vec::new() }];
-        let mut stack = Vec::new();
-        for &target in targets {
-            partials = partials.into_iter().flat_map(|p| self.expand(target, p, &mut stack)).collect();
+        let unlimited = self.with_memory(u64::MAX);
+        unlimited.best(given, targets).filter(|p| unlimited.missing(p).is_empty())?;
+        let mut m = self.memory_bytes.max(1 << 16) as f64;
+        while m < 1e18 {
+            m *= 1.25;
+            let planner = self.with_memory(m as u64);
+            if let Some(p) = planner.best(given, targets).filter(|p| planner.missing(p).is_empty()) {
+                return Some(p.cost().memory_bytes.max(self.memory_bytes + 1));
+            }
         }
-        let given_bytes = given.iter().map(|(_, s)| s.bytes()).sum();
-        (partials.into_iter())
-            .map(|p| Plan { targets: targets.to_vec(), steps: p.steps, given_bytes })
-            .filter(|p| self.missing(p).is_empty())
-            .map(|p| p.cost().memory_bytes)
-            .min()
+        None
     }
 
     /// Best plan: fewest unused forced edges first, then least time. Inner plans use this too, so a

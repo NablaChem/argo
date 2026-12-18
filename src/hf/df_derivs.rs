@@ -48,12 +48,24 @@ pub struct Fitted {
     /// B = L⁻¹ (P|pq) for p all MOs (occupied only for the gradient), q occupied: naux × nmo·nocc
     /// column-major, column p·nocc + q.
     pub bpo: Vec<f64>,
-    /// Z = V⁻¹ (P|pq), same layout.
+    /// Z = V⁻¹ (P|ij), occupied block only, same layout.
     zpo: Vec<f64>,
     /// L⁻¹ (P|ab) over virtual orbitals: naux × nvir², column a·nvir + b (Hessian only).
     pub bvv: Vec<f64>,
     /// c = V⁻¹ d.
     c: Vec<f64>,
+}
+
+/// What [`Fitting::hessian_part`] gives for a batch of atoms.
+pub struct HessianPart {
+    /// Hessian terms (3N × 3N) without the products of û and ŵ.
+    pub hess: Mat<f64>,
+    /// Fock derivatives G^x (nmo × nocc) of the batch's coordinates.
+    pub g: Vec<Mat<f64>>,
+    /// û (naux × coordinates of the batch, column-major).
+    pub u: Vec<f64>,
+    /// ŵ (naux × (coordinates · np), column-major, packed pairs with weights).
+    pub w: Vec<f64>,
 }
 
 /// Cᵀ M for every M.
@@ -154,12 +166,12 @@ impl<'a> Fitting<'a> {
         m
     }
 
-    /// The MO quantities of the fitted energy; the virtual–virtual block only with `vv`.
-    pub fn fitted(&self, cmat: &Mat<f64>, nocc: usize, vv: bool) -> Fitted {
+    /// The MO quantities of the fitted energy: (P|pq) for p over all MOs with `all_rows` (else
+    /// the occupied block only, all the gradient needs), the virtual–virtual block only with `vv`.
+    pub fn fitted(&self, cmat: &Mat<f64>, nocc: usize, all_rows: bool, vv: bool) -> Fitted {
         let (n, nmo, naux) = (self.basis.nbf, cmat.ncols(), self.naux);
         let nvir = nmo - nocc;
-        // The gradient needs the occupied block only: rows p of (P|pq) for p < prows.
-        let prows = if vv { nmo } else { nocc };
+        let prows = if all_rows || vv { nmo } else { nocc };
         let (npo, nvv) = (prows * nocc, if vv { nvir * nvir } else { 0 });
         let mut tpo = vec![0.0; naux * npo];
         let mut tvv = vec![0.0; naux * nvv];
@@ -218,8 +230,9 @@ impl<'a> Fitting<'a> {
         solve_upper_triangular_in_place(self.l.transpose(), view_mut(&mut c, naux, 1), par);
         let mut bpo = tpo;
         solve_lower_triangular_in_place(self.l.as_ref(), view_mut(&mut bpo, naux, npo), par);
-        let mut zpo = bpo.clone();
-        solve_upper_triangular_in_place(self.l.transpose(), view_mut(&mut zpo, naux, npo), par);
+        // Z is needed on the occupied block only (the first nocc² columns).
+        let mut zpo = bpo[..naux * nocc * nocc].to_vec();
+        solve_upper_triangular_in_place(self.l.transpose(), view_mut(&mut zpo, naux, nocc * nocc), par);
         let mut bvv = tvv;
         if vv {
             solve_lower_triangular_in_place(self.l.as_ref(), view_mut(&mut bvv, naux, nvv), par);
@@ -337,8 +350,36 @@ impl<'a> Fitting<'a> {
         natm: usize,
         threshold: f64,
     ) -> (Mat<f64>, Vec<Mat<f64>>) {
+        let mut part = self.hessian_part(f, cmat, d, natm, 0..natm, true, threshold);
+        let par = faer::get_global_parallelism();
+        let (m, naux) = (3 * natm, self.naux);
+        let np = packed(f.nocc).len();
+        let u = view(&part.u, naux, m);
+        matmul(part.hess.as_mut(), Accum::Add, u.transpose(), u, 1.0, par);
+        let wrows = MatRef::from_row_major_slice(&part.w, m, naux * np);
+        matmul(part.hess.as_mut(), Accum::Add, wrows, wrows.transpose(), -2.0, par);
+        (part.hess, part.g)
+    }
+
+    /// For the coordinates of `atoms`: their Fock derivatives G^x, û^x (naux each) and ŵ^x
+    /// (naux·np each, packed), and the Hessian terms that need no other coordinate's û or ŵ
+    /// (with `second`, the second-derivative integral terms for all coordinates; the caller adds
+    /// ûᵀû − 2 Σ ŵᵀŵ over pairs of coordinates).
+    #[allow(clippy::too_many_arguments)]
+    pub fn hessian_part(
+        &self,
+        f: &Fitted,
+        cmat: &Mat<f64>,
+        d: &Mat<f64>,
+        natm: usize,
+        atoms: std::ops::Range<usize>,
+        second: bool,
+        threshold: f64,
+    ) -> HessianPart {
         let (n, naux, nocc, nmo) = (self.basis.nbf, self.naux, f.nocc, f.nmo);
         let m = 3 * natm;
+        let mb = 3 * atoms.len();
+        let a0 = atoms.start;
         let pk = packed(nocc);
         let np = pk.len();
         let par = faer::get_global_parallelism();
@@ -357,16 +398,16 @@ impl<'a> Fitting<'a> {
         // d^x (naux × m) and t^x (naux × m·np, packed and weighted), column-major; the Fock
         // derivatives are gathered in the AO basis as GA^x = Σ_P X^x_P (c_P − Z_P), X^x_P =
         // (P|μν)^x C_o, and G^x = Cᵀ GA^x at the end.
-        let mut dx = vec![0.0; naux * m];
-        let mut tx = vec![0.0; naux * m * np];
+        let mut dx = vec![0.0; naux * mb];
+        let mut tx = vec![0.0; naux * mb * np];
         let (h3c, ga) = {
             let (odx, otx) = (crate::par::Disjoint::new(&mut dx), crate::par::Disjoint::new(&mut tx));
             let (h, ga, _, _, _) = crate::par::accumulate(
                 self.ap.len(),
-                || (vec![0.0; m * m], vec![Mat::<f64>::zeros(n, nocc); m], Work::default(), Vec::new(), Vec::new()),
+                || (vec![0.0; m * m], vec![Mat::<f64>::zeros(n, nocc); mb], Work::default(), Vec::new(), Vec::new()),
                 |(h, ga, w, gamma, d1), p| {
                     let fp = self.nf(p);
-                    let g3 = self.gamma3(p, f, cmat, d);
+                    let g3 = if second { self.gamma3(p, f, cmat, d) } else { Vec::new() };
                     // R_k (one per function and direction): ∂(P|μν)/∂(center of μ)_k. The
                     // derivative for an atom is R + Rᵀ over the rows of its functions, and for
                     // the auxiliary center −(R + Rᵀ) (translational invariance).
@@ -376,9 +417,13 @@ impl<'a> Fitting<'a> {
                         if pi.bound * self.qaux[p] < threshold {
                             continue;
                         }
-                        self.gamma_block(ib, p, &g3, gamma);
-                        let h9 = deriv::second_contracted_and_first(self.orbital.pair(ib), &self.ap[p], gamma, w, d1);
-                        add_hessian(h, m, &h9, &self.atoms(ib, p));
+                        if second {
+                            self.gamma_block(ib, p, &g3, gamma);
+                            let h9 = deriv::second_contracted_and_first(self.orbital.pair(ib), &self.ap[p], gamma, w, d1);
+                            add_hessian(h, m, &h9, &self.atoms(ib, p));
+                        } else {
+                            deriv::first(self.orbital.pair(ib), &self.ap[p], w, d1);
+                        }
                         let nq = pi.nfa * pi.nfb * fp;
                         for k in 0..3 {
                             let (da, db) = (&d1[k * nq..][..nq], &d1[(3 + k) * nq..][..nq]);
@@ -413,7 +458,10 @@ impl<'a> Fitting<'a> {
                             let rk = &r[k * fp + pf];
                             matmul(y1.as_mut(), Accum::Replace, rk, co, 1.0, Par::Seq);
                             for (a, &(lo, hi)) in range.iter().enumerate() {
-                                let x = 3 * a + k;
+                                if !atoms.contains(&a) {
+                                    continue;
+                                }
+                                let x = 3 * (a - a0) + k;
                                 if hi == lo {
                                     tt[a].fill(0.0);
                                     continue;
@@ -437,6 +485,7 @@ impl<'a> Fitting<'a> {
                                 );
                             }
                             // The auxiliary center: −(R + Rᵀ) C_o.
+                            if atoms.contains(&ap_atom) {
                             matmul(y2.as_mut(), Accum::Replace, rk.transpose(), co, 1.0, Par::Seq);
                             y2 += &y1;
                             matmul(mm.as_mut(), Accum::Replace, co.transpose(), &y1, 1.0, Par::Seq);
@@ -446,9 +495,13 @@ impl<'a> Fitting<'a> {
                                     tp[(i, j)] -= mm[(i, j)] + mm[(j, i)];
                                 }
                             }
-                            matmul(ga[3 * ap_atom + k].as_mut(), Accum::Add, &y2, &wm, -1.0, Par::Seq);
+                            matmul(ga[3 * (ap_atom - a0) + k].as_mut(), Accum::Add, &y2, &wm, -1.0, Par::Seq);
+                            }
                             for (a, t) in tt.iter().enumerate() {
-                                let x = 3 * a + k;
+                                if !atoms.contains(&a) {
+                                    continue;
+                                }
+                                let x = 3 * (a - a0) + k;
                                 let dsum = 2.0 * (0..nocc).map(|i| t[(i, i)]).sum::<f64>();
                                 // SAFETY: row pg of the column-major arrays is this item's alone.
                                 unsafe {
@@ -481,7 +534,7 @@ impl<'a> Fitting<'a> {
             let mut dvp = vec![0.0; 3 * self.nf(p) * naux];
             for q in 0..self.ap.len() {
                 let (fp, fq) = (self.nf(p), self.nf(q));
-                if q <= p {
+                if second && q <= p {
                     self.gamma2_block(&g2, p, q, &mut gamma);
                     let h9 = deriv::second_contracted(&self.ap[p], &self.ap[q], &gamma, &mut w);
                     add_hessian(&mut h, m, &h9, &[self.aatom[p], self.aatom[p], self.aatom[q], self.aatom[q]]);
@@ -527,16 +580,16 @@ impl<'a> Fitting<'a> {
             })
             .collect();
         {
-            let mut uview = view_mut(&mut dx, naux, m);
-            let mut wview = view_mut(&mut tx, naux, m * np);
-            for a in 0..natm {
+            let mut uview = view_mut(&mut dx, naux, mb);
+            let mut wview = view_mut(&mut tx, naux, mb * np);
+            for a in atoms.clone() {
                 let rows = &on_atom[a];
                 if rows.is_empty() {
                     continue;
                 }
                 let za = Mat::from_fn(rows.len(), np, |r, ij| zp[(rows[r], ij)]);
                 for k in 0..3 {
-                    let x = 3 * a + k;
+                    let x = 3 * (a - a0) + k;
                     let r = Mat::from_fn(rows.len(), naux, |i, q| dv[k][(rows[i], q)]);
                     for (i, &pg) in rows.iter().enumerate() {
                         let s: f64 = (0..naux).map(|q| r[(i, q)] * f.c[q]).sum();
@@ -558,17 +611,14 @@ impl<'a> Fitting<'a> {
                 }
             }
         }
-        // û = L⁻¹ u, ŵ = L⁻¹ w; H += ûᵀ û − 2 Σ ŵ^xᵀ ŵ^y.
-        solve_lower_triangular_in_place(self.l.as_ref(), view_mut(&mut dx, naux, m), par);
-        solve_lower_triangular_in_place(self.l.as_ref(), view_mut(&mut tx, naux, m * np), par);
-        let u = view(&dx, naux, m);
-        matmul(hess.as_mut(), Accum::Add, u.transpose(), u, 1.0, par);
-        let wrows = MatRef::from_row_major_slice(&tx, m, naux * np);
-        matmul(hess.as_mut(), Accum::Add, wrows, wrows.transpose(), -2.0, par);
+        // û = L⁻¹ u, ŵ = L⁻¹ w.
+        solve_lower_triangular_in_place(self.l.as_ref(), view_mut(&mut dx, naux, mb), par);
+        solve_lower_triangular_in_place(self.l.as_ref(), view_mut(&mut tx, naux, mb * np), par);
+        let u = view(&dx, naux, mb);
 
         // G^x += Σ_P B_P,pi û^x_P − Σ_P,j B_P,pj ŵ^x_P,ij.
         let b = view(&f.bpo, naux, nmo * nocc);
-        let mut bu = Mat::<f64>::zeros(nmo * nocc, m);
+        let mut bu = Mat::<f64>::zeros(nmo * nocc, mb);
         matmul(bu.as_mut(), Accum::Replace, b.transpose(), u, 1.0, par);
         let brows = MatRef::from_row_major_slice(&f.bpo, nmo, nocc * naux);
         let mut pos = vec![vec![0usize; nocc]; nocc];
@@ -576,21 +626,23 @@ impl<'a> Fitting<'a> {
             pos[i][j] = ij;
             pos[j][i] = ij;
         }
-        let wfull: Vec<Mat<f64>> = crate::par::map(m, |x| {
-            Mat::from_fn(nocc, nocc * naux, |i, col| {
-                let (j, pg) = (col / naux, col % naux);
-                let (_, _, s) = pk[pos[i][j]];
-                tx[(x * np + pos[i][j]) * naux + pg] / s
-            })
-        });
-        for x in 0..m {
+        // ŵ^x unpacked to nocc × (nocc·naux), one coordinate at a time.
+        let mut wfull = Mat::<f64>::zeros(nocc, nocc * naux);
+        for x in 0..mb {
             for p in 0..nmo {
                 for i in 0..nocc {
                     g[x][(p, i)] += bu[(p * nocc + i, x)];
                 }
             }
-            matmul(g[x].as_mut(), Accum::Add, brows, wfull[x].transpose(), -1.0, par);
+            for col in 0..nocc * naux {
+                let (j, pg) = (col / naux, col % naux);
+                for i in 0..nocc {
+                    let (_, _, s) = pk[pos[i][j]];
+                    wfull[(i, col)] = tx[(x * np + pos[i][j]) * naux + pg] / s;
+                }
+            }
+            matmul(g[x].as_mut(), Accum::Add, brows, wfull.transpose(), -1.0, par);
         }
-        (hess, g)
+        HessianPart { hess, g, u: dx, w: tx }
     }
 }

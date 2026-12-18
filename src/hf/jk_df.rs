@@ -218,3 +218,86 @@ fn jk<T: Real>(t: &DfTensor, d: &Mat<f64>) -> Result<(Mat<f64>, Mat<f64>), Strin
     });
     Ok((j, k))
 }
+
+/// The two-electron response v[U] = Cᵀ (2J − K)[D¹] C_o of orbital responses U (nmo × nocc each),
+/// D¹ = X C_oᵀ + C_o Xᵀ with X = C U, from one pass over the fitted integrals (rows on disk are
+/// read once). Per auxiliary function, with Z = B^P X (n × nocc for every U at once),
+/// M = Cᵀ B^P C_o and O = C_oᵀ B^P C_o:
+///
+/// v += 2 γ M − (Cᵀ Z) O − M (C_oᵀ Z)ᵀ, γ = 2 tr(C_oᵀ Z),
+///
+/// so a core accumulates only nmo × nocc per U, and no n × n matrix besides B^P is formed.
+pub fn response_df(t: &DfTensor, c: &Mat<f64>, nocc: usize, us: &[Mat<f64>]) -> Result<Vec<Mat<f64>>, String> {
+    let (n, np, nmo, nd) = (t.nbf, t.pairs.len(), c.ncols(), us.len());
+    let o = &t.order;
+    // C and X = C U over functions in the tensor's band order; X of all U side by side.
+    let cp = Mat::from_fn(n, nmo, |_, _| 0.0);
+    let mut cp = cp;
+    for mu in 0..n {
+        for p in 0..nmo {
+            cp[(o[mu] as usize, p)] = c[(mu, p)];
+        }
+    }
+    let mut xp = Mat::<f64>::zeros(n, nd * nocc);
+    for (k, u) in us.iter().enumerate() {
+        faer::linalg::matmul::matmul(
+            xp.as_mut().subcols_mut(k * nocc, nocc),
+            Accum::Replace,
+            &cp,
+            u,
+            1.0,
+            Par::Seq,
+        );
+    }
+    let cop = cp.subcols(0, nocc);
+    let w = nd * nocc;
+    // Per core: v of every U, B^P as a dense matrix, Z, Cᵀ Z, B^P C_o, M and O.
+    let zero = || {
+        (
+            Mat::<f64>::zeros(nmo, w),
+            vec![0.0; n * n],
+            Mat::<f64>::zeros(n, w + nocc),
+            Mat::<f64>::zeros(nmo, w + nocc),
+        )
+    };
+    let gemm = |dst: MatMut<f64>, acc: Accum, a: MatRef<f64>, b: MatRef<f64>, alpha: f64| {
+        faer::linalg::matmul::matmul(dst, acc, a, b, alpha, Par::Seq)
+    };
+    let (v, _, _, _) = t.for_row_blocks(
+        1,
+        zero,
+        |(v, slice, z, cz), _, rows| {
+            for row in rows.chunks_exact(np) {
+                for (&b, &(lower, upper)) in row.iter().zip(&t.slots) {
+                    slice[lower as usize] = b;
+                    slice[upper as usize] = b;
+                }
+                let s = MatRef::from_column_major_slice(slice, n, n);
+                // [Z | B^P C_o] = B^P [X | C_o], over the band of each block of rows.
+                for &(r0, r1, lo, hi) in &t.blocks {
+                    let sb = s.submatrix(r0, lo, r1 - r0, hi - lo);
+                    gemm(z.as_mut().submatrix_mut(r0, 0, r1 - r0, w), Accum::Replace, sb, xp.subrows(lo, hi - lo), 1.0);
+                    gemm(z.as_mut().submatrix_mut(r0, w, r1 - r0, nocc), Accum::Replace, sb, cop.subrows(lo, hi - lo), 1.0);
+                }
+                // [Cᵀ Z | M].
+                gemm(cz.as_mut(), Accum::Replace, cp.transpose(), z.as_ref(), 1.0);
+                let m = cz.subcols(w, nocc);
+                let oo = m.subrows(0, nocc);
+                for k in 0..nd {
+                    let czk = cz.subcols(k * nocc, nocc);
+                    let gamma = 2.0 * (0..nocc).map(|i| czk[(i, i)]).sum::<f64>();
+                    let mut vk = v.as_mut().subcols_mut(k * nocc, nocc);
+                    for i in 0..nocc {
+                        for p in 0..nmo {
+                            vk[(p, i)] += 2.0 * gamma * m[(p, i)];
+                        }
+                    }
+                    gemm(vk.as_mut(), Accum::Add, czk, oo, -1.0);
+                    gemm(vk.as_mut(), Accum::Add, m, czk.subrows(0, nocc).transpose(), -1.0);
+                }
+            }
+        },
+        |a, b| a.0 += &b.0,
+    )?;
+    Ok((0..nd).map(|k| v.subcols(k * nocc, nocc).to_owned()).collect())
+}

@@ -105,3 +105,111 @@ pub fn hessian_response(
     matmul(h.as_mut(), Accum::Add, s1oo.transpose(), &e1, -2.0, par);
     Ok(Mat::from_fn(nx, nx, |x, y| 0.5 * (h[(x, y)] + h[(y, x)])))
 }
+
+/// The response part of the Hessian, as [`hessian_response`], with the orbital response solved
+/// iteratively instead of through the orbital Hessian matrix: memory grows with the number of
+/// coordinates times nmo·nocc, not with (nvir·nocc)².
+///
+/// `vresp` applies the two-electron response to orbital responses U (nmo × nocc each):
+/// v[U] = Cᵀ (2J − K)[D¹] C_occ with D¹ = C U C_occᵀ + C_occ Uᵀ Cᵀ. The virtual–occupied block
+/// is solved by preconditioned conjugate gradients (the orbital Hessian is positive definite for a
+/// stable RHF solution), all coordinates together, until the largest residual is below `tol`.
+/// The Hessian is taken in its stationary form, so its error is quadratic in the residual: `tol`
+/// may be the square root of the accuracy wanted. Returns the Hessian part and the number of
+/// `vresp` calls.
+pub fn hessian_response_iterative(
+    c: &Mat<f64>,
+    eps: &[f64],
+    nocc: usize,
+    h1mo: &[Mat<f64>],
+    s1mo: &[Mat<f64>],
+    tol: f64,
+    mut vresp: impl FnMut(&[Mat<f64>]) -> Result<Vec<Mat<f64>>, String>,
+) -> Result<(Mat<f64>, usize), String> {
+    let nmo = c.ncols();
+    let nx = h1mo.len();
+    let de = |a: usize, i: usize| eps[a] - eps[i];
+    let vo = |m: &Mat<f64>| Mat::from_fn(nmo, nocc, |p, i| if p >= nocc { m[(p, i)] } else { 0.0 });
+    let dot = |a: &Mat<f64>, b: &Mat<f64>| -> f64 {
+        let mut s = 0.0;
+        for i in 0..nocc {
+            for p in nocc..nmo {
+                s += a[(p, i)] * b[(p, i)];
+            }
+        }
+        s
+    };
+    let precondition = |r: &Mat<f64>| Mat::from_fn(nmo, nocc, |p, i| if p >= nocc { r[(p, i)] / de(p, i) } else { 0.0 });
+    let max_vo = |m: &Mat<f64>| (nocc..nmo).flat_map(|p| (0..nocc).map(move |i| (p, i))).map(|(p, i)| m[(p, i)].abs()).fold(0.0, f64::max);
+    let mut calls = 0;
+    // U_oo = −½ S_oo, and its response.
+    let u0: Vec<Mat<f64>> = s1mo.iter().map(|s| Mat::from_fn(nmo, nocc, |p, i| if p < nocc { -0.5 * s[(p, i)] } else { 0.0 })).collect();
+    let v0 = vresp(&u0)?;
+    calls += 1;
+    let rhs: Vec<Mat<f64>> = (0..nx)
+        .map(|x| Mat::from_fn(nmo, nocc, |p, i| if p >= nocc { -(h1mo[x][(p, i)] - s1mo[x][(p, i)] * eps[i] + v0[x][(p, i)]) } else { 0.0 }))
+        .collect();
+    let apply = |v: &Mat<f64>, u: &Mat<f64>| Mat::from_fn(nmo, nocc, |p, i| if p >= nocc { de(p, i) * u[(p, i)] + v[(p, i)] } else { 0.0 });
+    // Start from the uncoupled solution.
+    let mut u: Vec<Mat<f64>> = rhs.iter().map(|r| precondition(r)).collect();
+    let mut vu = vresp(&u)?; // v[u], all rows
+    calls += 1;
+    let mut r: Vec<Mat<f64>> = (0..nx).map(|x| &rhs[x] - apply(&vu[x], &u[x])).collect();
+    let mut z: Vec<Mat<f64>> = r.iter().map(|r| precondition(r)).collect();
+    let mut p = z.clone();
+    let mut rz: Vec<f64> = (0..nx).map(|x| dot(&r[x], &z[x])).collect();
+    let mut active: Vec<usize> = (0..nx).filter(|&x| max_vo(&r[x]) >= tol).collect();
+    let mut iterations = 0;
+    while !active.is_empty() {
+        iterations += 1;
+        if iterations > 100 {
+            return Err("coupled-perturbed equations did not converge in 100 iterations".to_string());
+        }
+        let ps: Vec<Mat<f64>> = active.iter().map(|&x| p[x].clone()).collect();
+        let vp = vresp(&ps)?;
+        calls += 1;
+        for (k, &x) in active.iter().enumerate() {
+            let ap = apply(&vp[k], &p[x]);
+            let alpha = rz[x] / dot(&p[x], &ap);
+            u[x] += &p[x] * faer::Scale(alpha);
+            vu[x] += &vp[k] * faer::Scale(alpha);
+            r[x] -= &ap * faer::Scale(alpha);
+            z[x] = precondition(&r[x]);
+            let rz_new = dot(&r[x], &z[x]);
+            p[x] = &z[x] + &p[x] * faer::Scale(rz_new / rz[x]);
+            rz[x] = rz_new;
+        }
+        active.retain(|&x| max_vo(&r[x]) >= tol);
+    }
+    // Full U and its response; e1^x_ki = h1_ki + v_ki − ½ S_ki (ε_k + ε_i) on the occupied block.
+    let mut h = Mat::<f64>::zeros(nx, nx);
+    let full_u: Vec<Mat<f64>> = (0..nx).map(|x| &u0[x] + vo(&u[x])).collect();
+    let v: Vec<Mat<f64>> = (0..nx).map(|x| &v0[x] + &vu[x]).collect();
+    // H_xy = 4 Σ (h1mo^x − s1mo^x ε_i) U^y − 2 Σ s1oo^x e1^y.
+    let hm: Vec<Mat<f64>> = (0..nx).map(|x| Mat::from_fn(nmo, nocc, |p, i| 4.0 * (h1mo[x][(p, i)] - s1mo[x][(p, i)] * eps[i]))).collect();
+    let e1: Vec<Mat<f64>> = (0..nx)
+        .map(|y| Mat::from_fn(nocc, nocc, |k, i| h1mo[y][(k, i)] + v[y][(k, i)] - 0.5 * s1mo[y][(k, i)] * (eps[k] + eps[i])))
+        .collect();
+    for x in 0..nx {
+        for y in 0..nx {
+            let mut s = 0.0;
+            for i in 0..nocc {
+                for q in 0..nmo {
+                    s += hm[x][(q, i)] * full_u[y][(q, i)];
+                }
+                for k in 0..nocc {
+                    s -= 2.0 * s1mo[x][(k, i)] * e1[y][(k, i)];
+                }
+            }
+            h[(x, y)] = s;
+        }
+    }
+    // The above is linear in the error of u. Adding −4 u^x · r^y, with r the residual, makes it
+    // the stationary (Hylleraas) form: its error is quadratic in the residual.
+    for x in 0..nx {
+        for y in 0..nx {
+            h[(x, y)] -= 4.0 * dot(&u[x], &r[y]);
+        }
+    }
+    Ok((Mat::from_fn(nx, nx, |x, y| 0.5 * (h[(x, y)] + h[(y, x)])), calls))
+}

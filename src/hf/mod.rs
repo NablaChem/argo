@@ -18,6 +18,8 @@
 //! | `hf.hess.exact`      | Molecule, Basis, Scf                          | Hessian         | `grad.rs`          |
 //! | `hf.grad.df`         | Molecule, Basis, AuxBasis, Scf                | Gradient        | `grad.rs`          |
 //! | `hf.hess.df`         | Molecule, Basis, AuxBasis, Scf                | Hessian         | `grad.rs`          |
+//! | `hf.hess.exact.cphf` | Molecule, Basis, Scf, Eri                     | Hessian         | `hess_cphf.rs`     |
+//! | `hf.hess.df.cphf`    | Molecule, Basis, AuxBasis, Scf, Eri           | Hessian         | `hess_cphf.rs`     |
 //!
 //! `hf.scf` is a composite edge: its J/K builds are a sub-problem (Eri + Density → Jk) that the
 //! planner solves with whichever J/K edge is cheapest for the given integral shape, so screening or
@@ -34,6 +36,7 @@ mod diis;
 mod grad;
 mod guess_core;
 mod guess_sad;
+mod hess_cphf;
 mod jk_df;
 mod jk_direct;
 mod jk_s8;
@@ -67,6 +70,8 @@ pub fn edges() -> Vec<Box<dyn Edge>> {
         Box::new(grad::HessExact),
         Box::new(grad::GradDf),
         Box::new(grad::HessDf),
+        Box::new(hess_cphf::HessExactCphf),
+        Box::new(hess_cphf::HessDfCphf),
     ]
 }
 

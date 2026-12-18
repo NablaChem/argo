@@ -19,12 +19,12 @@ use crate::integrals::one_deriv;
 use crate::planner::{Edge, Estimate, Kind, Model, PlanCtx, RunCtx, Shape, Value};
 
 /// Derivative contributions below this share of the integral threshold are skipped.
-const DERIV_SCREEN: f64 = 1e-2;
+pub(super) const DERIV_SCREEN: f64 = 1e-2;
 
 /// Seconds per (pair work)² / 2 for a pass of first (second) derivative integrals: rough, relative
 /// to the integrals themselves.
-const FIRST_FACTOR: f64 = 6.0;
-const SECOND_FACTOR: f64 = 30.0;
+pub(super) const FIRST_FACTOR: f64 = 6.0;
+pub(super) const SECOND_FACTOR: f64 = 30.0;
 
 pub struct GradExact;
 
@@ -220,7 +220,7 @@ impl Edge for GradDf {
         let (d, w) = densities(&r.mo_coeff, &r.mo_energy, r.nocc);
         let (s1, h1) = one_deriv::first(mol, basis);
         let fit = Fitting::new(basis, aux, threshold)?;
-        let f = fit.fitted(&r.mo_coeff, r.nocc, false);
+        let f = fit.fitted(&r.mo_coeff, r.nocc, false, false);
         let two = fit.gradient(&f, &r.mo_coeff, &d, natm, DERIV_SCREEN * threshold);
         let nuc = one_deriv::nuclear_repulsion_gradient(mol);
         let gradient = (0..natm)
@@ -268,7 +268,7 @@ impl Edge for HessDf {
         ctx.progress(&format!("  one-electron derivatives {:.2} s", t.elapsed().as_secs_f64()));
         let t = std::time::Instant::now();
         let fit = Fitting::new(basis, aux, threshold)?;
-        let f = fit.fitted(c, nocc, true);
+        let f = fit.fitted(c, nocc, true, true);
         ctx.progress(&format!("  fitted MO integrals {:.2} s", t.elapsed().as_secs_f64()));
         let t = std::time::Instant::now();
         let (h2, g2) = fit.hessian(&f, c, &d, natm, DERIV_SCREEN * threshold);

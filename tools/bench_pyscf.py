@@ -57,7 +57,9 @@ def main():
         mf = mf.density_fit(auxbasis={s: gto.basis.parse(t) for s, t in eval(pyscf_basis(aux)).items()})
     g = GRADIENT[accuracy]
     mf.conv_tol_grad = g
-    mf.conv_tol = g * g
+    # The energy criterion only below PySCF's noise; the orbital gradient decides.
+    mf.conv_tol = max(g * g, 1e-12)
+    mf.max_cycle = 100
     mf.max_memory = megabytes(a.memory)
     e = mf.kernel()
     assert mf.converged

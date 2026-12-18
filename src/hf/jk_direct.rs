@@ -64,24 +64,36 @@ impl Edge for JkDirect {
 
 /// J_μν = Σ (μν|λσ) D_λσ and K_μν = Σ (μλ|νσ) D_λσ for a symmetric D.
 pub fn jk_direct(eri: &Direct, d: &Mat<f64>, threshold: f64) -> (Mat<f64>, Mat<f64>) {
+    jk_direct_many(eri, &[d], threshold).pop().unwrap()
+}
+
+/// J and K of several symmetric densities from one pass over the integrals: each integral is
+/// computed (or read from the cache) once and added into all of them. A quartet is skipped when
+/// it is negligible for every density.
+pub fn jk_direct_many(eri: &Direct, ds: &[&Mat<f64>], threshold: f64) -> Vec<(Mat<f64>, Mat<f64>)> {
     let n = eri.nbf();
+    let nd = ds.len();
     let shells = eri.shells();
     let ns = shells.len();
-    // Largest |D| per shell block.
+    // Largest |D| per shell block, over all densities.
     let mut dmax = vec![0.0f64; ns * ns];
     for (s, &(s0, sn)) in shells.iter().enumerate() {
         for (t, &(t0, tn)) in shells.iter().enumerate() {
             let mut m: f64 = 0.0;
-            for i in s0..s0 + sn {
-                for j in t0..t0 + tn {
-                    m = m.max(d[(i, j)].abs());
+            for d in ds {
+                for i in s0..s0 + sn {
+                    for j in t0..t0 + tn {
+                        m = m.max(d[(i, j)].abs());
+                    }
                 }
             }
             dmax[s * ns + t] = m;
         }
     }
     let dglobal = dmax.iter().fold(0.0f64, |a, &b| a.max(b));
-    let dense: Vec<f64> = (0..n * n).map(|x| d[(x / n, x % n)]).collect();
+    let dense: Vec<Vec<f64>> = if nd == 1 { vec![(0..n * n).map(|x| ds[0][(x / n, x % n)]).collect()] } else { Vec::new() };
+    // Several densities: interleaved, [μ][ν][density], so every integral meets them contiguously.
+    let dense_t: Vec<f64> = if nd > 1 { (0..n * n * nd).map(|x| ds[x % nd][((x / nd) / n, (x / nd) % n)]).collect() } else { Vec::new() };
     let pairs = eri.pairs();
     let qmax = pairs.first().map_or(0.0, |p| p.bound);
     // Bra pairs on all cores, those with the most ket pairs first, each core adding into J and K of
@@ -89,8 +101,8 @@ pub fn jk_direct(eri: &Direct, d: &Mat<f64>, threshold: f64) -> (Mat<f64>, Mat<f
     let nbra = pairs.iter().position(|p| p.bound * qmax * dglobal < threshold).unwrap_or(pairs.len());
     let (jt, kt, _, _) = crate::par::accumulate(
         nbra,
-        || (vec![0.0; n * n], vec![0.0; n * n], EriWork::default(), Vec::new()),
-        |(jt, kt, work, computed), x| {
+        || (vec![0.0; nd * n * n], vec![0.0; nd * n * n], EriWork::default(), (Vec::new(), vec![0.0; 3 * nd])),
+        |(jt, kt, work, (computed, scratch)), x| {
             let ib = nbra - 1 - x;
             let p = &pairs[ib];
             for (ik, q) in pairs[..=ib].iter().enumerate() {
@@ -117,32 +129,40 @@ pub fn jk_direct(eri: &Direct, d: &Mat<f64>, threshold: f64) -> (Mat<f64>, Mat<f
                 let deg = (if p.a == p.b { 1.0 } else { 2.0 })
                     * (if q.a == q.b { 1.0 } else { 2.0 })
                     * (if ib == ik { 1.0 } else { 2.0 });
-                let (nb, nc, nd) = (p.nfb, q.nfa, q.nfb);
-                for i in 0..p.nfa {
-                    let f1 = p.start_a + i;
-                    for j in 0..nb {
-                        let f2 = p.start_b + j;
-                        let d12 = dense[f1 * n + f2];
-                        let mut j12 = 0.0;
-                        for k in 0..nc {
-                            let f3 = q.start_a + k;
-                            let row = &block[((i * nb + j) * nc + k) * nd..][..nd];
-                            let (d13, d23) = (dense[f1 * n + f3], dense[f2 * n + f3]);
-                            let (mut k13, mut k23) = (0.0, 0.0);
-                            for (l, &v0) in row.iter().enumerate() {
-                                let f4 = q.start_b + l;
-                                let v = v0 * deg;
-                                j12 += dense[f3 * n + f4] * v;
-                                jt[f3 * n + f4] += d12 * v;
-                                k13 += dense[f2 * n + f4] * v;
-                                kt[f2 * n + f4] += d13 * v;
-                                k23 += dense[f1 * n + f4] * v;
-                                kt[f1 * n + f4] += d23 * v;
+                let (nb, nc, nd4) = (p.nfb, q.nfa, q.nfb);
+                if nd > 1 {
+                    digest_interleaved(p, q, block, deg, n, nd, &dense_t, jt, kt, scratch);
+                    continue;
+                }
+                for (di, dense) in dense.iter().enumerate() {
+                    let jt = &mut jt[di * n * n..][..n * n];
+                    let kt = &mut kt[di * n * n..][..n * n];
+                    for i in 0..p.nfa {
+                        let f1 = p.start_a + i;
+                        for j in 0..nb {
+                            let f2 = p.start_b + j;
+                            let d12 = dense[f1 * n + f2];
+                            let mut j12 = 0.0;
+                            for k in 0..nc {
+                                let f3 = q.start_a + k;
+                                let row = &block[((i * nb + j) * nc + k) * nd4..][..nd4];
+                                let (d13, d23) = (dense[f1 * n + f3], dense[f2 * n + f3]);
+                                let (mut k13, mut k23) = (0.0, 0.0);
+                                for (l, &v0) in row.iter().enumerate() {
+                                    let f4 = q.start_b + l;
+                                    let v = v0 * deg;
+                                    j12 += dense[f3 * n + f4] * v;
+                                    jt[f3 * n + f4] += d12 * v;
+                                    k13 += dense[f2 * n + f4] * v;
+                                    kt[f2 * n + f4] += d13 * v;
+                                    k23 += dense[f1 * n + f4] * v;
+                                    kt[f1 * n + f4] += d23 * v;
+                                }
+                                kt[f1 * n + f3] += k13;
+                                kt[f2 * n + f3] += k23;
                             }
-                            kt[f1 * n + f3] += k13;
-                            kt[f2 * n + f3] += k23;
+                            jt[f1 * n + f2] += j12;
                         }
-                        jt[f1 * n + f2] += j12;
                     }
                 }
             }
@@ -152,7 +172,80 @@ pub fn jk_direct(eri: &Direct, d: &Mat<f64>, threshold: f64) -> (Mat<f64>, Mat<f
             crate::par::add_into(ka, &kb);
         },
     );
-    let j = Mat::from_fn(n, n, |a, b| 0.25 * (jt[a * n + b] + jt[b * n + a]));
-    let k = Mat::from_fn(n, n, |a, b| 0.125 * (kt[a * n + b] + kt[b * n + a]));
-    (j, k)
+    // Density di of element (a, b): at di·n² + a·n + b for one density, (a·n + b)·nd + di for several.
+    let at = |di: usize, a: usize, b: usize| if nd == 1 { a * n + b } else { (a * n + b) * nd + di };
+    (0..nd)
+        .map(|di| {
+            let j = Mat::from_fn(n, n, |a, b| 0.25 * (jt[at(di, a, b)] + jt[at(di, b, a)]));
+            let k = Mat::from_fn(n, n, |a, b| 0.125 * (kt[at(di, a, b)] + kt[at(di, b, a)]));
+            (j, k)
+        })
+        .collect()
+}
+
+/// A quartet's integrals into J and K of `nd` densities, all interleaved ([μ][ν][density]).
+#[allow(clippy::too_many_arguments)]
+fn digest_interleaved(
+    p: &crate::integrals::PairInfo,
+    q: &crate::integrals::PairInfo,
+    block: &[f64],
+    deg: f64,
+    n: usize,
+    nd: usize,
+    dense: &[f64],
+    jt: &mut [f64],
+    kt: &mut [f64],
+    scratch: &mut [f64],
+) {
+    let (nb, nc, nd4) = (p.nfb, q.nfa, q.nfb);
+    let (j12, rest) = scratch.split_at_mut(nd);
+    let (k13, k23) = rest.split_at_mut(nd);
+    let row_of = |a: usize, b: usize| (a * n + b) * nd;
+    for i in 0..p.nfa {
+        let f1 = p.start_a + i;
+        for j in 0..nb {
+            let f2 = p.start_b + j;
+            j12.fill(0.0);
+            let d12 = &dense[row_of(f1, f2)..][..nd];
+            for k in 0..nc {
+                let f3 = q.start_a + k;
+                let row = &block[((i * nb + j) * nc + k) * nd4..][..nd4];
+                k13.fill(0.0);
+                k23.fill(0.0);
+                let (d13, d23) = (&dense[row_of(f1, f3)..][..nd], &dense[row_of(f2, f3)..][..nd]);
+                for (l, &v0) in row.iter().enumerate() {
+                    let f4 = q.start_b + l;
+                    let v = v0 * deg;
+                    let (d34, d24, d14) = (&dense[row_of(f3, f4)..][..nd], &dense[row_of(f2, f4)..][..nd], &dense[row_of(f1, f4)..][..nd]);
+                    let j34 = &mut jt[row_of(f3, f4)..][..nd];
+                    for x in 0..nd {
+                        j12[x] += d34[x] * v;
+                        j34[x] += d12[x] * v;
+                        k13[x] += d24[x] * v;
+                        k23[x] += d14[x] * v;
+                    }
+                    let k24 = &mut kt[row_of(f2, f4)..][..nd];
+                    for x in 0..nd {
+                        k24[x] += d13[x] * v;
+                    }
+                    let k14 = &mut kt[row_of(f1, f4)..][..nd];
+                    for x in 0..nd {
+                        k14[x] += d23[x] * v;
+                    }
+                }
+                let k_13 = &mut kt[row_of(f1, f3)..][..nd];
+                for x in 0..nd {
+                    k_13[x] += k13[x];
+                }
+                let k_23 = &mut kt[row_of(f2, f3)..][..nd];
+                for x in 0..nd {
+                    k_23[x] += k23[x];
+                }
+            }
+            let j_12 = &mut jt[row_of(f1, f2)..][..nd];
+            for x in 0..nd {
+                j_12[x] += j12[x];
+            }
+        }
+    }
 }
