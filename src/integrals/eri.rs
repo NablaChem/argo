@@ -252,11 +252,15 @@ fn quartet_with(kernel: Kernel, bra: &Pair, ket: &Pair, w: &mut Work, out: &mut 
                 continue;
             }
             let cq = ket.coefs(iq);
-            if ncd == 1 {
-                if let Some(&(_, c)) = cq.first() {
-                    kernel.add(pp, qq, c, &mut w.v, &mut w.kbuf);
-                    w.touched[0] = true;
-                }
+            // A primitive in one contraction only (always for segmented ones) accumulates
+            // straight into it.
+            if cq.is_empty() {
+                continue;
+            }
+            if let [(c, cv)] = cq {
+                let c = *c as usize;
+                kernel.add(pp, qq, *cv, &mut w.v, &mut w.kbuf[c * nef..(c + 1) * nef]);
+                w.touched[c] = true;
                 continue;
             }
             w.prim.iter_mut().for_each(|x| *x = 0.0);
