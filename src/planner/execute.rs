@@ -88,7 +88,9 @@ impl Planner<'_> {
         tolerance: f64,
     ) -> Result<Vec<(Kind, Value)>, String> {
         let mut produced: Vec<(Kind, Value)> = Vec::new();
-        for step in &plan.steps {
+        for (i, step) in plan.steps.iter().enumerate() {
+            // Values no step from here on needs are dropped, as the plan's memory assumes.
+            produced.retain(|(k, _)| plan.needed_from(*k, i));
             let edge = &self.edges[step.edge];
             let t = Instant::now();
             let value = {

@@ -135,6 +135,23 @@ pub enum Shape {
 }
 
 impl Shape {
+    /// Memory a value of this shape occupies while it is kept for later steps.
+    pub fn bytes(&self) -> u64 {
+        let mat = |r: usize, c: usize| (r * c * 8) as u64;
+        match self {
+            Shape::Molecule { natm, .. } => (*natm * 64) as u64,
+            Shape::Basis { nshell, .. } => (*nshell * 256) as u64,
+            Shape::Mat { n } => mat(*n, *n),
+            Shape::Eri(e) => (e.values * 8) as u64,
+            Shape::Orthogonalizer { nbf, nmo } => mat(*nbf, *nmo),
+            Shape::Density { nbf, .. } => mat(*nbf, *nbf),
+            Shape::Jk { nbf } => 2 * mat(*nbf, *nbf),
+            Shape::Scf { nbf, nmo, .. } => mat(*nbf, *nmo) + (*nmo * 8) as u64,
+            Shape::Gradient { natm, .. } => (*natm * 24) as u64,
+            Shape::Hessian { natm, .. } => mat(3 * natm, 3 * natm),
+        }
+    }
+
     /// The energy model of information that belongs to one (SCF solutions and derivatives).
     pub fn model(&self) -> Option<Model> {
         match self {
@@ -156,12 +173,23 @@ pub enum Value {
     Basis(Basis),
     Mat(Mat<f64>),
     Eri(Eri),
-    Jk { j: Mat<f64>, k: Mat<f64> },
+    Jk {
+        j: Mat<f64>,
+        k: Mat<f64>,
+    },
     Scf(Box<ScfResult>),
     /// Energy and its gradient (hartree/bohr), one row per atom.
-    Gradient { energy: f64, gradient: Vec<[f64; 3]>, model: Model },
+    Gradient {
+        energy: f64,
+        gradient: Vec<[f64; 3]>,
+        model: Model,
+    },
     /// Energy and the Hessian (hartree/bohr², coordinates 3·atom + direction).
-    Hessian { energy: f64, hessian: Mat<f64>, model: Model },
+    Hessian {
+        energy: f64,
+        hessian: Mat<f64>,
+        model: Model,
+    },
 }
 
 impl Value {
@@ -229,7 +257,9 @@ impl Value {
             }),
             Value::Eri(Eri::Df(t)) => Shape::Eri(crate::integrals::eri_df_shape(t.nbf, t.naux, t.pairs.len(), 0.0)),
             Value::Jk { j, .. } => Shape::Jk { nbf: j.nrows() },
-            Value::Scf(r) => Shape::Scf { nbf: r.mo_coeff.nrows(), nmo: r.mo_coeff.ncols(), nocc: r.nocc, model: r.model },
+            Value::Scf(r) => {
+                Shape::Scf { nbf: r.mo_coeff.nrows(), nmo: r.mo_coeff.ncols(), nocc: r.nocc, model: r.model }
+            }
             Value::Gradient { gradient, model, .. } => Shape::Gradient { natm: gradient.len(), model: *model },
             Value::Hessian { hessian, model, .. } => Shape::Hessian { natm: hessian.nrows() / 3, model: *model },
         }
@@ -280,7 +310,9 @@ impl Value {
     }
 }
 
-/// Predicted cost of an edge or plan.
+/// Predicted cost of an edge or plan. The memory of an edge is its peak while it runs, its output
+/// included; the memory of a plan adds the values that are kept for later steps (see
+/// [`Plan::cost`]).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Estimate {
     pub time_s: f64,

@@ -19,6 +19,8 @@ pub struct Step {
     pub kind: Kind,
     pub id: &'static str,
     pub(super) edge: usize,
+    /// Kinds the edge consumes.
+    pub inputs: &'static [Kind],
     pub estimate: Estimate,
     pub shape: Shape,
     /// Cores the step runs on.
@@ -33,11 +35,31 @@ pub struct Plan {
     /// The kinds the plan was made for, in the order requested.
     pub targets: Vec<Kind>,
     pub steps: Vec<Step>,
+    /// Memory of the given values (top-level plans; an inner plan's are counted outside).
+    pub given_bytes: u64,
 }
 
 impl Plan {
+    /// Times add up. Peak memory: while a step runs, its own peak plus the given values and every
+    /// earlier output that this or a later step still needs (or that is a target); the executor
+    /// drops the others.
     pub fn cost(&self) -> Estimate {
-        self.steps.iter().fold(Estimate { time_s: 0.0, memory_bytes: 0 }, |a, s| a.then(s.estimate))
+        let time_s = self.steps.iter().map(|s| s.estimate.time_s).sum();
+        let memory_bytes = (0..self.steps.len())
+            .map(|i| {
+                let kept: u64 =
+                    self.steps[..i].iter().filter(|s| self.needed_from(s.kind, i)).map(|s| s.shape.bytes()).sum();
+                self.given_bytes + kept + self.steps[i].estimate.memory_bytes
+            })
+            .max()
+            .unwrap_or(self.given_bytes);
+        Estimate { time_s, memory_bytes }
+    }
+
+    /// Whether a value of `kind` is still needed once step `i` starts: an input of step `i` or a
+    /// later one, or a target.
+    pub fn needed_from(&self, kind: Kind, i: usize) -> bool {
+        self.targets.contains(&kind) || self.steps[i..].iter().any(|s| s.inputs.contains(&kind))
     }
 
     /// Every edge id in the plan, including inner steps.
@@ -283,13 +305,35 @@ impl<'a> Planner<'a> {
     /// every forced edge. Nodes needed by several targets are computed once.
     pub fn solve(&self, given: &[(Kind, Shape)], targets: &[Kind]) -> Result<Plan, NoPlan> {
         let plan = self.best(given, targets).ok_or_else(|| {
-            NoPlan(format!("cannot produce {targets:?} from {:?}", given.iter().map(|g| g.0).collect::<Vec<_>>()))
+            let kinds: Vec<Kind> = given.iter().map(|g| g.0).collect();
+            match self.unlimited().best(given, targets) {
+                Some(p) => NoPlan(format!(
+                    "cannot produce {targets:?} within {:.2} GB of memory; the cheapest plan needs {:.2} GB",
+                    self.memory_bytes as f64 * 1e-9,
+                    p.cost().memory_bytes as f64 * 1e-9
+                )),
+                None => NoPlan(format!("cannot produce {targets:?} from {kinds:?}")),
+            }
         })?;
         let missing = self.missing(&plan);
         if !missing.is_empty() {
             return Err(NoPlan(format!("forced edges cannot be used: {}", missing.join(", "))));
         }
         Ok(plan)
+    }
+
+    /// The same planner without a memory limit (to tell how much memory a request would need).
+    fn unlimited(&self) -> Planner<'a> {
+        Planner {
+            edges: self.edges,
+            accuracy: self.accuracy,
+            memory_bytes: u64::MAX,
+            cores: self.cores,
+            pools: Mutex::new(Vec::new()),
+            allowed: self.allowed.clone(),
+            forced: self.forced.clone(),
+            trace: Mutex::new(None),
+        }
     }
 
     /// Best plan: fewest unused forced edges first, then least time. Inner plans use this too, so a
@@ -300,7 +344,11 @@ impl<'a> Planner<'a> {
         for &target in targets {
             partials = partials.into_iter().flat_map(|p| self.expand(target, p, &mut stack)).collect();
         }
-        partials.into_iter().map(|p| Plan { targets: targets.to_vec(), steps: p.steps }).min_by(|a, b| {
+        // Values given to an inner plan belong to the composite edge and are counted outside.
+        let outer = CONTEXT.with(|c| c.borrow().is_empty());
+        let given_bytes = if outer { given.iter().map(|(_, s)| s.bytes()).sum() } else { 0 };
+        let plans = partials.into_iter().map(|p| Plan { targets: targets.to_vec(), steps: p.steps, given_bytes });
+        plans.filter(|p| p.cost().memory_bytes <= self.memory_bytes).min_by(|a, b| {
             (self.missing(a).len(), a.cost().time_s).partial_cmp(&(self.missing(b).len(), b.cost().time_s)).unwrap()
         })
     }
@@ -337,7 +385,8 @@ impl<'a> Planner<'a> {
                     .map(|k| p.steps.iter().find(|s| s.kind == *k).map_or_else(|| outer_producer(*k), |s| s.id))
                     .collect();
                 let mut ctx = PlanCtx { planner: self, owner: idx, via: via.clone(), sub: Vec::new(), use_cores: None };
-                let Some((estimate, shape)) = edge.estimate(&shapes, &mut ctx).filter(|(_, out)| consistent(&shapes, out))
+                let Some((estimate, shape)) =
+                    edge.estimate(&shapes, &mut ctx).filter(|(_, out)| consistent(&shapes, out))
                 else {
                     self.record(edge.id(), via, Outcome::NotApplicable);
                     continue;
@@ -349,7 +398,16 @@ impl<'a> Planner<'a> {
                 self.record(edge.id(), via, Outcome::Estimated(estimate));
                 let (sub, cores) = (ctx.sub, ctx.use_cores.unwrap_or(self.cores));
                 p.known.push((kind, shape.clone()));
-                p.steps.push(Step { kind, id: edge.id(), edge: idx, estimate, shape, cores, sub });
+                p.steps.push(Step {
+                    kind,
+                    id: edge.id(),
+                    edge: idx,
+                    inputs: edge.inputs(),
+                    estimate,
+                    shape,
+                    cores,
+                    sub,
+                });
                 out.push(p);
             }
         }

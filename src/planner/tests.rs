@@ -222,6 +222,82 @@ fn plans_that_exceed_memory_are_rejected() {
     assert_eq!(tight.solve(&molecule(), &[Kind::Overlap]).unwrap().ids(), ["s"]);
 }
 
+/// An edge with a given peak memory whose output is an n × n matrix.
+struct Sized {
+    id: &'static str,
+    inputs: &'static [Kind],
+    output: Kind,
+    memory_bytes: u64,
+    n: usize,
+}
+
+impl Edge for Sized {
+    fn id(&self) -> &'static str {
+        self.id
+    }
+    fn inputs(&self) -> &'static [Kind] {
+        self.inputs
+    }
+    fn output(&self) -> Kind {
+        self.output
+    }
+    fn estimate(&self, _: &[&Shape], _: &mut PlanCtx) -> Option<(Estimate, Shape)> {
+        Some((Estimate { time_s: 1.0, memory_bytes: self.memory_bytes }, Shape::Mat { n: self.n }))
+    }
+    fn run(&self, _: &[&Value], _: &mut RunCtx) -> Result<Value, String> {
+        Ok(Value::Mat(Mat::zeros(self.n, self.n)))
+    }
+}
+
+const HCORE: &[Kind] = &[Kind::Hcore];
+
+/// Overlap (a 10 × 10 matrix, 800 bytes) ← s.big; Hcore ← h.mem (1000 bytes) from Overlap;
+/// Orthogonalizer ← x.both (1000 bytes) from Overlap and Hcore, or x.h (1000 bytes) from Hcore.
+fn kept_values_graph(x: &'static str) -> Vec<Box<dyn Edge>> {
+    let sized = |id, inputs, output, memory_bytes, n| -> Box<dyn Edge> {
+        Box::new(Sized { id, inputs, output, memory_bytes, n })
+    };
+    vec![
+        sized("s.big", DIRECT, Kind::Overlap, 800, 10),
+        sized("h.mem", VIA_S, Kind::Hcore, 1000, 1),
+        if x == "x.both" {
+            sized("x.both", ORTH_IN, Kind::Orthogonalizer, 1000, 1)
+        } else {
+            sized("x.h", HCORE, Kind::Orthogonalizer, 1000, 1)
+        },
+    ]
+}
+
+#[test]
+fn outputs_kept_for_later_steps_count_towards_the_plan_memory() {
+    let given = molecule()[0].1.bytes();
+    let edges = kept_values_graph("x.both");
+    let p = Planner::new(&edges, Accuracy::Chemical, u64::MAX, &Steering::default()).unwrap();
+    // Overlap is kept while h.mem and x.both run (x.both also holds Hcore).
+    let plan = p.solve(&molecule(), &[Kind::Orthogonalizer]).unwrap();
+    assert_eq!(plan.cost().memory_bytes, given + 800 + 8 + 1000);
+    // A budget for the largest single step only is not enough.
+    let tight = Planner::new(&edges, Accuracy::Chemical, given + 1500, &Steering::default()).unwrap();
+    let err = tight.solve(&molecule(), &[Kind::Orthogonalizer]).unwrap_err().to_string();
+    assert!(err.contains("the cheapest plan needs"), "{err}");
+}
+
+#[test]
+fn outputs_no_later_step_needs_are_dropped() {
+    let given = molecule()[0].1.bytes();
+    let edges = kept_values_graph("x.h");
+    let p = Planner::new(&edges, Accuracy::Chemical, u64::MAX, &Steering::default()).unwrap();
+    // Overlap is needed by h.mem, not by x.h: the peak is while h.mem runs.
+    let plan = p.solve(&molecule(), &[Kind::Orthogonalizer]).unwrap();
+    assert_eq!(plan.cost().memory_bytes, given + 800 + 1000);
+    // Targets are kept to the end.
+    let plan = p.solve(&molecule(), &[Kind::Orthogonalizer, Kind::Overlap]).unwrap();
+    assert_eq!(plan.cost().memory_bytes, given + 800 + 8 + 1000);
+    let mol = crate::input::Molecule::new(vec!["H".into()], vec![[0.0; 3]], 0, 2, "x".into()).unwrap();
+    let out = p.execute(&plan, vec![(Kind::Molecule, Value::Molecule(mol))]);
+    assert_eq!(out.unwrap().iter().map(|(k, _)| *k).collect::<Vec<_>>(), [Kind::Orthogonalizer, Kind::Overlap]);
+}
+
 #[test]
 fn accuracy_levels_are_named_by_intent_and_ordered() {
     let g = |a: Accuracy| a.scf_gradient();
