@@ -1,4 +1,4 @@
-//! The planner graph as Graphviz text (`argo --dry-run`).
+//! The planner graph as Graphviz text (`argo plan`).
 //!
 //! Kinds of information are ellipses, algorithms are boxes; an arrow runs from every input kind to
 //! the algorithm and from the algorithm to its output. A composite algorithm's inner sub-problem
@@ -132,13 +132,13 @@ pub fn estimated(planner: &Planner, given: &[(Kind, Shape)], targets: &[Kind]) -
     }
     let title = match &plan {
         Ok(p) => format!(
-            "argo dry run: {targets:?}, accuracy {:?}, memory {}, disk {}; chosen plan (bold) {}",
+            "argo plan: {targets:?}, accuracy {:?}, memory {}, disk {}; chosen plan (bold) {}",
             planner.accuracy,
             memory(planner.memory_bytes),
             memory(planner.disk_bytes),
             cost(&p.cost())
         ),
-        Err(e) => format!("argo dry run: {targets:?}: {e}"),
+        Err(e) => format!("argo plan: {targets:?}: {e}"),
     };
     let mut out = String::new();
     header(&mut out, &title);

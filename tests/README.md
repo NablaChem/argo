@@ -1,6 +1,6 @@
 # Tests
 
-- `cli.rs`: the command line (`argo <input> <result.json>`, `argo --dry-run [input]`).
+- `cli.rs`: the command line (`argo run <input> <result.json>`, `argo plan [input]`, `argo estimate <input>`).
 - `speed.rs`, `speed/`: speed against a baseline build; run with `make speed` (see below).
 - `<module>/<case>/`: reference values from other codes for the tests of `src/<module>`.
 

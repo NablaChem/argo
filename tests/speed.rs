@@ -40,6 +40,7 @@ struct Run {
 fn run(binary: &Path, input: &Path, output: &Path, pad: usize, cores: usize) -> Run {
     let start = Instant::now();
     let out = Command::new(binary)
+        .arg("run")
         .arg(input)
         .arg(output)
         .env("ARGO_SPEED_PAD", "x".repeat(pad))

@@ -55,9 +55,9 @@ solver can only choose and combine algorithms if it can compare them beforehand.
 **10. Plan first, then compute.**
 Before any expensive work, a solver combines the available methods into a plan that fits the
 resources and minimizes expected time. The plan is written to the output and executed right away.
-`argo --dry-run` stops after planning and prints, as Graphviz text, every algorithm that was
-estimated with its cost and the chosen plan; without an input it prints every algorithm argo
-supports. *Why:* every choice and its expected cost is visible and can be inspected later, and the
+`argo run` plans and computes; `argo plan` stops after planning and prints, as Graphviz text, every
+algorithm that was estimated with its cost and the chosen plan (without an input, every algorithm
+argo supports); `argo estimate` prints only the chosen plan's expected time, memory and disk. *Why:* every choice and its expected cost is visible and can be inspected later, and the
 names used for steering can be looked up.
 
 **11. Steering happens through the plan, and only there.**

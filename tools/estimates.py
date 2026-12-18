@@ -46,7 +46,7 @@ def main():
                     if mem != "full":
                         env["ARGO_MEMORY"] = mem
                     out = os.path.join(tmp, "r.json")
-                    p = subprocess.run([a.argo, inp, out], env=env, capture_output=True, text=True)
+                    p = subprocess.run([a.argo, "run", inp, out], env=env, capture_output=True, text=True)
                     r = json.load(open(out))
                     tag = f"{os.path.basename(inp)} mem={mem} cores={cores}"
                     if not r.get("success"):

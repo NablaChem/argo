@@ -195,9 +195,9 @@ fn inner_estimates_name_the_outer_producer_of_their_inputs() {
     assert_eq!(line("hf.scf").matches("(chosen)").count(), 1);
 }
 
-/// The dry run states how often the SCF repeats its inner J/K build, the count its estimate uses.
+/// The plan graph states how often the SCF repeats its inner J/K build, the count its estimate uses.
 #[test]
-fn dry_run_shows_how_often_the_scf_repeats_its_inner_step() {
+fn plan_graph_shows_how_often_the_scf_repeats_its_inner_step() {
     let request = crate::input::parse(WATER).unwrap();
     let edges = crate::edges();
     let planner = Planner::new(&edges, Accuracy::Chemical, u64::MAX, &Steering::default()).unwrap();

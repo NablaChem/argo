@@ -28,8 +28,8 @@ basis ──[ints.eri.direct]──→ ERI{direct, significant pairs, kept share
 basis + aux basis ──[ints.eri.df]──→ ERI{fitted, pairs × naux values}  ──[hf.jk.df]─────→ J,K
 ```
 
-`argo --dry-run` draws the whole network; `argo --dry-run <input>` draws what the planner estimated
-for one request (see *Inspecting the graph*).
+`argo plan` draws the whole network; `argo plan <input>` draws what the planner estimated for one
+request (see *Inspecting the graph*); `argo estimate <input>` prints only the chosen plan's cost.
 
 ## Rules
 
@@ -102,8 +102,8 @@ pub trait Edge {
 
 ## Inspecting the graph
 
-`argo --dry-run [input]` prints Graphviz text to standard output and computes nothing. Rendering is
-left to Graphviz (`argo --dry-run in.inp | dot -Tpdf -o plan.pdf`); argo does not link it.
+`argo plan [input]` prints Graphviz text to standard output and computes nothing. Rendering is
+left to Graphviz (`argo plan in.inp | dot -Tpdf -o plan.pdf`); argo does not link it.
 
 - **Without input: the network.** Every edge of `crate::edges()` and every kind it consumes,
   produces or plans inside. Kinds no edge produces are inputs, drawn darker. Node names are the

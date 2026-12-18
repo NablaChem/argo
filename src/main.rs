@@ -1,31 +1,37 @@
-//! `argo <input> <result.json>`: plan, then compute. Progress goes to stdout, results to the file.
+//! `argo run <input> <result.json>`: plan, then compute. Progress goes to stdout, results to the
+//! file.
 //!
-//! `argo --dry-run [input]`: print the planner graph as Graphviz text and stop. With an input,
-//! every algorithm the planner estimated for it, with costs, and the chosen plan; without, every
+//! `argo plan [input]`: print the planner graph as Graphviz text and stop. With an input, every
+//! algorithm the planner estimated for it, with costs, and the chosen plan; without, every
 //! algorithm argo supports.
+//!
+//! `argo estimate <input>`: print the chosen plan's expected time, memory and disk, in total and
+//! per step, and stop.
 
 use std::process::ExitCode;
 use std::time::Instant;
 
 use argo::{edges, input, machine, planner};
 
-const USAGE: &str = "usage: argo <input> <result.json>\n       argo --dry-run [input]";
+const USAGE: &str = "usage: argo run <input> <result.json>    compute\n       argo plan [input]                  the plan as Graphviz text (without input: every algorithm)\n       argo estimate <input>              the expected time, memory and disk of the plan";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    let report = |r: Result<(), String>| match r {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(msg) => {
+            eprintln!("error: {msg}");
+            ExitCode::FAILURE
+        }
+    };
     match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
-        ["--dry-run"] => {
+        ["run", path, result] => compute(path, result),
+        ["plan"] => {
             print!("{}", planner::graph::network(&edges()));
             ExitCode::SUCCESS
         }
-        ["--dry-run", path] => match dry_run(path) {
-            Ok(()) => ExitCode::SUCCESS,
-            Err(msg) => {
-                eprintln!("error: {msg}");
-                ExitCode::FAILURE
-            }
-        },
-        [path, result] if !path.starts_with("--") => compute(path, result),
+        ["plan", path] => report(plan(path)),
+        ["estimate", path] => report(estimate(path)),
         _ => {
             eprintln!("{USAGE}");
             ExitCode::from(2)
@@ -33,19 +39,62 @@ fn main() -> ExitCode {
     }
 }
 
+/// The planner for a request on this machine (memory, disk and cores from the environment).
+fn planner_for<'a>(edges: &'a [Box<dyn planner::Edge>], request: &input::Request) -> Result<planner::Planner<'a>, String> {
+    Ok(planner::Planner::new(edges, request.accuracy, machine::memory()?, &request.steering)?
+        .with_disk(machine::disk()?)
+        .with_cores(machine::cores()?))
+}
+
 /// Plan the request and print its estimated graph. A request without a plan still prints the
 /// graph (it shows why) and fails.
-fn dry_run(path: &str) -> Result<(), String> {
+fn plan(path: &str) -> Result<(), String> {
     let request = input::read(std::path::Path::new(path))?;
     let edges = edges();
-    let planner = planner::Planner::new(&edges, request.accuracy, machine::memory()?, &request.steering)?
-        .with_disk(machine::disk()?)
-        .with_cores(machine::cores()?);
+    let planner = planner_for(&edges, &request)?;
     let given = request.given()?;
     let shapes: Vec<_> = given.iter().map(|(k, v)| (*k, v.shape())).collect();
     let (dot, plan) = planner::graph::estimated(&planner, &shapes, &request.targets()?);
     print!("{dot}");
     plan.map(|_| ()).map_err(|e| e.to_string())
+}
+
+/// Plan the request and print what it is expected to take, in total and step by step.
+fn estimate(path: &str) -> Result<(), String> {
+    let request = input::read(std::path::Path::new(path))?;
+    let edges = edges();
+    let planner = planner_for(&edges, &request)?;
+    let given = request.given()?;
+    let shapes: Vec<_> = given.iter().map(|(k, v)| (*k, v.shape())).collect();
+    let plan = planner.solve(&shapes, &request.targets()?).map_err(|e| e.to_string())?;
+    let cost = plan.cost();
+    let disk = if cost.disk_bytes > 0 { format!(", disk {}", planner::graph::memory(cost.disk_bytes)) } else { String::new() };
+    println!(
+        "estimate: {}, memory {}{disk}, on {}",
+        planner::graph::time(cost.time_s),
+        planner::graph::memory(cost.memory_bytes),
+        cores(machine::cores()?)
+    );
+    print_steps(&plan);
+    Ok(())
+}
+
+fn cores(n: usize) -> String {
+    if n == 1 { "1 core".to_string() } else { format!("{n} cores") }
+}
+
+/// The plan's steps with their estimated times (inner steps with how often they repeat).
+fn print_steps(plan: &planner::Plan) {
+    for step in &plan.steps {
+        let time = planner::graph::time(step.estimate.time_s);
+        println!("  {:<14} {:<20} {time:<9} ×{}", format!("{:?}", step.kind), step.id, step.cores);
+        for (_, sub, n) in &step.sub {
+            for inner in &sub.steps {
+                let time = planner::graph::time(inner.estimate.time_s);
+                println!("    {:<12} {:<20} {time:<9} ×{} {n} times", format!("{:?}", inner.kind), inner.id, inner.cores);
+            }
+        }
+    }
 }
 
 fn compute(path: &str, result: &str) -> ExitCode {
@@ -79,22 +128,8 @@ fn run(path: &str) -> Result<serde_json::Value, String> {
     let given = request.given()?;
     let shapes: Vec<_> = given.iter().map(|(k, v)| (*k, v.shape())).collect();
     let plan = planner.solve(&shapes, &targets).map_err(|e| e.to_string())?;
-    println!("plan ({} estimated on {cores} cores)", planner::graph::time(plan.cost().time_s));
-    for step in &plan.steps {
-        let time = planner::graph::time(step.estimate.time_s);
-        println!("  {:<14} {:<20} {time:<9} ×{}", format!("{:?}", step.kind), step.id, step.cores);
-        for (_, sub, n) in &step.sub {
-            for inner in &sub.steps {
-                let time = planner::graph::time(inner.estimate.time_s);
-                println!(
-                    "    {:<12} {:<20} {time:<9} ×{} {n} times",
-                    format!("{:?}", inner.kind),
-                    inner.id,
-                    inner.cores
-                );
-            }
-        }
-    }
+    println!("plan ({} estimated on {})", planner::graph::time(plan.cost().time_s), self::cores(cores));
+    print_steps(&plan);
     let values = planner.execute(&plan, given)?;
     let results: Vec<_> = request
         .properties

@@ -1,4 +1,4 @@
-//! The command line: `argo <input> <result.json>` and `argo --dry-run [input]`.
+//! The command line: `argo run <input> <result.json>`, `argo plan [input]`, `argo estimate <input>`.
 
 use std::process::Command;
 
@@ -17,8 +17,8 @@ fn scratch(name: &str, content: &str) -> std::path::PathBuf {
 const H2: &str = "hf/sto-3g\n0 1\nH 0 0 0\nH 0 0 0.74\n";
 
 #[test]
-fn dry_run_without_input_prints_the_whole_network() {
-    let out = argo(&["--dry-run"]);
+fn plan_without_input_prints_the_whole_network() {
+    let out = argo(&["plan"]);
     assert!(out.status.success());
     let dot = String::from_utf8(out.stdout).unwrap();
     assert!(dot.starts_with("digraph argo {"));
@@ -28,9 +28,9 @@ fn dry_run_without_input_prints_the_whole_network() {
 }
 
 #[test]
-fn dry_run_with_input_prints_the_estimated_graph_and_computes_nothing() {
+fn plan_with_input_prints_the_estimated_graph_and_computes_nothing() {
     let input = scratch("h2.inp", H2);
-    let out = argo(&["--dry-run", input.to_str().unwrap()]);
+    let out = argo(&["plan", input.to_str().unwrap()]);
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     let dot = String::from_utf8(out.stdout).unwrap();
     assert!(dot.starts_with("digraph argo {"));
@@ -42,9 +42,9 @@ fn dry_run_with_input_prints_the_estimated_graph_and_computes_nothing() {
 /// Restricted HF has no plan for a triplet: the graph shows why (the closed-shell guesses are not
 /// applicable, so the SCF is never reached), and the exit status reports the failure.
 #[test]
-fn dry_run_of_an_impossible_request_still_prints_the_graph_and_fails() {
+fn plan_of_an_impossible_request_still_prints_the_graph_and_fails() {
     let input = scratch("triplet.inp", &H2.replace("0 1", "0 3"));
-    let out = argo(&["--dry-run", input.to_str().unwrap()]);
+    let out = argo(&["plan", input.to_str().unwrap()]);
     assert!(!out.status.success());
     let dot = String::from_utf8(out.stdout).unwrap();
     assert!(dot.starts_with("digraph argo {"));
@@ -56,18 +56,33 @@ fn dry_run_of_an_impossible_request_still_prints_the_graph_and_fails() {
 
 #[test]
 fn wrong_arguments_print_usage() {
-    for args in [&[][..], &["a"], &["--dry-run", "a", "b"], &["--plot", "a"]] {
+    for args in [&[][..], &["a"], &["a", "b"], &["plan", "a", "b"], &["estimate"], &["run", "a"], &["--plot", "a"]] {
         let out = argo(args);
         assert_eq!(out.status.code(), Some(2), "{args:?}");
-        assert!(String::from_utf8_lossy(&out.stderr).contains("argo --dry-run [input]"));
+        let usage = String::from_utf8_lossy(&out.stderr).to_string();
+        assert!(usage.contains("argo run <input> <result.json>") && usage.contains("argo estimate <input>"), "{usage}");
     }
+}
+
+#[test]
+fn estimate_prints_the_expected_cost_and_computes_nothing() {
+    let input = scratch("h2e.inp", H2);
+    let out = argo(&["estimate", input.to_str().unwrap()]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert!(text.starts_with("estimate: ") && text.contains("memory") && text.contains("hf.scf"), "{text}");
+    assert!(!text.contains("it   1"));
+    let triplet = scratch("triplet-e.inp", &H2.replace("0 1", "0 3"));
+    let out = argo(&["estimate", triplet.to_str().unwrap()]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("error: no plan"));
 }
 
 #[test]
 fn compute_writes_the_result_file() {
     let input = scratch("h2c.inp", H2);
     let result = input.with_extension("json");
-    let out = argo(&[input.to_str().unwrap(), result.to_str().unwrap()]);
+    let out = argo(&["run", input.to_str().unwrap(), result.to_str().unwrap()]);
     assert!(out.status.success());
     let json: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&result).unwrap()).unwrap();
     assert_eq!(json["success"], true);
@@ -83,7 +98,7 @@ fn argo_env(args: &[&str], env: &[(&str, &str)]) -> std::process::Output {
 fn every_step_of_the_plan_reports_its_measured_time() {
     let input = scratch("h2t.inp", H2);
     let result = input.with_extension("json");
-    assert!(argo(&[input.to_str().unwrap(), result.to_str().unwrap()]).status.success());
+    assert!(argo(&["run", input.to_str().unwrap(), result.to_str().unwrap()]).status.success());
     let json: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&result).unwrap()).unwrap();
     for step in json["plan"]["steps"].as_array().unwrap() {
         assert!(step["wall_s"].as_f64().unwrap() >= 0.0, "{step}");
@@ -102,13 +117,13 @@ fn argo_memory_sets_the_memory_a_plan_may_use() {
     let input = scratch("h2m.inp", H2);
     let result = input.with_extension("json");
     let (i, r) = (input.to_str().unwrap(), result.to_str().unwrap());
-    assert!(argo_env(&[i, r], &[("ARGO_MEMORY", "1GB")]).status.success());
+    assert!(argo_env(&["run", i, r], &[("ARGO_MEMORY", "1GB")]).status.success());
     let json: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&result).unwrap()).unwrap();
     assert_eq!(json["memory_bytes"], 1_000_000_000u64);
     // Too little for any plan: the error says how much the cheapest one needs.
-    let out = argo_env(&["--dry-run", i], &[("ARGO_MEMORY", "100")]);
+    let out = argo_env(&["plan", i], &[("ARGO_MEMORY", "100")]);
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("the plan with the least memory needs"));
-    let out = argo_env(&["--dry-run", i], &[("ARGO_MEMORY", "plenty")]);
+    let out = argo_env(&["plan", i], &[("ARGO_MEMORY", "plenty")]);
     assert!(String::from_utf8_lossy(&out.stderr).contains("ARGO_MEMORY must be a size"));
 }
