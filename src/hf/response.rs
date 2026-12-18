@@ -10,7 +10,7 @@
 
 use faer::linalg::matmul::matmul;
 use faer::linalg::triangular_solve::{solve_lower_triangular_in_place, solve_upper_triangular_in_place};
-use faer::{Accum, Mat, Side};
+use faer::{Accum, Mat, MatRef};
 
 use super::mo_ints::MoInts;
 
@@ -29,64 +29,129 @@ pub fn to_mo(c: &Mat<f64>, nocc: usize, ms: &[Mat<f64>]) -> Vec<Mat<f64>> {
         .collect()
 }
 
+/// The matrices of the direct response, over MO indices p (all), a, b (virtual), i, j, k, l, m
+/// (occupied), rows and columns as pairs p·nocc + k (virtual pairs counted from the first virtual).
+pub struct ResponseMatrices {
+    /// A = A'_vo,vo + diag(ε_a − ε_i), A'_pk,bj = 4 (pk|bj) − (pb|kj) − (pj|bk): nov × nov.
+    pub a: Mat<f64>,
+    /// A' on the occupied rows: noo × nov.
+    pub aoo: Mat<f64>,
+    /// B_pk,lm = −2 (pk|lm) + (pl|km): npo × noo (the response to U_oo).
+    pub boo: Mat<f64>,
+}
+
+/// [`ResponseMatrices`] from MO integrals.
+pub fn matrices_from_ints(ints: &MoInts, eps: &[f64], nocc: usize) -> ResponseMatrices {
+    let w = &ints.w;
+    let npo = w.nrows();
+    let nmo = npo / nocc;
+    let nvir = nmo - nocc;
+    let (nov, noo) = (nvir * nocc, nocc * nocc);
+    let aprime = |p: usize, k: usize, b: usize, j: usize| {
+        let pb_kj = if p >= nocc { ints.v[((p - nocc) * nvir + (b - nocc), k * nocc + j)] } else { w[(b * nocc + p, k * nocc + j)] };
+        4.0 * w[(p * nocc + k, b * nocc + j)] - pb_kj - w[(p * nocc + j, b * nocc + k)]
+    };
+    let a = Mat::from_fn(nov, nov, |r, s| {
+        let (a, i, b, j) = (nocc + r / nocc, r % nocc, nocc + s / nocc, s % nocc);
+        aprime(a, i, b, j) + if r == s { eps[a] - eps[i] } else { 0.0 }
+    });
+    let aoo = Mat::from_fn(noo, nov, |r, s| aprime(r / nocc, r % nocc, nocc + s / nocc, s % nocc));
+    let boo = Mat::from_fn(npo, noo, |row, col| {
+        let (p, k, l, m) = (row / nocc, row % nocc, col / nocc, col % nocc);
+        -2.0 * w[(p * nocc + k, l * nocc + m)] + w[(p * nocc + l, k * nocc + m)]
+    });
+    ResponseMatrices { a, aoo, boo }
+}
+
+/// [`ResponseMatrices`] straight from fitted three-index integrals `bpo` (naux × nmo·nocc, column
+/// p·nocc + q) and `bvv` (naux × nvir², column a·nvir + b), without the MO integrals over all
+/// pairs: A from G = B_voᵀ B_vo (A_ai,bj = 4 G_ai,bj − G_aj,bi − (ab|ij), each nocc × nocc block of
+/// G turned into A's in place, (ab|ij) one virtual a at a time). Memory: about nov² besides B.
+pub fn matrices_fitted(bpo: MatRef<f64>, bvv: MatRef<f64>, eps: &[f64], nocc: usize) -> ResponseMatrices {
+    let par = faer::get_global_parallelism();
+    let npo = bpo.ncols();
+    let nmo = npo / nocc;
+    let nvir = nmo - nocc;
+    let (nov, noo) = (nvir * nocc, nocc * nocc);
+    let (boo_b, bvo) = (bpo.subcols(0, noo), bpo.subcols(noo, nov));
+    let mut a = Mat::<f64>::zeros(nov, nov);
+    matmul(a.as_mut(), Accum::Replace, bvo.transpose(), bvo, 1.0, par);
+    let mut vab = Mat::<f64>::zeros(nvir, noo);
+    let mut block = Mat::<f64>::zeros(nocc, nocc);
+    for av in 0..nvir {
+        // (ab|ij) for this a and every b: nvir × noo.
+        matmul(vab.as_mut(), Accum::Replace, bvv.subcols(av * nvir, nvir).transpose(), boo_b, 1.0, par);
+        for bv in 0..nvir {
+            block.copy_from(a.submatrix(av * nocc, bv * nocc, nocc, nocc));
+            for i in 0..nocc {
+                for j in 0..nocc {
+                    let mut x = 4.0 * block[(i, j)] - block[(j, i)] - vab[(bv, i * nocc + j)];
+                    if av == bv && i == j {
+                        x += eps[nocc + av] - eps[i];
+                    }
+                    a[(av * nocc + i, bv * nocc + j)] = x;
+                }
+            }
+        }
+    }
+    // A' on the occupied rows from W = B_ooᵀ B_vo: 4 (lk|bj) − (bl|kj) − (lj|bk).
+    let mut wov = Mat::<f64>::zeros(noo, nov);
+    matmul(wov.as_mut(), Accum::Replace, boo_b.transpose(), bvo, 1.0, par);
+    let aoo = Mat::from_fn(noo, nov, |r, s| {
+        let (l, k, b, j) = (r / nocc, r % nocc, s / nocc, s % nocc);
+        4.0 * wov[(l * nocc + k, b * nocc + j)] - wov[(k * nocc + j, b * nocc + l)] - wov[(l * nocc + j, b * nocc + k)]
+    });
+    // B from (pk|lm) = B_poᵀ B_oo.
+    let mut woo = Mat::<f64>::zeros(npo, noo);
+    matmul(woo.as_mut(), Accum::Replace, bpo.transpose(), boo_b, 1.0, par);
+    let boo = Mat::from_fn(npo, noo, |row, col| {
+        let (p, k, l, m) = (row / nocc, row % nocc, col / nocc, col % nocc);
+        -2.0 * woo[(p * nocc + k, l * nocc + m)] + woo[(p * nocc + l, k * nocc + m)]
+    });
+    ResponseMatrices { a, aoo, boo }
+}
+
 /// The response part of the Hessian (3N × 3N) from the skeleton derivatives of the Fock matrix
 /// in the MO basis `h1mo` (nmo × nocc; one- and two-electron, at fixed orbitals) and of the
-/// overlap `s1ao`, for every coordinate.
+/// overlap `s1ao`, for every coordinate, with the orbital Hessian factorized in place.
 pub fn hessian_response(
     c: &Mat<f64>,
     eps: &[f64],
     nocc: usize,
     h1mo: &[Mat<f64>],
     s1ao: &[Mat<f64>],
-    ints: &MoInts,
+    m: ResponseMatrices,
 ) -> Result<Mat<f64>, String> {
     let par = faer::get_global_parallelism();
     let nmo = c.ncols();
-    let nvir = nmo - nocc;
     let nx = h1mo.len();
-    let (nov, npo, noo) = (nvir * nocc, nmo * nocc, nocc * nocc);
-    let w = &ints.w;
-    // A' over all rows p·nocc + k and columns (b, j): 4 (pk|bj) − (pb|kj) − (pj|bk).
-    let amat = Mat::from_fn(npo, nov, |row, col| {
-        let (p, k) = (row / nocc, row % nocc);
-        let (b, j) = (nocc + col / nocc, col % nocc);
-        let pb_kj = if p >= nocc {
-            ints.v[((p - nocc) * nvir + (b - nocc), k * nocc + j)]
-        } else {
-            w[(b * nocc + p, k * nocc + j)]
-        };
-        4.0 * w[(p * nocc + k, b * nocc + j)] - pb_kj - w[(p * nocc + j, b * nocc + k)]
-    });
-    // B over all rows p·nocc + k and columns (l, m): −2 (pk|lm) + (pl|km).
-    let boo = Mat::from_fn(npo, noo, |row, col| {
-        let (p, k) = (row / nocc, row % nocc);
-        let (l, m) = (col / nocc, col % nocc);
-        -2.0 * w[(p * nocc + k, l * nocc + m)] + w[(p * nocc + l, k * nocc + m)]
-    });
+    let (npo, noo) = (nmo * nocc, nocc * nocc);
+    let ResponseMatrices { mut a, aoo, boo } = m;
     let s1mo = to_mo(c, nocc, s1ao);
     let s1oo = Mat::from_fn(noo, nx, |r, x| s1mo[x][(r / nocc, r % nocc)]);
     // v[U_oo] for every coordinate (all rows), then the right-hand sides.
     let mut voo = Mat::<f64>::zeros(npo, nx);
     matmul(voo.as_mut(), Accum::Replace, &boo, &s1oo, 1.0, par);
-    let mut rhs = Mat::from_fn(nov, nx, |r, x| {
-        let (a, i) = (nocc + r / nocc, r % nocc);
-        -(h1mo[x][(a, i)] - s1mo[x][(a, i)] * eps[i] + voo[(a * nocc + i, x)])
+    drop(boo);
+    let mut rhs = Mat::from_fn(a.nrows(), nx, |r, x| {
+        let (av, i) = (nocc + r / nocc, r % nocc);
+        -(h1mo[x][(av, i)] - s1mo[x][(av, i)] * eps[i] + voo[(av * nocc + i, x)])
     });
-    // A = A'_vo + diag(ε_a − ε_i): Cholesky, then both triangular solves for all coordinates.
-    let a = Mat::from_fn(nov, nov, |r, s| {
-        let diag = if r == s { eps[nocc + r / nocc] - eps[r % nocc] } else { 0.0 };
-        amat[(nocc * nocc + r, s)] + diag
-    });
-    let llt = a
-        .llt(Side::Lower)
-        .map_err(|_| "orbital Hessian not positive definite: the RHF solution is unstable".to_string())?;
-    let l = llt.L();
-    solve_lower_triangular_in_place(l, rhs.as_mut(), par);
-    solve_upper_triangular_in_place(l.transpose(), rhs.as_mut(), par);
+    // Cholesky of A in place (its lower triangle), then both triangular solves for all coordinates.
+    {
+        use faer::linalg::cholesky::llt::factor::{cholesky_in_place, cholesky_in_place_scratch};
+        let req = cholesky_in_place_scratch::<f64>(a.nrows(), par, Default::default());
+        let mut buf = faer::dyn_stack::MemBuffer::new(req);
+        cholesky_in_place(a.as_mut(), Default::default(), par, faer::dyn_stack::MemStack::new(&mut buf), Default::default())
+            .map_err(|_| "orbital Hessian not positive definite: the RHF solution is unstable".to_string())?;
+    }
+    solve_lower_triangular_in_place(a.as_ref(), rhs.as_mut(), par);
+    solve_upper_triangular_in_place(a.transpose(), rhs.as_mut(), par);
+    drop(a);
     let uvo = rhs;
-    // v[U] over all rows; e1^x_ki = h1_ki + v_ki − ½ S_ki (ε_k + ε_i) on the occupied block.
-    let mut v = voo;
-    matmul(v.as_mut(), Accum::Add, &amat, &uvo, 1.0, par);
+    // v[U] on the occupied rows; e1^x_ki = h1_ki + v_ki − ½ S_ki (ε_k + ε_i).
+    let mut v = voo.subrows(0, noo).to_owned();
+    matmul(v.as_mut(), Accum::Add, &aoo, &uvo, 1.0, par);
     // U^x over all rows p·nocc + i.
     let u = Mat::from_fn(npo, nx, |r, x| {
         let (p, i) = (r / nocc, r % nocc);

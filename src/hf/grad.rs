@@ -134,7 +134,9 @@ impl Edge for HessExact {
         let ints = mo_ints::exact(basis, &r.mo_coeff, r.nocc);
         ctx.progress(&format!("  MO integrals {:.2} s", t.elapsed().as_secs_f64()));
         let t = std::time::Instant::now();
-        hess += response::hessian_response(&r.mo_coeff, &r.mo_energy, r.nocc, &h1mo, &s1, &ints)?;
+        let matrices = response::matrices_from_ints(&ints, &r.mo_energy, r.nocc);
+        drop(ints);
+        hess += response::hessian_response(&r.mo_coeff, &r.mo_energy, r.nocc, &h1mo, &s1, matrices)?;
         ctx.progress(&format!("  response {:.2} s", t.elapsed().as_secs_f64()));
         Ok(Value::Hessian { energy: r.energy, hessian: hess, model: Model::Exact })
     }
@@ -161,8 +163,8 @@ fn fitted_cost(inputs: &[&Shape], hessian: bool, ctx: &PlanCtx) -> Option<(Estim
         na * m * 4.0 * n * n * no
             + na * na * m * npair
             + m * m * na * npair
-            + (nm * no).powi(2) * na
-            + nv * nv * no * no * na
+            + (nv * no).powi(2) * na
+            + 2.0 * nv * nv * no * no * na
             + (nv * no).powi(3) / 3.0
     } else {
         // Per auxiliary function: (P|μν) C_o, and Γ3 = c_P D − 2 C_o Z_P C_oᵀ.
@@ -170,12 +172,12 @@ fn fitted_cost(inputs: &[&Shape], hessian: bool, ctx: &PlanCtx) -> Option<(Estim
     };
     let serial = ints + crate::integrals::SECONDS_PER_FLOP * flops;
     let memory = if hessian {
-        8.0 * (2.0 * na * m * npair
-            + 3.0 * na * nm * no
-            + na * nv * nv
-            + 2.0 * (nm * no).powi(2)
-            + (nv * no).powi(2)
-            + 3.0 * na * na)
+        // B over (all, occupied) and (virtual, virtual), Z over (occupied, occupied); then the
+        // larger of the skeleton's t^x and the response's orbital Hessian with its helpers.
+        let skeleton = na * m * npair + 3.0 * na * na;
+        let response = (nv * no).powi(2) + 2.0 * no * no * nv * no + 2.0 * nm * no * no * no;
+        // (And the one-electron derivatives of all coordinates in the AO basis.)
+        8.0 * (na * nm * no + na * no * no + na * nv * nv + skeleton.max(response) + 2.0 * m * n * n)
             + (ctx.cores() as f64) * 128e6
     } else {
         // Occupied-block MO integrals (B and Z), the metric and its factor, and per core the
@@ -282,8 +284,9 @@ impl Edge for HessDf {
         let (nmo, nvir, naux) = (f.nmo, f.nmo - nocc, aux.nbf);
         let bpo = faer::MatRef::from_column_major_slice(&f.bpo, naux, nmo * nocc);
         let bvv = faer::MatRef::from_column_major_slice(&f.bvv, naux, nvir * nvir);
-        let ints = mo_ints::fitted(bpo, bvv, bpo.subcols(0, nocc * nocc));
-        hess += response::hessian_response(c, &r.mo_energy, nocc, &h1mo, &s1, &ints)?;
+        let matrices = response::matrices_fitted(bpo, bvv, &r.mo_energy, nocc);
+        drop(f);
+        hess += response::hessian_response(c, &r.mo_energy, nocc, &h1mo, &s1, matrices)?;
         ctx.progress(&format!("  response {:.2} s", t.elapsed().as_secs_f64()));
         Ok(Value::Hessian { energy: r.energy, hessian: hess, model: Model::Fitted })
     }

@@ -7,7 +7,7 @@
 //! products of the three-index integrals over orbital pairs.
 
 use faer::linalg::matmul::matmul;
-use faer::{Accum, Mat, MatRef};
+use faer::{Accum, Mat};
 
 use crate::integrals::eri::{Pair, Work, quartet};
 use crate::integrals::{Basis, Direct};
@@ -121,17 +121,5 @@ fn second_half(x: &Mat<f64>, c: &Mat<f64>, nocc: usize, n: usize, _par: faer::Pa
             v.col_as_slice_mut(col).copy_from_slice(&vc);
         }
     }
-    MoInts { w, v }
-}
-
-/// Fitted MO integrals from three-index integrals over MO pairs: `bpo` (naux × nmo·nocc, column
-/// p·nocc + q) and `bvv` (naux × nvir², column a·nvir + b), `boo` (naux × nocc², column k·nocc + j),
-/// all with the fitting metric applied (B = L⁻¹ (P|pq)).
-pub fn fitted(bpo: MatRef<f64>, bvv: MatRef<f64>, boo: MatRef<f64>) -> MoInts {
-    let par = faer::get_global_parallelism();
-    let mut w = Mat::<f64>::zeros(bpo.ncols(), bpo.ncols());
-    matmul(w.as_mut(), Accum::Replace, bpo.transpose(), bpo, 1.0, par);
-    let mut v = Mat::<f64>::zeros(bvv.ncols(), boo.ncols());
-    matmul(v.as_mut(), Accum::Replace, bvv.transpose(), boo, 1.0, par);
     MoInts { w, v }
 }
