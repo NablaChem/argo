@@ -49,7 +49,11 @@ impl Edge for SadGuess {
             return None;
         }
         let n = *nbf as f64;
-        let cost = Estimate { time_s: SECONDS_PER_ATOM * *natm as f64, memory_bytes: (2.0 * n * n * 8.0) as u64 };
+        let cost = Estimate {
+            disk_bytes: 0,
+            time_s: SECONDS_PER_ATOM * *natm as f64,
+            memory_bytes: (2.0 * n * n * 8.0) as u64,
+        };
         Some((cost, Shape::Density { nbf: *nbf, nocc: nelec / 2, scf_iterations: SCF_ITERATIONS }))
     }
 

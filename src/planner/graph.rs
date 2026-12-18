@@ -83,7 +83,8 @@ pub fn memory(b: u64) -> String {
 }
 
 fn cost(e: &Estimate) -> String {
-    format!("{} · {}", time(e.time_s), memory(e.memory_bytes))
+    let disk = if e.disk_bytes > 0 { format!(" · disk {}", memory(e.disk_bytes)) } else { String::new() };
+    format!("{} · {}{disk}", time(e.time_s), memory(e.memory_bytes))
 }
 
 /// The chosen steps: (inside which composite, edge id, estimate).
@@ -131,9 +132,10 @@ pub fn estimated(planner: &Planner, given: &[(Kind, Shape)], targets: &[Kind]) -
     }
     let title = match &plan {
         Ok(p) => format!(
-            "argo dry run: {targets:?}, accuracy {:?}, memory {}; chosen plan (bold) {}",
+            "argo dry run: {targets:?}, accuracy {:?}, memory {}, disk {}; chosen plan (bold) {}",
             planner.accuracy,
             memory(planner.memory_bytes),
+            memory(planner.disk_bytes),
             cost(&p.cost())
         ),
         Err(e) => format!("argo dry run: {targets:?}: {e}"),
@@ -202,6 +204,7 @@ pub fn estimated(planner: &Planner, given: &[(Kind, Shape)], targets: &[Kind]) -
                     Outcome::Estimated(c) => cost(c),
                     Outcome::NotApplicable => "not applicable".to_string(),
                     Outcome::OverMemory(c) => format!("exceeds memory ({})", memory(c.memory_bytes)),
+                    Outcome::OverDisk(c) => format!("exceeds disk ({})", memory(c.disk_bytes)),
                 };
                 let via: Vec<&str> = differs.iter().map(|&i| t.via[i]).collect();
                 let line = if via.is_empty() { what } else { format!("via {}: {what}", via.join(", ")) };

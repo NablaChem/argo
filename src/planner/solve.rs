@@ -12,6 +12,7 @@ use std::sync::Mutex;
 use serde_json::{Value as Json, json};
 
 use super::{Accuracy, Edge, Estimate, Kind, Shape, Steering};
+use crate::machine::DiskSpeed;
 
 /// One edge of a plan.
 #[derive(Clone, Debug)]
@@ -45,15 +46,19 @@ impl Plan {
     /// drops the others.
     pub fn cost(&self) -> Estimate {
         let time_s = self.steps.iter().map(|s| s.estimate.time_s).sum();
-        let memory_bytes = (0..self.steps.len())
-            .map(|i| {
-                let kept: u64 =
-                    self.steps[..i].iter().filter(|s| self.needed_from(s.kind, i)).map(|s| s.shape.bytes()).sum();
-                self.given_bytes + kept + self.steps[i].estimate.memory_bytes
-            })
-            .max()
-            .unwrap_or(self.given_bytes);
-        Estimate { time_s, memory_bytes }
+        let peak = |kept: &dyn Fn(&Shape) -> u64, step: &dyn Fn(&Estimate) -> u64, given: u64| {
+            (0..self.steps.len())
+                .map(|i| {
+                    let held: u64 =
+                        self.steps[..i].iter().filter(|s| self.needed_from(s.kind, i)).map(|s| kept(&s.shape)).sum();
+                    given + held + step(&self.steps[i].estimate)
+                })
+                .max()
+                .unwrap_or(given)
+        };
+        let memory_bytes = peak(&|s| s.bytes(), &|e| e.memory_bytes, self.given_bytes);
+        let disk_bytes = peak(&|s| s.disk_bytes(), &|e| e.disk_bytes, 0);
+        Estimate { time_s, memory_bytes, disk_bytes }
     }
 
     /// Whether a value of `kind` is still needed once step `i` starts: an input of step `i` or a
@@ -128,6 +133,8 @@ pub struct Planner<'a> {
     pub(super) edges: &'a [Box<dyn Edge>],
     pub(super) accuracy: Accuracy,
     pub(super) memory_bytes: u64,
+    /// Scratch space a plan may use on disk.
+    pub(super) disk_bytes: u64,
     /// Cores offered to every edge.
     pub(super) cores: usize,
     /// Thread pools by size, made when first needed.
@@ -148,6 +155,8 @@ pub enum Outcome {
     NotApplicable,
     /// Rejected: needs more memory than the plan may use.
     OverMemory(Estimate),
+    /// Rejected: needs more disk space than the plan may use.
+    OverDisk(Estimate),
 }
 
 /// One recorded cost estimate: which edge, which producers supplied its inputs ("given" for
@@ -178,6 +187,17 @@ impl PlanCtx<'_, '_> {
     /// Memory a plan may use.
     pub fn memory_bytes(&self) -> u64 {
         self.planner.memory_bytes
+    }
+
+    /// Scratch space a plan may use on disk (0: none).
+    pub fn disk_bytes(&self) -> u64 {
+        self.planner.disk_bytes
+    }
+
+    /// How fast the disk reads and writes scratch files, measured the first time it is asked
+    /// (`None` without disk space). Ask only when the edge considers the disk.
+    pub fn disk_speed(&self) -> Option<DiskSpeed> {
+        if self.planner.disk_bytes == 0 { None } else { crate::machine::disk_speed().ok() }
     }
 
     /// Cores the edge is offered. Its estimate is its wall time on these, or on fewer if it says so
@@ -270,6 +290,7 @@ impl<'a> Planner<'a> {
             edges,
             accuracy,
             memory_bytes,
+            disk_bytes: 0,
             cores: 1,
             pools: Mutex::new(Vec::new()),
             allowed,
@@ -277,6 +298,12 @@ impl<'a> Planner<'a> {
             trace: Mutex::new(None),
             timings: Mutex::new(Vec::new()),
         })
+    }
+
+    /// Let plans keep up to `bytes` in scratch files on disk (none by default).
+    pub fn with_disk(mut self, bytes: u64) -> Self {
+        self.disk_bytes = bytes;
+        self
     }
 
     /// Offer `cores` cores to every edge (one by default).
@@ -346,6 +373,7 @@ impl<'a> Planner<'a> {
             edges: self.edges,
             accuracy: self.accuracy,
             memory_bytes: u64::MAX,
+            disk_bytes: self.disk_bytes,
             cores: self.cores,
             pools: Mutex::new(Vec::new()),
             allowed: self.allowed.clone(),
@@ -367,9 +395,11 @@ impl<'a> Planner<'a> {
         let outer = CONTEXT.with(|c| c.borrow().is_empty());
         let given_bytes = if outer { given.iter().map(|(_, s)| s.bytes()).sum() } else { 0 };
         let plans = partials.into_iter().map(|p| Plan { targets: targets.to_vec(), steps: p.steps, given_bytes });
-        plans.filter(|p| p.cost().memory_bytes <= self.memory_bytes).min_by(|a, b| {
-            (self.missing(a).len(), a.cost().time_s).partial_cmp(&(self.missing(b).len(), b.cost().time_s)).unwrap()
-        })
+        plans.filter(|p| p.cost().memory_bytes <= self.memory_bytes && p.cost().disk_bytes <= self.disk_bytes).min_by(
+            |a, b| {
+                (self.missing(a).len(), a.cost().time_s).partial_cmp(&(self.missing(b).len(), b.cost().time_s)).unwrap()
+            },
+        )
     }
 
     fn missing(&self, plan: &Plan) -> Vec<&'static str> {
@@ -412,6 +442,10 @@ impl<'a> Planner<'a> {
                 };
                 if estimate.memory_bytes > self.memory_bytes {
                     self.record(edge.id(), via, Outcome::OverMemory(estimate));
+                    continue;
+                }
+                if estimate.disk_bytes > self.disk_bytes {
+                    self.record(edge.id(), via, Outcome::OverDisk(estimate));
                     continue;
                 }
                 self.record(edge.id(), via, Outcome::Estimated(estimate));

@@ -7,6 +7,7 @@
 //! - `hf`        — Hartree-Fock edges
 //! - `machine`   — resources of the machine we run on
 //! - `par`       — the few parallel loops the heavy edges are built from
+//! - `scratch`   — nameless scratch files in the current directory, for data beyond memory
 
 #[cfg(all(target_arch = "x86_64", not(target_feature = "fma")))]
 compile_error!("argo requires FMA: build for x86-64-v3 or newer (see .cargo/config.toml)");
@@ -19,6 +20,7 @@ pub mod par;
 pub mod planner;
 #[cfg(test)]
 mod reference;
+pub mod scratch;
 
 use planner::Edge;
 

@@ -50,6 +50,7 @@ impl Edge for EriDirect {
         let fraction = if significant > 0.0 { kept / significant } else { 1.0 };
         let w = *screened_pair_work;
         let cost = Estimate {
+            disk_bytes: 0,
             time_s: crate::par::wall_time(SECONDS_PER_WORK2 * w * w / 2.0 * fraction, ctx.cores(), EFFICIENCY),
             memory_bytes: (kept * 8.0) as u64 + (nshell * nshell * 64) as u64,
         };
@@ -60,6 +61,7 @@ impl Edge for EriDirect {
             aux: 0,
             screened_pair_work: w,
             cached_fraction: fraction,
+            disk_values: 0,
         };
         Some((cost, Shape::Eri(shape)))
     }

@@ -31,7 +31,8 @@ impl Edge for Canonical {
     fn estimate(&self, inputs: &[&Shape], _: &mut PlanCtx) -> Option<(Estimate, Shape)> {
         let [Shape::Mat { n }] = inputs else { return None };
         let nf = *n as f64;
-        let cost = Estimate { time_s: SECONDS_PER_N3 * nf.powi(3), memory_bytes: (3.0 * nf * nf * 8.0) as u64 };
+        let cost =
+            Estimate { disk_bytes: 0, time_s: SECONDS_PER_N3 * nf.powi(3), memory_bytes: (3.0 * nf * nf * 8.0) as u64 };
         // Dropped functions are only known after the run; nmo = n is the upper bound.
         Some((cost, Shape::Orthogonalizer { nbf: *n, nmo: *n }))
     }

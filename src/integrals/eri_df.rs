@@ -97,13 +97,22 @@ impl Edge for EriDf {
 pub fn cost(naux: f64, pair_work: f64, aux_work: f64, pairs: f64, cores: usize) -> Estimate {
     let serial = SECONDS_PER_WORK3 * pair_work * aux_work + SECONDS_PER_FLOP * naux * naux * pairs;
     Estimate {
+        disk_bytes: 0,
         time_s: SECONDS_SETUP + crate::par::wall_time(serial, cores, EFFICIENCY),
         memory_bytes: (pairs * naux * 8.0) as u64,
     }
 }
 
 pub fn shape(nbf: usize, naux: usize, pairs: usize, screened_pair_work: f64) -> EriShape {
-    EriShape { nbf, layout: EriLayout::Df, values: pairs * naux, aux: naux, screened_pair_work, cached_fraction: 1.0 }
+    EriShape {
+        nbf,
+        layout: EriLayout::Df,
+        values: pairs * naux,
+        aux: naux,
+        screened_pair_work,
+        cached_fraction: 1.0,
+        disk_values: 0,
+    }
 }
 
 /// The fitted integrals of `basis` with auxiliary basis `aux`. Three-centre integrals whose

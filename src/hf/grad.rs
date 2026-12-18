@@ -48,6 +48,7 @@ impl Edge for GradExact {
         };
         let serial = FIRST_FACTOR * crate::integrals::SECONDS_PER_WORK2 * w * w / 2.0;
         let cost = Estimate {
+            disk_bytes: 0,
             time_s: crate::par::wall_time(serial, ctx.cores(), 0.9),
             memory_bytes: (ctx.cores() * 3 * natm * 8 + 4 * nbf * nbf * 8) as u64,
         };
@@ -105,7 +106,11 @@ impl Edge for HessExact {
         let serial = ints + crate::integrals::SECONDS_PER_FLOP * flops;
         let memory =
             8.0 * ((nm * no).powi(2) + 2.0 * nov * nm * no + n * n * nm * no / 2.0 + 6.0 * (*natm as f64) * n * n);
-        let cost = Estimate { time_s: crate::par::wall_time(serial, ctx.cores(), 0.8), memory_bytes: memory as u64 };
+        let cost = Estimate {
+            disk_bytes: 0,
+            time_s: crate::par::wall_time(serial, ctx.cores(), 0.8),
+            memory_bytes: memory as u64,
+        };
         Some((cost, Shape::Hessian { natm: *natm, model: Model::Exact }))
     }
 
@@ -174,7 +179,14 @@ fn fitted_cost(inputs: &[&Shape], hessian: bool, ctx: &PlanCtx) -> Option<(Estim
     } else {
         8.0 * (3.0 * na * nm * no + na * na + ctx.cores() as f64 * 3.0 * n * n)
     };
-    Some((Estimate { time_s: crate::par::wall_time(serial, ctx.cores(), 0.8), memory_bytes: memory as u64 }, *natm))
+    Some((
+        Estimate {
+            disk_bytes: 0,
+            time_s: crate::par::wall_time(serial, ctx.cores(), 0.8),
+            memory_bytes: memory as u64,
+        },
+        *natm,
+    ))
 }
 
 pub struct GradDf;

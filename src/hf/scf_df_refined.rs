@@ -74,7 +74,7 @@ impl Edge for DfRefined {
             ctx.subplan(Kind::Jk, &[(Kind::Eri, Shape::Eri(eri.clone())), (Kind::Density, density)], EXACT_BUILDS)?;
         // The fitted part runs on this step's cores: as many as make it fastest.
         let fitted = |c: usize| {
-            let dense = Estimate { time_s: super::dense_time(*nbf, c), memory_bytes: 0 };
+            let dense = Estimate { disk_bytes: 0, time_s: super::dense_time(*nbf, c), memory_bytes: 0 };
             eri_df::cost(*naux as f64, *screened_pair_work, *aux_work, *screened_pair_functions, c)
                 .then(jk_df::cost(*nbf, *naux, nocc, c).then(dense).times(DF_ITERATIONS))
         };

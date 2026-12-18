@@ -37,7 +37,8 @@ impl Edge for CoreGuess {
             return None;
         }
         let n = *nbf as f64;
-        let cost = Estimate { time_s: SECONDS_PER_N3 * n.powi(3), memory_bytes: (4.0 * n * n * 8.0) as u64 };
+        let cost =
+            Estimate { disk_bytes: 0, time_s: SECONDS_PER_N3 * n.powi(3), memory_bytes: (4.0 * n * n * 8.0) as u64 };
         Some((cost, Shape::Density { nbf: *nbf, nocc: nelec / 2, scf_iterations: SCF_ITERATIONS }))
     }
 

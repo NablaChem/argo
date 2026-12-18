@@ -33,7 +33,7 @@ impl Edge for Toy {
         self.output
     }
     fn estimate(&self, _: &[&Shape], _: &mut PlanCtx) -> Option<(Estimate, Shape)> {
-        Some((Estimate { time_s: self.time_s, memory_bytes: 0 }, Shape::Mat { n: 1 }))
+        Some((Estimate { disk_bytes: 0, time_s: self.time_s, memory_bytes: 0 }, Shape::Mat { n: 1 }))
     }
     fn run(&self, _: &[&Value], _: &mut RunCtx) -> Result<Value, String> {
         Ok(Value::Mat(Mat::from_fn(1, 1, |_, _| self.tag)))
@@ -208,7 +208,7 @@ fn plans_that_exceed_memory_are_rejected() {
             Kind::Overlap
         }
         fn estimate(&self, _: &[&Shape], _: &mut PlanCtx) -> Option<(Estimate, Shape)> {
-            Some((Estimate { time_s: 0.1, memory_bytes: 1000 }, Shape::Mat { n: 1 }))
+            Some((Estimate { disk_bytes: 0, time_s: 0.1, memory_bytes: 1000 }, Shape::Mat { n: 1 }))
         }
         fn run(&self, _: &[&Value], _: &mut RunCtx) -> Result<Value, String> {
             unreachable!()
@@ -242,7 +242,7 @@ impl Edge for Sized {
         self.output
     }
     fn estimate(&self, _: &[&Shape], _: &mut PlanCtx) -> Option<(Estimate, Shape)> {
-        Some((Estimate { time_s: 1.0, memory_bytes: self.memory_bytes }, Shape::Mat { n: self.n }))
+        Some((Estimate { disk_bytes: 0, time_s: 1.0, memory_bytes: self.memory_bytes }, Shape::Mat { n: self.n }))
     }
     fn run(&self, _: &[&Value], _: &mut RunCtx) -> Result<Value, String> {
         Ok(Value::Mat(Mat::zeros(self.n, self.n)))
@@ -299,6 +299,37 @@ fn outputs_no_later_step_needs_are_dropped() {
 }
 
 #[test]
+fn plans_that_exceed_the_disk_space_are_rejected() {
+    struct Spill;
+    impl Edge for Spill {
+        fn id(&self) -> &'static str {
+            "spill"
+        }
+        fn inputs(&self) -> &'static [Kind] {
+            DIRECT
+        }
+        fn output(&self) -> Kind {
+            Kind::Overlap
+        }
+        fn estimate(&self, _: &[&Shape], _: &mut PlanCtx) -> Option<(Estimate, Shape)> {
+            Some((Estimate { time_s: 0.1, memory_bytes: 0, disk_bytes: 1000 }, Shape::Mat { n: 1 }))
+        }
+        fn run(&self, _: &[&Value], _: &mut RunCtx) -> Result<Value, String> {
+            unreachable!()
+        }
+    }
+    let mut edges = graph();
+    edges.push(Box::new(Spill));
+    let p = |disk| Planner::new(&edges, Accuracy::Chemical, u64::MAX, &Steering::default()).unwrap().with_disk(disk);
+    let plan = p(1000).solve(&molecule(), &[Kind::Overlap]).unwrap();
+    assert_eq!(plan.ids(), ["spill"]);
+    assert_eq!(plan.cost().disk_bytes, 1000);
+    // Without disk space (the default) the plan does without.
+    assert_eq!(p(999).solve(&molecule(), &[Kind::Overlap]).unwrap().ids(), ["s"]);
+    assert_eq!(p(0).solve(&molecule(), &[Kind::Overlap]).unwrap().ids(), ["s"]);
+}
+
+#[test]
 fn accuracy_levels_are_named_by_intent_and_ordered() {
     let g = |a: Accuracy| a.scf_gradient();
     assert!(g(Accuracy::Spectroscopic) < g(Accuracy::Chemical));
@@ -340,7 +371,7 @@ impl Edge for Huge {
         Kind::Hcore
     }
     fn estimate(&self, _: &[&Shape], _: &mut PlanCtx) -> Option<(Estimate, Shape)> {
-        Some((Estimate { time_s: 0.0, memory_bytes: 1 << 40 }, Shape::Mat { n: 1 }))
+        Some((Estimate { disk_bytes: 0, time_s: 0.0, memory_bytes: 1 << 40 }, Shape::Mat { n: 1 }))
     }
     fn run(&self, _: &[&Value], _: &mut RunCtx) -> Result<Value, String> {
         unreachable!()

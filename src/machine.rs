@@ -62,6 +62,72 @@ pub fn memory() -> Result<u64, String> {
     }
 }
 
+/// Disk space left free for the operating system and other programs.
+const DISK_RESERVE: u64 = 1_000_000_000;
+
+/// Scratch space a plan may use in the current directory: `ARGO_DISK` if set (`0` for none),
+/// else the free space of its file system less a small reserve.
+pub fn disk() -> Result<u64, String> {
+    match std::env::var("ARGO_DISK") {
+        Ok(v) if v.trim() == "0" => Ok(0),
+        Ok(v) => parse_bytes(&v).ok_or_else(|| format!("ARGO_DISK must be a size such as 50GB or 0, not '{v}'")),
+        Err(_) => Ok(free_disk_bytes().saturating_sub(DISK_RESERVE)),
+    }
+}
+
+/// Free space of the file system of the current directory, or 0 if unknown.
+fn free_disk_bytes() -> u64 {
+    let mut s: libc::statvfs = unsafe { std::mem::zeroed() };
+    let r = unsafe { libc::statvfs(c".".as_ptr(), &mut s) };
+    if r == 0 { s.f_bavail as u64 * s.f_frsize as u64 } else { 0 }
+}
+
+/// Seconds per byte of reading and of writing scratch files.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DiskSpeed {
+    pub read_s_per_byte: f64,
+    pub write_s_per_byte: f64,
+}
+
+/// Bytes the disk probe writes and reads back.
+const PROBE_BYTES: usize = 256 << 20;
+
+/// How fast scratch files are read and written: `ARGO_DISK_SPEED` (bytes per second, e.g. `2GB`,
+/// for both) if set, else measured once, the first time a cost model asks, by writing and reading
+/// back a scratch file of 256 MB (about 0.2 s on a fast SSD). Plans that never consider the disk
+/// never measure it.
+pub fn disk_speed() -> Result<DiskSpeed, String> {
+    static SPEED: std::sync::OnceLock<Result<DiskSpeed, String>> = std::sync::OnceLock::new();
+    SPEED
+        .get_or_init(|| match std::env::var("ARGO_DISK_SPEED") {
+            Ok(v) => {
+                let b = parse_bytes(&v)
+                    .ok_or_else(|| format!("ARGO_DISK_SPEED must be bytes per second such as 2GB, not '{v}'"))?;
+                Ok(DiskSpeed { read_s_per_byte: 1.0 / b as f64, write_s_per_byte: 1.0 / b as f64 })
+            }
+            Err(_) => probe_disk(),
+        })
+        .clone()
+}
+
+fn probe_disk() -> Result<DiskSpeed, String> {
+    let piece = 8 << 20; // values per piece: 64 MB
+    let n = PROBE_BYTES / 8;
+    let f = crate::scratch::Scratch::new(n)?;
+    let data: Vec<f64> = (0..piece).map(|i| i as f64 * 1.000001).collect();
+    let t = std::time::Instant::now();
+    for at in (0..n).step_by(piece) {
+        f.write(at, &data[..piece.min(n - at)])?;
+    }
+    let write = t.elapsed().as_secs_f64();
+    let pieces: Vec<(usize, usize)> = (0..n).step_by(piece).map(|at| (at, piece.min(n - at))).collect();
+    let t = std::time::Instant::now();
+    f.stream(&pieces, |_, _| -> Result<(), String> { Ok(()) })?;
+    let read = t.elapsed().as_secs_f64();
+    let b = PROBE_BYTES as f64;
+    Ok(DiskSpeed { read_s_per_byte: read / b, write_s_per_byte: write / b })
+}
+
 /// A size in bytes: a number, optionally followed by kB, MB, GB or TB (powers of 1000; KiB, MiB,
 /// GiB, TiB for powers of 1024). The letters are not case sensitive and the B may be left out.
 pub fn parse_bytes(text: &str) -> Option<u64> {

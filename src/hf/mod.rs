@@ -145,7 +145,8 @@ impl Edge for Scf {
         let n = *nbf as f64;
         let (cores, time) = crate::par::best_cores(ctx.cores(), |c| scf_iterations as f64 * dense_time(*nbf, c));
         ctx.use_cores(cores);
-        let dense = Estimate { time_s: time, memory_bytes: ((2 * DIIS_SPACE + 8) as f64 * n * n * 8.0) as u64 };
+        let dense =
+            Estimate { disk_bytes: 0, time_s: time, memory_bytes: ((2 * DIIS_SPACE + 8) as f64 * n * n * 8.0) as u64 };
         let model = if eri.layout == crate::planner::EriLayout::Df { Model::Fitted } else { Model::Exact };
         Some((jk.then(dense), Shape::Scf { nbf: *nbf, nmo: *nmo, nocc, model }))
     }

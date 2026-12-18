@@ -47,7 +47,8 @@ impl Edge for S8Packed {
                 + (c - 1) as f64 * crate::par::SECONDS_PER_ACCUMULATED * 2.0 * n * n
         });
         ctx.use_cores(cores);
-        let cost = Estimate { time_s: time, memory_bytes: ((2 + 2 * cores) as f64 * n * n * 8.0) as u64 };
+        let cost =
+            Estimate { disk_bytes: 0, time_s: time, memory_bytes: ((2 + 2 * cores) as f64 * n * n * 8.0) as u64 };
         Some((cost, Shape::Jk { nbf: *nbf }))
     }
 

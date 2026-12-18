@@ -78,6 +78,8 @@ pub struct EriShape {
     /// Share of the significant integrals held in memory (layout Direct); the rest is computed
     /// on demand.
     pub cached_fraction: f64,
+    /// Values held in scratch files on disk, not counted in `values`.
+    pub disk_values: usize,
 }
 
 /// What is known about a piece of information before it is computed.
@@ -149,6 +151,14 @@ impl Shape {
             Shape::Scf { nbf, nmo, .. } => mat(*nbf, *nmo) + (*nmo * 8) as u64,
             Shape::Gradient { natm, .. } => (*natm * 24) as u64,
             Shape::Hessian { natm, .. } => mat(3 * natm, 3 * natm),
+        }
+    }
+
+    /// Disk space a value of this shape occupies in scratch files while it is kept.
+    pub fn disk_bytes(&self) -> u64 {
+        match self {
+            Shape::Eri(e) => e.disk_values as u64 * 8,
+            _ => 0,
         }
     }
 
@@ -245,6 +255,7 @@ impl Value {
                     aux: 0,
                     screened_pair_work: 0.0,
                     cached_fraction: 1.0,
+                    disk_values: 0,
                 })
             }
             Value::Eri(Eri::Direct(d)) => Shape::Eri(EriShape {
@@ -254,6 +265,7 @@ impl Value {
                 aux: 0,
                 screened_pair_work: 0.0,
                 cached_fraction: d.cached_fraction(),
+                disk_values: 0,
             }),
             Value::Eri(Eri::Df(t)) => Shape::Eri(crate::integrals::eri_df_shape(t.nbf, t.naux, t.pairs.len(), 0.0)),
             Value::Jk { j, .. } => Shape::Jk { nbf: j.nrows() },
@@ -312,17 +324,22 @@ impl Value {
 
 /// Predicted cost of an edge or plan. The memory of an edge is its peak while it runs, its output
 /// included; the memory of a plan adds the values that are kept for later steps (see
-/// [`Plan::cost`]).
+/// [`Plan::cost`]). Disk space (scratch files in the current directory) is counted the same way.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Estimate {
     pub time_s: f64,
     pub memory_bytes: u64,
+    pub disk_bytes: u64,
 }
 
 impl Estimate {
-    /// Sequential composition: times add, peak memory is the larger one.
+    /// Sequential composition: times add, peak memory and disk are the larger ones.
     pub fn then(self, o: Estimate) -> Estimate {
-        Estimate { time_s: self.time_s + o.time_s, memory_bytes: self.memory_bytes.max(o.memory_bytes) }
+        Estimate {
+            time_s: self.time_s + o.time_s,
+            memory_bytes: self.memory_bytes.max(o.memory_bytes),
+            disk_bytes: self.disk_bytes.max(o.disk_bytes),
+        }
     }
 
     /// The same work repeated `n` times.

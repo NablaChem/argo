@@ -27,6 +27,7 @@ impl Edge for EriS8 {
         let np = nbf * (nbf + 1) / 2;
         let values = np * (np + 1) / 2;
         let cost = Estimate {
+            disk_bytes: 0,
             time_s: wall_time(super::SECONDS_PER_WORK2 * pair_work * pair_work / 2.0, ctx.cores(), EFFICIENCY),
             memory_bytes: (values * 8) as u64,
         };
@@ -39,6 +40,7 @@ impl Edge for EriS8 {
                 aux: 0,
                 screened_pair_work: *screened_pair_work,
                 cached_fraction: 1.0,
+                disk_values: 0,
             }),
         ))
     }

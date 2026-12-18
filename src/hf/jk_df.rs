@@ -61,6 +61,7 @@ pub fn cost(nbf: usize, naux: usize, nocc: usize, cores: usize) -> Estimate {
     // Per core: a block of X, an auxiliary function's matrix and a share of K.
     let block = (BLOCK as f64).min(n * no * na);
     Estimate {
+        disk_bytes: 0,
         time_s: crate::par::wall_time(SECONDS_PER_FLOP * n * n * na * (4.0 + 0.75 * 3.0 * no), cores, EFFICIENCY)
             + (cores - 1) as f64 * crate::par::SECONDS_PER_ACCUMULATED * 3.0 * n * n,
         memory_bytes: ((cores as f64 * (block + 2.0 * n * n) + 3.0 * n * n) * 8.0) as u64,

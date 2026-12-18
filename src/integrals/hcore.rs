@@ -31,6 +31,7 @@ impl Edge for Hcore {
     fn estimate(&self, inputs: &[&Shape], _: &mut PlanCtx) -> Option<(Estimate, Shape)> {
         let [Shape::Molecule { natm, .. }, Shape::Basis { nbf, pair_work, .. }] = inputs else { return None };
         let cost = Estimate {
+            disk_bytes: 0,
             time_s: SECONDS_PER_PAIR_WORK_ATOM * pair_work * (*natm as f64 + 1.0),
             memory_bytes: (nbf * nbf * 8) as u64,
         };

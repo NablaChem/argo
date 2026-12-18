@@ -28,7 +28,8 @@ impl Edge for Overlap {
 
     fn estimate(&self, inputs: &[&Shape], _: &mut PlanCtx) -> Option<(Estimate, Shape)> {
         let [Shape::Basis { nbf, pair_work, .. }] = inputs else { return None };
-        let cost = Estimate { time_s: SECONDS_PER_PAIR_WORK * pair_work, memory_bytes: (nbf * nbf * 8) as u64 };
+        let cost =
+            Estimate { disk_bytes: 0, time_s: SECONDS_PER_PAIR_WORK * pair_work, memory_bytes: (nbf * nbf * 8) as u64 };
         Some((cost, Shape::Mat { n: *nbf }))
     }
 
