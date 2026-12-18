@@ -70,9 +70,9 @@ pub fn jk_df(t: &DfTensor, d: &Mat<f64>, single: bool) -> (Mat<f64>, Mat<f64>) {
 /// additions that cannot be vectorized).
 fn dot(a: &[f64], b: &[f64]) -> f64 {
     let mut acc = [0.0; 8];
-    let (ac, bc) = (a.chunks_exact(8), b.chunks_exact(8));
-    let tail: f64 = ac.remainder().iter().zip(bc.remainder()).map(|(x, y)| x * y).sum();
-    for (x, y) in ac.zip(bc) {
+    let ((ac, ar), (bc, br)) = (a.as_chunks::<8>(), b.as_chunks::<8>());
+    let tail: f64 = ar.iter().zip(br).map(|(x, y)| x * y).sum();
+    for (x, y) in ac.iter().zip(bc) {
         for k in 0..8 {
             acc[k] = x[k].mul_add(y[k], acc[k]);
         }
