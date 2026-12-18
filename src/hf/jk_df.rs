@@ -66,6 +66,20 @@ pub fn jk_df(t: &DfTensor, d: &Mat<f64>, single: bool) -> (Mat<f64>, Mat<f64>) {
     (j, k)
 }
 
+/// Σ a_i b_i over eight independent partial sums (a single running sum is a chain of dependent
+/// additions that cannot be vectorized).
+fn dot(a: &[f64], b: &[f64]) -> f64 {
+    let mut acc = [0.0; 8];
+    let (ac, bc) = (a.chunks_exact(8), b.chunks_exact(8));
+    let tail: f64 = ac.remainder().iter().zip(bc.remainder()).map(|(x, y)| x * y).sum();
+    for (x, y) in ac.zip(bc) {
+        for k in 0..8 {
+            acc[k] = x[k].mul_add(y[k], acc[k]);
+        }
+    }
+    acc.iter().sum::<f64>() + tail
+}
+
 /// Floating-point types the fitted K can be built in.
 trait Real: faer::traits::RealField + Copy + Into<f64> {
     fn of(x: f64) -> Self;
@@ -91,7 +105,7 @@ fn coulomb(t: &DfTensor, d: &Mat<f64>) -> Mat<f64> {
         t.pairs.iter().map(|&(mu, nu)| if mu == nu { 1.0 } else { 2.0 } * d[(mu as usize, nu as usize)]).collect();
     let mut jc = vec![0.0; np];
     for row in t.b.chunks_exact(np) {
-        let gamma: f64 = row.iter().zip(&w).map(|(x, w)| x * w).sum();
+        let gamma = dot(row, &w);
         for (o, &x) in jc.iter_mut().zip(row) {
             *o = gamma.mul_add(x, *o);
         }
