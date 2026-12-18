@@ -38,7 +38,7 @@ impl Edge for JkDf {
         if eri.layout != EriLayout::Df || ctx.accuracy() == Accuracy::Spectroscopic {
             return None;
         }
-        Some((cost(*nbf, eri.values / (nbf * nbf), *nocc), Shape::Jk { nbf: *nbf }))
+        Some((cost(*nbf, eri.aux, *nocc), Shape::Jk { nbf: *nbf }))
     }
 
     fn run(&self, inputs: &[&Value], ctx: &mut RunCtx) -> Result<Value, String> {
@@ -52,20 +52,21 @@ impl Edge for JkDf {
 /// densities, about half of the K builds are in single precision at half the cost.
 pub fn cost(nbf: usize, naux: usize, nocc: usize) -> Estimate {
     let (n, na, no) = (nbf as f64, naux as f64, nocc as f64);
+    let block = (BLOCK as f64).min(n * no * na);
     Estimate {
         time_s: SECONDS_PER_FLOP * n * n * na * (4.0 + 0.75 * 3.0 * no),
-        memory_bytes: (n * na * no * 8.0 + 4.0 * n * n * 8.0) as u64,
+        memory_bytes: ((block + 5.0 * n * n) * 8.0) as u64,
     }
 }
 
-/// J and K for a symmetric positive semidefinite density, in single precision if `single`.
+/// J and K for a symmetric positive semidefinite density, K in single precision if `single`.
 pub fn jk_df(t: &DfTensor, d: &Mat<f64>, single: bool) -> (Mat<f64>, Mat<f64>) {
-    let j = coulomb(&t.b, t.nbf, t.naux, d);
-    let k = if single { exchange(&t.b32, t.nbf, t.naux, d) } else { exchange(&t.b, t.nbf, t.naux, d) };
+    let j = coulomb(t, d);
+    let k = if single { exchange(&t.b32, t, d) } else { exchange(&t.b, t, d) };
     (j, k)
 }
 
-/// Floating-point types the fitted J/K can be built in.
+/// Floating-point types the fitted K can be built in.
 trait Real: faer::traits::RealField + Copy + Into<f64> {
     fn of(x: f64) -> Self;
 }
@@ -82,49 +83,73 @@ impl Real for f64 {
     }
 }
 
-/// J in double precision: it is large, and cheap next to K.
-fn coulomb(b: &[f64], n: usize, na: usize, d: &Mat<f64>) -> Mat<f64> {
-    let block = |nu: usize| &b[n * na * nu..][..n * na];
-    let mut gamma = vec![0.0; na];
-    for nu in 0..n {
-        let (b, dc) = (block(nu), d.col_as_slice(nu));
-        for (p, g) in gamma.iter_mut().enumerate() {
-            *g += b[n * p..][..n].iter().zip(dc).map(|(x, y)| x * y).sum::<f64>();
+/// J in double precision (it is large, and cheap next to K), on the packed pairs:
+/// γ_P = Σ_c B^P_c D_c w_c (w = 2 off the diagonal), J_c = Σ_P B^P_c γ_P.
+fn coulomb(t: &DfTensor, d: &Mat<f64>) -> Mat<f64> {
+    let np = t.pairs.len();
+    let w: Vec<f64> =
+        t.pairs.iter().map(|&(mu, nu)| if mu == nu { 1.0 } else { 2.0 } * d[(mu as usize, nu as usize)]).collect();
+    let mut jc = vec![0.0; np];
+    for row in t.b.chunks_exact(np) {
+        let gamma: f64 = row.iter().zip(&w).map(|(x, w)| x * w).sum();
+        for (o, &x) in jc.iter_mut().zip(row) {
+            *o = gamma.mul_add(x, *o);
         }
     }
-    let mut j = Mat::zeros(n, n);
-    for nu in 0..n {
-        let (b, jc) = (block(nu), j.col_as_slice_mut(nu));
-        for (p, &g) in gamma.iter().enumerate() {
-            for (o, &x) in jc.iter_mut().zip(&b[n * p..][..n]) {
-                *o = g.mul_add(x, *o);
-            }
-        }
+    let mut j = Mat::zeros(t.nbf, t.nbf);
+    for (&v, &(mu, nu)) in jc.iter().zip(&t.pairs) {
+        j[(mu as usize, nu as usize)] = v;
+        j[(nu as usize, mu as usize)] = v;
     }
     j
 }
 
-fn exchange<T: Real>(b: &[T], n: usize, na: usize, d: &Mat<f64>) -> Mat<f64> {
+/// Elements of the half-transformed block of auxiliary functions K works on (32 MB in double
+/// precision).
+const BLOCK: usize = 1 << 22;
+
+/// K = Σ_P (B^P L)(B^P L)ᵀ with D = L Lᵀ, over blocks of auxiliary functions: X[μ + n p, i] =
+/// (B^p L)_μi is the n × (m r) matrix Y[μ, p + m i], and K += Y Yᵀ (lower half, mirrored at the
+/// end).
+fn exchange<T: Real>(b: &[T], t: &DfTensor, d: &Mat<f64>) -> Mat<f64> {
+    let (n, na) = (t.nbf, t.naux);
     let l = pivoted_cholesky(d);
     let r = l.ncols();
     let l = Mat::<T>::from_fn(n, r, |i, k| T::of(l[(i, k)]));
-    let mut x = vec![T::of(0.0); n * na * r];
-    let xm = MatMut::from_column_major_slice_mut(&mut x, n * na, r);
-    let bm = MatRef::from_column_major_slice(b, n * na, n);
-    faer::linalg::matmul::matmul(xm, Accum::Replace, bm, l.as_ref(), T::of(1.0), Par::Seq);
-    // X[μ + n P, i] is the n × (naux r) matrix Y[μ, P + naux i]; K = Y Yᵀ (lower half, mirrored).
-    let y = MatRef::from_column_major_slice(&x, n, na * r);
+    let m = (BLOCK / (n * r.max(1))).clamp(1, na);
+    let np = t.pairs.len();
+    let mut x = vec![T::of(0.0); n * m * r];
+    // One auxiliary function at a time as a dense n × n matrix S (its zeros are never written);
+    // X_p = S L goes to the rows μ + n p of X.
+    let mut slice = vec![T::of(0.0); n * n];
     let mut kt = Mat::<T>::zeros(n, n);
-    matmul(
-        kt.as_mut(),
-        BlockStructure::TriangularLower,
-        Accum::Replace,
-        y,
-        BlockStructure::Rectangular,
-        y.transpose(),
-        BlockStructure::Rectangular,
-        T::of(1.0),
-        Par::Seq,
-    );
+    let mut p0 = 0;
+    while p0 < na {
+        let mm = m.min(na - p0);
+        for p in 0..mm {
+            for (&v, &(mu, nu)) in b[np * (p0 + p)..][..np].iter().zip(&t.pairs) {
+                let (mu, nu) = (mu as usize, nu as usize);
+                slice[mu + n * nu] = v;
+                slice[nu + n * mu] = v;
+            }
+            let s = MatRef::from_column_major_slice(&slice, n, n);
+            let len = n * mm * (r.max(1) - 1) + n;
+            let xp = MatMut::from_column_major_slice_with_stride_mut(&mut x[n * p..][..len], n, r, n * mm);
+            faer::linalg::matmul::matmul(xp, Accum::Replace, s, l.as_ref(), T::of(1.0), Par::Seq);
+        }
+        let y = MatRef::from_column_major_slice(&x[..n * mm * r], n, mm * r);
+        matmul(
+            kt.as_mut(),
+            BlockStructure::TriangularLower,
+            Accum::Add,
+            y,
+            BlockStructure::Rectangular,
+            y.transpose(),
+            BlockStructure::Rectangular,
+            T::of(1.0),
+            Par::Seq,
+        );
+        p0 += mm;
+    }
     Mat::from_fn(n, n, |a, c| kt[(a.max(c), a.min(c))].into())
 }

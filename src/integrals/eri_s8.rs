@@ -35,6 +35,7 @@ impl Edge for EriS8 {
                 nbf: *nbf,
                 layout: EriLayout::S8Packed,
                 values,
+                aux: 0,
                 screened_pair_work: *screened_pair_work,
                 cached_fraction: 1.0,
             }),

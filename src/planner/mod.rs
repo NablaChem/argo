@@ -54,6 +54,8 @@ pub struct EriShape {
     pub layout: EriLayout,
     /// Number of stored values.
     pub values: usize,
+    /// Auxiliary functions (fitted layout), else 0.
+    pub aux: usize,
     /// Pair work of the significant shell pairs; the work of one pass over all significant
     /// integrals grows with its square.
     pub screened_pair_work: f64,
@@ -173,6 +175,7 @@ impl Value {
                     nbf,
                     layout: EriLayout::S8Packed,
                     values: v.len(),
+                    aux: 0,
                     screened_pair_work: 0.0,
                     cached_fraction: 1.0,
                 })
@@ -181,10 +184,11 @@ impl Value {
                 nbf: d.nbf(),
                 layout: EriLayout::Direct,
                 values: d.cached_values(),
+                aux: 0,
                 screened_pair_work: 0.0,
                 cached_fraction: d.cached_fraction(),
             }),
-            Value::Eri(Eri::Df(t)) => Shape::Eri(crate::integrals::eri_df_shape(t.nbf, t.naux, 0.0)),
+            Value::Eri(Eri::Df(t)) => Shape::Eri(crate::integrals::eri_df_shape(t.nbf, t.naux, t.pairs.len(), 0.0)),
             Value::Jk { j, .. } => Shape::Jk { nbf: j.nrows() },
             Value::Scf(r) => Shape::Scf { nbf: r.mo_coeff.nrows(), nmo: r.mo_coeff.ncols(), nocc: r.nocc },
         }

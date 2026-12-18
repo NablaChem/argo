@@ -4,9 +4,10 @@
 //!
 //! Three- and two-centre integrals come from the quartet code, with each auxiliary shell paired
 //! with the constant function 1. Orbital shell pairs are Schwarz-screened against the auxiliary
-//! shells. The fitted tensor is stored unpacked for the J/K builder.
+//! shells. The fitted tensor is stored for the significant function pairs only (μ ≥ ν), which
+//! the fit keeps significant: memory grows with the number of significant pairs, not with n².
 
-use faer::{Mat, MatRef, Par, Side};
+use faer::{Mat, Par, Side};
 
 use super::basis::Basis;
 use super::eri::{Direct, Pair, Work, quartet};
@@ -21,11 +22,14 @@ const SECONDS_SETUP: f64 = 5e-3;
 /// Seconds per floating-point operation of dense matrix products (single core).
 pub const SECONDS_PER_FLOP: f64 = 2.5e-11;
 
-/// Fitted three-index integrals.
+/// Fitted three-index integrals over the significant function pairs.
 pub struct DfTensor {
     pub nbf: usize,
     pub naux: usize,
-    /// B^P_μν at `b[μ + n P + n naux ν]`: column-major (n naux) × n, row μ + n P.
+    /// Function pairs (μ, ν), μ ≥ ν, in increasing order of (μ, ν).
+    pub pairs: Vec<(u32, u32)>,
+    /// B^P_μν at `b[c + npair P]` for pair c: auxiliary-major, so that the pairs of one
+    /// auxiliary function are contiguous.
     pub b: Vec<f64>,
     /// The same in single precision, for J/K builds that may be less precise.
     pub b32: Vec<f32>,
@@ -54,9 +58,9 @@ impl Edge for EriDf {
         else {
             return None;
         };
-        let (n, na) = (*nbf as f64, *naux as f64);
-        let cost = cost(n, na, *screened_pair_work, *aux_work, *screened_pair_functions);
-        Some((cost, Shape::Eri(shape(*nbf, *naux, *screened_pair_work))))
+        let na = *naux as f64;
+        let cost = cost(na, *screened_pair_work, *aux_work, *screened_pair_functions);
+        Some((cost, Shape::Eri(shape(*nbf, *naux, *screened_pair_functions as usize, *screened_pair_work))))
     }
 
     fn run(&self, inputs: &[&Value], ctx: &mut RunCtx) -> Result<Value, String> {
@@ -67,15 +71,15 @@ impl Edge for EriDf {
 }
 
 /// Cost of building the fitted integrals; `pairs` is the number of significant function pairs.
-pub fn cost(n: f64, naux: f64, pair_work: f64, aux_work: f64, pairs: f64) -> Estimate {
+pub fn cost(naux: f64, pair_work: f64, aux_work: f64, pairs: f64) -> Estimate {
     Estimate {
         time_s: SECONDS_SETUP + SECONDS_PER_WORK3 * pair_work * aux_work + SECONDS_PER_FLOP * naux * naux * pairs,
-        memory_bytes: ((1.5 * n * n + pairs) * naux * 8.0) as u64,
+        memory_bytes: (pairs * naux * 16.0) as u64, // T and B at once while fitting
     }
 }
 
-pub fn shape(nbf: usize, naux: usize, screened_pair_work: f64) -> EriShape {
-    EriShape { nbf, layout: EriLayout::Df, values: nbf * nbf * naux, screened_pair_work, cached_fraction: 1.0 }
+pub fn shape(nbf: usize, naux: usize, pairs: usize, screened_pair_work: f64) -> EriShape {
+    EriShape { nbf, layout: EriLayout::Df, values: pairs * naux, aux: naux, screened_pair_work, cached_fraction: 1.0 }
 }
 
 /// The fitted integrals of `basis` with auxiliary basis `aux`. Three-centre integrals whose
@@ -112,20 +116,27 @@ pub fn build(basis: &Basis, aux: &Basis, threshold: f64) -> DfTensor {
     let orbital = Direct::new(basis);
     let qmax = qaux.iter().fold(0.0f64, |a, &b| a.max(b));
     let mut column = vec![u32::MAX; npair];
-    let mut ncol = 0;
     for pi in orbital.pairs().iter().filter(|pi| pi.bound * qmax >= threshold) {
         for i in 0..pi.nfa {
             for j in 0..pi.nfb {
                 let (mu, nu) = (pi.start_a + i, pi.start_b + j);
-                let c = &mut column[if mu >= nu { mu * (mu + 1) / 2 + nu } else { nu * (nu + 1) / 2 + mu }];
-                if *c == u32::MAX {
-                    *c = ncol;
-                    ncol += 1;
-                }
+                column[if mu >= nu { mu * (mu + 1) / 2 + nu } else { nu * (nu + 1) / 2 + mu }] = 0;
             }
         }
     }
-    let mut t = Mat::<f64>::zeros(na, ncol as usize);
+    // Columns in increasing (μ, ν), the order of the packed index.
+    let mut pairs = Vec::new();
+    for mu in 0..n {
+        for nu in 0..=mu {
+            let c = &mut column[mu * (mu + 1) / 2 + nu];
+            if *c == 0 {
+                *c = pairs.len() as u32;
+                pairs.push((mu as u32, nu as u32));
+            }
+        }
+    }
+    let ncol = pairs.len();
+    let mut t = Mat::<f64>::zeros(na, ncol);
     for (ib, pi) in orbital.pairs().iter().enumerate() {
         for p in 0..ap.len() {
             if pi.bound * qaux[p] < threshold {
@@ -163,27 +174,13 @@ pub fn build(basis: &Basis, aux: &Basis, threshold: f64) -> DfTensor {
     };
     let naux = t.nrows();
 
-    // Unpack to b[μ + n P + n naux ν].
-    let mut b = vec![0.0; n * naux * n];
-    for nu in 0..n {
-        let dst = &mut b[n * naux * nu..][..n * naux];
-        for mu in 0..n {
-            let col = column[if mu >= nu { mu * (mu + 1) / 2 + nu } else { nu * (nu + 1) / 2 + mu }];
-            if col == u32::MAX {
-                continue;
-            }
-            for (p, &x) in t.col_as_slice(col as usize).iter().enumerate() {
-                dst[mu + n * p] = x;
-            }
+    let mut b = vec![0.0; naux * ncol];
+    for c in 0..ncol {
+        for (p, &x) in t.col_as_slice(c).iter().enumerate() {
+            b[c + ncol * p] = x;
         }
     }
+    drop(t);
     let b32 = b.iter().map(|&x| x as f32).collect();
-    DfTensor { nbf: n, naux, b, b32 }
-}
-
-impl DfTensor {
-    /// B as a column-major (n naux) × n matrix.
-    pub fn mat(&self) -> MatRef<'_, f64> {
-        MatRef::from_column_major_slice(&self.b, self.nbf * self.naux, self.nbf)
-    }
+    DfTensor { nbf: n, naux, pairs, b, b32 }
 }

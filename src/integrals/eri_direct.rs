@@ -53,6 +53,7 @@ impl Edge for EriDirect {
             nbf: *nbf,
             layout: EriLayout::Direct,
             values: kept as usize,
+            aux: 0,
             screened_pair_work: w,
             cached_fraction: fraction,
         };
