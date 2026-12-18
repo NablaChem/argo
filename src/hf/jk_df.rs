@@ -103,13 +103,18 @@ fn coulomb(t: &DfTensor, d: &Mat<f64>) -> Mat<f64> {
     let np = t.pairs.len();
     let w: Vec<f64> =
         t.pairs.iter().map(|&(mu, nu)| if mu == nu { 1.0 } else { 2.0 } * d[(mu as usize, nu as usize)]).collect();
-    let mut jc = vec![0.0; np];
-    for row in t.b.chunks_exact(np) {
-        let gamma = dot(row, &w);
-        for (o, &x) in jc.iter_mut().zip(row) {
-            *o = gamma.mul_add(x, *o);
-        }
-    }
+    let jc = crate::par::accumulate(
+        t.naux,
+        || vec![0.0; np],
+        |jc, p| {
+            let row = &t.b[np * p..][..np];
+            let gamma = dot(row, &w);
+            for (o, &x) in jc.iter_mut().zip(row) {
+                *o = gamma.mul_add(x, *o);
+            }
+        },
+        |a, b| crate::par::add_into(a, &b),
+    );
     let mut j = Mat::zeros(t.nbf, t.nbf);
     for (&v, &(mu, nu)) in jc.iter().zip(&t.pairs) {
         j[(mu as usize, nu as usize)] = v;
@@ -138,49 +143,65 @@ fn exchange<T: Real>(t: &DfTensor, d: &Mat<f64>) -> Mat<f64> {
             lp[(o[nu] as usize, k)] = T::of(l[(nu, k)]);
         }
     }
-    let m = (BLOCK / (n * r.max(1))).clamp(1, na);
-    let np = t.pairs.len();
-    let mut x = vec![T::of(0.0); n * m * r];
-    // One auxiliary function at a time as a dense n × n matrix S (its zeros are never written);
-    // X_p = S L goes to the rows μ + n p of X.
-    let mut slice = vec![T::of(0.0); n * n];
-    let mut kt = Mat::<T>::zeros(n, n);
-    let mut p0 = 0;
-    while p0 < na {
-        let mm = m.min(na - p0);
-        for p in 0..mm {
-            for (&v, &(lower, upper)) in t.b[np * (p0 + p)..][..np].iter().zip(&t.slots) {
-                slice[lower as usize] = T::of(v);
-                slice[upper as usize] = T::of(v);
-            }
-            let s = MatRef::from_column_major_slice(&slice, n, n);
-            let len = n * mm * (r.max(1) - 1) + n;
-            let mut xp = MatMut::from_column_major_slice_with_stride_mut(&mut x[n * p..][..len], n, r, n * mm);
-            for &(r0, r1, lo, hi) in &t.blocks {
-                faer::linalg::matmul::matmul(
-                    xp.as_mut().subrows_mut(r0, r1 - r0),
-                    Accum::Replace,
-                    s.submatrix(r0, lo, r1 - r0, hi - lo),
-                    lp.subrows(lo, hi - lo),
-                    T::of(1.0),
-                    Par::Seq,
-                );
-            }
-        }
-        let y = MatRef::from_column_major_slice(&x[..n * mm * r], n, mm * r);
-        matmul(
-            kt.as_mut(),
-            BlockStructure::TriangularLower,
-            Accum::Add,
-            y,
-            BlockStructure::Rectangular,
-            y.transpose(),
-            BlockStructure::Rectangular,
-            T::of(1.0),
-            Par::Seq,
-        );
-        p0 += mm;
+    // Blocks of m auxiliary functions; on several cores at least four blocks per core, so that
+    // cores finishing early can take over work.
+    let cores = crate::par::cores();
+    let mut m = (BLOCK / (n * r.max(1))).clamp(1, na);
+    if cores > 1 {
+        m = m.min(na.div_ceil(4 * cores));
     }
+    let np = t.pairs.len();
+    let blocks = na.div_ceil(m);
+    // Per core: X, one auxiliary function at a time as a dense n × n matrix S (its zeros are never
+    // written), and its share of K.
+    let zero = || (vec![T::of(0.0); n * m * r], vec![T::of(0.0); n * n], Mat::<T>::zeros(n, n));
+    let (_, _, kt) = crate::par::accumulate(
+        blocks,
+        zero,
+        |(x, slice, kt), b| {
+            let p0 = b * m;
+            let mm = m.min(na - p0);
+            // X_p = S L goes to the rows μ + n p of X.
+            for p in 0..mm {
+                for (&v, &(lower, upper)) in t.b[np * (p0 + p)..][..np].iter().zip(&t.slots) {
+                    slice[lower as usize] = T::of(v);
+                    slice[upper as usize] = T::of(v);
+                }
+                let s = MatRef::from_column_major_slice(slice, n, n);
+                let len = n * mm * (r.max(1) - 1) + n;
+                let mut xp = MatMut::from_column_major_slice_with_stride_mut(&mut x[n * p..][..len], n, r, n * mm);
+                for &(r0, r1, lo, hi) in &t.blocks {
+                    faer::linalg::matmul::matmul(
+                        xp.as_mut().subrows_mut(r0, r1 - r0),
+                        Accum::Replace,
+                        s.submatrix(r0, lo, r1 - r0, hi - lo),
+                        lp.subrows(lo, hi - lo),
+                        T::of(1.0),
+                        Par::Seq,
+                    );
+                }
+            }
+            let y = MatRef::from_column_major_slice(&x[..n * mm * r], n, mm * r);
+            matmul(
+                kt.as_mut(),
+                BlockStructure::TriangularLower,
+                Accum::Add,
+                y,
+                BlockStructure::Rectangular,
+                y.transpose(),
+                BlockStructure::Rectangular,
+                T::of(1.0),
+                Par::Seq,
+            );
+        },
+        |(_, _, a), (_, _, b)| {
+            for c in 0..n {
+                for (x, &y) in a.col_as_slice_mut(c)[c..].iter_mut().zip(&b.col_as_slice(c)[c..]) {
+                    *x = *x + y;
+                }
+            }
+        },
+    );
     Mat::from_fn(n, n, |a, c| {
         let (a, c) = (o[a] as usize, o[c] as usize);
         kt[(a.max(c), a.min(c))].into()

@@ -293,7 +293,7 @@ fn tracing_does_not_change_the_plan() {
     assert_eq!(plain.ids(), traced.unwrap().ids());
     assert!(!trace.is_empty());
     // Tracing is switched off again afterwards.
-    assert!(p.trace.borrow().is_none());
+    assert!(p.trace.lock().unwrap().is_none());
 }
 
 #[test]

@@ -21,6 +21,11 @@ impl RunCtx<'_, '_> {
         self.planner.memory_bytes
     }
 
+    /// Cores the step runs on: it runs inside a thread pool of this size (see [`crate::par`]).
+    pub fn cores(&self) -> usize {
+        self.planner.cores
+    }
+
     /// Absolute error the result of this step may have, beyond the accuracy level's thresholds:
     /// zero, unless a composite edge allows more for its inner steps (an SCF far from convergence
     /// does not need precise J and K).
@@ -57,9 +62,13 @@ impl RunCtx<'_, '_> {
 impl Planner<'_> {
     /// Execute `plan` on the given values; returns the value of every target, in the order of
     /// `plan.targets`.
+    /// Every step runs inside one thread pool with the cores offered to the edges; dense matrix
+    /// operations use the same pool.
     pub fn execute(&self, plan: &Plan, given: Vec<(Kind, Value)>) -> Result<Vec<(Kind, Value)>, String> {
         let refs: Vec<(Kind, &Value)> = given.iter().map(|(k, v)| (*k, v)).collect();
-        self.run(plan, &refs, true, 0.0)
+        let pool = rayon::ThreadPoolBuilder::new().num_threads(self.cores).build().map_err(|e| e.to_string())?;
+        faer::set_global_parallelism(if self.cores == 1 { faer::Par::Seq } else { faer::Par::rayon(self.cores) });
+        pool.install(|| self.run(plan, &refs, true, 0.0))
     }
 
     fn run(

@@ -4,6 +4,18 @@
 /// other programs (a plan that fills all of it swaps and runs orders of magnitude slower).
 const USABLE_FRACTION: f64 = 0.75;
 
+/// Cores a plan may use: `ARGO_CORES` if set, else every core the operating system gives this
+/// process (on Linux this respects CPU affinity and cgroup limits).
+pub fn cores() -> Result<usize, String> {
+    match std::env::var("ARGO_CORES") {
+        Ok(v) => match v.trim().parse::<usize>() {
+            Ok(n) if n > 0 => Ok(n),
+            _ => Err(format!("ARGO_CORES must be a positive number of cores, not '{v}'")),
+        },
+        Err(_) => Ok(std::thread::available_parallelism().map_or(1, |n| n.get())),
+    }
+}
+
 /// Memory a plan may use: a fixed fraction of physical memory.
 pub fn usable_memory_bytes() -> u64 {
     (physical_memory_bytes() as f64 * USABLE_FRACTION) as u64
@@ -30,6 +42,11 @@ pub fn physical_memory_bytes() -> u64 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn plans_may_use_at_least_one_core() {
+        assert!(super::cores().unwrap() >= 1);
+    }
+
     #[test]
     fn plans_may_use_three_quarters_of_physical_memory() {
         assert!(super::physical_memory_bytes() > 1 << 30);

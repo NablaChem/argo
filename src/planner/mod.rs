@@ -282,8 +282,9 @@ pub struct Steering {
     pub forbid: Vec<String>,
 }
 
-/// An algorithm: consumes input nodes, produces one output node.
-pub trait Edge {
+/// An algorithm: consumes input nodes, produces one output node. Edges are shared with the cores
+/// a plan runs on.
+pub trait Edge: Sync {
     fn id(&self) -> &'static str;
     fn inputs(&self) -> &'static [Kind];
     fn output(&self) -> Kind;

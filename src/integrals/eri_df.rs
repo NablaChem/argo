@@ -104,20 +104,28 @@ pub fn shape(nbf: usize, naux: usize, pairs: usize, screened_pair_work: f64) -> 
 /// Schwarz bound is below `threshold` are left out.
 pub fn build(basis: &Basis, aux: &Basis, threshold: f64) -> DfTensor {
     let n = basis.nbf;
-    let (mut w, mut block) = (Work::default(), Vec::new());
     let ap: Vec<Pair> = (0..aux.shells.len()).map(|p| Pair::with_unit(aux, p)).collect();
     let start: Vec<usize> = aux.shells.iter().map(|s| s.start).collect();
 
-    // Metric (P|Q) and the auxiliary Schwarz bounds √max (P|P).
+    // Metric (P|Q) and the auxiliary Schwarz bounds √max (P|P); a row of shell blocks per item.
     let na = aux.nbf;
-    let mut v = Mat::<f64>::zeros(na, na);
-    for p in 0..ap.len() {
+    let rows = crate::par::map(ap.len(), |p| {
+        let (mut w, mut block) = (Work::default(), Vec::new());
+        let mut row = Vec::new();
         for q in 0..=p {
             quartet(&ap[p], &ap[q], &mut w, &mut block);
+            row.extend_from_slice(&block);
+        }
+        row
+    });
+    let mut v = Mat::<f64>::zeros(na, na);
+    for (p, row) in rows.iter().enumerate() {
+        let mut x = row.iter();
+        for q in 0..=p {
             let (fp, fq) = (ap[p].nfunc().0, ap[q].nfunc().0);
             for i in 0..fp {
                 for j in 0..fq {
-                    let x = block[i * fq + j];
+                    let x = *x.next().unwrap();
                     v[(start[p] + i, start[q] + j)] = x;
                     v[(start[q] + j, start[p] + i)] = x;
                 }
@@ -163,47 +171,66 @@ pub fn build(basis: &Basis, aux: &Basis, threshold: f64) -> DfTensor {
         significant.iter().flat_map(|&ib| functions(ib)).map(|(_, _, mu, nu)| (mu as u32, nu as u32)).collect();
     let ncol = pairs.len();
 
-    // Fitted in blocks of shell pairs, each written straight into B: T is never held whole.
-    let mut b = vec![0.0; naux * ncol];
+    // Fitted in blocks of shell pairs, each written straight into B: T is never held whole. On
+    // several cores the blocks are narrower, so that there are enough of them to share.
+    let cores = crate::par::cores();
+    let columns = if cores == 1 { BLOCK_COLUMNS } else { ncol.div_ceil(8 * cores).clamp(128, BLOCK_COLUMNS) };
+    let mut fit_blocks = Vec::new(); // (first, last, first column, width)
     let (mut first, mut c0) = (0, 0);
     while first < significant.len() {
         let (mut last, mut width) = (first, 0);
-        while last < significant.len() && (width < BLOCK_COLUMNS || last == first) {
+        while last < significant.len() && (width < columns || last == first) {
             width += functions(significant[last]).count();
             last += 1;
         }
-        let mut t = Mat::<f64>::zeros(na, width);
-        let mut c = 0;
-        for &ib in &significant[first..last] {
-            let pi = orbital.pairs()[ib];
-            let cols: Vec<(usize, usize)> = functions(ib).map(|(i, j, _, _)| (i, j)).collect();
-            for p in 0..ap.len() {
-                if pi.bound * qaux[p] < threshold {
-                    continue;
-                }
-                quartet(orbital.pair(ib), &ap[p], &mut w, &mut block);
-                let fp = ap[p].nfunc().0;
-                for (k, &(i, j)) in cols.iter().enumerate() {
-                    let src = &block[(i * pi.nfb + j) * fp..][..fp];
-                    t.col_as_slice_mut(c + k)[start[p]..][..fp].copy_from_slice(src);
-                }
-            }
-            c += cols.len();
-        }
-        let t = match &fit {
-            Fit::Cholesky(l) => {
-                faer::linalg::triangular_solve::solve_lower_triangular_in_place(l.as_ref(), t.as_mut(), Par::Seq);
-                t
-            }
-            Fit::Eigen(m) => m * &t,
-        };
-        for p in 0..naux {
-            for (k, o) in b[c0 + ncol * p..][..width].iter_mut().enumerate() {
-                *o = t[(p, k)];
-            }
-        }
+        fit_blocks.push((first, last, c0, width));
         (first, c0) = (last, c0 + width);
     }
+    let mut b = vec![0.0; naux * ncol];
+    let out = crate::par::Disjoint::new(&mut b);
+    crate::par::for_each_with(
+        fit_blocks.len(),
+        || (Work::default(), Vec::new()),
+        |(w, block), x| {
+            let (first, last, c0, width) = fit_blocks[x];
+            let mut t = Mat::<f64>::zeros(na, width);
+            let mut c = 0;
+            for &ib in &significant[first..last] {
+                let pi = orbital.pairs()[ib];
+                let cols: Vec<(usize, usize)> = functions(ib).map(|(i, j, _, _)| (i, j)).collect();
+                for p in 0..ap.len() {
+                    if pi.bound * qaux[p] < threshold {
+                        continue;
+                    }
+                    quartet(orbital.pair(ib), &ap[p], w, block);
+                    let fp = ap[p].nfunc().0;
+                    for (k, &(i, j)) in cols.iter().enumerate() {
+                        let src = &block[(i * pi.nfb + j) * fp..][..fp];
+                        t.col_as_slice_mut(c + k)[start[p]..][..fp].copy_from_slice(src);
+                    }
+                }
+                c += cols.len();
+            }
+            let t = match &fit {
+                Fit::Cholesky(l) => {
+                    faer::linalg::triangular_solve::solve_lower_triangular_in_place(l.as_ref(), t.as_mut(), Par::Seq);
+                    t
+                }
+                Fit::Eigen(m) => {
+                    let mut f = Mat::zeros(m.nrows(), width);
+                    faer::linalg::matmul::matmul(f.as_mut(), faer::Accum::Replace, m, &t, 1.0, Par::Seq);
+                    f
+                }
+            };
+            for p in 0..naux {
+                // Columns c0..c0 + width of row p are this block's alone.
+                let o = unsafe { out.slice(c0 + ncol * p, width) };
+                for (k, o) in o.iter_mut().enumerate() {
+                    *o = t[(p, k)];
+                }
+            }
+        },
+    );
     let (mut order, band) = band_order(n, &pairs);
     let mut blocks: Vec<_> = (0..n)
         .step_by(ROWS)

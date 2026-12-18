@@ -12,8 +12,6 @@ use argo::{edges, input, machine, planner};
 const USAGE: &str = "usage: argo <input> <result.json>\n       argo --dry-run [input]";
 
 fn main() -> ExitCode {
-    // Single core: every algorithm is sequential so far, and so are the dense matrix operations.
-    faer::set_global_parallelism(faer::Par::Seq);
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
         ["--dry-run"] => {
@@ -40,7 +38,8 @@ fn main() -> ExitCode {
 fn dry_run(path: &str) -> Result<(), String> {
     let request = input::read(std::path::Path::new(path))?;
     let edges = edges();
-    let planner = planner::Planner::new(&edges, request.accuracy, machine::usable_memory_bytes(), &request.steering)?;
+    let planner = planner::Planner::new(&edges, request.accuracy, machine::usable_memory_bytes(), &request.steering)?
+        .with_cores(machine::cores()?);
     let given = request.given()?;
     let shapes: Vec<_> = given.iter().map(|(k, v)| (*k, v.shape())).collect();
     let (dot, plan) = planner::graph::estimated(&planner, &shapes, &request.targets()?);
@@ -71,12 +70,13 @@ fn run(path: &str) -> Result<serde_json::Value, String> {
     let request = input::read(std::path::Path::new(path))?;
     let edges = edges();
     let memory = machine::usable_memory_bytes();
-    let planner = planner::Planner::new(&edges, request.accuracy, memory, &request.steering)?;
+    let cores = machine::cores()?;
+    let planner = planner::Planner::new(&edges, request.accuracy, memory, &request.steering)?.with_cores(cores);
     let targets = request.targets()?;
     let given = request.given()?;
     let shapes: Vec<_> = given.iter().map(|(k, v)| (*k, v.shape())).collect();
     let plan = planner.solve(&shapes, &targets).map_err(|e| e.to_string())?;
-    println!("plan ({} estimated)", planner::graph::time(plan.cost().time_s));
+    println!("plan ({} estimated on {cores} cores)", planner::graph::time(plan.cost().time_s));
     for step in &plan.steps {
         println!("  {:<14} {:<20} {}", format!("{:?}", step.kind), step.id, planner::graph::time(step.estimate.time_s));
         for (_, sub, n) in &step.sub {
@@ -102,6 +102,7 @@ fn run(path: &str) -> Result<serde_json::Value, String> {
         "basis": request.basis,
         "accuracy": format!("{:?}", request.accuracy).to_lowercase(),
         "memory_bytes": memory,
+        "cores": cores,
         "plan": plan.to_json(),
         "results": results,
     }))

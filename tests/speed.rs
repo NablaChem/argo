@@ -10,6 +10,8 @@
 //! 0.05) plus 2 ms for process start-up. A failing case is measured once more before it fails.
 //! Each binary runs at least five times per case, with a different environment size each round.
 //! Both binaries must also agree on the energy, so speed is never gained by a different answer.
+//! Both run on one core (`ARGO_CORES=1`): this suite measures the work done, not how it is spread
+//! over cores.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -37,7 +39,13 @@ struct Run {
 /// it from round to round keeps that effect from favouring one of the two binaries.
 fn run(binary: &Path, input: &Path, output: &Path, pad: usize) -> Run {
     let start = Instant::now();
-    let out = Command::new(binary).arg(input).arg(output).env("ARGO_SPEED_PAD", "x".repeat(pad)).output().unwrap();
+    let out = Command::new(binary)
+        .arg(input)
+        .arg(output)
+        .env("ARGO_SPEED_PAD", "x".repeat(pad))
+        .env("ARGO_CORES", "1")
+        .output()
+        .unwrap();
     let wall_s = start.elapsed().as_secs_f64();
     assert!(
         out.status.success(),

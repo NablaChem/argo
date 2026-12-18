@@ -6,6 +6,7 @@
 //! - `integrals` — edges that produce overlap, core Hamiltonian and two-electron integrals
 //! - `hf`        — Hartree-Fock edges
 //! - `machine`   — resources of the machine we run on
+//! - `par`       — the few parallel loops the heavy edges are built from
 
 #[cfg(all(target_arch = "x86_64", not(target_feature = "fma")))]
 compile_error!("argo requires FMA: build for x86-64-v3 or newer (see .cargo/config.toml)");
@@ -14,6 +15,7 @@ pub mod hf;
 pub mod input;
 pub mod integrals;
 pub mod machine;
+pub mod par;
 pub mod planner;
 #[cfg(test)]
 mod reference;

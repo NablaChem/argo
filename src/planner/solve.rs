@@ -7,6 +7,7 @@
 
 use std::cell::RefCell;
 use std::fmt;
+use std::sync::Mutex;
 
 use serde_json::{Value as Json, json};
 
@@ -87,10 +88,12 @@ pub struct Planner<'a> {
     pub(super) edges: &'a [Box<dyn Edge>],
     pub(super) accuracy: Accuracy,
     pub(super) memory_bytes: u64,
+    /// Cores offered to every edge.
+    pub(super) cores: usize,
     pub(super) allowed: Vec<bool>,
     forced: Vec<&'static str>,
     /// When set, every cost estimate made while solving is recorded here.
-    pub(super) trace: RefCell<Option<Vec<Trace>>>,
+    pub(super) trace: Mutex<Option<Vec<Trace>>>,
 }
 
 /// Outcome of one cost estimate made while solving.
@@ -130,6 +133,12 @@ impl PlanCtx<'_, '_> {
     /// Memory a plan may use.
     pub fn memory_bytes(&self) -> u64 {
         self.planner.memory_bytes
+    }
+
+    /// Cores the edge is offered. Its estimate is the wall time on these cores: how well its work
+    /// spreads over them is the edge's own model (see [`crate::par::wall_time`]).
+    pub fn cores(&self) -> usize {
+        self.planner.cores
     }
 
     /// Cheapest way to produce `target` from `given`, repeated `repetitions` times (e.g. once per
@@ -197,14 +206,24 @@ impl<'a> Planner<'a> {
             })
             .collect();
         let forced = forced.iter().map(|e| e.id()).collect();
-        Ok(Self { edges, accuracy, memory_bytes, allowed, forced, trace: RefCell::new(None) })
+        Ok(Self { edges, accuracy, memory_bytes, cores: 1, allowed, forced, trace: Mutex::new(None) })
+    }
+
+    /// Offer `cores` cores to every edge (one by default).
+    pub fn with_cores(mut self, cores: usize) -> Self {
+        self.cores = cores.max(1);
+        self
+    }
+
+    pub fn cores(&self) -> usize {
+        self.cores
     }
 
     /// Solve while recording every cost estimate.
     pub fn solve_traced(&self, given: &[(Kind, Shape)], targets: &[Kind]) -> (Result<Plan, NoPlan>, Vec<Trace>) {
-        *self.trace.borrow_mut() = Some(Vec::new());
+        *self.trace.lock().unwrap() = Some(Vec::new());
         let plan = self.solve(given, targets);
-        let mut trace = self.trace.borrow_mut().take().unwrap_or_default();
+        let mut trace = self.trace.lock().unwrap().take().unwrap_or_default();
         let mut seen = Vec::new();
         trace.retain(|t| {
             let new = !seen.contains(t);
@@ -224,7 +243,7 @@ impl<'a> Planner<'a> {
     }
 
     fn record(&self, edge: &'static str, via: Vec<&'static str>, outcome: Outcome) {
-        if let Some(t) = self.trace.borrow_mut().as_mut() {
+        if let Some(t) = self.trace.lock().unwrap().as_mut() {
             let inside = CONTEXT.with(|c| c.borrow().last().map(|x| x.owner));
             t.push(Trace { edge, via, inside, outcome });
         }
