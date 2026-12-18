@@ -4,16 +4,10 @@
 /// other programs (a plan that fills all of it swaps and runs orders of magnitude slower).
 const USABLE_FRACTION: f64 = 0.75;
 
-/// Cores a plan may use: `ARGO_CORES` if set, else every core the operating system gives this
-/// process (on Linux this respects CPU affinity and cgroup limits).
-pub fn cores() -> Result<usize, String> {
-    match std::env::var("ARGO_CORES") {
-        Ok(v) => match v.trim().parse::<usize>() {
-            Ok(n) if n > 0 => Ok(n),
-            _ => Err(format!("ARGO_CORES must be a positive number of cores, not '{v}'")),
-        },
-        Err(_) => Ok(std::thread::available_parallelism().map_or(1, |n| n.get())),
-    }
+/// Cores a plan may use unless told otherwise (`--max-cores`): every core the operating system
+/// gives this process (on Linux this respects CPU affinity and cgroup limits).
+pub fn cores() -> usize {
+    std::thread::available_parallelism().map_or(1, |n| n.get())
 }
 
 /// Speed of an efficiency core relative to a performance core in argo's loops, on machines that
@@ -53,26 +47,19 @@ fn fast_cores() -> Option<usize> {
     }
 }
 
-/// Memory a plan may use: `ARGO_MEMORY` if set (e.g. `2GB`, `512MB`), else a fixed fraction of
-/// physical memory. Setting it below the physical memory makes argo plan as on a smaller machine.
-pub fn memory() -> Result<u64, String> {
-    match std::env::var("ARGO_MEMORY") {
-        Ok(v) => parse_bytes(&v).ok_or_else(|| format!("ARGO_MEMORY must be a size such as 2GB or 512MB, not '{v}'")),
-        Err(_) => Ok(usable_memory_bytes()),
-    }
+/// Memory a plan may use unless told otherwise (`--max-memory`): a fixed fraction of physical
+/// memory.
+pub fn memory() -> u64 {
+    usable_memory_bytes()
 }
 
 /// Disk space left free for the operating system and other programs.
 const DISK_RESERVE: u64 = 1_000_000_000;
 
-/// Scratch space a plan may use in the current directory: `ARGO_DISK` if set (`0` for none),
-/// else the free space of its file system less a small reserve.
-pub fn disk() -> Result<u64, String> {
-    match std::env::var("ARGO_DISK") {
-        Ok(v) if v.trim() == "0" => Ok(0),
-        Ok(v) => parse_bytes(&v).ok_or_else(|| format!("ARGO_DISK must be a size such as 50GB or 0, not '{v}'")),
-        Err(_) => Ok(free_disk_bytes().saturating_sub(DISK_RESERVE)),
-    }
+/// Scratch space a plan may use in the current directory unless told otherwise (`--max-disk`):
+/// the free space of its file system less a small reserve.
+pub fn disk() -> u64 {
+    free_disk_bytes().saturating_sub(DISK_RESERVE)
 }
 
 /// Free space of the file system of the current directory, or 0 if unknown.
@@ -101,26 +88,12 @@ impl DiskSpeed {
 /// Bytes the disk probe writes and reads back.
 const PROBE_BYTES: usize = 256 << 20;
 
-/// How fast scratch files are read and written: `ARGO_DISK_SPEED` (bytes per second, e.g. `2GB`,
-/// for both) if set, else measured once, the first time a cost model asks, by writing and reading
-/// back a scratch file of 256 MB (about 0.2 s on a fast SSD). Plans that never consider the disk
-/// never measure it.
+/// How fast scratch files are read and written: measured once, the first time a cost model asks,
+/// by writing and reading back a scratch file of 256 MB (about 0.2 s on a fast SSD). Plans that
+/// never consider the disk never measure it.
 pub fn disk_speed() -> Result<DiskSpeed, String> {
     static SPEED: std::sync::OnceLock<Result<DiskSpeed, String>> = std::sync::OnceLock::new();
-    SPEED
-        .get_or_init(|| match std::env::var("ARGO_DISK_SPEED") {
-            Ok(v) => {
-                let b = parse_bytes(&v)
-                    .ok_or_else(|| format!("ARGO_DISK_SPEED must be bytes per second such as 2GB, not '{v}'"))?;
-                Ok(DiskSpeed {
-                    read_s_per_byte: 1.0 / b as f64,
-                    write_s_per_byte: 1.0 / b as f64,
-                    write_latency_s: 0.0,
-                })
-            }
-            Err(_) => probe_disk(),
-        })
-        .clone()
+    SPEED.get_or_init(probe_disk).clone()
 }
 
 fn probe_disk() -> Result<DiskSpeed, String> {
@@ -214,7 +187,7 @@ mod tests {
 
     #[test]
     fn plans_may_use_at_least_one_core() {
-        assert!(super::cores().unwrap() >= 1);
+        assert!(super::cores() >= 1);
     }
 
     #[test]

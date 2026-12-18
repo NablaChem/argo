@@ -34,7 +34,8 @@ for a property, and `-energy` is reported as a missing space.
 
 - **Isotopes** (needed for IR spectra of deuterated molecules) and **ghost atoms** (counterpoise
   corrections) need a per-atom notation.
-- **Steering and resources** (force/forbid, replay a plan, memory and cores) have no syntax yet.
-  For now a plan uses three quarters of physical memory and every core the operating system gives
-  the process, or `ARGO_CORES` of them (later: the allocation of a batch system such as Slurm).
+- **Steering** (force/forbid, replay a plan) has no syntax yet. Resources are not part of the
+  input: they describe the machine, not the calculation, and are command-line limits
+  (`--max-memory`, `--max-disk`, `--max-cores`; later also the allocation of a batch system such
+  as Slurm).
 - **Several geometries** (reaction energies, scans) are not covered.

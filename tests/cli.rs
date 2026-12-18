@@ -1,4 +1,5 @@
-//! The command line: `argo run <input> <result.json>`, `argo plan [input]`, `argo estimate <input>`.
+//! The command line: `argo run <input> <result.json>`, `argo plan [input]`, `argo estimate <input>`,
+//! each with the limits `--max-memory`, `--max-disk` and `--max-cores`.
 
 use std::process::Command;
 
@@ -90,10 +91,6 @@ fn compute_writes_the_result_file() {
     assert!((e + 1.1167).abs() < 1e-3, "{e}");
 }
 
-fn argo_env(args: &[&str], env: &[(&str, &str)]) -> std::process::Output {
-    Command::new(env!("CARGO_BIN_EXE_argo")).args(args).envs(env.iter().copied()).output().unwrap()
-}
-
 #[test]
 fn every_step_of_the_plan_reports_its_measured_time() {
     let input = scratch("h2t.inp", H2);
@@ -113,17 +110,28 @@ fn every_step_of_the_plan_reports_its_measured_time() {
 }
 
 #[test]
-fn argo_memory_sets_the_memory_a_plan_may_use() {
+fn limits_on_the_command_line_bound_the_plan() {
     let input = scratch("h2m.inp", H2);
     let result = input.with_extension("json");
     let (i, r) = (input.to_str().unwrap(), result.to_str().unwrap());
-    assert!(argo_env(&["run", i, r], &[("ARGO_MEMORY", "1GB")]).status.success());
+    let out = argo(&["run", i, r, "--max-memory", "1GB", "--max-disk=0", "--max-cores", "2"]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     let json: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&result).unwrap()).unwrap();
     assert_eq!(json["memory_bytes"], 1_000_000_000u64);
+    assert_eq!(json["disk_bytes"], 0);
+    assert_eq!(json["cores"], 2);
     // Too little for any plan: the error says how much the cheapest one needs.
-    let out = argo_env(&["plan", i], &[("ARGO_MEMORY", "100")]);
-    assert!(!out.status.success());
+    let out = argo(&["estimate", "--max-memory=100", i]);
+    assert_eq!(out.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&out.stderr).contains("the plan with the least memory needs"));
-    let out = argo_env(&["plan", i], &[("ARGO_MEMORY", "plenty")]);
-    assert!(String::from_utf8_lossy(&out.stderr).contains("ARGO_MEMORY must be a size"));
+    for (args, message) in [
+        (&["plan", i, "--max-memory", "plenty"][..], "--max-memory must be a size"),
+        (&["plan", i, "--max-cores", "0"], "--max-cores must be a positive number"),
+        (&["plan", i, "--max-disk"], "--max-disk needs a value"),
+        (&["plan", i, "--max-time", "1h"], "unknown option --max-time"),
+    ] {
+        let out = argo(args);
+        assert_eq!(out.status.code(), Some(2), "{args:?}");
+        assert!(String::from_utf8_lossy(&out.stderr).contains(message), "{args:?}");
+    }
 }

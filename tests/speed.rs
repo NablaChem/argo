@@ -10,7 +10,7 @@
 //! 0.05) plus 2 ms for process start-up. A failing case is measured once more before it fails.
 //! Each binary runs at least five times per case, with a different environment size each round.
 //! Both binaries must also agree on the energy, so speed is never gained by a different answer.
-//! Every case runs on one core (`ARGO_CORES=1`), which measures the work done; the larger ones
+//! Every case runs on one core (`--max-cores 1`), which measures the work done; the larger ones
 //! also on 4 and 10 cores, which measures how it is spread over cores.
 
 use std::path::{Path, PathBuf};
@@ -43,8 +43,9 @@ fn run(binary: &Path, input: &Path, output: &Path, pad: usize, cores: usize) -> 
         .arg("run")
         .arg(input)
         .arg(output)
+        .arg("--max-cores")
+        .arg(cores.to_string())
         .env("ARGO_SPEED_PAD", "x".repeat(pad))
-        .env("ARGO_CORES", cores.to_string())
         .output()
         .unwrap();
     let wall_s = start.elapsed().as_secs_f64();

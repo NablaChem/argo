@@ -7,13 +7,69 @@
 //!
 //! `argo estimate <input>`: print the chosen plan's expected time, memory and disk, in total and
 //! per step, and stop.
+//!
+//! Each takes the limits a plan must keep to: `--max-memory`, `--max-disk` (scratch files in the
+//! current directory; 0 for none) and `--max-cores`. Without them: 75 % of physical memory, the
+//! free disk space less 1 GB, every core. There is no time limit: a plan is always the fastest
+//! within the limits.
 
 use std::process::ExitCode;
 use std::time::Instant;
 
 use argo::{edges, input, machine, planner};
 
-const USAGE: &str = "usage: argo run <input> <result.json>    compute\n       argo plan [input]                  the plan as Graphviz text (without input: every algorithm)\n       argo estimate <input>              the expected time, memory and disk of the plan";
+const USAGE: &str = "usage: argo run <input> <result.json> [limits]    compute
+       argo plan [input] [limits]                  the plan as Graphviz text (without input: every algorithm)
+       argo estimate <input> [limits]              the expected time, memory and disk of the plan
+limits: --max-memory <size>  (default 75% of physical memory; sizes such as 2GB, 512MB)
+        --max-disk <size>    scratch space in the current directory (default: free space less 1 GB; 0: none)
+        --max-cores <n>      (default: every core)";
+
+/// The limits a plan must keep to.
+#[derive(Clone, Copy)]
+struct Limits {
+    memory: u64,
+    disk: u64,
+    cores: usize,
+}
+
+/// Command-line misuse: the message (if any) and the usage, exit status 2.
+struct Usage(Option<String>);
+
+/// Split `--max-…` options (as `--max-memory 2GB` or `--max-memory=2GB`) from the positional
+/// arguments.
+fn parse(args: &[String]) -> Result<(Vec<&str>, Limits), Usage> {
+    let mut limits = Limits { memory: machine::memory(), disk: machine::disk(), cores: machine::cores() };
+    let mut positional = Vec::new();
+    let mut it = args.iter().map(String::as_str);
+    while let Some(arg) = it.next() {
+        if !arg.starts_with("--") {
+            positional.push(arg);
+            continue;
+        }
+        let (name, value) = match arg.split_once('=') {
+            Some((n, v)) => (n, v),
+            None => (arg, it.next().ok_or_else(|| Usage(Some(format!("{arg} needs a value"))))?),
+        };
+        let size = |what: &str| {
+            machine::parse_bytes(value)
+                .ok_or_else(|| Usage(Some(format!("{name} must be a size such as {what}, not '{value}'"))))
+        };
+        match name {
+            "--max-memory" => limits.memory = size("2GB or 512MB")?,
+            "--max-disk" => limits.disk = if value.trim() == "0" { 0 } else { size("50GB or 0")? },
+            "--max-cores" => {
+                limits.cores = value
+                    .parse()
+                    .ok()
+                    .filter(|&n| n > 0)
+                    .ok_or_else(|| Usage(Some(format!("--max-cores must be a positive number, not '{value}'"))))?
+            }
+            _ => return Err(Usage(Some(format!("unknown option {name}")))),
+        }
+    }
+    Ok((positional, limits))
+}
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -24,34 +80,46 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     };
-    match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
-        ["run", path, result] => compute(path, result),
+    let usage = |msg: Option<String>| {
+        if let Some(m) = msg {
+            eprintln!("error: {m}");
+        }
+        eprintln!("{USAGE}");
+        ExitCode::from(2)
+    };
+    let (positional, limits) = match parse(&args) {
+        Ok(p) => p,
+        Err(Usage(msg)) => return usage(msg),
+    };
+    match positional[..] {
+        ["run", path, result] => compute(path, result, limits),
         ["plan"] => {
             print!("{}", planner::graph::network(&edges()));
             ExitCode::SUCCESS
         }
-        ["plan", path] => report(plan(path)),
-        ["estimate", path] => report(estimate(path)),
-        _ => {
-            eprintln!("{USAGE}");
-            ExitCode::from(2)
-        }
+        ["plan", path] => report(plan(path, limits)),
+        ["estimate", path] => report(estimate(path, limits)),
+        _ => usage(None),
     }
 }
 
-/// The planner for a request on this machine (memory, disk and cores from the environment).
-fn planner_for<'a>(edges: &'a [Box<dyn planner::Edge>], request: &input::Request) -> Result<planner::Planner<'a>, String> {
-    Ok(planner::Planner::new(edges, request.accuracy, machine::memory()?, &request.steering)?
-        .with_disk(machine::disk()?)
-        .with_cores(machine::cores()?))
+/// The planner for a request within `limits`.
+fn planner_for<'a>(
+    edges: &'a [Box<dyn planner::Edge>],
+    request: &input::Request,
+    limits: Limits,
+) -> Result<planner::Planner<'a>, String> {
+    Ok(planner::Planner::new(edges, request.accuracy, limits.memory, &request.steering)?
+        .with_disk(limits.disk)
+        .with_cores(limits.cores))
 }
 
 /// Plan the request and print its estimated graph. A request without a plan still prints the
 /// graph (it shows why) and fails.
-fn plan(path: &str) -> Result<(), String> {
+fn plan(path: &str, limits: Limits) -> Result<(), String> {
     let request = input::read(std::path::Path::new(path))?;
     let edges = edges();
-    let planner = planner_for(&edges, &request)?;
+    let planner = planner_for(&edges, &request, limits)?;
     let given = request.given()?;
     let shapes: Vec<_> = given.iter().map(|(k, v)| (*k, v.shape())).collect();
     let (dot, plan) = planner::graph::estimated(&planner, &shapes, &request.targets()?);
@@ -60,10 +128,10 @@ fn plan(path: &str) -> Result<(), String> {
 }
 
 /// Plan the request and print what it is expected to take, in total and step by step.
-fn estimate(path: &str) -> Result<(), String> {
+fn estimate(path: &str, limits: Limits) -> Result<(), String> {
     let request = input::read(std::path::Path::new(path))?;
     let edges = edges();
-    let planner = planner_for(&edges, &request)?;
+    let planner = planner_for(&edges, &request, limits)?;
     let given = request.given()?;
     let shapes: Vec<_> = given.iter().map(|(k, v)| (*k, v.shape())).collect();
     let plan = planner.solve(&shapes, &request.targets()?).map_err(|e| e.to_string())?;
@@ -73,7 +141,7 @@ fn estimate(path: &str) -> Result<(), String> {
         "estimate: {}, memory {}{disk}, on {}",
         planner::graph::time(cost.time_s),
         planner::graph::memory(cost.memory_bytes),
-        cores(machine::cores()?)
+        cores(limits.cores)
     );
     print_steps(&plan);
     Ok(())
@@ -97,9 +165,9 @@ fn print_steps(plan: &planner::Plan) {
     }
 }
 
-fn compute(path: &str, result: &str) -> ExitCode {
+fn compute(path: &str, result: &str, limits: Limits) -> ExitCode {
     let start = Instant::now();
-    let outcome = run(path);
+    let outcome = run(path, limits);
     let mut record = match &outcome {
         Ok(fields) => fields.clone(),
         Err(msg) => {
@@ -116,14 +184,11 @@ fn compute(path: &str, result: &str) -> ExitCode {
     if outcome.is_ok() { ExitCode::SUCCESS } else { ExitCode::FAILURE }
 }
 
-fn run(path: &str) -> Result<serde_json::Value, String> {
+fn run(path: &str, limits: Limits) -> Result<serde_json::Value, String> {
     let request = input::read(std::path::Path::new(path))?;
     let edges = edges();
-    let memory = machine::memory()?;
-    let cores = machine::cores()?;
-    let disk = machine::disk()?;
-    let planner =
-        planner::Planner::new(&edges, request.accuracy, memory, &request.steering)?.with_disk(disk).with_cores(cores);
+    let Limits { memory, disk, cores } = limits;
+    let planner = planner_for(&edges, &request, limits)?;
     let targets = request.targets()?;
     let given = request.given()?;
     let shapes: Vec<_> = given.iter().map(|(k, v)| (*k, v.shape())).collect();

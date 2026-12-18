@@ -3,8 +3,8 @@ plan (inner steps summed over their repetitions), the estimated with the measure
 
 Usage: python tools/estimates.py [--memory 2GB,500MB] [--cores 1,4] [--argo target/release/argo] input...
 
-Each input runs once per memory budget (ARGO_MEMORY; "full" for the machine's default) and core
-count (ARGO_CORES), one at a time. Prints one line per step: edge, estimated and measured seconds and
+Each input runs once per memory budget (--max-memory; "full" for the machine's default) and core
+count (--max-cores), one at a time. Prints one line per step: edge, estimated and measured seconds and
 their ratio, then per edge the geometric mean and spread of measured/estimated over all runs.
 Scratch output goes to a temporary directory.
 """
@@ -42,11 +42,11 @@ def main():
         for inp in a.inputs:
             for mem in a.memory.split(","):
                 for cores in a.cores.split(","):
-                    env = dict(os.environ, ARGO_CORES=cores)
-                    if mem != "full":
-                        env["ARGO_MEMORY"] = mem
                     out = os.path.join(tmp, "r.json")
-                    p = subprocess.run([a.argo, "run", inp, out], env=env, capture_output=True, text=True)
+                    cmd = [a.argo, "run", inp, out, "--max-cores", cores]
+                    if mem != "full":
+                        cmd += ["--max-memory", mem]
+                    p = subprocess.run(cmd, capture_output=True, text=True)
                     r = json.load(open(out))
                     tag = f"{os.path.basename(inp)} mem={mem} cores={cores}"
                     if not r.get("success"):
