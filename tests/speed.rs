@@ -8,6 +8,7 @@
 //! does not depend on how fast the machine is. The fastest wall time of each binary is compared:
 //! the working tree fails if it is slower by more than `ARGO_SPEED_TOLERANCE` (a fraction, default
 //! 0.05) plus 2 ms for process start-up. A failing case is measured once more before it fails.
+//! Each binary runs at least five times per case, with a different environment size each round.
 //! Both binaries must also agree on the energy, so speed is never gained by a different answer.
 
 use std::path::{Path, PathBuf};
@@ -19,7 +20,7 @@ use std::time::{Duration, Instant};
 static SERIAL: Mutex<()> = Mutex::new(());
 
 /// Each binary runs at least this often, and keeps running until it spent `BUDGET` or ran `MAX`.
-const MIN: usize = 3;
+const MIN: usize = 5;
 const MAX: usize = 50;
 const BUDGET: Duration = Duration::from_secs(2);
 /// Allowance for process start-up noise, on top of the relative tolerance.
@@ -31,9 +32,12 @@ struct Run {
     plan: String,
 }
 
-fn run(binary: &Path, input: &Path, output: &Path) -> Run {
+/// Run `binary` with `pad` extra bytes of environment. The size of the environment moves the stack,
+/// and with it how fast a given build runs by a few percent (Mytkowicz et al., ASPLOS 2009); varying
+/// it from round to round keeps that effect from favouring one of the two binaries.
+fn run(binary: &Path, input: &Path, output: &Path, pad: usize) -> Run {
     let start = Instant::now();
-    let out = Command::new(binary).arg(input).arg(output).output().unwrap();
+    let out = Command::new(binary).arg(input).arg(output).env("ARGO_SPEED_PAD", "x".repeat(pad)).output().unwrap();
     let wall_s = start.elapsed().as_secs_f64();
     assert!(
         out.status.success(),
@@ -66,7 +70,8 @@ fn collect_edges(v: &serde_json::Value, out: &mut Vec<String>) {
 }
 
 /// Alternate the two binaries until both ran `MIN` times and spent `BUDGET`, adding to the runs so
-/// far; the order alternates too, so neither always runs on a warmer machine.
+/// far; the order alternates too, so neither always runs on a warmer machine, and both binaries of
+/// a round get the same environment size, a different one each round.
 fn measure(base: &Path, new: &Path, input: &Path, dir: &Path, runs: &mut [Vec<Run>; 2]) {
     let binaries = [base, new];
     let start = runs[0].len();
@@ -74,9 +79,9 @@ fn measure(base: &Path, new: &Path, input: &Path, dir: &Path, runs: &mut [Vec<Ru
     while runs[0].len() - start < MIN
         || (spent(&runs[0]).max(spent(&runs[1])) < BUDGET.as_secs_f64() && runs[0].len() - start < MAX)
     {
-        let first = runs[0].len() % 2;
-        for i in [first, 1 - first] {
-            let r = run(binaries[i], input, &dir.join(format!("{i}.json")));
+        let round = runs[0].len();
+        for i in [round % 2, 1 - round % 2] {
+            let r = run(binaries[i], input, &dir.join(format!("{i}.json")), round * 208 % 4096);
             runs[i].push(r);
         }
     }
