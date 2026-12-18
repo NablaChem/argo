@@ -175,7 +175,8 @@ fn fitted_cost(inputs: &[&Shape], hessian: bool, ctx: &PlanCtx) -> Option<(Estim
         // B over (all, occupied) and (virtual, virtual), Z over (occupied, occupied); then the
         // larger of the skeleton's t^x and the response's orbital Hessian with its helpers.
         let skeleton = na * m * npair + 3.0 * na * na;
-        let response = (nv * no).powi(2) + 2.0 * no * no * nv * no + 2.0 * nm * no * no * no;
+        let (aoo, boo) = (no * no * nv * no, nm * no * no * no);
+        let response = (nv * no).powi(2) + aoo + boo + aoo.max(boo);
         // (And the one-electron derivatives of all coordinates in the AO basis.)
         8.0 * (na * nm * no + na * no * no + na * nv * nv + skeleton.max(response) + 2.0 * m * n * n)
             + (ctx.cores() as f64) * 128e6

@@ -101,6 +101,7 @@ pub fn matrices_fitted(bpo: MatRef<f64>, bvv: MatRef<f64>, eps: &[f64], nocc: us
         let (l, k, b, j) = (r / nocc, r % nocc, s / nocc, s % nocc);
         4.0 * wov[(l * nocc + k, b * nocc + j)] - wov[(k * nocc + j, b * nocc + l)] - wov[(l * nocc + j, b * nocc + k)]
     });
+    drop(wov);
     // B from (pk|lm) = B_poᵀ B_oo.
     let mut woo = Mat::<f64>::zeros(npo, noo);
     matmul(woo.as_mut(), Accum::Replace, bpo.transpose(), boo_b, 1.0, par);
@@ -108,6 +109,7 @@ pub fn matrices_fitted(bpo: MatRef<f64>, bvv: MatRef<f64>, eps: &[f64], nocc: us
         let (p, k, l, m) = (row / nocc, row % nocc, col / nocc, col % nocc);
         -2.0 * woo[(p * nocc + k, l * nocc + m)] + woo[(p * nocc + l, k * nocc + m)]
     });
+    drop(woo);
     ResponseMatrices { a, aoo, boo }
 }
 

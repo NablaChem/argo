@@ -124,7 +124,9 @@ pub fn disk_speed() -> Result<DiskSpeed, String> {
 }
 
 fn probe_disk() -> Result<DiskSpeed, String> {
-    let piece = 8 << 20; // values per piece: 64 MB
+    // Values per piece: 8 MB, large enough for full-speed transfers; with the reader's two
+    // pieces the probe holds 24 MB.
+    let piece = 1 << 20;
     let n = PROBE_BYTES / 8;
     let f = crate::scratch::Scratch::new(n)?;
     let data: Vec<f64> = (0..piece).map(|i| i as f64 * 1.000001).collect();
