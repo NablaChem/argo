@@ -1,6 +1,7 @@
 # Tests
 
 - `cli.rs`: the command line (`argo <input> <result.json>`, `argo --dry-run [input]`).
+- `speed.rs`, `speed/`: speed against a baseline build; run with `make speed` (see below).
 - `<module>/<case>/`: reference values from other codes for the tests of `src/<module>`.
 
 ## Reference cases
@@ -23,3 +24,13 @@ every code, and the comparison is written to `target/references/<module>.jsonl`:
 and property, with the value from argo, PySCF and Psi4 side by side. Tolerances per property are in
 `reference::tolerance`. Tests also check that the reference codes agree with each other and that
 case directories contain nothing but these small text files.
+
+## Speed
+
+`make speed` runs `speed.rs`, a separate category that `cargo test` (and `make test`) leaves out. It
+builds a baseline argo from a git revision (`BASE`, default `HEAD`; kept in `target/speed/` per
+commit) and times it against the working tree on each input in `speed/`, alternating the two on the
+same machine. A case fails if the working tree is more than 5 % slower (`ARGO_SPEED_TOLERANCE`, a
+fraction) plus 2 ms, or if the two disagree on the energy. Run it on a quiet machine. The cases
+cover each regime the planner picks today, from stored exact integrals for water to fitted J/K for
+benzene and decane; add a case by adding its input and a line in `speed.rs`.
