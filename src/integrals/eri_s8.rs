@@ -4,6 +4,7 @@
 
 use super::basis::Basis;
 use super::eri::{Pair, Work, quartet};
+use crate::par::wall_time;
 use crate::planner::{Edge, Eri, EriLayout, EriShape, Estimate, Kind, PlanCtx, RunCtx, Shape, Value};
 
 pub struct EriS8;
@@ -21,12 +22,12 @@ impl Edge for EriS8 {
         Kind::Eri
     }
 
-    fn estimate(&self, inputs: &[&Shape], _: &mut PlanCtx) -> Option<(Estimate, Shape)> {
+    fn estimate(&self, inputs: &[&Shape], ctx: &mut PlanCtx) -> Option<(Estimate, Shape)> {
         let [Shape::Basis { nbf, pair_work, screened_pair_work, .. }] = inputs else { return None };
         let np = nbf * (nbf + 1) / 2;
         let values = np * (np + 1) / 2;
         let cost = Estimate {
-            time_s: super::SECONDS_PER_WORK2 * pair_work * pair_work / 2.0,
+            time_s: wall_time(super::SECONDS_PER_WORK2 * pair_work * pair_work / 2.0, ctx.cores(), EFFICIENCY),
             memory_bytes: (values * 8) as u64,
         };
         Some((
@@ -57,38 +58,49 @@ fn shell_pairs(basis: &Basis) -> Vec<Pair> {
     (0..ns).flat_map(|a| (0..=a).map(move |b| (a, b))).map(|(a, b)| Pair::new(basis, a, b)).collect()
 }
 
+/// Share of every further core the integral loop puts to use: measured 0.91 (benzene, cc-pVTZ,
+/// on 4 and 10 cores).
+const EFFICIENCY: f64 = 0.9;
+
 /// All unique integrals, packed as eri[pair(pair(i,j), pair(k,l))].
 pub fn eri_s8(basis: &Basis) -> Vec<f64> {
     let n = basis.nbf;
     let np = n * (n + 1) / 2;
     let mut eri = vec![0.0; np * (np + 1) / 2];
     let pairs = shell_pairs(basis);
-    let mut work = Work::default();
-    let mut block = Vec::new();
-    for (ib, bra) in pairs.iter().enumerate() {
-        if bra.is_empty() {
-            continue;
-        }
-        for ket in &pairs[..=ib] {
-            if ket.is_empty() {
-                continue;
+    let out = crate::par::Disjoint::new(&mut eri);
+    // One bra pair per item, the most expensive (most ket pairs) first. A bra pair's functions
+    // own the rows ij of the packed array: no other item writes them.
+    crate::par::for_each_with(
+        pairs.len(),
+        || (Work::default(), Vec::new()),
+        |(work, block), x| {
+            let ib = pairs.len() - 1 - x;
+            let bra = &pairs[ib];
+            if bra.is_empty() {
+                return;
             }
-            quartet(bra, ket, &mut work, &mut block);
-            let s = [bra.a, bra.b, ket.a, ket.b].map(|x| basis.shells[x].start);
-            let (fa, fb) = bra.nfunc();
-            let (fc, fd) = ket.nfunc();
-            for i in 0..fa {
-                for j in 0..fb {
-                    let ij = pair(s[0] + i, s[1] + j);
-                    for k in 0..fc {
-                        for l in 0..fd {
-                            let kl = pair(s[2] + k, s[3] + l);
-                            eri[pair(ij, kl)] = block[((i * fb + j) * fc + k) * fd + l];
+            for ket in &pairs[..=ib] {
+                if ket.is_empty() {
+                    continue;
+                }
+                quartet(bra, ket, work, block);
+                let s = [bra.a, bra.b, ket.a, ket.b].map(|x| basis.shells[x].start);
+                let (fa, fb) = bra.nfunc();
+                let (fc, fd) = ket.nfunc();
+                for i in 0..fa {
+                    for j in 0..fb {
+                        let ij = pair(s[0] + i, s[1] + j);
+                        for k in 0..fc {
+                            for l in 0..fd {
+                                let kl = pair(s[2] + k, s[3] + l);
+                                unsafe { out.write(pair(ij, kl), block[((i * fb + j) * fc + k) * fd + l]) };
+                            }
                         }
                     }
                 }
             }
-        }
-    }
+        },
+    );
     eri
 }

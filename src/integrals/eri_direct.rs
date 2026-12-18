@@ -21,6 +21,10 @@ const BUDGET_SHARE: f64 = 0.8;
 /// (and density changes) are below ~10 in magnitude, so smaller quartets never matter.
 const KEEP_FACTOR: f64 = 0.1;
 
+/// Share of every further core the integral loop puts to use: measured 0.9 (benzene, cc-pVTZ, on
+/// 4 and 10 cores).
+const EFFICIENCY: f64 = 0.9;
+
 pub struct EriDirect;
 
 impl Edge for EriDirect {
@@ -46,7 +50,7 @@ impl Edge for EriDirect {
         let fraction = if significant > 0.0 { kept / significant } else { 1.0 };
         let w = *screened_pair_work;
         let cost = Estimate {
-            time_s: SECONDS_PER_WORK2 * w * w / 2.0 * fraction,
+            time_s: crate::par::wall_time(SECONDS_PER_WORK2 * w * w / 2.0 * fraction, ctx.cores(), EFFICIENCY),
             memory_bytes: (kept * 8.0) as u64 + (nshell * nshell * 64) as u64,
         };
         let shape = EriShape {

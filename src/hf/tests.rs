@@ -289,7 +289,8 @@ fn refined_fitted_scf_reaches_the_exact_energy_in_few_exact_builds() {
 }
 
 /// Single-precision K (used only far from convergence) is within its stated tolerance of the
-/// double-precision one; J is always double precision.
+/// double-precision one; J is always double precision (equal up to the order of summation, which
+/// varies with how the work is shared between cores).
 #[test]
 fn single_precision_exchange_is_within_its_tolerance() {
     let request = crate::input::parse(WATER).unwrap();
@@ -307,7 +308,7 @@ fn single_precision_exchange_is_within_its_tolerance() {
             dk = dk.max((k64[(a, b)] - k32[(a, b)]).abs());
         }
     }
-    assert_eq!(dj, 0.0);
+    assert!(dj < 1e-12, "J error {dj}");
     assert!(dk > 0.0 && dk < 0.1 * super::jk_df::SINGLE_TOLERANCE, "K error {dk}");
 }
 

@@ -461,13 +461,16 @@ impl Direct {
             pairs,
             info,
         };
-        d.fill_cache(threshold, budget_bytes, &mut work, &mut block);
+        d.fill_cache(threshold, budget_bytes);
         d
     }
 
-    fn fill_cache(&mut self, threshold: f64, budget_bytes: usize, work: &mut Work, block: &mut Vec<f64>) {
+    fn fill_cache(&mut self, threshold: f64, budget_bytes: usize) {
+        // Which quartets are kept follows from their sizes alone: the loop order until the budget
+        // is used up.
         let budget = budget_bytes / 8;
         let mut full = budget == 0;
+        let mut total = 0;
         for ib in 0..self.info.len() {
             self.row_start.push(self.offsets.len() - 1);
             let p = self.info[ib];
@@ -478,17 +481,34 @@ impl Direct {
                 }
                 let len = p.nfa * p.nfb * q.nfa * q.nfb;
                 self.significant_values += len;
-                if full || self.cache.len() + len > budget {
+                if full || total + len > budget {
                     full = true;
                     continue;
                 }
-                quartet(&self.pairs[ib], &self.pairs[ik], work, block);
-                self.cache.extend_from_slice(block);
-                self.offsets.push(self.cache.len());
+                total += len;
+                self.offsets.push(total);
             }
         }
         self.row_start.push(self.offsets.len() - 1);
-        self.cache.shrink_to_fit();
+        // Computed a bra pair at a time, the longest rows first; each writes its own blocks.
+        let mut cache = vec![0.0; total];
+        let out = crate::par::Disjoint::new(&mut cache);
+        let rows = self.info.len();
+        let this = &*self;
+        crate::par::for_each_with(
+            rows,
+            || (Work::default(), Vec::new()),
+            |(work, block), x| {
+                let ib = rows - 1 - x;
+                let r0 = this.row_start[ib];
+                for ik in 0..this.row_start[ib + 1] - r0 {
+                    quartet(&this.pairs[ib], &this.pairs[ik], work, block);
+                    let (o0, o1) = (this.offsets[r0 + ik], this.offsets[r0 + ik + 1]);
+                    unsafe { out.slice(o0, o1 - o0) }.copy_from_slice(block);
+                }
+            },
+        );
+        self.cache = cache;
     }
 
     /// The kept block of quartet (bra, ket), if any.

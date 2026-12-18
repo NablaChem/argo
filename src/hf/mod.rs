@@ -82,6 +82,10 @@ const TOLERANCE_SHARE: f64 = 0.01;
 /// Rough; to be calibrated.
 pub(crate) const SECONDS_PER_N3: f64 = 1.0e-9;
 
+/// Share of every further core the dense linear algebra puts to use (the diagonalization scales
+/// poorly at these sizes): measured about 0.3 (decane, cc-pVDZ, on 4 and 10 cores).
+pub(crate) const DENSE_EFFICIENCY: f64 = 0.3;
+
 /// The SCF iteration: DIIS on the orthogonalized commutator Xᵀ(FDS − SDF)X, incremental J/K.
 ///
 /// Converged when the largest commutator element is below the orbital-gradient threshold of the
@@ -118,7 +122,11 @@ impl Edge for Scf {
         )?;
         let n = *nbf as f64;
         let dense = Estimate {
-            time_s: scf_iterations as f64 * SECONDS_PER_N3 * n.powi(3),
+            time_s: crate::par::wall_time(
+                scf_iterations as f64 * SECONDS_PER_N3 * n.powi(3),
+                ctx.cores(),
+                DENSE_EFFICIENCY,
+            ),
             memory_bytes: ((2 * DIIS_SPACE + 8) as f64 * n * n * 8.0) as u64,
         };
         Some((jk.then(dense), Shape::Scf { nbf: *nbf, nmo: *nmo, nocc }))

@@ -126,12 +126,13 @@ impl<'a, T> Disjoint<'a, T> {
     }
 }
 
-/// Wall time of a loop that takes `serial_s` on one core, spread over `cores`: each core beyond
-/// the first adds `efficiency` of a core's speed (below 1 for loops limited by memory bandwidth,
-/// by the extra accumulators, or by slower cores of the machine). The edge that runs the loop
-/// knows its efficiency and passes it here.
+/// Wall time of a loop that takes `serial_s` on one core, spread over `cores`. The machine says
+/// how much those cores compute together ([`crate::machine::capacity`], in units of one core);
+/// the edge that runs the loop knows which share of every core beyond the first its loop puts to
+/// use (`efficiency`: below 1 for loops limited by memory bandwidth, extra accumulators or too few
+/// items) and passes it here.
 pub fn wall_time(serial_s: f64, cores: usize, efficiency: f64) -> f64 {
-    serial_s / (1.0 + efficiency * (cores.max(1) - 1) as f64)
+    serial_s / (1.0 + efficiency * (crate::machine::capacity(cores.max(1)) - 1.0))
 }
 
 #[cfg(test)]
@@ -169,6 +170,6 @@ mod tests {
     #[test]
     fn wall_time_is_serial_time_on_one_core() {
         assert_eq!(wall_time(2.0, 1, 0.5), 2.0);
-        assert_eq!(wall_time(2.0, 3, 0.5), 1.0);
+        assert!(wall_time(2.0, 3, 0.5) < 2.0);
     }
 }

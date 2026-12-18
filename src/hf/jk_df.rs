@@ -18,6 +18,10 @@ use crate::planner::{Accuracy, Edge, Eri, EriLayout, Estimate, Kind, PlanCtx, Ru
 /// mixed precision as in Vysotskiy, Cederbaum, JCTC 7, 320 (2011)): twice as fast.
 pub const SINGLE_TOLERANCE: f64 = 1e-4;
 
+/// Share of every further core a build puts to use: measured 0.8 (decane, cc-pVDZ; benzene,
+/// cc-pVTZ) on 4 and 10 cores.
+const EFFICIENCY: f64 = 0.8;
+
 pub struct JkDf;
 
 impl Edge for JkDf {
@@ -38,7 +42,7 @@ impl Edge for JkDf {
         if eri.layout != EriLayout::Df || ctx.accuracy() == Accuracy::Spectroscopic {
             return None;
         }
-        Some((cost(*nbf, eri.aux, *nocc), Shape::Jk { nbf: *nbf }))
+        Some((cost(*nbf, eri.aux, *nocc, ctx.cores()), Shape::Jk { nbf: *nbf }))
     }
 
     fn run(&self, inputs: &[&Value], ctx: &mut RunCtx) -> Result<Value, String> {
@@ -48,14 +52,15 @@ impl Edge for JkDf {
     }
 }
 
-/// Cost of one J/K build: J, and K for a density of rank nocc. Averaged over an SCF from atomic
-/// densities, about half of the K builds are in single precision at half the cost.
-pub fn cost(nbf: usize, naux: usize, nocc: usize) -> Estimate {
+/// Cost of one J/K build on `cores`: J, and K for a density of rank nocc. Averaged over an SCF
+/// from atomic densities, about half of the K builds are in single precision at half the cost.
+pub fn cost(nbf: usize, naux: usize, nocc: usize, cores: usize) -> Estimate {
     let (n, na, no) = (nbf as f64, naux as f64, nocc as f64);
+    // Per core: a block of X, an auxiliary function's matrix and a share of K.
     let block = (BLOCK as f64).min(n * no * na);
     Estimate {
-        time_s: SECONDS_PER_FLOP * n * n * na * (4.0 + 0.75 * 3.0 * no),
-        memory_bytes: ((block + 5.0 * n * n) * 8.0) as u64,
+        time_s: crate::par::wall_time(SECONDS_PER_FLOP * n * n * na * (4.0 + 0.75 * 3.0 * no), cores, EFFICIENCY),
+        memory_bytes: ((cores as f64 * (block + 2.0 * n * n) + 3.0 * n * n) * 8.0) as u64,
     }
 }
 
@@ -197,7 +202,7 @@ fn exchange<T: Real>(t: &DfTensor, d: &Mat<f64>) -> Mat<f64> {
         |(_, _, a), (_, _, b)| {
             for c in 0..n {
                 for (x, &y) in a.col_as_slice_mut(c)[c..].iter_mut().zip(&b.col_as_slice(c)[c..]) {
-                    *x = *x + y;
+                    *x += y;
                 }
             }
         },

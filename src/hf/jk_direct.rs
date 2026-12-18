@@ -17,6 +17,10 @@ use crate::planner::{Edge, Eri, EriLayout, Estimate, Kind, PlanCtx, RunCtx, Shap
 /// cc-pVTZ, all integrals kept).
 const SECONDS_PER_VALUE: f64 = 2.2e-9;
 
+/// Share of every further core the build puts to use: measured 0.87 (glycine, cc-pVDZ) and above
+/// 1 (benzene, cc-pVTZ) on 4 and 10 cores.
+const EFFICIENCY: f64 = 0.9;
+
 pub struct JkDirect;
 
 impl Edge for JkDirect {
@@ -32,7 +36,7 @@ impl Edge for JkDirect {
         Kind::Jk
     }
 
-    fn estimate(&self, inputs: &[&Shape], _: &mut PlanCtx) -> Option<(Estimate, Shape)> {
+    fn estimate(&self, inputs: &[&Shape], ctx: &mut PlanCtx) -> Option<(Estimate, Shape)> {
         let [Shape::Eri(eri), Shape::Density { nbf, .. }] = inputs else { return None };
         if eri.layout != EriLayout::Direct {
             return None;
@@ -40,9 +44,11 @@ impl Edge for JkDirect {
         let w = eri.screened_pair_work;
         let n = *nbf as f64;
         let compute = crate::integrals::SECONDS_PER_WORK2 * w * w / 2.0 * (1.0 - eri.cached_fraction);
+        // J and K, and an accumulator pair per core.
+        let cores = ctx.cores();
         let cost = Estimate {
-            time_s: compute + SECONDS_PER_VALUE * eri.values as f64,
-            memory_bytes: (4.0 * n * n * 8.0) as u64,
+            time_s: crate::par::wall_time(compute + SECONDS_PER_VALUE * eri.values as f64, cores, EFFICIENCY),
+            memory_bytes: ((2 + 2 * cores) as f64 * n * n * 8.0) as u64,
         };
         Some((cost, Shape::Jk { nbf: *nbf }))
     }
@@ -74,70 +80,76 @@ pub fn jk_direct(eri: &Direct, d: &Mat<f64>, threshold: f64) -> (Mat<f64>, Mat<f
     }
     let dglobal = dmax.iter().fold(0.0f64, |a, &b| a.max(b));
     let dense: Vec<f64> = (0..n * n).map(|x| d[(x / n, x % n)]).collect();
-    let mut jt = vec![0.0; n * n];
-    let mut kt = vec![0.0; n * n];
     let pairs = eri.pairs();
-    let mut work = EriWork::default();
-    let mut computed = Vec::new();
     let qmax = pairs.first().map_or(0.0, |p| p.bound);
-    for (ib, p) in pairs.iter().enumerate() {
-        if p.bound * qmax * dglobal < threshold {
-            break;
-        }
-        for (ik, q) in pairs[..=ib].iter().enumerate() {
-            if p.bound * q.bound * dglobal < threshold {
-                break;
-            }
-            let dm = |s: usize, t: usize| dmax[s * ns + t];
-            let dq = (4.0 * dm(p.a, p.b))
-                .max(4.0 * dm(q.a, q.b))
-                .max(dm(p.a, q.a))
-                .max(dm(p.a, q.b))
-                .max(dm(p.b, q.a))
-                .max(dm(p.b, q.b));
-            if p.bound * q.bound * dq < threshold {
-                continue;
-            }
-            let block: &[f64] = match eri.cached(ib, ik) {
-                Some(b) => b,
-                None => {
-                    eri.quartet(ib, ik, &mut work, &mut computed);
-                    &computed
+    // Bra pairs on all cores, those with the most ket pairs first, each core adding into J and K of
+    // its own. Pairs are sorted by bound: none after the first negligible one matters.
+    let nbra = pairs.iter().position(|p| p.bound * qmax * dglobal < threshold).unwrap_or(pairs.len());
+    let (jt, kt, _, _) = crate::par::accumulate(
+        nbra,
+        || (vec![0.0; n * n], vec![0.0; n * n], EriWork::default(), Vec::new()),
+        |(jt, kt, work, computed), x| {
+            let ib = nbra - 1 - x;
+            let p = &pairs[ib];
+            for (ik, q) in pairs[..=ib].iter().enumerate() {
+                if p.bound * q.bound * dglobal < threshold {
+                    break;
                 }
-            };
-            let deg = (if p.a == p.b { 1.0 } else { 2.0 })
-                * (if q.a == q.b { 1.0 } else { 2.0 })
-                * (if ib == ik { 1.0 } else { 2.0 });
-            let (nb, nc, nd) = (p.nfb, q.nfa, q.nfb);
-            for i in 0..p.nfa {
-                let f1 = p.start_a + i;
-                for j in 0..nb {
-                    let f2 = p.start_b + j;
-                    let d12 = dense[f1 * n + f2];
-                    let mut j12 = 0.0;
-                    for k in 0..nc {
-                        let f3 = q.start_a + k;
-                        let row = &block[((i * nb + j) * nc + k) * nd..][..nd];
-                        let (d13, d23) = (dense[f1 * n + f3], dense[f2 * n + f3]);
-                        let (mut k13, mut k23) = (0.0, 0.0);
-                        for (l, &v0) in row.iter().enumerate() {
-                            let f4 = q.start_b + l;
-                            let v = v0 * deg;
-                            j12 += dense[f3 * n + f4] * v;
-                            jt[f3 * n + f4] += d12 * v;
-                            k13 += dense[f2 * n + f4] * v;
-                            kt[f2 * n + f4] += d13 * v;
-                            k23 += dense[f1 * n + f4] * v;
-                            kt[f1 * n + f4] += d23 * v;
-                        }
-                        kt[f1 * n + f3] += k13;
-                        kt[f2 * n + f3] += k23;
+                let dm = |s: usize, t: usize| dmax[s * ns + t];
+                let dq = (4.0 * dm(p.a, p.b))
+                    .max(4.0 * dm(q.a, q.b))
+                    .max(dm(p.a, q.a))
+                    .max(dm(p.a, q.b))
+                    .max(dm(p.b, q.a))
+                    .max(dm(p.b, q.b));
+                if p.bound * q.bound * dq < threshold {
+                    continue;
+                }
+                let block: &[f64] = match eri.cached(ib, ik) {
+                    Some(b) => b,
+                    None => {
+                        eri.quartet(ib, ik, work, computed);
+                        computed
                     }
-                    jt[f1 * n + f2] += j12;
+                };
+                let deg = (if p.a == p.b { 1.0 } else { 2.0 })
+                    * (if q.a == q.b { 1.0 } else { 2.0 })
+                    * (if ib == ik { 1.0 } else { 2.0 });
+                let (nb, nc, nd) = (p.nfb, q.nfa, q.nfb);
+                for i in 0..p.nfa {
+                    let f1 = p.start_a + i;
+                    for j in 0..nb {
+                        let f2 = p.start_b + j;
+                        let d12 = dense[f1 * n + f2];
+                        let mut j12 = 0.0;
+                        for k in 0..nc {
+                            let f3 = q.start_a + k;
+                            let row = &block[((i * nb + j) * nc + k) * nd..][..nd];
+                            let (d13, d23) = (dense[f1 * n + f3], dense[f2 * n + f3]);
+                            let (mut k13, mut k23) = (0.0, 0.0);
+                            for (l, &v0) in row.iter().enumerate() {
+                                let f4 = q.start_b + l;
+                                let v = v0 * deg;
+                                j12 += dense[f3 * n + f4] * v;
+                                jt[f3 * n + f4] += d12 * v;
+                                k13 += dense[f2 * n + f4] * v;
+                                kt[f2 * n + f4] += d13 * v;
+                                k23 += dense[f1 * n + f4] * v;
+                                kt[f1 * n + f4] += d23 * v;
+                            }
+                            kt[f1 * n + f3] += k13;
+                            kt[f2 * n + f3] += k23;
+                        }
+                        jt[f1 * n + f2] += j12;
+                    }
                 }
             }
-        }
-    }
+        },
+        |(ja, ka, _, _), (jb, kb, _, _)| {
+            crate::par::add_into(ja, &jb);
+            crate::par::add_into(ka, &kb);
+        },
+    );
     let j = Mat::from_fn(n, n, |a, b| 0.25 * (jt[a * n + b] + jt[b * n + a]));
     let k = Mat::from_fn(n, n, |a, b| 0.125 * (kt[a * n + b] + kt[b * n + a]));
     (j, k)

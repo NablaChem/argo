@@ -15,6 +15,11 @@ use crate::planner::{Edge, Eri, EriLayout, Estimate, Kind, PlanCtx, RunCtx, Shap
 /// Seconds per n⁴ and build, single core.
 const SECONDS_PER_N4: f64 = 8.0e-11;
 
+/// Share of every further core the build puts to use: measured 0.7 (glycine, cc-pVDZ) to 0.85
+/// (water, cc-pVQZ) and above 1 (benzene, cc-pVTZ: the accumulators of a core fit its cache), on
+/// 4 and 10 cores.
+const EFFICIENCY: f64 = 0.75;
+
 pub struct S8Packed;
 
 impl Edge for S8Packed {
@@ -30,13 +35,18 @@ impl Edge for S8Packed {
         Kind::Jk
     }
 
-    fn estimate(&self, inputs: &[&Shape], _: &mut PlanCtx) -> Option<(Estimate, Shape)> {
+    fn estimate(&self, inputs: &[&Shape], ctx: &mut PlanCtx) -> Option<(Estimate, Shape)> {
         let [Shape::Eri(eri), Shape::Density { nbf, .. }] = inputs else { return None };
         if eri.layout != EriLayout::S8Packed {
             return None;
         }
         let n = *nbf as f64;
-        let cost = Estimate { time_s: SECONDS_PER_N4 * n.powi(4), memory_bytes: (4.0 * n * n * 8.0) as u64 };
+        // J and K, and an accumulator pair per core.
+        let cores = ctx.cores();
+        let cost = Estimate {
+            time_s: crate::par::wall_time(SECONDS_PER_N4 * n.powi(4), cores, EFFICIENCY),
+            memory_bytes: ((2 + 2 * cores) as f64 * n * n * 8.0) as u64,
+        };
         Some((cost, Shape::Jk { nbf: *nbf }))
     }
 
@@ -44,9 +54,16 @@ impl Edge for S8Packed {
         let [Value::Eri(Eri::S8Packed(eri)), d] = inputs else { unreachable!() };
         let d = d.mat();
         let n = d.nrows();
-        let mut jt = vec![0.0; n * n];
-        let mut kt = vec![0.0; n * n];
-        jk_s8(n, eri, d, &mut jt, &mut kt);
+        // Rows i on all cores, the longest first, each core adding into J and K of its own.
+        let (jt, kt) = crate::par::accumulate(
+            n,
+            || (vec![0.0; n * n], vec![0.0; n * n]),
+            |(jt, kt), x| jk_s8_row(n - 1 - x, eri, d, jt, kt),
+            |(ja, ka), (jb, kb)| {
+                crate::par::add_into(ja, &jb);
+                crate::par::add_into(ka, &kb);
+            },
+        );
         Ok(Value::Jk { j: sym_from_accumulator(&jt, n), k: sym_from_accumulator(&kt, n) })
     }
 }
@@ -56,6 +73,14 @@ const W: usize = 4;
 /// Core kernel. `jt` and `kt` are row-major n×n accumulators; D must be symmetric.
 pub fn jk_s8(n: usize, eri: &[f64], d: &Mat<f64>, jt: &mut [f64], kt: &mut [f64]) {
     for i in 0..n {
+        jk_s8_row(i, eri, d, jt, kt);
+    }
+}
+
+/// The contributions of the integrals (ij|kl) with first index i.
+fn jk_s8_row(i: usize, eri: &[f64], d: &Mat<f64>, jt: &mut [f64], kt: &mut [f64]) {
+    let n = d.nrows();
+    {
         let di = col(d, i);
         for j in 0..=i {
             let p = pair(i, j);

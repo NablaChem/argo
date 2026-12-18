@@ -22,6 +22,10 @@ const SECONDS_SETUP: f64 = 5e-3;
 /// Seconds per floating-point operation of dense matrix products (single core).
 pub const SECONDS_PER_FLOP: f64 = 2.0e-11;
 
+/// Share of every further core the build puts to use: measured 0.75 (decane, cc-pVDZ) and 0.6
+/// (benzene, cc-pVTZ) on 4 and 10 cores.
+const EFFICIENCY: f64 = 0.7;
+
 /// Columns of the three-index integrals fitted at a time.
 const BLOCK_COLUMNS: usize = 1024;
 
@@ -68,7 +72,7 @@ impl Edge for EriDf {
         Kind::Eri
     }
 
-    fn estimate(&self, inputs: &[&Shape], _: &mut PlanCtx) -> Option<(Estimate, Shape)> {
+    fn estimate(&self, inputs: &[&Shape], ctx: &mut PlanCtx) -> Option<(Estimate, Shape)> {
         let [
             Shape::Basis { nbf, screened_pair_work, screened_pair_functions, .. },
             Shape::Basis { nbf: naux, work: aux_work, .. },
@@ -77,7 +81,7 @@ impl Edge for EriDf {
             return None;
         };
         let na = *naux as f64;
-        let cost = cost(na, *screened_pair_work, *aux_work, *screened_pair_functions);
+        let cost = cost(na, *screened_pair_work, *aux_work, *screened_pair_functions, ctx.cores());
         Some((cost, Shape::Eri(shape(*nbf, *naux, *screened_pair_functions as usize, *screened_pair_work))))
     }
 
@@ -88,10 +92,12 @@ impl Edge for EriDf {
     }
 }
 
-/// Cost of building the fitted integrals; `pairs` is the number of significant function pairs.
-pub fn cost(naux: f64, pair_work: f64, aux_work: f64, pairs: f64) -> Estimate {
+/// Cost of building the fitted integrals on `cores`; `pairs` is the number of significant function
+/// pairs.
+pub fn cost(naux: f64, pair_work: f64, aux_work: f64, pairs: f64, cores: usize) -> Estimate {
+    let serial = SECONDS_PER_WORK3 * pair_work * aux_work + SECONDS_PER_FLOP * naux * naux * pairs;
     Estimate {
-        time_s: SECONDS_SETUP + SECONDS_PER_WORK3 * pair_work * aux_work + SECONDS_PER_FLOP * naux * naux * pairs,
+        time_s: SECONDS_SETUP + crate::par::wall_time(serial, cores, EFFICIENCY),
         memory_bytes: (pairs * naux * 8.0) as u64,
     }
 }
