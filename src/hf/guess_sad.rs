@@ -4,7 +4,9 @@
 //! fill orbitals by energy, the last partly filled degenerate shell fractionally and evenly. The
 //! molecular guess is the block-diagonal sum of the atomic densities, scaled to the molecule's
 //! electron count. Much closer to the solution than the core guess, so the SCF needs fewer
-//! iterations; the atomic calculations are small.
+//! iterations; the atomic calculations are small. A spherically averaged atom's Fock matrix does
+//! not mix angular momenta, so each atomic SCF uses only the shells up to the highest occupied
+//! angular momentum (polarization functions stay empty).
 
 use std::collections::HashMap;
 
@@ -82,6 +84,16 @@ pub fn sad(mol: &Molecule, basis: &Basis) -> Result<Mat<f64>, String> {
 
 /// Spherically averaged density of a neutral atom (total density, trace(DS) = Z).
 fn atomic_density(symbol: &str, basis_name: &str) -> Result<Mat<f64>, String> {
+    let lmax = match crate::input::atomic_number(symbol).unwrap_or(0) {
+        0..=20 => 1,
+        21..=56 => 2,
+        _ => 3,
+    };
+    atomic_density_up_to(symbol, basis_name, lmax)
+}
+
+/// The atomic density from the shells up to angular momentum `lmax`.
+pub(super) fn atomic_density_up_to(symbol: &str, basis_name: &str, lmax: usize) -> Result<Mat<f64>, String> {
     let atom = Molecule {
         symbols: vec![symbol.to_string()],
         coords_bohr: vec![[0.0; 3]],
@@ -89,9 +101,19 @@ fn atomic_density(symbol: &str, basis_name: &str) -> Result<Mat<f64>, String> {
         multiplicity: 1,
         basis: basis_name.to_string(),
     };
-    let basis = Basis::new(&atom, basis_name)?;
-    let n = basis.nbf;
+    let full = Basis::new(&atom, basis_name)?;
     let z = crate::input::atomic_number(symbol).unwrap() as f64;
+    // The shells up to lmax, renumbered, and where their functions are in the full basis.
+    let (mut shells, mut map) = (Vec::new(), Vec::new());
+    for sh in full.shells.iter().filter(|sh| sh.l <= lmax) {
+        let size = sh.nctr * (2 * sh.l + 1);
+        let mut sh = sh.clone();
+        map.extend(sh.start..sh.start + size);
+        sh.start = map.len() - size;
+        shells.push(sh);
+    }
+    let basis = Basis { name: full.name.clone(), shells, nbf: map.len() };
+    let n = basis.nbf;
     let (s, h, eri) = (overlap(&basis), hcore(&atom, &basis), eri_s8(&basis));
     let (sv, su) = eigh(&s);
     let keep: Vec<usize> = (0..n).filter(|&i| sv[i] > 1e-8).collect();
@@ -134,5 +156,11 @@ fn atomic_density(symbol: &str, basis_name: &str) -> Result<Mat<f64>, String> {
         let (e, c) = orthogonalize::solve(&x, &f);
         d = occupy(&e, &c);
     }
-    Ok(d)
+    let mut out = Mat::zeros(full.nbf, full.nbf);
+    for (i, &a) in map.iter().enumerate() {
+        for (j, &b) in map.iter().enumerate() {
+            out[(a, b)] = d[(i, j)];
+        }
+    }
+    Ok(out)
 }
