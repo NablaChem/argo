@@ -90,6 +90,27 @@ fn compute_writes_the_result_file() {
     assert!((e + 1.1167).abs() < 1e-3, "{e}");
 }
 
+/// Open shells write their reference, spin counts, ⟨S²⟩ and (UHF) the β orbital energies: triplet
+/// H₂ in a minimal basis is one determinant, the same for UHF and ROHF.
+#[test]
+fn open_shells_write_their_spin_in_the_result_file() {
+    let mut energies = Vec::new();
+    for method in ["uhf", "rohf"] {
+        let input = scratch(&format!("h2-{method}.inp"), &format!("{method}/sto-3g\n0 3\nH 0 0 0\nH 0 0 0.74\n"));
+        let result = input.with_extension("json");
+        assert!(argo(&["run", input.to_str().unwrap(), result.to_str().unwrap()]).status.success(), "{method}");
+        let json: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&result).unwrap()).unwrap();
+        let v = &json["results"][0]["value"];
+        assert_eq!(v["reference"], method, "{v}");
+        assert_eq!((v["nalpha"].as_u64(), v["nbeta"].as_u64()), (Some(2), Some(0)), "{v}");
+        assert!((v["s2"].as_f64().unwrap() - 2.0).abs() < 1e-10, "{v}");
+        // UHF has β orbitals of their own; ROHF one set.
+        assert_eq!(v["mo_energies_beta"].as_array().map(|e| e.len()), (method == "uhf").then_some(2), "{v}");
+        energies.push(v["energy"].as_f64().unwrap());
+    }
+    assert!((energies[0] - energies[1]).abs() < 1e-10, "{energies:?}");
+}
+
 #[test]
 fn every_step_of_the_plan_reports_its_measured_time() {
     let input = scratch("h2t.inp", H2);

@@ -101,6 +101,12 @@ fn triplet_h2_in_a_minimal_basis_has_one_determinant() {
 
 const WATER: &str = "hf/cc-pvtz\n0 1\nO 0.0 0.0 0.1173\nH 0.0 0.7572 -0.4692\nH 0.0 -0.7572 -0.4692\n";
 
+/// Water and its cation as UHF and as ROHF.
+fn every_reference(water: &str) -> [String; 3] {
+    let cation = |method: &str| water.replacen("hf/", &format!("{method}/"), 1).replacen("\n0 1\n", "\n1 2\n", 1);
+    [water.to_string(), cation("uhf"), cation("rohf")]
+}
+
 /// J/K from integrals computed on demand (no screening) equal J/K from stored integrals.
 #[test]
 fn direct_jk_matches_stored_integrals() {
@@ -172,10 +178,27 @@ fn kept_integrals_give_the_same_jk_as_recomputed_ones() {
 }
 
 /// The planner starts from superposed atomic densities, which converge in fewer iterations than
-/// the core guess, to the same energy (with exact integrals).
+/// the core guess, to the same energy (with exact integrals). Open shells start only from atomic
+/// densities.
 #[test]
 fn atomic_density_guess_is_chosen_and_converges_faster_than_the_core_guess() {
-    let request = crate::input::parse(WATER).unwrap();
+    let [water, uhf, rohf] = every_reference(WATER);
+    atomic_density_guess_converges_faster(&water);
+    let edges = crate::edges();
+    for cation in [uhf, rohf] {
+        let request = crate::input::parse(&cation).unwrap();
+        let shapes: Vec<_> = request.given().unwrap().iter().map(|(k, v)| (*k, v.shape())).collect();
+        let plan = |force: &[&str]| {
+            let steering = Steering { force: force.iter().map(|s| s.to_string()).collect(), ..Steering::default() };
+            Planner::new(&edges, Accuracy::Chemical, u64::MAX, &steering).unwrap().solve(&shapes, &[Kind::Scf])
+        };
+        assert!(plan(&[]).unwrap().ids().contains(&"hf.guess.sad"), "{cation}");
+        assert!(plan(&["hf.guess.core"]).is_err(), "{cation}");
+    }
+}
+
+fn atomic_density_guess_converges_faster(water: &str) {
+    let request = crate::input::parse(water).unwrap();
     let edges = crate::edges();
     let mut runs = Vec::new();
     for force in [vec![], vec!["hf.guess.core".to_string()]] {
@@ -189,9 +212,9 @@ fn atomic_density_guess_is_chosen_and_converges_faster_than_the_core_guess() {
         let Value::Scf(r) = &out[0].1 else { panic!() };
         runs.push((sad, r.iterations, r.energy));
     }
-    assert!(runs[0].0 && !runs[1].0, "{runs:?}");
-    assert!(runs[0].1 < runs[1].1, "{runs:?}");
-    assert!((runs[0].2 - runs[1].2).abs() < 1e-9, "{runs:?}");
+    assert!(runs[0].0 && !runs[1].0, "{water}: {runs:?}");
+    assert!(runs[0].1 < runs[1].1, "{water}: {runs:?}");
+    assert!((runs[0].2 - runs[1].2).abs() < 1e-9, "{water}: {runs:?}");
 }
 
 /// Inner J/K estimates are traced back to the integral source that feeds the SCF.
@@ -256,23 +279,27 @@ fn rhf_matches_the_reference_codes() {
 
 /// Density fitting is used for chemical accuracy where it is cheaper (water in cc-pVQZ) and gives
 /// the energy to well within chemical accuracy; for spectroscopic accuracy fitted J/K are never
-/// used.
+/// used. For every reference: the error is against the exact energy of the spectroscopic plan.
 #[test]
 fn fitted_integrals_are_used_for_chemical_but_not_for_spectroscopic_accuracy() {
-    let request = crate::input::parse(&WATER.replace("cc-pvtz", "cc-pvqz")).unwrap();
     let edges = crate::edges();
-    let given = request.given().unwrap();
-    let shapes: Vec<_> = given.iter().map(|(k, v)| (*k, v.shape())).collect();
-    let spectroscopic = Planner::new(&edges, Accuracy::Spectroscopic, u64::MAX, &Steering::default()).unwrap();
-    assert!(!spectroscopic.solve(&shapes, &[Kind::Scf]).unwrap().ids().contains(&"hf.jk.df"));
-    let planner = Planner::new(&edges, Accuracy::Chemical, u64::MAX, &Steering::default()).unwrap();
-    let plan = planner.solve(&shapes, &[Kind::Scf]).unwrap();
-    assert!(plan.ids().contains(&"hf.jk.df"), "{:?}", plan.ids());
-    let out = planner.execute(&plan, given).unwrap();
-    let Value::Scf(r) = &out[0].1 else { panic!() };
-    let reference = crate::reference::load("hf").into_iter().find(|c| c.name == "water-cc-pvqz").unwrap();
-    let error = r.energy - reference.value("energy", "pyscf");
-    assert!(error.abs() < 1e-4, "fitting error {error}");
+    for water in every_reference(&WATER.replace("cc-pvtz", "cc-pvqz")) {
+        let request = crate::input::parse(&water).unwrap();
+        let shapes: Vec<_> = request.given().unwrap().iter().map(|(k, v)| (*k, v.shape())).collect();
+        let energy = |accuracy| {
+            let planner = Planner::new(&edges, accuracy, u64::MAX, &Steering::default()).unwrap();
+            let plan = planner.solve(&shapes, &[Kind::Scf]).unwrap();
+            let fitted = plan.ids().contains(&"hf.jk.df");
+            let out = planner.execute(&plan, request.given().unwrap()).unwrap();
+            let Value::Scf(r) = &out[0].1 else { panic!() };
+            (fitted, r.energy)
+        };
+        let (fitted, exact) = energy(Accuracy::Spectroscopic);
+        assert!(!fitted, "{water}");
+        let (fitted, e) = energy(Accuracy::Chemical);
+        assert!(fitted, "{water}");
+        assert!((e - exact).abs() < 1e-4, "{water}: fitting error {}", e - exact);
+    }
 }
 
 /// The pivoted Cholesky factor reproduces a positive semidefinite matrix of lower rank.
