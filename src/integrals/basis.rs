@@ -13,6 +13,7 @@ const DATA: &[(&str, &str)] = &[
     ("sto-3g", include_str!("../../data/basis/sto-3g.nw")),
     ("6-31g", include_str!("../../data/basis/6-31g.nw")),
     ("6-31g*", include_str!("../../data/basis/6-31gs.nw")),
+    ("6-31++g**", include_str!("../../data/basis/6-31++gss.nw")),
     ("cc-pvdz", include_str!("../../data/basis/cc-pvdz.nw")),
     ("cc-pvtz", include_str!("../../data/basis/cc-pvtz.nw")),
     ("cc-pvqz", include_str!("../../data/basis/cc-pvqz.nw")),

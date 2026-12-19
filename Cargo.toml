@@ -19,3 +19,9 @@ codegen-units = 1
 name = "speed"
 path = "tests/speed.rs"
 test = false
+
+# SCF convergence sets: a separate category, run by `make scf` when the SCF changed.
+[[test]]
+name = "convergence"
+path = "tests/convergence.rs"
+test = false
