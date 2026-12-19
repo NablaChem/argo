@@ -7,7 +7,8 @@
 
 use std::cell::RefCell;
 use std::fmt;
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, OnceLock};
 
 use serde_json::{Value as Json, json};
 
@@ -135,6 +136,11 @@ pub struct Planner<'a> {
     pub(super) memory_bytes: u64,
     /// Scratch space a plan may use on disk.
     pub(super) disk_bytes: u64,
+    /// Whether edges are offered the disk at all: only once no plan does without it, since memory
+    /// is faster (see [`Planner::solve`]).
+    pub(super) disk_offered: AtomicBool,
+    /// How fast the disk is, measured the first time an edge offered the disk asks.
+    disk_speed: OnceLock<Option<DiskSpeed>>,
     /// Cores offered to every edge.
     pub(super) cores: usize,
     /// Thread pools by size, made when first needed.
@@ -189,15 +195,18 @@ impl PlanCtx<'_, '_> {
         self.planner.memory_bytes
     }
 
-    /// Scratch space a plan may use on disk (0: none).
+    /// Scratch space a plan may use on disk (0: none, or not offered).
     pub fn disk_bytes(&self) -> u64 {
-        self.planner.disk_bytes
+        self.planner.disk()
     }
 
     /// How fast the disk reads and writes scratch files, measured the first time it is asked
     /// (`None` without disk space). Ask only when the edge considers the disk.
     pub fn disk_speed(&self) -> Option<DiskSpeed> {
-        if self.planner.disk_bytes == 0 { None } else { crate::machine::disk_speed().ok() }
+        if self.planner.disk() == 0 {
+            return None;
+        }
+        *self.planner.disk_speed.get_or_init(|| crate::machine::disk_speed().ok())
     }
 
     /// Cores the edge is offered. Its estimate is its wall time on these, or on fewer if it says so
@@ -291,6 +300,8 @@ impl<'a> Planner<'a> {
             accuracy,
             memory_bytes,
             disk_bytes: 0,
+            disk_offered: AtomicBool::new(false),
+            disk_speed: OnceLock::new(),
             cores: 1,
             pools: Mutex::new(Vec::new()),
             allowed,
@@ -314,6 +325,11 @@ impl<'a> Planner<'a> {
 
     pub fn cores(&self) -> usize {
         self.cores
+    }
+
+    /// Scratch space edges are offered on disk now.
+    pub(super) fn disk(&self) -> u64 {
+        if self.disk_offered.load(Ordering::Relaxed) { self.disk_bytes } else { 0 }
     }
 
     /// Solve while recording every cost estimate.
@@ -347,9 +363,16 @@ impl<'a> Planner<'a> {
     }
 
     /// Cheapest plan producing all `targets` from the `given` shapes that fits in memory and uses
-    /// every forced edge. Nodes needed by several targets are computed once.
+    /// every forced edge. Nodes needed by several targets are computed once. The disk is offered
+    /// only if no plan does without it: memory is faster, and so the disk is not measured either.
     pub fn solve(&self, given: &[(Kind, Shape)], targets: &[Kind]) -> Result<Plan, NoPlan> {
-        let plan = self.best(given, targets).ok_or_else(|| {
+        self.disk_offered.store(false, Ordering::Relaxed);
+        let mut plan = self.best(given, targets);
+        if self.disk_bytes > 0 && plan.as_ref().is_none_or(|p| !self.missing(p).is_empty()) {
+            self.disk_offered.store(true, Ordering::Relaxed);
+            plan = self.best(given, targets).or(plan);
+        }
+        let plan = plan.ok_or_else(|| {
             let kinds: Vec<Kind> = given.iter().map(|g| g.0).collect();
             match self.least_memory(given, targets) {
                 Some(bytes) => NoPlan(format!(
@@ -374,6 +397,8 @@ impl<'a> Planner<'a> {
             accuracy: self.accuracy,
             memory_bytes,
             disk_bytes: self.disk_bytes,
+            disk_offered: AtomicBool::new(self.disk_offered.load(Ordering::Relaxed)),
+            disk_speed: self.disk_speed.clone(),
             cores: self.cores,
             pools: Mutex::new(Vec::new()),
             allowed: self.allowed.clone(),
@@ -412,7 +437,7 @@ impl<'a> Planner<'a> {
         let outer = CONTEXT.with(|c| c.borrow().is_empty());
         let given_bytes = if outer { given.iter().map(|(_, s)| s.bytes()).sum() } else { 0 };
         let plans = partials.into_iter().map(|p| Plan { targets: targets.to_vec(), steps: p.steps, given_bytes });
-        plans.filter(|p| p.cost().memory_bytes <= self.memory_bytes && p.cost().disk_bytes <= self.disk_bytes).min_by(
+        plans.filter(|p| p.cost().memory_bytes <= self.memory_bytes && p.cost().disk_bytes <= self.disk()).min_by(
             |a, b| {
                 (self.missing(a).len(), a.cost().time_s).partial_cmp(&(self.missing(b).len(), b.cost().time_s)).unwrap()
             },
@@ -463,7 +488,7 @@ impl<'a> Planner<'a> {
                         self.record(edge.id(), via.clone(), Outcome::OverMemory(estimate));
                         continue;
                     }
-                    if estimate.disk_bytes > self.disk_bytes {
+                    if estimate.disk_bytes > self.disk() {
                         self.record(edge.id(), via.clone(), Outcome::OverDisk(estimate));
                         continue;
                     }

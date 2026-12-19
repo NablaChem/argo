@@ -88,15 +88,9 @@ impl DiskSpeed {
 /// Bytes the disk probe writes and reads back.
 const PROBE_BYTES: usize = 256 << 20;
 
-/// How fast scratch files are read and written: measured once, the first time a cost model asks,
-/// by writing and reading back a scratch file of 256 MB (about 0.2 s on a fast SSD). Plans that
-/// never consider the disk never measure it.
+/// How fast scratch files are read and written, measured by writing and reading back a scratch file
+/// of 256 MB (about 0.2 s on a fast SSD). Not kept: the planner measures when it offers the disk.
 pub fn disk_speed() -> Result<DiskSpeed, String> {
-    static SPEED: std::sync::OnceLock<Result<DiskSpeed, String>> = std::sync::OnceLock::new();
-    SPEED.get_or_init(probe_disk).clone()
-}
-
-fn probe_disk() -> Result<DiskSpeed, String> {
     // Values per piece: 8 MB, large enough for full-speed transfers; with the reader's two
     // pieces the probe holds 24 MB.
     let piece = 1 << 20;

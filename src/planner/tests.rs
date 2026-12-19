@@ -320,13 +320,14 @@ fn plans_that_exceed_the_disk_space_are_rejected() {
     }
     let mut edges = graph();
     edges.push(Box::new(Spill));
-    let p = |disk| Planner::new(&edges, Accuracy::Chemical, u64::MAX, &Steering::default()).unwrap().with_disk(disk);
-    let plan = p(1000).solve(&molecule(), &[Kind::Overlap]).unwrap();
+    // The disk only when no plan does without it, though spilling is faster here.
+    let p = |disk, forbid| Planner::new(&edges, Accuracy::Chemical, u64::MAX, &steer(&[], forbid)).unwrap().with_disk(disk);
+    assert_eq!(p(1000, &[]).solve(&molecule(), &[Kind::Overlap]).unwrap().ids(), ["s"]);
+    let plan = p(1000, &["s"]).solve(&molecule(), &[Kind::Overlap]).unwrap();
     assert_eq!(plan.ids(), ["spill"]);
     assert_eq!(plan.cost().disk_bytes, 1000);
-    // Without disk space (the default) the plan does without.
-    assert_eq!(p(999).solve(&molecule(), &[Kind::Overlap]).unwrap().ids(), ["s"]);
-    assert_eq!(p(0).solve(&molecule(), &[Kind::Overlap]).unwrap().ids(), ["s"]);
+    assert!(p(999, &["s"]).solve(&molecule(), &[Kind::Overlap]).is_err());
+    assert!(p(0, &["s"]).solve(&molecule(), &[Kind::Overlap]).is_err());
 }
 
 /// Two ways to the overlap: fast with 1000 bytes (a 2 × 2 output) or slow with none (1 × 1).

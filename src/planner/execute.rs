@@ -34,7 +34,7 @@ impl RunCtx<'_, '_> {
 
     /// Scratch space a plan may use on disk.
     pub fn disk_bytes(&self) -> u64 {
-        self.planner.disk_bytes
+        self.planner.disk()
     }
 
     /// Cores the step runs on: it runs inside a thread pool of this size (see [`crate::par`]).
