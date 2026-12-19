@@ -66,22 +66,22 @@ pub(super) enum Integrals<'a> {
     Exact,
     Fitted(&'a crate::integrals::DfTensor),
     FittedDirect,
-    /// Fitted and kept, with the occupied blocks of an open shell's orbitals
+    /// Fitted and kept, with the occupied blocks of the orbitals
     /// ([`super::jk_df::occupied_blocks`]): made once for the many responses of the same orbitals.
-    Blocks(&'a crate::integrals::DfTensor, &'a [Vec<f64>; 2]),
+    Blocks(&'a crate::integrals::DfTensor, &'a [Vec<f64>]),
 }
 
 impl<'a> Integrals<'a> {
-    /// The occupied blocks of `o`'s orbitals, where they help (open shells, kept fitted integrals):
-    /// pass them to [`Integrals::with`].
-    fn blocks(self, o: &OpenOrbitals, closed: bool) -> Result<Option<[Vec<f64>; 2]>, String> {
+    /// The occupied blocks of `o`'s orbitals (one channel of a closed shell), with kept fitted
+    /// integrals: pass them to [`Integrals::with`].
+    fn blocks(self, o: &OpenOrbitals, closed: bool) -> Result<Option<Vec<Vec<f64>>>, String> {
         match self {
-            Integrals::Fitted(t) if !closed => Ok(Some(super::jk_df::occupied_blocks(t, channels(o))?)),
+            Integrals::Fitted(t) => Ok(Some(super::jk_df::occupied_blocks(t, &channels(o, closed))?)),
             _ => Ok(None),
         }
     }
 
-    fn with(self, blocks: &'a Option<[Vec<f64>; 2]>) -> Self {
+    fn with(self, blocks: &'a Option<Vec<Vec<f64>>>) -> Self {
         match (self, blocks) {
             (Integrals::Fitted(t), Some(b)) => Integrals::Blocks(t, b),
             _ => self,
@@ -89,9 +89,9 @@ impl<'a> Integrals<'a> {
     }
 }
 
-/// Orbitals and occupied count of both channels of `o`.
-fn channels<'a>(o: &'a OpenOrbitals) -> [(&'a Mat<f64>, usize); 2] {
-    [0, 1].map(|c| (o.sets[o.chans[c].0], o.chans[c].1))
+/// Orbitals and occupied count of the channels of `o`: both, or one of a closed shell.
+fn channels<'a>(o: &'a OpenOrbitals, closed: bool) -> Vec<(&'a Mat<f64>, usize)> {
+    (0..if closed { 1 } else { 2 }).map(|c| (o.sets[o.chans[c].0], o.chans[c].1)).collect()
 }
 
 /// J and K of a density, as the SCF builds them.
@@ -110,17 +110,13 @@ fn response(
     ints: Integrals,
     jk: &mut JkFn,
 ) -> Result<Vec<[Mat<f64>; 2]>, String> {
-    if let Integrals::Fitted(t) = ints {
-        if closed {
-            let (s, n) = o.chans[0];
-            let us: Vec<Mat<f64>> = us.iter().map(|u| u[0].clone()).collect();
-            let v = super::jk_df::response_df(t, o.sets[s], n, &us)?;
-            return Ok(v.into_iter().map(|v| [v.clone(), v]).collect());
+    match ints {
+        Integrals::Blocks(t, blocks) => return super::jk_df::response_df_kept(t, &channels(o, closed), blocks, us),
+        Integrals::Fitted(t) => {
+            let cs = channels(o, closed);
+            return super::jk_df::response_df_kept(t, &cs, &super::jk_df::occupied_blocks(t, &cs)?, us);
         }
-        return super::jk_df::response_df_open(t, channels(o), us);
-    }
-    if let Integrals::Blocks(t, blocks) = ints {
-        return super::jk_df::response_df_kept(t, channels(o), blocks, us);
+        _ => {}
     }
     let psd = matches!(ints, Integrals::FittedDirect);
     let mut out = Vec::with_capacity(us.len());

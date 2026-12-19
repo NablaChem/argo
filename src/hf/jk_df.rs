@@ -314,48 +314,60 @@ pub fn response_df_open(
     cs: [(&Mat<f64>, usize); 2],
     us: &[[Mat<f64>; 2]],
 ) -> Result<Vec<[Mat<f64>; 2]>, String> {
-    open_responses(t, cs, us, None)
+    Ok(open_responses(t, &cs, us, None)?.into_iter().map(|v| v.try_into().expect("two spins")).collect())
 }
 
-/// The blocks M_c of every auxiliary function P (see [`response_df_open`]), each spin's in one
-/// vector of naux matrices nmo × n_c, for responses of the same orbitals again and again
-/// ([`response_df_kept`]): a pass then multiplies B^P by the responses only, not by C_o too.
-pub fn occupied_blocks(t: &DfTensor, cs: [(&Mat<f64>, usize); 2]) -> Result<[Vec<f64>; 2], String> {
-    let out = [0, 1].map(|c| std::sync::Mutex::new(vec![0.0; t.naux * cs[c].0.ncols() * cs[c].1]));
-    let none: [[Mat<f64>; 2]; 0] = [];
-    open_responses(t, cs, &none, Some(Blocks::Make(&out)))?;
-    Ok(out.map(|m| m.into_inner().expect("no panics")))
+/// The blocks M_c of every auxiliary function P (see [`response_df_open`]) of each spin in `cs`
+/// (one for a closed shell), each in one vector of naux matrices nmo × n_c, for responses of the
+/// same orbitals again and again ([`response_df_kept`]): a pass then multiplies B^P by the
+/// responses only, not by C_o too.
+pub fn occupied_blocks(t: &DfTensor, cs: &[(&Mat<f64>, usize)]) -> Result<Vec<Vec<f64>>, String> {
+    let out: Vec<_> = cs.iter().map(|&(c, no)| std::sync::Mutex::new(vec![0.0; t.naux * c.ncols() * no])).collect();
+    open_responses(t, cs, &[], Some(Blocks::Make(&out)))?;
+    Ok(out.into_iter().map(|m| m.into_inner().expect("no panics")).collect())
 }
 
-/// [`response_df_open`] with the blocks of [`occupied_blocks`].
+/// [`response_df_open`] with the blocks of [`occupied_blocks`]. A closed shell (one spin in `cs`,
+/// its columns of U first in each response) has the response of both spins alike.
 pub fn response_df_kept(
     t: &DfTensor,
-    cs: [(&Mat<f64>, usize); 2],
-    blocks: &[Vec<f64>; 2],
+    cs: &[(&Mat<f64>, usize)],
+    blocks: &[Vec<f64>],
     us: &[[Mat<f64>; 2]],
 ) -> Result<Vec<[Mat<f64>; 2]>, String> {
-    open_responses(t, cs, us, Some(Blocks::Kept(blocks)))
+    let v = open_responses(t, cs, us, Some(Blocks::Kept(blocks)))?;
+    Ok(v.into_iter()
+        .map(|mut v| {
+            let a = v.remove(0);
+            let b = v.pop().unwrap_or_else(|| a.clone());
+            [a, b]
+        })
+        .collect())
 }
 
 /// The blocks M_c of a pass: made by it, or kept from an earlier one.
 #[derive(Clone, Copy)]
 enum Blocks<'a> {
-    Make(&'a [std::sync::Mutex<Vec<f64>>; 2]),
-    Kept(&'a [Vec<f64>; 2]),
+    Make(&'a [std::sync::Mutex<Vec<f64>>]),
+    Kept(&'a [Vec<f64>]),
 }
 
+/// The responses of [`response_df_open`] for the spins in `cs`: both, or one of a closed shell
+/// (whose Coulomb part is that of both spins).
 fn open_responses(
     t: &DfTensor,
-    cs: [(&Mat<f64>, usize); 2],
+    cs: &[(&Mat<f64>, usize)],
     us: &[[Mat<f64>; 2]],
     blocks: Option<Blocks>,
-) -> Result<Vec<[Mat<f64>; 2]>, String> {
+) -> Result<Vec<Vec<Mat<f64>>>, String> {
     let (n, np, nd) = (t.nbf, t.pairs.len(), us.len());
     let o = &t.order;
     let kept = matches!(blocks, Some(Blocks::Kept(_)));
+    // Coulomb: 2 tr(C_oᵀ Z_c) per spin, twice that for one spin standing for both.
+    let weight = 4.0 / cs.len() as f64;
     // Per spin: C in the tensor's band order, X of all responses side by side, then C_o (unless
     // its blocks are kept).
-    let spins: Vec<(Mat<f64>, Mat<f64>, usize)> = (0..2)
+    let spins: Vec<(Mat<f64>, Mat<f64>, usize)> = (0..cs.len())
         .map(|c| {
             let (cmat, no) = cs[c];
             let nmo = cmat.ncols();
@@ -405,7 +417,7 @@ fn open_responses(
                     }
                     gemm(cz.as_mut(), Accum::Replace, cp.transpose(), z.as_ref(), 1.0);
                     for (k, g) in gamma.iter_mut().enumerate() {
-                        *g += 2.0 * (0..*no).map(|i| cz[(i, k * no + i)]).sum::<f64>();
+                        *g += weight * (0..*no).map(|i| cz[(i, k * no + i)]).sum::<f64>();
                     }
                 }
                 for (c, ((cp, _, no), (v, _, cz))) in spins.iter().zip(acc.iter_mut()).enumerate() {
@@ -441,10 +453,12 @@ fn open_responses(
     )?;
     Ok((0..nd)
         .map(|k| {
-            [0, 1].map(|c| {
-                let no = spins[c].2;
-                acc[c].0.subcols(k * no, no).to_owned()
-            })
+            (0..spins.len())
+                .map(|c| {
+                    let no = spins[c].2;
+                    acc[c].0.subcols(k * no, no).to_owned()
+                })
+                .collect()
         })
         .collect())
 }

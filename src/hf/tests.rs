@@ -361,11 +361,11 @@ fn fitted_jk_from_rows_on_disk_equals_jk_from_memory() {
     }
 }
 
-/// Open-shell fitted responses from kept occupied blocks (as the stability analysis and the
-/// second-order steps use them) equal those made in the pass, also with rows on disk and on
-/// several cores; the spins have different orbitals and occupied counts.
+/// Fitted responses from kept occupied blocks (as the stability analysis and the second-order
+/// steps use them) equal those made in the pass, also with rows on disk and on several cores: of
+/// an open shell whose spins have different orbitals and occupied counts, and of a closed shell.
 #[test]
-fn fitted_open_responses_from_kept_blocks_equal_those_made_in_the_pass() {
+fn fitted_responses_from_kept_blocks_equal_those_made_in_the_pass() {
     let request = crate::input::parse(WATER).unwrap();
     let basis = crate::integrals::Basis::new(&request.molecule, &request.basis).unwrap();
     let aux = crate::integrals::Basis::new(&request.molecule, crate::integrals::JKFIT).unwrap();
@@ -376,22 +376,26 @@ fn fitted_open_responses_from_kept_blocks_equal_those_made_in_the_pass() {
     let us: Vec<[faer::Mat<f64>; 2]> = (0..3)
         .map(|k| [5, 4].map(|no| faer::Mat::from_fn(n, no, |p, i| ((p + 3 * i + k) % 7) as f64 / 7.0 - 0.4)))
         .collect();
-    let reference = {
+    let (reference, closed) = {
         let t = crate::integrals::eri_df::build(&basis, &aux, 1e-12, 1.0, 0).unwrap();
-        super::jk_df::response_df_open(&t, cs, &us).unwrap()
+        let closed: Vec<_> = us.iter().map(|u| u[0].clone()).collect();
+        (super::jk_df::response_df_open(&t, cs, &us).unwrap(), super::jk_df::response_df(&t, &ca, 5, &closed).unwrap())
     };
     for (cores, share) in [(1, 1.0), (3, 1.0), (3, 0.5)] {
         let pool = rayon::ThreadPoolBuilder::new().num_threads(cores).build().unwrap();
-        let kept = pool.install(|| {
+        let (kept, kept_closed) = pool.install(|| {
             let t = crate::integrals::eri_df::build(&basis, &aux, 1e-12, share, 4096).unwrap();
-            let blocks = super::jk_df::occupied_blocks(&t, cs).unwrap();
-            super::jk_df::response_df_kept(&t, cs, &blocks, &us).unwrap()
+            let blocks = super::jk_df::occupied_blocks(&t, &cs).unwrap();
+            let open = super::jk_df::response_df_kept(&t, &cs, &blocks, &us).unwrap();
+            let blocks = super::jk_df::occupied_blocks(&t, &cs[..1]).unwrap();
+            (open, super::jk_df::response_df_kept(&t, &cs[..1], &blocks, &us).unwrap())
         });
+        let close = |a: &faer::Mat<f64>, b: &faer::Mat<f64>| (a - b).norm_max() < 1e-10 * b.norm_max();
         for (a, b) in kept.iter().zip(&reference) {
-            for c in 0..2 {
-                let diff = (&a[c] - &b[c]).norm_max();
-                assert!(diff < 1e-10 * b[c].norm_max(), "{cores} cores, share {share}, spin {c}: {diff}");
-            }
+            assert!(close(&a[0], &b[0]) && close(&a[1], &b[1]), "{cores} cores, share {share}: open shell");
+        }
+        for (a, b) in kept_closed.iter().zip(&closed) {
+            assert!(close(&a[0], b) && close(&a[1], b), "{cores} cores, share {share}: closed shell");
         }
     }
 }
