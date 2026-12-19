@@ -44,6 +44,8 @@ mod jk_s8;
 mod linalg;
 mod mo_ints;
 mod orthogonalize;
+#[cfg(test)]
+mod reference_tests;
 mod response;
 mod scf_df_refined;
 #[cfg(test)]

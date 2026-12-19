@@ -95,17 +95,32 @@ pub fn parse_output(text: &str) -> Result<(String, Vec<(String, f64)>), String> 
     Ok((version, values))
 }
 
-/// How closely argo (and the reference codes among themselves) must agree, per property.
+/// How closely argo (and the reference codes among themselves) must agree, per property. Elements
+/// of a gradient or Hessian (`gradient_<x>`, `hessian_<x>_<y>`) share the tolerance of the whole.
 pub fn tolerance(property: &str, reference: f64) -> f64 {
-    match property {
+    let mut name = property;
+    while let Some((head, index)) = name.rsplit_once('_')
+        && !index.is_empty()
+        && index.bytes().all(|b| b.is_ascii_digit())
+    {
+        name = head;
+    }
+    match name {
         "nbf" => 0.0,
         // Integral norms: relative.
         "overlap_norm" | "hcore_norm" | "eri_norm" => 1e-10 * reference.abs(),
         // Quadratic in the density error.
         "energy" | "nuclear_repulsion" => 1e-9,
         // Linear in the density error.
-        "one_electron_energy" | "homo" | "lumo" => 1e-7,
-        other => panic!("no tolerance for property '{other}'"),
+        "one_electron_energy" | "homo" | "lumo" | "homo_alpha" | "lumo_alpha" | "homo_beta" | "lumo_beta" | "s2" => 1e-7,
+        "gradient" => 1e-7,
+        "hessian" => 1e-6,
+        // Density fitting is used at chemical accuracy only, where the SCF is converged less
+        // tightly: the energy is still exact to second order, its derivatives only to first.
+        "energy_df" => 1e-8,
+        "gradient_df" => 1e-6,
+        "hessian_df" => 1e-5,
+        _ => panic!("no tolerance for property '{property}'"),
     }
 }
 
@@ -162,19 +177,20 @@ impl Report {
 mod tests {
     use super::*;
 
-    const MODULES: &[&str] = &["integrals", "hf"];
-    const CODES: &[&str] = &["pyscf", "psi4"];
+    /// Modules with reference cases and the codes each is compared with.
+    const MODULES: &[(&str, &[&str])] =
+        &[("integrals", &["pyscf", "psi4"]), ("hf", &["pyscf", "psi4"]), ("scf", &["pyscf"])];
 
     /// The case directories hold small text files only: an argo input, and per reference code a
     /// script and its output. Nothing else is committed.
     #[test]
     fn reference_cases_are_small_complete_text_files() {
-        for module in MODULES {
+        for (module, codes) in MODULES {
             for entry in std::fs::read_dir(root().join(module)).unwrap() {
                 let dir = entry.unwrap().path();
                 assert!(dir.is_dir(), "{} is not a case directory", dir.display());
                 let mut expected = vec!["argo.inp".to_string()];
-                for code in CODES {
+                for code in *codes {
                     expected.push(format!("run_{code}.py"));
                     expected.push(format!("{code}.out"));
                 }
@@ -197,10 +213,10 @@ mod tests {
     #[test]
     fn reference_codes_agree_with_each_other() {
         let mut failures = Vec::new();
-        for module in MODULES {
+        for (module, codes) in MODULES.iter().filter(|(_, codes)| codes.len() > 1) {
             for case in load(module) {
                 for (property, refs) in &case.values {
-                    for code in CODES {
+                    for code in *codes {
                         assert!(refs.contains_key(*code), "{module}/{}: {code} lacks {property}", case.name);
                     }
                     let (p, q) = (refs["pyscf"], refs["psi4"]);

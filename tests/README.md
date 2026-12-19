@@ -10,20 +10,26 @@ Each case directory holds text files only:
 
 | file | what |
 |---|---|
-| `argo.inp` | the case: basis and geometry, as an argo input file |
+| `argo.inp` | the case: method, basis, properties and geometry, as an argo input file |
 | `run_pyscf.py`, `run_psi4.py` | self-contained inputs computing the module's properties |
 | `pyscf.out`, `psi4.out` | their output: `# <code> <version>`, then `<property> <value>` lines |
 
+Modules `integrals` and `hf` (restricted energies) are compared with PySCF and Psi4; module `scf`
+with PySCF only. An `scf` case names its method (`hf`, `rhf`, `uhf`, `rohf`; the case name ends in
+the reference argo solves for, `-rhf`, `-uhf` or `-rohf`) and its properties (`- forces`,
+`- hessian`); PySCF computes them with exact integrals and again with density fitting (suffix
+`_df`), gradients as `gradient_<x>` and Hessians as `hessian_<x>_<y>` (x = 3·atom + direction).
+
 `python tools/references.py [module[/case] ...]` writes the inputs from `argo.inp` and runs them
-(needs PySCF and Psi4). The inputs embed argo's own basis set from `data/basis/`, so every code
-computes with identical functions. To add a case, create its directory with an `argo.inp` and run
-the script.
+(needs PySCF and Psi4). The inputs embed argo's own basis sets from `data/basis/` (the fitting
+basis too), so every code computes with identical functions. To add a case, create its directory
+with an `argo.inp` and run the script.
 
 At test time `src/reference.rs` reads all outputs of a module, the module's tests compare argo with
 every code, and the comparison is written to `target/references/<module>.jsonl`: one line per case
-and property, with the value from argo, PySCF and Psi4 side by side. Tolerances per property are in
-`reference::tolerance`. Tests also check that the reference codes agree with each other and that
-case directories contain nothing but these small text files.
+and property, with the value from argo and from each code side by side. Tolerances per property
+are in `reference::tolerance`. Tests also check that the reference codes agree with each other and
+that case directories contain nothing but these small text files.
 
 ## Speed
 
