@@ -195,7 +195,8 @@ macro_rules! cores {
 
 // The planner's regimes, smallest first: stored exact integrals for tiny and small molecules, fitted
 // J/K for chemical accuracy, a fitted SCF refined with exact J/K, and an extended chain (banded K).
-// Then the larger ones on 4 and 10 cores.
+// Then the larger ones on 4 and 10 cores, and open shells: fitted and exact energies, a Hessian,
+// and a larger radical on 4 cores.
 cases! {
     water_sto_3g_chemical_is_not_slower => "water-sto-3g-chemical",
     water_cc_pvtz_spectroscopic_is_not_slower => "water-cc-pvtz-spectroscopic",
@@ -212,4 +213,8 @@ cases! {
     benzene_cc_pvtz_chemical_on_10_cores_is_not_slower => "benzene-cc-pvtz-chemical" on 10,
     decane_cc_pvdz_chemical_on_4_cores_is_not_slower => "decane-cc-pvdz-chemical" on 4,
     decane_cc_pvdz_chemical_on_10_cores_is_not_slower => "decane-cc-pvdz-chemical" on 10,
+    allyl_uhf_cc_pvdz_chemical_is_not_slower => "allyl-uhf-cc-pvdz-chemical",
+    vinyl_rohf_cc_pvdz_spectroscopic_is_not_slower => "vinyl-rohf-cc-pvdz-spectroscopic",
+    vinyl_uhf_hessian_cc_pvdz_chemical_is_not_slower => "vinyl-uhf-hessian-cc-pvdz-chemical",
+    benzyl_uhf_cc_pvdz_chemical_on_4_cores_is_not_slower => "benzyl-uhf-cc-pvdz-chemical" on 4,
 }
