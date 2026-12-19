@@ -37,23 +37,29 @@ const RESIDUAL: f64 = 1e-4;
 /// A minimum is soft when its lowest eigenvalue is below this (hartree; zero modes of broken
 /// symmetry, as rotating the spin density of triplet O₂ ROHF about the bond). Such minima have
 /// soft modes besides (C₂ RHF: 1.3e-3), along which the orbitals respond to the remaining
-/// commutator g by about g/λ, and so do forces and Hessians: soft minima are converged ten times
-/// tighter. Measured against PySCF, forces were off by 1.6e-6 (O₂ ROHF, fitted) at Chemical's
-/// 1e-6 and by 1e-7 (C₂ RHF) at Spectroscopic's 1e-8; both agree from a tenth.
+/// commutator g by about g/λ, and so do forces and Hessians: soft minima are converged a hundred
+/// times tighter. Measured against PySCF, forces were off by 1.6e-6 (O₂ ROHF, fitted) at
+/// Chemical's 1e-6, and by 1.8e-6 (C₂ RHF, fitted) even at a tenth of it.
 pub(super) const SOFT: f64 = 1e-3;
 
 /// The threshold soft minima are converged to (see [`SOFT`]).
 pub(super) fn soft_convergence(conv: f64) -> f64 {
-    0.1 * conv
+    0.01 * conv
 }
 
 /// Closed shells are checked below this gap between the frontier orbitals (hartree; 12.5 eV).
 pub(super) const CLOSED_GAP: f64 = 0.46;
 /// J/K builds a stability analysis takes, about (per spin): for the planner's estimate.
-pub(crate) const BUILDS: usize = 8;
-/// Davidson iterations at most, and start vectors besides the dense one.
+pub(crate) const BUILDS: usize = 20;
+/// Davidson iterations at most, and start vectors besides the two dense ones.
 const MAX_ITERATIONS: usize = 40;
 const START: usize = 3;
+/// Ritz pairs Davidson converges. One settled on the fourth eigenvector of NO₂ (UHF,
+/// aug-cc-pVDZ), at 0.10, and called a saddle point (−7.6e-4) stable on one core, though not on
+/// four; two did the same without the mixed start vector. Checked against dense orbital Hessians
+/// at the end points of 101 SCFs (39 closed shells, 31 open ones as UHF and as ROHF; 1 and 4
+/// cores), three with the mixed start vector missed no saddle point.
+const ROOTS: usize = 3;
 
 /// An orbital rotation: κ per set, on the free pairs.
 pub(super) type Rotation = Vec<Mat<f64>>;
@@ -220,30 +226,49 @@ pub(super) fn instability(
         })
         .collect();
     b.extend(orthonormal(o, &b, dense));
+    // And the same with signs from a fixed hash of the pair: deterministic, and without the
+    // symmetry of the molecule, which the dense vector has and Davidson keeps (a mode that breaks
+    // it, the difference of two degenerate pairs, was found only by rounding noise: N₂ triplet
+    // ROHF at 2 Å, on some core counts).
+    let sign = |s: usize, p: usize, q: usize| {
+        let mut h = (s as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15)
+            ^ (p as u64).wrapping_mul(0xbf58_476d_1ce4_e5b9)
+            ^ (q as u64).wrapping_mul(0x94d0_49bb_1331_11eb);
+        h ^= h >> 31;
+        h = h.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        if (h >> 40) & 1 == 0 { 1.0 } else { -1.0 }
+    };
+    let mixed = (0..nsets)
+        .map(|s| Mat::from_fn(nmo, nmo, |p, q| if o.free(s, p, q) { sign(s, p, q) / diag[s][(p, q)].abs().max(1e-2) } else { 0.0 }))
+        .collect();
+    b.extend(orthonormal(o, &b, mixed));
     let blocks = ints.blocks(o, closed)?;
     let ints = ints.with(&blocks);
     let mut ab = hessian(ctx, o, &b, closed, ints, jk)?;
     for it in 1..=MAX_ITERATIONS {
         let m = b.len();
         let g = Mat::from_fn(m, m, |i, j| 0.5 * (o.dot(&b[i], &ab[j]) + o.dot(&b[j], &ab[i])));
-        let (theta, y) = eigh(&g);
-        let theta = theta[0];
-        let combine = |vs: &[Vec<Mat<f64>>]| -> Vec<Mat<f64>> {
+        let (thetas, y) = eigh(&g);
+        let combine = |vs: &[Vec<Mat<f64>>], root: usize| -> Vec<Mat<f64>> {
             let mut out = zero();
             for (i, v) in vs.iter().enumerate() {
                 for s in 0..nsets {
-                    out[s] += &v[s] * faer::Scale(y[(i, 0)]);
+                    out[s] += &v[s] * faer::Scale(y[(i, root)]);
                 }
             }
             out
         };
-        let (x, ax) = (combine(&b), combine(&ab));
-        let r: Vec<Mat<f64>> = (0..nsets).map(|s| &ax[s] - &x[s] * faer::Scale(theta)).collect();
-        let rn = o.dot(&r, &r).sqrt();
-        // θ bounds the lowest eigenvalue from above: below the threshold it is an instability.
-        // Above it only the sign matters: a residual a tenth of θ settles it.
-        let correction = (theta >= UNSTABLE && rn >= RESIDUAL.max(0.1 * theta) && it < MAX_ITERATIONS)
-            .then(|| {
+        // The lowest ROOTS Ritz pairs, each corrected until its residual is a tenth of its value:
+        // θ₀ bounds the lowest eigenvalue from above, and below the threshold it is an
+        // instability; above it only the sign matters, but a single root can settle on a higher
+        // eigenvector that the start vectors favour while the lowest has hardly entered the space.
+        let (mut lowest, mut new) = (None, Vec::<Vec<Mat<f64>>>::new());
+        for root in 0..ROOTS.min(m) {
+            let theta = thetas[root];
+            let (x, ax) = (combine(&b, root), combine(&ab, root));
+            let r: Vec<Mat<f64>> = (0..nsets).map(|s| &ax[s] - &x[s] * faer::Scale(theta)).collect();
+            let rn = o.dot(&r, &r).sqrt();
+            if rn >= RESIDUAL.max(0.1 * theta.abs()) {
                 // Davidson: r / (diag − θ), orthogonalized against the space.
                 let t = (0..nsets)
                     .map(|s| {
@@ -256,10 +281,12 @@ pub(super) fn instability(
                         })
                     })
                     .collect();
-                orthonormal(o, &b, t)
-            })
-            .flatten();
-        let Some(t) = correction else {
+                new.extend(orthonormal(o, &[b.as_slice(), new.as_slice()].concat(), t));
+            }
+            lowest.get_or_insert((theta, x, rn));
+        }
+        let (theta, x, rn) = lowest.expect("a root");
+        if theta < UNSTABLE || new.is_empty() || it == MAX_ITERATIONS {
             ctx.progress(&format!(
                 "  stability: lowest orbital Hessian eigenvalue {theta:.2e} (residual {rn:.0e}, {} vectors) {:.2} s",
                 b.len(),
@@ -270,9 +297,9 @@ pub(super) fn instability(
             }
             let norm = o.dot(&x, &x).sqrt();
             return Ok((theta, Some(x.iter().map(|k| k * faer::Scale(1.0 / norm)).collect())));
-        };
-        ab.extend(hessian(ctx, o, std::slice::from_ref(&t), closed, ints, jk)?);
-        b.push(t);
+        }
+        ab.extend(hessian(ctx, o, &new, closed, ints, jk)?);
+        b.extend(new);
     }
     unreachable!("Davidson returns by its last iteration")
 }
