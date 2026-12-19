@@ -43,6 +43,7 @@ mod jk_direct;
 mod jk_s8;
 mod linalg;
 mod mo_ints;
+mod open_shell;
 mod orthogonalize;
 #[cfg(test)]
 mod reference_tests;
@@ -53,7 +54,7 @@ mod tests;
 
 use faer::{Mat, Scale};
 
-use crate::input::Molecule;
+use crate::input::{Molecule, Reference};
 use crate::planner::{Edge, Eri, Estimate, Kind, Model, PlanCtx, RunCtx, Shape, Value};
 use diis::Diis;
 use linalg::{dot, max_abs};
@@ -79,19 +80,75 @@ pub fn edges() -> Vec<Box<dyn Edge>> {
     ]
 }
 
-/// Converged closed-shell RHF solution.
+/// Converged SCF solution.
 #[derive(Clone, Debug)]
 pub struct ScfResult {
     pub energy: f64,
     pub e_one: f64,
     pub e_two: f64,
     pub enuc: f64,
+    /// Orbital energies (ascending) and orbitals (columns): of the α electrons for UHF; for ROHF
+    /// the eigenvalues of Roothaan's effective Fock matrix (see `open_shell.rs`).
     pub mo_energy: Vec<f64>,
     pub mo_coeff: Mat<f64>,
+    /// UHF: orbital energies and orbitals of the β electrons.
+    pub beta: Option<(Vec<f64>, Mat<f64>)>,
     pub iterations: usize,
+    /// Occupied orbitals: doubly occupied ones of a closed shell, those of the α electrons in an
+    /// open shell.
     pub nocc: usize,
+    pub nalpha: usize,
+    pub nbeta: usize,
+    pub reference: Reference,
+    /// Open shells: the Fock matrices of the α and β electrons (AO basis) at the solution.
+    pub focks: Option<[Mat<f64>; 2]>,
+    /// ⟨S²⟩ of the determinant.
+    pub s2: f64,
     /// The energy this solution belongs to.
     pub model: crate::planner::Model,
+}
+
+impl ScfResult {
+    /// Orbitals and occupied count of the electrons of spin `s` (0: α, 1: β). Restricted
+    /// references share their orbitals between the spins.
+    pub fn spin(&self, s: usize) -> (&Mat<f64>, usize) {
+        match (s, &self.beta) {
+            (0, _) => (&self.mo_coeff, self.nalpha),
+            (_, Some((_, c))) => (c, self.nbeta),
+            (_, None) => (&self.mo_coeff, self.nbeta),
+        }
+    }
+
+    /// A closed-shell solution: no β orbitals or spin Fock matrices of its own.
+    #[allow(clippy::too_many_arguments)]
+    fn closed(
+        energy: f64,
+        e_one: f64,
+        e_two: f64,
+        enuc: f64,
+        mo_energy: Vec<f64>,
+        mo_coeff: Mat<f64>,
+        iterations: usize,
+        nocc: usize,
+    ) -> ScfResult {
+        ScfResult {
+            energy,
+            e_one,
+            e_two,
+            enuc,
+            mo_energy,
+            mo_coeff,
+            beta: None,
+            iterations,
+            nocc,
+            nalpha: nocc,
+            nbeta: nocc,
+            reference: Reference::Restricted,
+            focks: None,
+            s2: 0.0,
+            model: Model::Exact,
+        }
+    }
 }
 
 pub(crate) const MAX_ITER: usize = 128;
@@ -142,14 +199,18 @@ impl Edge for Scf {
     }
 
     fn estimate(&self, inputs: &[&Shape], ctx: &mut PlanCtx) -> Option<(Estimate, Shape)> {
-        let [_, _, _, Shape::Eri(eri), Shape::Orthogonalizer { nbf, nmo }, density] = inputs else {
+        let [Shape::Molecule { reference, .. }, _, _, Shape::Eri(eri), Shape::Orthogonalizer { nbf, nmo }, density] =
+            inputs
+        else {
             return None;
         };
         let Shape::Density { nocc, scf_iterations, .. } = **density else { return None };
+        // Open shells: J and K of the α and of the β density in every iteration.
+        let spins = if *reference == Reference::Restricted { 1 } else { 2 };
         let jk = ctx.subplan(
             Kind::Jk,
             &[(Kind::Eri, Shape::Eri(eri.clone())), (Kind::Density, (*density).clone())],
-            scf_iterations,
+            spins * scf_iterations,
         )?;
         let n = *nbf as f64;
         let (cores, time) = crate::par::best_cores(ctx.cores(), |c| scf_iterations as f64 * dense_time(*nbf, c));
@@ -158,7 +219,7 @@ impl Edge for Scf {
             Estimate { disk_bytes: 0, time_s: time, memory_bytes: ((2 * DIIS_SPACE + 8) as f64 * n * n * 8.0) as u64 };
         let fitted = matches!(eri.layout, crate::planner::EriLayout::Df | crate::planner::EriLayout::DfDirect);
         let model = if fitted { Model::Fitted } else { Model::Exact };
-        Some((jk.then(dense), Shape::Scf { nbf: *nbf, nmo: *nmo, nocc, model }))
+        Some((jk.then(dense), Shape::Scf { nbf: *nbf, nmo: *nmo, nocc, model, reference: *reference }))
     }
 
     fn run(&self, inputs: &[&Value], ctx: &mut RunCtx) -> Result<Value, String> {
@@ -171,13 +232,18 @@ impl Edge for Scf {
         // incremental builds.
         let incremental = !matches!(eri, Value::Eri(Eri::Df(_) | Eri::DfDirect(_)));
         let conv = ctx.accuracy().scf_gradient();
-        let mut r =
-            iterate(ctx, mol.molecule(), s.mat(), h.mat(), x, d0.mat(), conv, incremental, |ctx, dv| {
-                match ctx.run_sub(Kind::Jk, &[(Kind::Eri, eri), (Kind::Density, &Value::Mat(dv.clone()))])? {
-                    Value::Jk { j, k } => Ok((j, k)),
-                    _ => unreachable!(),
-                }
-            })?;
+        let jk = |ctx: &mut RunCtx, dv: &Mat<f64>| match ctx
+            .run_sub(Kind::Jk, &[(Kind::Eri, eri), (Kind::Density, &Value::Mat(dv.clone()))])?
+        {
+            Value::Jk { j, k } => Ok((j, k)),
+            _ => unreachable!(),
+        };
+        let mol = mol.molecule();
+        let mut r = if mol.reference == Reference::Restricted {
+            iterate(ctx, mol, s.mat(), h.mat(), x, d0.mat(), conv, incremental, jk)?
+        } else {
+            open_shell::iterate(ctx, mol, s.mat(), h.mat(), x, d0.mat(), conv, incremental, jk)?
+        };
         r.model = if incremental { Model::Exact } else { Model::Fitted };
         Ok(Value::Scf(Box::new(r)))
     }
@@ -239,17 +305,7 @@ fn iterate(
 
         if iter > 1 && err_max < conv && tolerance < 0.1 * conv {
             let (mo_energy, mo_coeff) = orthogonalize::solve(x, &f);
-            return Ok(ScfResult {
-                energy: e,
-                e_one,
-                e_two,
-                enuc,
-                mo_energy,
-                mo_coeff,
-                iterations: iter,
-                nocc,
-                model: Model::Exact,
-            });
+            return Ok(ScfResult::closed(e, e_one, e_two, enuc, mo_energy, mo_coeff, iter, nocc));
         }
 
         let f = diis.extrapolate(f, err);
@@ -263,4 +319,10 @@ fn iterate(
 fn density(c: &Mat<f64>, nocc: usize) -> Mat<f64> {
     let cocc = c.subcols(0, nocc);
     cocc * cocc.transpose() * Scale(2.0)
+}
+
+/// Density of one spin, C_occ C_occᵀ over the first `nocc` orbitals.
+pub(crate) fn spin_density(c: &Mat<f64>, nocc: usize) -> Mat<f64> {
+    let cocc = c.subcols(0, nocc);
+    cocc * cocc.transpose()
 }

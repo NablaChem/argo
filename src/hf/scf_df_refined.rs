@@ -54,7 +54,7 @@ impl Edge for DfRefined {
 
     fn estimate(&self, inputs: &[&Shape], ctx: &mut PlanCtx) -> Option<(Estimate, Shape)> {
         let [
-            Shape::Molecule { nelec, multiplicity, .. },
+            Shape::Molecule { nelec, multiplicity, reference: crate::input::Reference::Restricted, .. },
             Shape::Basis { nbf, screened_pair_work, screened_pair_functions, .. },
             Shape::Basis { nbf: naux, work: aux_work, .. },
             _,
@@ -86,7 +86,13 @@ impl Edge for DfRefined {
         let (cores, _) = crate::par::best_cores(ctx.cores(), |c| fitted(c).time_s);
         ctx.use_cores(cores);
         let cost = fitted(cores).then(exact);
-        Some((cost, Shape::Scf { nbf: *nbf, nmo: *nmo, nocc, model: crate::planner::Model::Exact }))
+        Some((cost, Shape::Scf {
+                nbf: *nbf,
+                nmo: *nmo,
+                nocc,
+                model: crate::planner::Model::Exact,
+                reference: crate::input::Reference::Restricted,
+            }))
     }
 
     fn run(&self, inputs: &[&Value], ctx: &mut RunCtx) -> Result<Value, String> {
@@ -130,17 +136,7 @@ impl Edge for DfRefined {
             ctx.progress(&format!("  exact build {:>2}  E={energy:.12}  err={err:.2e}", build + 1));
             if err < conv {
                 let (mo_energy, mo_coeff) = orthogonalize::solve(x, &f);
-                let result = ScfResult {
-                    energy,
-                    e_one,
-                    e_two,
-                    enuc: r.enuc,
-                    mo_energy,
-                    mo_coeff,
-                    iterations: build + 1,
-                    nocc: r.nocc,
-                    model: crate::planner::Model::Exact,
-                };
+                let result = ScfResult::closed(energy, e_one, e_two, r.enuc, mo_energy, mo_coeff, build + 1, r.nocc);
                 return Ok(Value::Scf(Box::new(result)));
             }
             let (jf, kf) = jk_df(&t, &d, false)?;

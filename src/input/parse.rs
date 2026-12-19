@@ -51,7 +51,7 @@ pub fn parse(text: &str) -> Result<Request, String> {
     if symbols.is_empty() {
         return Err("no atoms after the line 'charge multiplicity'".into());
     }
-    let molecule = Molecule::new(symbols, coords, charge, multiplicity, basis.clone())?;
+    let molecule = Molecule::new(symbols, coords, charge, multiplicity, basis.clone())?.with_method(&method)?;
     Ok(Request { method, basis, accuracy, properties, molecule, steering: Steering::default() })
 }
 

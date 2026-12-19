@@ -40,17 +40,17 @@ fn plan_with_input_prints_the_estimated_graph_and_computes_nothing() {
     assert!(!dot.contains("it   1"));
 }
 
-/// Restricted HF has no plan for a triplet: the graph shows why (the closed-shell guesses are not
-/// applicable, so the SCF is never reached), and the exit status reports the failure.
+/// No plan fits in 1 kB of memory: the graph shows why (every algorithm with its memory, and the
+/// least a plan needs), and the exit status reports the failure.
 #[test]
 fn plan_of_an_impossible_request_still_prints_the_graph_and_fails() {
-    let input = scratch("triplet.inp", &H2.replace("0 1", "0 3"));
-    let out = argo(&["plan", input.to_str().unwrap()]);
+    let input = scratch("tiny.inp", H2);
+    let out = argo(&["plan", input.to_str().unwrap(), "--max-memory", "1KB"]);
     assert!(!out.status.success());
     let dot = String::from_utf8(out.stdout).unwrap();
     assert!(dot.starts_with("digraph argo {"));
-    assert!(dot.contains("cannot produce [Scf]"));
-    assert!(dot.contains(r#""hf.guess.sad" [label="hf.guess.sad\nnot applicable""#), "{dot}");
+    assert!(dot.contains("cannot produce [Scf] within 1 kB of memory"), "{dot}");
+    assert!(dot.contains(r#""hf.guess.sad" [label="hf.guess.sad\n"#), "{dot}");
     assert!(!dot.contains("bold"));
     assert!(String::from_utf8_lossy(&out.stderr).contains("error: no plan: cannot produce [Scf]"));
 }
@@ -73,8 +73,7 @@ fn estimate_prints_the_expected_cost_and_computes_nothing() {
     let text = String::from_utf8(out.stdout).unwrap();
     assert!(text.starts_with("estimate: ") && text.contains("memory") && text.contains("hf.scf"), "{text}");
     assert!(!text.contains("it   1"));
-    let triplet = scratch("triplet-e.inp", &H2.replace("0 1", "0 3"));
-    let out = argo(&["estimate", triplet.to_str().unwrap()]);
+    let out = argo(&["estimate", input.to_str().unwrap(), "--max-memory", "1KB"]);
     assert_eq!(out.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&out.stderr).contains("error: no plan"));
 }

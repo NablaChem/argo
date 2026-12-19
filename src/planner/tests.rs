@@ -87,7 +87,7 @@ fn graph() -> Vec<Box<dyn Edge>> {
 }
 
 fn molecule() -> Vec<(Kind, Shape)> {
-    vec![(Kind::Molecule, Shape::Molecule { natm: 1, nelec: 2, multiplicity: 1 })]
+    vec![(Kind::Molecule, Shape::Molecule { natm: 1, nelec: 2, multiplicity: 1, reference: crate::input::Reference::Restricted })]
 }
 
 fn steer(force: &[&str], forbid: &[&str]) -> Steering {

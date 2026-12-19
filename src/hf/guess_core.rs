@@ -1,10 +1,11 @@
-//! `hf.guess.core`: initial density from the core Hamiltonian (electron repulsion ignored).
+//! `hf.guess.core`: initial density from the core Hamiltonian (electron repulsion ignored): its
+//! lowest orbitals occupied by the α and β electrons.
 //!
 //! Cheap but far from the solution, so the SCF needs more iterations than from better guesses. The
 //! predicted iteration count is part of the output shape, which lets the planner weigh a cheap
 //! guess against a better one.
 
-use super::{density, orthogonalize};
+use super::{orthogonalize, spin_density};
 use crate::planner::{Edge, Estimate, Kind, PlanCtx, RunCtx, Shape, Value};
 
 /// Typical SCF iterations from this guess.
@@ -32,19 +33,21 @@ impl Edge for CoreGuess {
         let [Shape::Molecule { nelec, multiplicity, .. }, _, Shape::Orthogonalizer { nbf, nmo }] = inputs else {
             return None;
         };
-        // Closed shell (singlet) only, and the occupied orbitals must fit.
-        if *multiplicity != 1 || nelec % 2 != 0 || nelec / 2 > *nmo {
+        // The occupied orbitals (of the α electrons) must fit.
+        let nalpha = (nelec + *multiplicity as usize - 1) / 2;
+        if nalpha > *nmo {
             return None;
         }
         let n = *nbf as f64;
         let cost =
             Estimate { disk_bytes: 0, time_s: SECONDS_PER_N3 * n.powi(3), memory_bytes: (4.0 * n * n * 8.0) as u64 };
-        Some((cost, Shape::Density { nbf: *nbf, nocc: nelec / 2, scf_iterations: SCF_ITERATIONS }))
+        Some((cost, Shape::Density { nbf: *nbf, nocc: nalpha, scf_iterations: SCF_ITERATIONS }))
     }
 
     fn run(&self, inputs: &[&Value], _: &mut RunCtx) -> Result<Value, String> {
         let [mol, h, x] = inputs else { unreachable!() };
+        let mol = mol.molecule();
         let (_, c) = orthogonalize::solve(x.mat(), h.mat());
-        Ok(Value::Mat(density(&c, mol.molecule().nelec() / 2)))
+        Ok(Value::Mat(spin_density(&c, mol.nalpha()) + spin_density(&c, mol.nbeta())))
     }
 }

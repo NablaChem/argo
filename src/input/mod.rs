@@ -7,13 +7,14 @@ mod tests;
 
 use std::path::Path;
 
-pub use molecule::{Molecule, atomic_number};
+pub use molecule::{Molecule, Reference, atomic_number};
 pub use parse::{ANGSTROM_PER_BOHR, parse};
 
 use crate::planner::{Accuracy, Kind, Steering, Value};
 
-/// Methods (overall physical models) that can be requested.
-pub const METHODS: &[&str] = &["hf"];
+/// Methods (overall physical models) that can be requested: Hartree-Fock, restricted for closed
+/// shells and unrestricted for open ones (`hf`), or the reference named (see [`Reference::of`]).
+pub const METHODS: &[&str] = &["hf", "rhf", "uhf", "rohf"];
 
 /// Properties and their optional flavors (treatments).
 pub const PROPERTIES: &[(&str, &[&str])] =
@@ -34,9 +35,9 @@ impl Property {
     /// The node of the planner graph that holds this property.
     pub fn target(&self, method: &str) -> Result<Kind, String> {
         match (method, self.name.as_str()) {
-            ("hf", "energy") => Ok(Kind::Scf),
-            ("hf", "forces") => Ok(Kind::Gradient),
-            ("hf", "hessian") => Ok(Kind::Hessian),
+            ("hf" | "rhf" | "uhf" | "rohf", "energy") => Ok(Kind::Scf),
+            ("hf" | "rhf" | "uhf" | "rohf", "forces") => Ok(Kind::Gradient),
+            ("hf" | "rhf" | "uhf" | "rohf", "hessian") => Ok(Kind::Hessian),
             (m, p) => Err(format!("{p} with {m} is not available yet")),
         }
     }

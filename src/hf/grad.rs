@@ -15,6 +15,7 @@ use faer::Mat;
 use super::derivs::{densities, eri_gradient, eri_hessian_and_fock};
 use super::df_derivs::Fitting;
 use super::{mo_ints, response};
+use crate::input::Reference;
 use crate::integrals::one_deriv;
 use crate::planner::{Edge, Estimate, Kind, Model, PlanCtx, RunCtx, Shape, Value};
 
@@ -42,7 +43,7 @@ impl Edge for GradExact {
     }
 
     fn estimate(&self, inputs: &[&Shape], ctx: &mut PlanCtx) -> Option<(Estimate, Shape)> {
-        let [Shape::Molecule { natm, .. }, Shape::Basis { nbf, screened_pair_work: w, .. }, Shape::Scf { .. }] = inputs
+        let [Shape::Molecule { natm, .. }, Shape::Basis { nbf, screened_pair_work: w, .. }, Shape::Scf { reference: Reference::Restricted, .. }] = inputs
         else {
             return None;
         };
@@ -94,7 +95,7 @@ impl Edge for HessExact {
         let [
             Shape::Molecule { natm, .. },
             Shape::Basis { nbf, screened_pair_work: w, .. },
-            Shape::Scf { nmo, nocc, .. },
+            Shape::Scf { nmo, nocc, reference: Reference::Restricted, .. },
         ] = inputs
         else {
             return None;
@@ -149,7 +150,7 @@ fn fitted_cost(inputs: &[&Shape], hessian: bool, ctx: &PlanCtx) -> Option<(Estim
         Shape::Molecule { natm, .. },
         Shape::Basis { nbf, screened_pair_work: w, .. },
         Shape::Basis { nbf: naux, work: aux_work, .. },
-        Shape::Scf { nmo, nocc, .. },
+        Shape::Scf { nmo, nocc, reference: Reference::Restricted, .. },
     ] = inputs
     else {
         return None;

@@ -4,7 +4,7 @@ use faer::Mat;
 
 use super::jk_s8::jk_s8;
 use super::linalg::{pair, sym_from_accumulator};
-use crate::input::Molecule;
+use crate::input::{Molecule, Reference};
 use crate::planner::{Accuracy, Eri, Kind, Planner, Steering, Value};
 
 /// J/K kernel against the definition J_ij = Σ (ij|kl) D_kl, K_ij = Σ (ik|jl) D_kl.
@@ -64,20 +64,36 @@ fn h2_sto3g_through_the_planner() {
     assert!((r.energy - -1.1167).abs() < 2e-4, "E = {}", r.energy);
 }
 
-/// Restricted closed-shell HF has no plan for a triplet, even with an even electron count.
+/// A triplet is solved by unrestricted HF unless restricted open-shell HF is asked for. In a
+/// minimal basis the triplet of H₂ has a single determinant (σg and σu, both α), so both give its
+/// energy, h_gg + h_uu + J_gu − K_gu + 1/R = −0.5317 Eh (Szabo & Ostlund, §3.5.2: R = 1.4 bohr).
 #[test]
-fn rhf_refuses_open_shells() {
-    let mol =
-        Molecule::new(vec!["H".into(), "H".into()], vec![[0.0; 3], [0.0, 0.0, 1.4]], 0, 3, "sto-3g".into()).unwrap();
-    let shapes = vec![
-        (Kind::Molecule, Value::Molecule(mol).shape()),
-        (Kind::Overlap, crate::planner::Shape::Mat { n: 2 }),
-        (Kind::Hcore, crate::planner::Shape::Mat { n: 2 }),
-        (Kind::Eri, Value::Eri(Eri::S8Packed(vec![0.0; 6])).shape()),
-    ];
-    let edges = super::edges();
-    let planner = Planner::new(&edges, Accuracy::Chemical, u64::MAX, &Steering::default()).unwrap();
-    assert!(planner.solve(&shapes, &[Kind::Scf]).is_err());
+fn triplet_h2_in_a_minimal_basis_has_one_determinant() {
+    for (method, reference) in [("hf", Reference::Unrestricted), ("rohf", Reference::RestrictedOpen)] {
+        let mol = Molecule::new(vec!["H".into(), "H".into()], vec![[0.0; 3], [0.0, 0.0, 1.4]], 0, 3, "sto-3g".into())
+            .unwrap()
+            .with_method(method)
+            .unwrap();
+        let s = Mat::from_fn(2, 2, |i, j| if i == j { 1.0 } else { 0.6593 });
+        let h = Mat::from_fn(2, 2, |i, j| if i == j { -1.1204 } else { -0.9584 });
+        let eri = vec![0.7746, 0.4441, 0.2970, 0.5697, 0.4441, 0.7746];
+        let given = vec![
+            (Kind::Molecule, Value::Molecule(mol)),
+            (Kind::Overlap, Value::Mat(s)),
+            (Kind::Hcore, Value::Mat(h)),
+            (Kind::Eri, Value::Eri(Eri::S8Packed(eri))),
+        ];
+        let shapes: Vec<_> = given.iter().map(|(k, v)| (*k, v.shape())).collect();
+        let edges = super::edges();
+        let planner = Planner::new(&edges, Accuracy::Chemical, u64::MAX, &Steering::default()).unwrap();
+        let plan = planner.solve(&shapes, &[Kind::Scf]).unwrap();
+        let out = planner.execute(&plan, given).unwrap();
+        let Value::Scf(r) = &out[0].1 else { panic!("not an SCF result") };
+        assert_eq!((r.reference, r.nalpha, r.nbeta), (reference, 2, 0));
+        let expected = -1.2528 - 0.4756 + 0.6636 - 0.1813 + 1.0 / 1.4;
+        assert!((r.energy - expected).abs() < 3e-4, "{method}: E = {}, expected {expected}", r.energy);
+        assert!((r.s2 - 2.0).abs() < 1e-10, "{method}: <S²> = {}", r.s2);
+    }
 }
 
 const WATER: &str = "hf/cc-pvtz\n0 1\nO 0.0 0.0 0.1173\nH 0.0 0.7572 -0.4692\nH 0.0 -0.7572 -0.4692\n";

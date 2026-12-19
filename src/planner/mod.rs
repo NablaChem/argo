@@ -15,7 +15,7 @@ use faer::Mat;
 use serde_json::{Value as Json, json};
 
 use crate::hf::ScfResult;
-use crate::input::Molecule;
+use crate::input::{Molecule, Reference};
 use crate::integrals::Basis;
 
 pub use execute::RunCtx;
@@ -95,6 +95,7 @@ pub enum Shape {
         natm: usize,
         nelec: usize,
         multiplicity: u32,
+        reference: Reference,
     },
     /// Basis functions on the atoms; `pair_work` measures the cost of all two-electron
     /// integrals, `screened_pair_work` that of the significant ones.
@@ -126,11 +127,13 @@ pub enum Shape {
     Jk {
         nbf: usize,
     },
+    /// `nocc`: occupied orbitals, those of the α electrons in an open shell.
     Scf {
         nbf: usize,
         nmo: usize,
         nocc: usize,
         model: Model,
+        reference: Reference,
     },
     Gradient {
         natm: usize,
@@ -241,7 +244,12 @@ impl Value {
     /// Shape of a value that is given rather than planned.
     pub fn shape(&self) -> Shape {
         match self {
-            Value::Molecule(m) => Shape::Molecule { natm: m.natm(), nelec: m.nelec(), multiplicity: m.multiplicity },
+            Value::Molecule(m) => Shape::Molecule {
+                natm: m.natm(),
+                nelec: m.nelec(),
+                multiplicity: m.multiplicity,
+                reference: m.reference,
+            },
             Value::Basis(b) => Shape::Basis {
                 nbf: b.nbf,
                 nshell: b.shells.len(),
@@ -284,7 +292,13 @@ impl Value {
             }),
             Value::Jk { j, .. } => Shape::Jk { nbf: j.nrows() },
             Value::Scf(r) => {
-                Shape::Scf { nbf: r.mo_coeff.nrows(), nmo: r.mo_coeff.ncols(), nocc: r.nocc, model: r.model }
+                Shape::Scf {
+                    nbf: r.mo_coeff.nrows(),
+                    nmo: r.mo_coeff.ncols(),
+                    nocc: r.nocc,
+                    model: r.model,
+                    reference: r.reference,
+                }
             }
             Value::Gradient { gradient, model, .. } => Shape::Gradient { natm: gradient.len(), model: *model },
             Value::Hessian { hessian, model, .. } => Shape::Hessian { natm: hessian.nrows() / 3, model: *model },
@@ -294,17 +308,29 @@ impl Value {
     /// Machine-readable result.
     pub fn to_json(&self) -> Json {
         match self {
-            Value::Scf(r) => json!({
-                "kind": "scf",
-                "energy": r.energy,
-                "one_electron_energy": r.e_one,
-                "two_electron_energy": r.e_two,
-                "nuclear_repulsion_energy": r.enuc,
-                "iterations": r.iterations,
-                "nocc": r.nocc,
-                "mo_energies": r.mo_energy,
-                "model": format!("{:?}", r.model).to_lowercase(),
-            }),
+            Value::Scf(r) => {
+                let mut j = json!({
+                    "kind": "scf",
+                    "reference": r.reference.name(),
+                    "energy": r.energy,
+                    "one_electron_energy": r.e_one,
+                    "two_electron_energy": r.e_two,
+                    "nuclear_repulsion_energy": r.enuc,
+                    "iterations": r.iterations,
+                    "nocc": r.nocc,
+                    "mo_energies": r.mo_energy,
+                    "model": format!("{:?}", r.model).to_lowercase(),
+                });
+                if r.reference != Reference::Restricted {
+                    j["nalpha"] = r.nalpha.into();
+                    j["nbeta"] = r.nbeta.into();
+                    j["s2"] = r.s2.into();
+                }
+                if let Some((eb, _)) = &r.beta {
+                    j["mo_energies_beta"] = json!(eb);
+                }
+                j
+            }
             Value::Gradient { energy, gradient, model } => json!({
                 "kind": "forces",
                 "energy": energy,

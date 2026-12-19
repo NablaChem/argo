@@ -13,6 +13,7 @@ use faer::Mat;
 use super::derivs::{densities, eri_fock_derivatives, eri_hessian, eri_hessian_and_fock};
 use super::jk_direct::jk_direct_many;
 use super::response;
+use crate::input::Reference;
 use crate::integrals::one_deriv;
 use crate::planner::{Accuracy, Edge, Eri, EriLayout, Estimate, Kind, Model, PlanCtx, RunCtx, Shape, Value};
 
@@ -85,7 +86,7 @@ impl Edge for HessExactCphf {
         let [
             Shape::Molecule { natm, .. },
             Shape::Basis { nbf, screened_pair_work: w, screened_pair_functions: spf, .. },
-            Shape::Scf { nmo, nocc, model: Model::Exact, .. },
+            Shape::Scf { nmo, nocc, model: Model::Exact, reference: Reference::Restricted, .. },
             eri @ Shape::Eri(e),
         ] = inputs
         else {
@@ -308,7 +309,7 @@ impl Edge for HessDfCphf {
             Shape::Molecule { natm, .. },
             Shape::Basis { nbf, screened_pair_work: w, .. },
             Shape::Basis { nbf: naux, work: aux_work, .. },
-            Shape::Scf { nmo, nocc, model: Model::Fitted, .. },
+            Shape::Scf { nmo, nocc, model: Model::Fitted, reference: Reference::Restricted, .. },
             eri @ Shape::Eri(e),
         ] = inputs
         else {

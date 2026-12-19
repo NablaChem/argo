@@ -1,4 +1,41 @@
-//! Molecule: atoms, positions (bohr), charge, multiplicity and basis set name.
+//! Molecule: atoms, positions (bohr), charge, multiplicity, basis set name and the kind of
+//! determinant the SCF solves for.
+
+/// The kind of Slater determinant the SCF solves for: part of the physical model, like the basis.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reference {
+    /// Closed shell, every spatial orbital doubly occupied (RHF).
+    Restricted,
+    /// Spatial orbitals of their own for α and β electrons (UHF).
+    Unrestricted,
+    /// One set of spatial orbitals, doubly occupied, singly occupied (α) and empty (ROHF).
+    RestrictedOpen,
+}
+
+impl Reference {
+    /// The reference a method asks for: `hf` is restricted for closed shells and unrestricted for
+    /// open ones (PySCF's `scf.HF`); `rhf` and `rohf` are restricted, open-shell where the
+    /// multiplicity asks for it; `uhf` is unrestricted even for closed shells.
+    pub fn of(method: &str, multiplicity: u32) -> Option<Reference> {
+        let closed = multiplicity == 1;
+        match method {
+            "hf" if closed => Some(Reference::Restricted),
+            "hf" => Some(Reference::Unrestricted),
+            "rhf" | "rohf" if closed => Some(Reference::Restricted),
+            "rhf" | "rohf" => Some(Reference::RestrictedOpen),
+            "uhf" => Some(Reference::Unrestricted),
+            _ => None,
+        }
+    }
+
+    pub fn name(&self) -> &'static str {
+        match self {
+            Reference::Restricted => "rhf",
+            Reference::Unrestricted => "uhf",
+            Reference::RestrictedOpen => "rohf",
+        }
+    }
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Molecule {
@@ -7,10 +44,12 @@ pub struct Molecule {
     pub charge: i32,
     pub multiplicity: u32,
     pub basis: String,
+    pub reference: Reference,
 }
 
 impl Molecule {
-    /// Validates element symbols, charge and multiplicity.
+    /// Validates element symbols, charge and multiplicity. The reference is that of `hf`:
+    /// restricted for closed shells, unrestricted for open ones.
     pub fn new(
         symbols: Vec<String>,
         coords_bohr: Vec<[f64; 3]>,
@@ -24,7 +63,8 @@ impl Molecule {
         for s in &symbols {
             atomic_number(s).ok_or_else(|| format!("unknown element '{s}'"))?;
         }
-        let m = Self { symbols, coords_bohr, charge, multiplicity, basis };
+        let reference = Reference::of("hf", multiplicity).expect("hf has a reference for every multiplicity");
+        let m = Self { symbols, coords_bohr, charge, multiplicity, basis, reference };
         let protons: i64 = m.charges().iter().map(|&z| z as i64).sum();
         let nelec = protons - charge as i64;
         if nelec < 0 {
@@ -37,8 +77,24 @@ impl Molecule {
         Ok(m)
     }
 
+    /// The same molecule with the reference of `method` (see [`Reference::of`]).
+    pub fn with_method(self, method: &str) -> Result<Self, String> {
+        let reference = Reference::of(method, self.multiplicity).ok_or_else(|| format!("unknown method '{method}'"))?;
+        Ok(Self { reference, ..self })
+    }
+
     pub fn natm(&self) -> usize {
         self.symbols.len()
+    }
+
+    /// Electrons of spin α: the majority spin (multiplicity 2S + 1, S = (nα − nβ)/2).
+    pub fn nalpha(&self) -> usize {
+        (self.nelec() + self.multiplicity as usize - 1) / 2
+    }
+
+    /// Electrons of spin β.
+    pub fn nbeta(&self) -> usize {
+        self.nelec() - self.nalpha()
     }
 
     /// Nuclear charges.
@@ -90,8 +146,28 @@ mod tests {
         )
         .unwrap();
         assert_eq!(m.nelec(), 10);
+        assert_eq!((m.nalpha(), m.nbeta(), m.reference), (5, 5, Reference::Restricted));
         assert!(m.nuclear_repulsion() > 9.0);
         assert!(Molecule::new(vec!["Xx".into()], vec![[0.0; 3]], 0, 1, "x".into()).is_err());
         assert!(Molecule::new(vec!["H".into()], vec![[0.0; 3]], 0, 1, "x".into()).is_err());
+    }
+
+    /// Triplet O₂: 9 α and 7 β electrons. `hf` and `uhf` solve for an unrestricted determinant,
+    /// `rhf` and `rohf` for a restricted open-shell one; a closed shell is restricted unless
+    /// `uhf` asks otherwise.
+    #[test]
+    fn methods_choose_the_reference_by_multiplicity() {
+        let o2 = Molecule::new(vec!["O".into(), "O".into()], vec![[0.0; 3], [0.0, 0.0, 2.28]], 0, 3, "x".into()).unwrap();
+        assert_eq!((o2.nalpha(), o2.nbeta()), (9, 7));
+        let r = |method: &str, m: &Molecule| m.clone().with_method(method).unwrap().reference;
+        assert_eq!(r("hf", &o2), Reference::Unrestricted);
+        assert_eq!(r("uhf", &o2), Reference::Unrestricted);
+        assert_eq!(r("rhf", &o2), Reference::RestrictedOpen);
+        assert_eq!(r("rohf", &o2), Reference::RestrictedOpen);
+        let h2 = Molecule::new(vec!["H".into(), "H".into()], vec![[0.0; 3], [0.0, 0.0, 1.4]], 0, 1, "x".into()).unwrap();
+        assert_eq!(r("hf", &h2), Reference::Restricted);
+        assert_eq!(r("rohf", &h2), Reference::Restricted);
+        assert_eq!(r("uhf", &h2), Reference::Unrestricted);
+        assert!(h2.with_method("mp2").is_err());
     }
 }

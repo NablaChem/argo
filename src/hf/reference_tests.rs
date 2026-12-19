@@ -26,8 +26,30 @@ fn compare(case: &Case, report: &mut Report) {
                     if suffix.is_empty() {
                         report.compare(case, "nuclear_repulsion", r.enuc);
                         report.compare(case, "one_electron_energy", r.e_one);
-                        report.compare(case, "homo", r.mo_energy[r.nocc - 1]);
-                        report.compare(case, "lumo", r.mo_energy[r.nocc]);
+                        match &r.beta {
+                            // UHF: frontier orbitals of each spin.
+                            Some((eb, _)) => {
+                                // (One electron: PySCF gives orbital energies of the core
+                                // Hamiltonian, not compared.)
+                                for (e, n, spin) in [(&r.mo_energy, r.nalpha, "alpha"), (eb, r.nbeta, "beta")] {
+                                    if r.nalpha + r.nbeta > 1 {
+                                        if n > 0 {
+                                            report.compare(case, &format!("homo_{spin}"), e[n - 1]);
+                                        }
+                                        report.compare(case, &format!("lumo_{spin}"), e[n]);
+                                    }
+                                }
+                                report.compare(case, "s2", r.s2);
+                            }
+                            // ROHF orders its orbitals closed, open, virtual, each by energy.
+                            None if r.nalpha + r.nbeta > 1 => {
+                                let homo = r.mo_energy[..r.nocc].iter().fold(f64::MIN, |a, &b| a.max(b));
+                                report.compare(case, "homo", homo);
+                                report.compare(case, "lumo", r.mo_energy[r.nocc]);
+                            }
+                            // One electron: PySCF gives orbital energies of the core Hamiltonian.
+                            None => {}
+                        }
                     }
                 }
                 (Kind::Gradient, Value::Gradient { gradient, .. }) => {
@@ -63,4 +85,14 @@ fn check(reference: &str) {
 #[test]
 fn rhf_energies_and_derivatives_match_pyscf() {
     check("rhf");
+}
+
+#[test]
+fn uhf_energies_and_derivatives_match_pyscf() {
+    check("uhf");
+}
+
+#[test]
+fn rohf_energies_and_derivatives_match_pyscf() {
+    check("rohf");
 }

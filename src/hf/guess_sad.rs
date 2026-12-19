@@ -42,10 +42,12 @@ impl Edge for SadGuess {
     }
 
     fn estimate(&self, inputs: &[&Shape], _: &mut PlanCtx) -> Option<(Estimate, Shape)> {
-        let [Shape::Molecule { natm, nelec, multiplicity }, _, Shape::Orthogonalizer { nbf, nmo }] = inputs else {
+        let [Shape::Molecule { natm, nelec, multiplicity, .. }, _, Shape::Orthogonalizer { nbf, nmo }] = inputs else {
             return None;
         };
-        if *multiplicity != 1 || nelec % 2 != 0 || nelec / 2 > *nmo {
+        // The occupied orbitals (of the α electrons) must fit.
+        let nalpha = (nelec + *multiplicity as usize - 1) / 2;
+        if nalpha > *nmo {
             return None;
         }
         let n = *nbf as f64;
@@ -54,7 +56,7 @@ impl Edge for SadGuess {
             time_s: SECONDS_PER_ATOM * *natm as f64,
             memory_bytes: (2.0 * n * n * 8.0) as u64,
         };
-        Some((cost, Shape::Density { nbf: *nbf, nocc: nelec / 2, scf_iterations: SCF_ITERATIONS }))
+        Some((cost, Shape::Density { nbf: *nbf, nocc: nalpha, scf_iterations: SCF_ITERATIONS }))
     }
 
     fn run(&self, inputs: &[&Value], _: &mut RunCtx) -> Result<Value, String> {
@@ -104,6 +106,7 @@ pub(super) fn atomic_density_up_to(symbol: &str, basis_name: &str, lmax: usize) 
         charge: 0,
         multiplicity: 1,
         basis: basis_name.to_string(),
+        reference: crate::input::Reference::Restricted,
     };
     let full = Basis::new(&atom, basis_name)?;
     let z = crate::input::atomic_number(symbol).unwrap() as f64;
