@@ -64,6 +64,9 @@ ORBITALS = {
 HESSIAN_NOTE = {
     "rohf": "\nPySCF has no analytic ROHF Hessian: the Hessians are five-point central differences (step\n"
     "1e-3 bohr) of PySCF's analytic ROHF gradients, symmetrized.",
+    "uhf": "\nThe Hessians are five-point central differences (step 1e-3 bohr) of PySCF's analytic UHF\n"
+    "gradients, symmetrized: PySCF's analytic UHF Hessian differs from them by 1.4e-6 for HO2 in\n"
+    "6-31G (also with 300 CPHF cycles), and fails without β electrons.",
 }
 
 PYSCF = {
@@ -128,13 +131,18 @@ def solve(mol, fitted, dm0=None):
     mf.direct_scf_tol = 1e-14
     mf.max_cycle = 200
     mf.kernel(dm0)
+    if not mf.converged:
+        # DIIS crawls just above conv_tol_grad (ROHF HO2, displaced; PySCF's second-order solver
+        # stalls there at 3e-9): more of the same from where it stopped.
+        mf.max_cycle = 2000
+        mf.kernel(mf.make_rdm1())
     assert mf.converged
     return mf
 
 
 def hessian(mf, fitted):
     n = 3 * mol.natm
-    if METHOD != "rohf":
+    if METHOD == "rhf":
         h = mf.Hessian().kernel()
         return h.transpose(0, 2, 1, 3).reshape(n, n)
     x0 = mol.atom_coords()

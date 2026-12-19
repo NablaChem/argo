@@ -43,6 +43,7 @@ mod jk_direct;
 mod jk_s8;
 mod linalg;
 mod mo_ints;
+mod open_response;
 mod open_shell;
 mod orthogonalize;
 #[cfg(test)]

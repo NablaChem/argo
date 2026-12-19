@@ -301,3 +301,102 @@ pub fn response_df(t: &DfTensor, c: &Mat<f64>, nocc: usize, us: &[Mat<f64>]) -> 
     )?;
     Ok((0..nd).map(|k| v.subcols(k * nocc, nocc).to_owned()).collect())
 }
+
+/// Open shells: the two-electron responses v_c = C_sᵀ (J[D¹_α + D¹_β] − K[D¹_c]) C_s,o of both
+/// spins c, as [`response_df`] does for a closed shell. Spin c has the orbitals of its set and
+/// its occupied count in `cs`. Each response gives the occupied columns of U per spin
+/// (nmo × n_c), and D¹_c = X C_oᵀ + C_o Xᵀ with X = C_s U_c. Per auxiliary function, with
+/// Z_c = B^P X_c, M_c = C_sᵀ B^P C_o and O_c = C_oᵀ B^P C_o:
+///
+/// v_c += γ M_c − (C_sᵀ Z_c) O_c − M_c (C_oᵀ Z_c)ᵀ, γ = Σ_c 2 tr(C_oᵀ Z_c).
+pub fn response_df_open(
+    t: &DfTensor,
+    cs: [(&Mat<f64>, usize); 2],
+    us: &[[Mat<f64>; 2]],
+) -> Result<Vec<[Mat<f64>; 2]>, String> {
+    let (n, np, nd) = (t.nbf, t.pairs.len(), us.len());
+    let o = &t.order;
+    // Per spin: C in the tensor's band order, X of all responses side by side, then C_o.
+    let spins: Vec<(Mat<f64>, Mat<f64>, usize)> = (0..2)
+        .map(|c| {
+            let (cmat, no) = cs[c];
+            let nmo = cmat.ncols();
+            let mut cp = Mat::<f64>::zeros(n, nmo);
+            for mu in 0..n {
+                for p in 0..nmo {
+                    cp[(o[mu] as usize, p)] = cmat[(mu, p)];
+                }
+            }
+            let mut xp = Mat::<f64>::zeros(n, nd * no + no);
+            for (k, u) in us.iter().enumerate() {
+                faer::linalg::matmul::matmul(xp.as_mut().subcols_mut(k * no, no), Accum::Replace, &cp, &u[c], 1.0, Par::Seq);
+            }
+            xp.as_mut().subcols_mut(nd * no, no).copy_from(cp.subcols(0, no));
+            (cp, xp, no)
+        })
+        .collect();
+    let gemm = |dst: MatMut<f64>, acc: Accum, a: MatRef<f64>, b: MatRef<f64>, alpha: f64| {
+        faer::linalg::matmul::matmul(dst, acc, a, b, alpha, Par::Seq)
+    };
+    // Per core: v of every response and spin, B^P as a dense matrix, and per spin Z and Cᵀ Z.
+    let zero = || {
+        let per_spin = |(cp, xp, no): &(Mat<f64>, Mat<f64>, usize)| {
+            (Mat::<f64>::zeros(cp.ncols(), nd * no), Mat::<f64>::zeros(n, xp.ncols()), Mat::<f64>::zeros(cp.ncols(), xp.ncols()))
+        };
+        (vec![0.0; n * n], spins.iter().map(per_spin).collect::<Vec<_>>())
+    };
+    let (_, acc) = t.for_row_blocks(
+        1,
+        zero,
+        |(slice, acc), _, rows| {
+            for row in rows.chunks_exact(np) {
+                for (&b, &(lower, upper)) in row.iter().zip(&t.slots) {
+                    slice[lower as usize] = b;
+                    slice[upper as usize] = b;
+                }
+                let s = MatRef::from_column_major_slice(slice, n, n);
+                let mut gamma = vec![0.0; nd];
+                for ((cp, xp, no), (_, z, cz)) in spins.iter().zip(acc.iter_mut()) {
+                    // [Z | B^P C_o] = B^P [X | C_o] over the band of each block of rows, then Cᵀ.
+                    for &(r0, r1, lo, hi) in &t.blocks {
+                        let sb = s.submatrix(r0, lo, r1 - r0, hi - lo);
+                        gemm(z.as_mut().subrows_mut(r0, r1 - r0), Accum::Replace, sb, xp.subrows(lo, hi - lo), 1.0);
+                    }
+                    gemm(cz.as_mut(), Accum::Replace, cp.transpose(), z.as_ref(), 1.0);
+                    for (k, g) in gamma.iter_mut().enumerate() {
+                        *g += 2.0 * (0..*no).map(|i| cz[(i, k * no + i)]).sum::<f64>();
+                    }
+                }
+                for ((_, _, no), (v, _, cz)) in spins.iter().zip(acc.iter_mut()) {
+                    let no = *no;
+                    let m = cz.subcols(nd * no, no);
+                    let oo = m.subrows(0, no);
+                    for (k, &g) in gamma.iter().enumerate() {
+                        let czk = cz.subcols(k * no, no);
+                        let mut vk = v.as_mut().subcols_mut(k * no, no);
+                        for i in 0..no {
+                            for p in 0..m.nrows() {
+                                vk[(p, i)] += g * m[(p, i)];
+                            }
+                        }
+                        gemm(vk.as_mut(), Accum::Add, czk, oo, -1.0);
+                        gemm(vk.as_mut(), Accum::Add, m, czk.subrows(0, no).transpose(), -1.0);
+                    }
+                }
+            }
+        },
+        |a, b| {
+            for (x, y) in a.1.iter_mut().zip(&b.1) {
+                x.0 += &y.0;
+            }
+        },
+    )?;
+    Ok((0..nd)
+        .map(|k| {
+            [0, 1].map(|c| {
+                let no = spins[c].2;
+                acc[c].0.subcols(k * no, no).to_owned()
+            })
+        })
+        .collect())
+}

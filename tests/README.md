@@ -19,6 +19,9 @@ with PySCF only. An `scf` case names its method (`hf`, `rhf`, `uhf`, `rohf`; the
 the reference argo solves for, `-rhf`, `-uhf` or `-rohf`) and its properties (`- forces`,
 `- hessian`); PySCF computes them with exact integrals and again with density fitting (suffix
 `_df`), gradients as `gradient_<x>` and Hessians as `hessian_<x>_<y>` (x = 3·atom + direction).
+RHF Hessians are PySCF's analytic ones; UHF and ROHF Hessians are five-point differences of
+PySCF's analytic gradients (PySCF has no ROHF Hessian, and its UHF Hessian is off by 1e-6 for HO₂;
+each `run_pyscf.py` says so).
 
 `python tools/references.py [module[/case] ...]` writes the inputs from `argo.inp` and runs them
 (needs PySCF and Psi4). The inputs embed argo's own basis sets from `data/basis/` (the fitting

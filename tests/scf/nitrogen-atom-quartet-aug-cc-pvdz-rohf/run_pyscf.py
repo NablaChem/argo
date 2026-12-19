@@ -102,7 +102,7 @@ N G
 }
 METHOD = 'rohf'
 FORCES = True
-HESSIAN = False
+HESSIAN = True
 # Step of the finite differences (bohr).
 STEP = 1e-3
 
@@ -121,13 +121,19 @@ def solve(mol, fitted, dm0=None):
     mf.direct_scf_tol = 1e-14
     mf.max_cycle = 200
     mf.kernel(dm0)
+    if not mf.converged:
+        # DIIS crawls just above conv_tol_grad (ROHF HO2, displaced; PySCF's second-order solver
+        # stalls there at 3e-9): more of the same from where it stopped.
+        mf.max_cycle = 2000
+        mf.kernel(mf.make_rdm1())
     assert mf.converged
     return mf
 
 
 def hessian(mf, fitted):
     n = 3 * mol.natm
-    if METHOD != "rohf":
+    # (PySCF's UHF Hessian fails without β electrons: differences there too.)
+    if METHOD != "rohf" and min(mol.nelec) > 0:
         h = mf.Hessian().kernel()
         return h.transpose(0, 2, 1, 3).reshape(n, n)
     x0 = mol.atom_coords()

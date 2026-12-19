@@ -1,4 +1,4 @@
-//! Two-electron parts of RHF energy derivatives with exact integrals, from derivative integrals over
+//! Two-electron parts of Hartree-Fock energy derivatives with exact integrals, from derivative integrals over
 //! the unique shell quartets (8-fold permutational symmetry, translational invariance for the fourth
 //! center). Nothing here depends on point-group symmetry.
 //!
@@ -119,6 +119,11 @@ impl<'a> Loop<'a> {
         }
     }
 
+    /// Exchange densities: 1, or 2 for the spins of an open shell.
+    fn channels(&self) -> usize {
+        if self.spins.is_some() { 2 } else { 1 }
+    }
+
     /// Atoms of the four shells of quartet (p|q), in the order a, b, c, d.
     fn atoms(&self, p: &PairInfo, q: &PairInfo) -> [usize; 4] {
         [self.atom[p.a], self.atom[p.b], self.atom[q.a], self.atom[q.b]]
@@ -193,15 +198,23 @@ pub fn eri_gradient(basis: &Basis, d: &Mat<f64>, spins: SpinDensities, natm: usi
 /// Two-electron part of the Hessian at fixed density, ½ Σ (μν|λσ)^{xy} Γ_μνλσ (3N × 3N), and the
 /// derivatives of the two-electron Fock matrix at fixed density, G^x = J^x[D] − ½ K^x[D] with
 /// J^x_μν = Σ (μν|λσ)^x D_λσ and K^x_μν = Σ (μλ|νσ)^x D_λσ, from one pass over the quartets.
-pub fn eri_hessian_and_fock(basis: &Basis, d: &Mat<f64>, natm: usize, threshold: f64) -> (Mat<f64>, Vec<Mat<f64>>) {
+/// Open shells (`spins`): G^x_σ = J^x[D] − K^x[Dσ], those of α for all coordinates, then β.
+pub fn eri_hessian_and_fock(
+    basis: &Basis,
+    d: &Mat<f64>,
+    spins: SpinDensities,
+    natm: usize,
+    threshold: f64,
+) -> (Mat<f64>, Vec<Mat<f64>>) {
     let eri = Direct::new(basis);
-    let lp = Loop::new(&eri, basis, d, None);
+    let lp = Loop::new(&eri, basis, d, spins);
     let n = lp.n;
     let m = 3 * natm;
+    let nk = lp.channels();
     let (h, jt, kt, _, _, _) = lp.for_quartets(
         threshold,
         |p, q| lp.gamma_bound(p, q).max(lp.fock_bound(p, q)),
-        || (vec![0.0; m * m], vec![0.0; m * n * n], vec![0.0; m * n * n], Work::default(), Vec::new(), Vec::new()),
+        || (vec![0.0; m * m], vec![0.0; m * n * n], vec![0.0; nk * m * n * n], Work::default(), Vec::new(), Vec::new()),
         |(h, jt, kt, w, gamma, d1), ib, ik| {
             let (p, q) = (&eri.pairs()[ib], &eri.pairs()[ik]);
             lp.gamma(ib, ik, gamma);
@@ -219,7 +232,7 @@ pub fn eri_hessian_and_fock(basis: &Basis, d: &Mat<f64>, natm: usize, threshold:
             crate::par::add_into(&mut a.2, &b.2);
         },
     );
-    (Mat::from_fn(m, m, |i, j| h[i * m + j]), fock_from(&jt, &kt, n, m))
+    (Mat::from_fn(m, m, |i, j| h[i * m + j]), fock_from(&jt, &kt, n, m, nk))
 }
 
 /// Two-electron part of the Hessian at fixed density, ½ Σ (μν|λσ)^{xy} Γ_μνλσ (3N × 3N), alone.
@@ -244,16 +257,24 @@ pub fn eri_hessian(basis: &Basis, d: &Mat<f64>, spins: SpinDensities, natm: usiz
 
 /// Derivatives of the two-electron Fock matrix at fixed density, G^x = J^x[D] − ½ K^x[D], for the
 /// coordinates of the atoms in `atoms` only (3 per atom, in order), from the quartets with a
-/// center on one of them. Memory per core: two n × n buffers per coordinate.
-pub fn eri_fock_derivatives(basis: &Basis, d: &Mat<f64>, atoms: std::ops::Range<usize>, threshold: f64) -> Vec<Mat<f64>> {
+/// center on one of them; open shells as [`eri_hessian_and_fock`]. Memory per core: two n × n
+/// buffers per coordinate (three for open shells).
+pub fn eri_fock_derivatives(
+    basis: &Basis,
+    d: &Mat<f64>,
+    spins: SpinDensities,
+    atoms: std::ops::Range<usize>,
+    threshold: f64,
+) -> Vec<Mat<f64>> {
     let eri = Direct::new(basis);
-    let lp = Loop::new(&eri, basis, d, None);
+    let lp = Loop::new(&eri, basis, d, spins);
     let n = lp.n;
     let m = 3 * atoms.len();
+    let nk = lp.channels();
     let (jt, kt, _, _) = lp.for_quartets(
         threshold,
         |p, q| lp.fock_bound(p, q),
-        || (vec![0.0; m * n * n], vec![0.0; m * n * n], Work::default(), Vec::new()),
+        || (vec![0.0; m * n * n], vec![0.0; nk * m * n * n], Work::default(), Vec::new()),
         |(jt, kt, w, d1), ib, ik| {
             let (p, q) = (&eri.pairs()[ib], &eri.pairs()[ik]);
             let at = lp.atoms(p, q);
@@ -269,7 +290,7 @@ pub fn eri_fock_derivatives(basis: &Basis, d: &Mat<f64>, atoms: std::ops::Range<
             crate::par::add_into(&mut a.1, &b.1);
         },
     );
-    fock_from(&jt, &kt, n, m)
+    fock_from(&jt, &kt, n, m, nk)
 }
 
 /// Add a quartet's second derivatives over centers a, b, c ([X][Y]) to the Hessian, extended to d
@@ -342,17 +363,28 @@ fn digest_first(
                 }
             }
             let xo = (3 * (atoms[c] - range.start) + k) * n * n;
-            digest(&lp.d, n, p, q, &v, &mut jt[xo..xo + n * n], &mut kt[xo..xo + n * n]);
+            match &lp.spins {
+                None => digest(&lp.d, n, p, q, &v, &mut jt[xo..xo + n * n], &mut kt[xo..xo + n * n]),
+                // J is linear: that of Dα plus that of Dβ is that of D.
+                Some(spins) => {
+                    for (s, ds) in spins.iter().enumerate() {
+                        let ko = s * jt.len() + xo;
+                        digest(ds, n, p, q, &v, &mut jt[xo..xo + n * n], &mut kt[ko..ko + n * n]);
+                    }
+                }
+            }
         }
     }
 }
 
-/// G^x = J^x − ½ K^x from the digest buffers (J = (jt + jtᵀ)/4, K = (kt + ktᵀ)/8).
-fn fock_from(jt: &[f64], kt: &[f64], n: usize, m: usize) -> Vec<Mat<f64>> {
-    (0..m)
-        .map(|x| {
-            let (j, k) = (&jt[x * n * n..][..n * n], &kt[x * n * n..][..n * n]);
-            Mat::from_fn(n, n, |a, b| 0.25 * (j[a * n + b] + j[b * n + a]) - 0.0625 * (k[a * n + b] + k[b * n + a]))
+/// G^x = J^x − ½ K^x from the digest buffers (J = (jt + jtᵀ)/4, K = (kt + ktᵀ)/8); for open
+/// shells (`nk` = 2 exchange buffers) G^x_σ = J^x − K^x_σ, α for all coordinates, then β.
+fn fock_from(jt: &[f64], kt: &[f64], n: usize, m: usize, nk: usize) -> Vec<Mat<f64>> {
+    let kscale = if nk == 1 { 0.0625 } else { 0.125 };
+    (0..nk * m)
+        .map(|sx| {
+            let (j, k) = (&jt[(sx % m) * n * n..][..n * n], &kt[sx * n * n..][..n * n]);
+            Mat::from_fn(n, n, |a, b| 0.25 * (j[a * n + b] + j[b * n + a]) - kscale * (k[a * n + b] + k[b * n + a]))
         })
         .collect()
 }

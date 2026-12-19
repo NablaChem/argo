@@ -130,7 +130,7 @@ impl Edge for HessExact {
         let (s1, h1) = one_deriv::first(mol, basis);
         ctx.progress(&format!("  one-electron derivatives {:.2} s", t.elapsed().as_secs_f64()));
         let t = std::time::Instant::now();
-        let (h2, g1) = eri_hessian_and_fock(basis, &d, natm, threshold);
+        let (h2, g1) = eri_hessian_and_fock(basis, &d, None, natm, threshold);
         hess += h2;
         let h1ao: Vec<Mat<f64>> = h1.iter().zip(&g1).map(|(a, b)| a + b).collect();
         let h1mo = response::to_mo(&r.mo_coeff, r.nocc, &h1ao);
@@ -234,14 +234,13 @@ impl Edge for GradDf {
         let (d, w, _) = all_densities(r);
         let (s1, h1) = one_deriv::first(mol, basis);
         let fit = Fitting::new(basis, aux, threshold)?;
-        let two = if r.reference == Reference::Restricted {
-            let f = fit.fitted(&r.mo_coeff, r.nocc, false, false);
-            fit.gradient(&f, &r.mo_coeff, &d, natm, DERIV_SCREEN * threshold)
+        let (fs, cmats) = if r.reference == Reference::Restricted {
+            (vec![fit.fitted(&r.mo_coeff, r.nocc, false, false)], vec![&r.mo_coeff])
         } else {
             let cs = [r.spin(0), r.spin(1)];
-            let f = fit.fitted_open(cs);
-            fit.gradient_open(&f, cs, &d, natm, DERIV_SCREEN * threshold)
+            (fit.fitted_open(cs, false), vec![cs[0].0, cs[1].0])
         };
+        let two = fit.gradient(&fs, &cmats, &d, natm, DERIV_SCREEN * threshold);
         let nuc = one_deriv::nuclear_repulsion_gradient(mol);
         let gradient = (0..natm)
             .map(|a| {

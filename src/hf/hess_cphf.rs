@@ -1,4 +1,4 @@
-//! `hf.hess.exact.cphf`: exact RHF Hessians in little memory.
+//! `hf.hess.exact.cphf`: exact Hessians in little memory, of every reference.
 //!
 //! The same Hessian as `hf.hess.exact`, by another route: the orbital response is solved
 //! iteratively (see [`super::response::hessian_response_iterative`]), each iteration one J/K build
@@ -7,11 +7,14 @@
 //! for a batch of atoms at a time, from the quartets with a center on them. Memory: per coordinate
 //! a few nmo × nocc matrices, plus what the batches of atoms and densities take, which are as large
 //! as the plan's memory allows. MO integrals and the orbital Hessian matrix are never formed.
+//! Open shells (UHF, ROHF) solve the response of `open_response.rs` instead, with J/K of the
+//! response densities of both spins and the Fock derivatives of both.
 
 use faer::Mat;
 
 use super::derivs::{densities, eri_fock_derivatives, eri_hessian, eri_hessian_and_fock};
 use super::jk_direct::jk_direct_many;
+use super::open_response::{OpenOrbitals, hessian_response_open};
 use super::response;
 use crate::input::Reference;
 use crate::integrals::one_deriv;
@@ -27,6 +30,10 @@ fn response_builds(accuracy: Accuracy) -> f64 {
         _ => 5.0,
     }
 }
+
+/// Open shells against a closed shell of the same size: two densities per coordinate in every
+/// J/K build and Fock derivative, and more iterations.
+const OPEN_FACTOR: f64 = 2.5;
 
 /// Seconds per integral value added into J and K of one more density.
 const SECONDS_PER_DIGEST: f64 = 0.75e-9;
@@ -67,6 +74,7 @@ fn layout(natm: usize, n: usize, nmo: usize, nocc: usize, kept_bytes: u64, memor
     Some(Layout { atoms, densities, memory_bytes: resident + peak })
 }
 
+/// `hf.hess.exact.cphf` (see the module documentation).
 pub struct HessExactCphf;
 
 impl Edge for HessExactCphf {
@@ -86,7 +94,7 @@ impl Edge for HessExactCphf {
         let [
             Shape::Molecule { natm, .. },
             Shape::Basis { nbf, screened_pair_work: w, screened_pair_functions: spf, .. },
-            Shape::Scf { nmo, nocc, model: Model::Exact, reference: Reference::Restricted, .. },
+            Shape::Scf { nmo, nocc, model: Model::Exact, reference, .. },
             eri @ Shape::Eri(e),
         ] = inputs
         else {
@@ -95,7 +103,11 @@ impl Edge for HessExactCphf {
         if e.layout != EriLayout::Direct {
             return None;
         }
-        let l = layout(*natm, *nbf, *nmo, *nocc, eri.bytes(), ctx.memory_bytes(), ctx.cores())?;
+        // Open shells: full nmo × nmo matrices per coordinate and set, two densities per
+        // coordinate, and about twice the work (see `open_factor`).
+        let open = *reference != Reference::Restricted;
+        let nocc = if open { 2 * nmo } else { *nocc };
+        let l = layout(*natm, *nbf, *nmo, nocc, eri.bytes(), ctx.memory_bytes(), ctx.cores())?;
         let w2 = crate::integrals::SECONDS_PER_WORK2 * w * w / 2.0;
         let nx = 3 * natm;
         // Fock derivatives: a quartet is visited once per batch holding one of its atoms.
@@ -113,6 +125,7 @@ impl Edge for HessExactCphf {
         let build = passes * (1.0 - e.cached_fraction) * w2 + nx as f64 * values * SECONDS_PER_DIGEST;
         let dense = crate::integrals::SECONDS_PER_FLOP * (nx * nx * nmo * nocc * 2 + nx * 6 * nbf * nbf * nocc) as f64;
         let serial = ints + response_builds(ctx.accuracy()) * build + dense;
+        let serial = if open { OPEN_FACTOR * serial } else { serial };
         let cost = Estimate {
             time_s: crate::par::wall_time(serial, ctx.cores(), 0.85),
             memory_bytes: l.memory_bytes - eri.bytes(),
@@ -125,8 +138,13 @@ impl Edge for HessExactCphf {
         let [mol, basis, Value::Scf(r), eri_value @ Value::Eri(Eri::Direct(eri))] = inputs else { unreachable!() };
         let (mol, basis) = (mol.molecule(), basis.basis());
         let (natm, n, nocc, c) = (mol.natm(), basis.nbf, r.nocc, &r.mo_coeff);
-        let l = layout(natm, n, c.ncols(), nocc, eri_value.shape().bytes(), ctx.memory_bytes(), ctx.cores())
+        let open = r.reference != Reference::Restricted;
+        let l = layout(natm, n, c.ncols(), if open { 2 * c.ncols() } else { nocc }, eri_value.shape().bytes(), ctx.memory_bytes(), ctx.cores())
             .ok_or("planner bug: the Hessian does not fit in memory")?;
+        if open {
+            let hessian = exact_open(mol, basis, r, eri, &l, ctx)?;
+            return Ok(Value::Hessian { energy: r.energy, hessian, model: Model::Exact });
+        }
         let threshold = ctx.accuracy().integral_threshold();
         let t = std::time::Instant::now();
         let (d, w) = densities(c, &r.mo_energy, nocc);
@@ -141,7 +159,7 @@ impl Edge for HessExactCphf {
         let screen = super::grad::DERIV_SCREEN * threshold;
         if l.atoms == natm {
             // All atoms at once: second derivatives and Fock derivatives in one pass.
-            let (h2, g) = eri_hessian_and_fock(basis, &d, natm, screen);
+            let (h2, g) = eri_hessian_and_fock(basis, &d, None, natm, screen);
             hess += h2;
             for (k, gmo) in response::to_mo(c, nocc, &g).into_iter().enumerate() {
                 h1mo[k] += gmo;
@@ -151,7 +169,7 @@ impl Edge for HessExactCphf {
         }
         for a0 in (0..natm).step_by(l.atoms).filter(|_| l.atoms < natm) {
             let atoms = a0..(a0 + l.atoms).min(natm);
-            let g = eri_fock_derivatives(basis, &d, atoms, screen);
+            let g = eri_fock_derivatives(basis, &d, None, atoms, screen);
             for (k, gmo) in response::to_mo(c, nocc, &g).into_iter().enumerate() {
                 h1mo[3 * a0 + k] += gmo;
             }
@@ -195,6 +213,90 @@ impl Edge for HessExactCphf {
         ));
         Ok(Value::Hessian { energy: r.energy, hessian: hess, model: Model::Exact })
     }
+}
+
+/// The exact Hessian of an open shell, as the closed-shell route but with the response of
+/// `open_response.rs`.
+fn exact_open(
+    mol: &crate::input::Molecule,
+    basis: &crate::integrals::Basis,
+    r: &super::ScfResult,
+    eri: &crate::integrals::Direct,
+    l: &Layout,
+    ctx: &mut RunCtx,
+) -> Result<Mat<f64>, String> {
+    let natm = mol.natm();
+    let threshold = ctx.accuracy().integral_threshold();
+    let screen = super::grad::DERIV_SCREEN * threshold;
+    let t = std::time::Instant::now();
+    let (d, w, spins) = super::grad::all_densities(r);
+    let spins = spins.ok_or("planner bug: an open-shell Hessian of a closed shell")?;
+    let sp = Some([&spins[0], &spins[1]]);
+    let mut hess = one_deriv::second_contracted(mol, basis, &d, &w) + one_deriv::nuclear_repulsion_hessian(mol);
+    let (s1, h1) = one_deriv::first(mol, basis);
+    let focks = r.focks.as_ref().ok_or("planner bug: open shell without spin Fock matrices")?;
+    let o = OpenOrbitals::new(r, focks);
+    let s1mo: Vec<Vec<Mat<f64>>> = s1.iter().map(|s| o.sets.iter().map(|&c| c.transpose() * s * c).collect()).collect();
+    drop(s1);
+    ctx.progress(&format!("  one-electron derivatives {:.2} s", t.elapsed().as_secs_f64()));
+    // F_c^(x) = h^x + G_c^x on the occupied columns of every channel.
+    let t = std::time::Instant::now();
+    let m = 3 * natm;
+    let mut f1: Vec<[Mat<f64>; 2]> = h1.into_iter().map(|h| [h.clone(), h]).collect();
+    let mut add = |x0: usize, g: Vec<Mat<f64>>| {
+        let mb = g.len() / 2;
+        for (i, g) in g.into_iter().enumerate() {
+            f1[x0 + i % mb][i / mb] += g;
+        }
+    };
+    if l.atoms == natm {
+        let (h2, g) = eri_hessian_and_fock(basis, &d, sp, natm, screen);
+        hess += h2;
+        add(0, g);
+    } else {
+        hess += eri_hessian(basis, &d, sp, natm, screen);
+        for a0 in (0..natm).step_by(l.atoms) {
+            add(3 * a0, eri_fock_derivatives(basis, &d, sp, a0..(a0 + l.atoms).min(natm), screen));
+        }
+    }
+    let f1: Vec<[Mat<f64>; 2]> = f1
+        .into_iter()
+        .map(|f| {
+            let [fa, fb] = f;
+            [(0, fa), (1, fb)].map(|(ch, f)| {
+                let (s, n) = o.chans[ch];
+                let cs = o.sets[s];
+                cs.transpose() * (f * cs.subcols(0, n))
+            })
+        })
+        .collect();
+    ctx.progress(&format!("  derivative integrals {:.2} s ({} atoms per pass)", t.elapsed().as_secs_f64(), l.atoms));
+    let t = std::time::Instant::now();
+    // J/K of the response densities of both spins, coordinates in batches.
+    let per_pass = (l.densities / 2).max(1);
+    let vresp = |us: &[[Mat<f64>; 2]]| -> Result<Vec<[Mat<f64>; 2]>, String> {
+        let mut out = Vec::with_capacity(us.len());
+        for batch in us.chunks(per_pass) {
+            let ds: Vec<[Option<Mat<f64>>; 2]> = batch.iter().map(|u| o.densities(u)).collect();
+            let refs: Vec<&Mat<f64>> = ds.iter().flatten().flatten().collect();
+            let mut jk = jk_direct_many(eri, &refs, threshold).into_iter();
+            for d in &ds {
+                let pair = [0, 1].map(|c| d[c].as_ref().map(|_| jk.next().expect("one J/K per density")));
+                out.push(o.response(pair));
+            }
+        }
+        Ok(out)
+    };
+    let tol = 0.1 * ctx.accuracy().scf_gradient().sqrt();
+    let (resp, builds) = hessian_response_open(&o, &f1, &s1mo, tol, vresp)?;
+    hess += resp;
+    ctx.progress(&format!(
+        "  response {:.2} s ({builds} J/K builds of {} densities in passes of {})",
+        t.elapsed().as_secs_f64(),
+        2 * m,
+        2 * per_pass
+    ));
+    Ok(hess)
 }
 
 #[cfg(test)]
@@ -289,6 +391,8 @@ fn fitted_layout(z: FittedSizes, kept_bytes: u64, rows_on_disk: bool, memory: u6
 #[cfg(test)]
 pub static TEST_ATOMS_PER_PASS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
+/// `hf.hess.df.cphf`: fitted Hessians of every reference, the response solved iteratively with
+/// passes over the fitted integrals (open shells: both spins in each, see `jk_df::response_df_open`).
 pub struct HessDfCphf;
 
 impl Edge for HessDfCphf {
@@ -309,7 +413,7 @@ impl Edge for HessDfCphf {
             Shape::Molecule { natm, .. },
             Shape::Basis { nbf, screened_pair_work: w, .. },
             Shape::Basis { nbf: naux, work: aux_work, .. },
-            Shape::Scf { nmo, nocc, model: Model::Fitted, reference: Reference::Restricted, .. },
+            Shape::Scf { nmo, nocc, model: Model::Fitted, reference, .. },
             eri @ Shape::Eri(e),
         ] = inputs
         else {
@@ -318,6 +422,7 @@ impl Edge for HessDfCphf {
         if e.layout != EriLayout::Df || e.aux != *naux {
             return None;
         }
+        let open = *reference != Reference::Restricted;
         let z = FittedSizes {
             n: *nbf as u64,
             naux: *naux as u64,
@@ -355,9 +460,12 @@ impl Edge for HessDfCphf {
             let bytes = l.disk_bytes as f64;
             serial += speed.write_s(bytes, batches) + bytes * (batches - 1.0) / 2.0 * speed.read_s_per_byte;
         }
+        // Open shells: both spins in every step, and per coordinate the nmo × nmo matrices of
+        // the response.
+        let (serial, extra) = if open { (OPEN_FACTOR * serial, 10 * 3 * *natm as u64 * (nmo * nmo * 8) as u64) } else { (serial, 0) };
         let cost = Estimate {
             time_s: crate::par::wall_time(serial, ctx.cores(), 0.8),
-            memory_bytes: l.memory_bytes - eri.bytes(),
+            memory_bytes: l.memory_bytes - eri.bytes() + extra,
             disk_bytes: l.disk_bytes,
         };
         Some((cost, Shape::Hessian { natm: *natm, model: Model::Fitted }))
@@ -387,33 +495,36 @@ impl Edge for HessDfCphf {
         let threshold = ctx.accuracy().integral_threshold();
         let screen = super::grad::DERIV_SCREEN * threshold;
         let t0 = std::time::Instant::now();
-        let (d, w) = densities(c, &r.mo_energy, nocc);
+        let open = r.reference != Reference::Restricted;
+        let (d, w, _) = super::grad::all_densities(r);
         let mut hess = one_deriv::second_contracted(mol, basis, &d, &w) + one_deriv::nuclear_repulsion_hessian(mol);
         let (s1, h1) = one_deriv::first(mol, basis);
-        let s1mo = response::to_mo(c, nocc, &s1);
-        drop(s1);
-        let mut h1mo = response::to_mo(c, nocc, &h1);
-        drop(h1);
         let fit = super::df_derivs::Fitting::new(basis, aux, threshold)?;
-        let f = fit.fitted(c, nocc, true, false);
+        // Exchange channels: the doubly occupied orbitals, or each spin with the orbitals of its set.
+        let cs: Vec<(&Mat<f64>, usize)> = if open { vec![r.spin(0), r.spin(1)] } else { vec![(c, nocc)] };
+        let cmats: Vec<&Mat<f64>> = cs.iter().map(|x| x.0).collect();
+        let f = if open { fit.fitted_open([cs[0], cs[1]], true) } else { vec![fit.fitted(c, nocc, true, false)] };
+        // Fock derivatives per channel (one-electron part here), in the orbitals of its set.
+        let mut h1mo: Vec<Vec<Mat<f64>>> = cs.iter().map(|&(cm, no)| response::to_mo(cm, no, &h1)).collect();
+        drop(h1);
         ctx.progress(&format!("  one-electron derivatives and MO integrals {:.2} s", t0.elapsed().as_secs_f64()));
 
         // Batches of atoms; ŵ of earlier batches on disk, or made again.
         let t0 = std::time::Instant::now();
         let (m, naux) = (3 * natm, aux.nbf);
-        let np = nocc * (nocc + 1) / 2;
+        let np = super::df_derivs::Fitting::packed_pairs(&f);
         let batches: Vec<std::ops::Range<usize>> =
             (0..natm).step_by(l.atoms).map(|a| a..(a + l.atoms).min(natm)).collect();
         let mut u_all = Mat::<f64>::zeros(naux, m);
         let mut scratch = if l.disk { Some(crate::scratch::Scratch::new(m * naux * np)?) } else { None };
         let par = faer::get_global_parallelism();
         for (bi, batch) in batches.iter().enumerate() {
-            let part = fit.hessian_part(&f, c, &d, natm, batch.clone(), bi == 0, screen);
+            let part = fit.hessian_part(&f, &cmats, &d, natm, batch.clone(), bi == 0, screen);
             hess += &part.hess;
             let x0 = 3 * batch.start;
             let mb = 3 * batch.len();
             for (k, g) in part.g.into_iter().enumerate() {
-                h1mo[x0 + k] += g;
+                h1mo[k / mb][x0 + k % mb] += g;
             }
             for k in 0..mb {
                 for p in 0..naux {
@@ -437,7 +548,7 @@ impl Edge for HessDfCphf {
                         s.read(y0 * naux * np, &mut v)?;
                         v
                     }
-                    None => fit.hessian_part(&f, c, &d, natm, earlier.clone(), false, screen).w,
+                    None => fit.hessian_part(&f, &cmats, &d, natm, earlier.clone(), false, screen).w,
                 };
                 let wj = faer::MatRef::from_row_major_slice(&wj, mj, naux * np);
                 let mut cross = Mat::<f64>::zeros(mb, mj);
@@ -465,6 +576,35 @@ impl Edge for HessDfCphf {
         ));
 
         let t0 = std::time::Instant::now();
+        let tol = 0.1 * ctx.accuracy().scf_gradient().sqrt();
+        if open {
+            let focks = r.focks.as_ref().ok_or("planner bug: open shell without spin Fock matrices")?;
+            let o = OpenOrbitals::new(r, focks);
+            let s1mo: Vec<Vec<Mat<f64>>> = s1.iter().map(|s| o.sets.iter().map(|&c| c.transpose() * s * c).collect()).collect();
+            drop(s1);
+            let f1: Vec<[Mat<f64>; 2]> = (0..m).map(|x| [h1mo[0][x].clone(), h1mo[1][x].clone()]).collect();
+            drop(h1mo);
+            let per_pass = (l.densities / 2).max(1);
+            let vresp = |us: &[[Mat<f64>; 2]]| -> Result<Vec<[Mat<f64>; 2]>, String> {
+                let mut out = Vec::with_capacity(us.len());
+                for batch in us.chunks(per_pass) {
+                    out.extend(super::jk_df::response_df_open(t, [cs[0], cs[1]], batch)?);
+                }
+                Ok(out)
+            };
+            let (resp, builds) = hessian_response_open(&o, &f1, &s1mo, tol, vresp)?;
+            hess += resp;
+            ctx.progress(&format!(
+                "  response {:.2} s ({builds} passes over the fitted integrals for {} responses of both spins in batches of {})",
+                t0.elapsed().as_secs_f64(),
+                m,
+                per_pass
+            ));
+            return Ok(Value::Hessian { energy: r.energy, hessian: hess, model: Model::Fitted });
+        }
+        let s1mo = response::to_mo(c, nocc, &s1);
+        drop(s1);
+        let h1mo = h1mo.pop().expect("one channel");
         let vresp = |us: &[Mat<f64>]| -> Result<Vec<Mat<f64>>, String> {
             let mut out = Vec::with_capacity(us.len());
             for batch in us.chunks(l.densities) {
@@ -472,7 +612,6 @@ impl Edge for HessDfCphf {
             }
             Ok(out)
         };
-        let tol = 0.1 * ctx.accuracy().scf_gradient().sqrt();
         let (resp, builds) = response::hessian_response_iterative(c, &r.mo_energy, nocc, &h1mo, &s1mo, tol, vresp)?;
         hess += resp;
         ctx.progress(&format!(
