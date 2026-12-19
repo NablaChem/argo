@@ -144,7 +144,7 @@ pub fn parse_bytes(text: &str) -> Option<u64> {
         "ti" => 1024.0f64.powi(4),
         _ => return None,
     };
-    (number.is_finite() && number > 0.0).then(|| (number * scale) as u64)
+    (number.is_finite() && number > 0.0).then_some((number * scale) as u64)
 }
 
 /// A fixed fraction of physical memory.

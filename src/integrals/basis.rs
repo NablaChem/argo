@@ -5,6 +5,7 @@
 //! contracted functions (coefficient columns) over the same primitives, whose primitive integrals
 //! are computed once. All functions are spherical (2l+1 per contraction).
 
+use super::recur::ncart;
 use crate::input::Molecule;
 
 /// Embedded basis set files (see tools/export_basis.py).
@@ -261,10 +262,6 @@ fn normalize(l: usize, exps: &[f64], coefs: &[f64]) -> Vec<f64> {
     let f = 1.0 / s.sqrt();
     c.iter_mut().for_each(|x| *x *= f);
     c
-}
-
-pub fn ncart(l: usize) -> usize {
-    (l + 1) * (l + 2) / 2
 }
 
 /// Cartesian exponents (lx, ly, lz) of a shell, lx descending, then ly descending.

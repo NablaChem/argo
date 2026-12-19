@@ -32,6 +32,9 @@ use crate::integrals::deriv::{self, Work};
 pub use crate::integrals::DfDirect as Fitting;
 use crate::integrals::EriWork;
 
+/// Per channel: R C_o, (R + Rᵀ) C_o, an occupied block, t of every atom.
+type ChannelBufs = (Mat<f64>, Mat<f64>, Mat<f64>, Vec<Mat<f64>>);
+
 /// MO quantities of the fitted energy, of one exchange channel (see the module documentation).
 pub struct Fitted {
     pub nmo: usize,
@@ -431,8 +434,7 @@ impl Fitting {
                         }
                     }
                     let ap_atom = self.aatom[p];
-                    // Per channel: R C_o, (R + Rᵀ) C_o, an occupied block, t of every atom.
-                    let mut bufs: Vec<(Mat<f64>, Mat<f64>, Mat<f64>, Vec<Mat<f64>>)> = fs
+                    let mut bufs: Vec<ChannelBufs> = fs
                         .iter()
                         .map(|f| {
                             let no = f.nocc;

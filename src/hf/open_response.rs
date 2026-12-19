@@ -11,6 +11,7 @@
 //! written as Ū + κ − κᵀ:
 //! - Ū_pq = 0 when p lies above q, −S_pq when below, −½ S_pq on the same level;
 //! - κ lies on the pairs with p above q.
+//!
 //! The solution stays stationary when, for each such pair,
 //!
 //!   Σ_c (n_c(q) − n_c(p)) [F_c^(x) + v_c[U] + Uᵀ F_c + F_c U]_pq = 0,
@@ -34,6 +35,10 @@
 use faer::Mat;
 
 use super::ScfResult;
+
+/// Response of the two-spin column pairs: v[U] for each.
+type ColumnResponse<'a> = dyn FnMut(&[[Mat<f64>; 2]]) -> Result<Vec<[Mat<f64>; 2]>, String> + 'a;
+
 /// The orbitals of an open-shell solution, arranged as sets and channels.
 pub struct OpenOrbitals<'a> {
     /// The orbitals of each set: α and β for UHF, the shared ones for ROHF.
@@ -274,7 +279,7 @@ pub fn hessian_response_open(
     let apply = |k: &[Mat<f64>], v: &[Mat<f64>; 2]| -> Vec<Mat<f64>> {
         (0..nsets).map(|s| o.conditions(s, &OpenOrbitals::antisym(&k[s]), v, None)).collect()
     };
-    let response = |ks: &[&Vec<Mat<f64>>], vresp: &mut dyn FnMut(&[[Mat<f64>; 2]]) -> Result<Vec<[Mat<f64>; 2]>, String>| {
+    let response = |ks: &[&Vec<Mat<f64>>], vresp: &mut ColumnResponse| {
         let cols: Vec<[Mat<f64>; 2]> =
             ks.iter().map(|k| o.columns(&k.iter().map(OpenOrbitals::antisym).collect::<Vec<_>>())).collect();
         vresp(&cols)

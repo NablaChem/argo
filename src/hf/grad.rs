@@ -17,6 +17,7 @@ use faer::Mat;
 
 use super::derivs::{densities, eri_gradient, eri_hessian_and_fock};
 use super::df_derivs::Fitting;
+use super::linalg::dot;
 use super::{ScfResult, mo_ints, response};
 use crate::input::Reference;
 use crate::integrals::one_deriv;
@@ -310,10 +311,6 @@ impl Edge for HessDf {
         ctx.progress(&format!("  response {:.2} s", t.elapsed().as_secs_f64()));
         Ok(Value::Hessian { energy: r.energy, hessian: hess, model: Model::Fitted })
     }
-}
-
-fn dot(a: &Mat<f64>, b: &Mat<f64>) -> f64 {
-    super::linalg::dot(a, b)
 }
 
 /// The total density D, the energy-weighted density W and, for open shells, the densities of the

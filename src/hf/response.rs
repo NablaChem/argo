@@ -241,11 +241,11 @@ pub fn hessian_response_iterative(
         .collect();
     let apply = |v: &Mat<f64>, u: &Mat<f64>| Mat::from_fn(nmo, nocc, |p, i| if p >= nocc { de(p, i) * u[(p, i)] + v[(p, i)] } else { 0.0 });
     // Start from the uncoupled solution.
-    let mut u: Vec<Mat<f64>> = rhs.iter().map(|r| precondition(r)).collect();
+    let mut u: Vec<Mat<f64>> = rhs.iter().map(&precondition).collect();
     let mut vu = vresp(&u)?; // v[u], all rows
     calls += 1;
     let mut r: Vec<Mat<f64>> = (0..nx).map(|x| &rhs[x] - apply(&vu[x], &u[x])).collect();
-    let mut z: Vec<Mat<f64>> = r.iter().map(|r| precondition(r)).collect();
+    let mut z: Vec<Mat<f64>> = r.iter().map(&precondition).collect();
     let mut p = z.clone();
     let mut rz: Vec<f64> = (0..nx).map(|x| dot(&r[x], &z[x])).collect();
     let mut active: Vec<usize> = (0..nx).filter(|&x| max_vo(&r[x]) >= tol).collect();
