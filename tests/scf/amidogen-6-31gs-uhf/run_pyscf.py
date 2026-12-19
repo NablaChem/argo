@@ -142,22 +142,43 @@ def solve(mol, fitted, dm0=None):
     mf.conv_tol_grad = 1e-10
     mf.conv_tol_cpscf = 1e-12
     mf.direct_scf_tol = 1e-14
+    # A saddle point (triplet O2 ROHF from the default guess) is no reference: follow internal
+    # instabilities, as argo does, to a minimum of the same reference. DIIS may hover at a saddle
+    # point without converging (stretched N2 RHF): it is left all the same.
+    dm = dm0
+    for _ in range(6):
+        converge(mf, dm)
+        status = mf.stability(return_status=True)
+        if status[2]:
+            # Converged: PySCF's criteria, or (where its solvers stall just above them, at 1e-9
+            # for C2 and TiO) argo's own: the largest orbital gradient element below 1e-8. The
+            # energy error is quadratic in it, the gradient's linear.
+            g = np.abs(mf.get_grad(mf.mo_coeff, mf.mo_occ)).max()
+            assert mf.converged or g < 1e-8, "not converged: orbital gradient %.1e" % g
+            return mf
+        dm = mf.make_rdm1(status[0], mf.mo_occ)
+    raise RuntimeError("still unstable after six rotations")
+
+
+def converge(mf, dm0):
     mf.max_cycle = 200
     mf.kernel(dm0)
+    if not mf.converged:
+        # DIIS stalls (stretched N2 after an instability): PySCF's second-order solver, then DIIS
+        # again from its solution, which checks it.
+        so = mf.newton()
+        so.max_cycle = 200
+        so.kernel(mf.mo_coeff, mf.mo_occ)
+        mf.kernel(so.make_rdm1())
     if not mf.converged:
         # DIIS crawls just above conv_tol_grad (ROHF HO2, displaced; PySCF's second-order solver
         # stalls there at 3e-9): more of the same from where it stopped.
         mf.max_cycle = 2000
         mf.kernel(mf.make_rdm1())
-    assert mf.converged
-    return mf
 
 
 def hessian(mf, fitted):
     n = 3 * mol.natm
-    if METHOD == "rhf":
-        h = mf.Hessian().kernel()
-        return h.transpose(0, 2, 1, 3).reshape(n, n)
     x0 = mol.atom_coords()
     dm0 = mf.make_rdm1()
     rows = []
@@ -190,7 +211,12 @@ for fitted, suffix in ((False, ""), (True, "_df")):
             # but its orbital energies are not those of the Fock matrix.
             pass
         elif METHOD == "uhf":
-            for spin, name in enumerate(("alpha", "beta")):
+            # The spins of a singlet are interchangeable (broken-symmetry ScH comes out either
+            # way round): the one with the lower HOMO is reported as alpha, as argo does.
+            spins = [0, 1]
+            if mol.spin == 0 and max(mf.mo_energy[1][mf.mo_occ[1] > 0]) < max(mf.mo_energy[0][mf.mo_occ[0] > 0]):
+                spins = [1, 0]
+            for spin, name in zip(spins, ("alpha", "beta")):
                 e, occ = mf.mo_energy[spin], mf.mo_occ[spin]
                 if occ.any():
                     show("homo_" + name, e[occ > 0].max())

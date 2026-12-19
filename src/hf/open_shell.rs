@@ -26,7 +26,11 @@ use faer::{Mat, Scale};
 
 use super::diis::Diis;
 use super::linalg::{dot, max_abs};
-use super::{DIIS_SPACE, MAX_ITER, REBUILD, ScfResult, TOLERANCE_SHARE, orthogonalize, spin_density};
+use super::open_response::OpenOrbitals;
+use super::{
+    DIIS_SPACE, MAX_ITER, MAX_STABILITY_CHECKS, REBUILD, ScfResult, TOLERANCE_SHARE, orthogonalize, second_order,
+    spin_density,
+};
 use crate::input::{Molecule, Reference};
 use crate::planner::{Model, RunCtx};
 
@@ -81,7 +85,7 @@ pub(super) fn iterate(
     h: &Mat<f64>,
     x: &Mat<f64>,
     d0: &Mat<f64>,
-    conv: f64,
+    mut conv: f64,
     incremental: bool,
     mut jk: impl FnMut(&mut RunCtx, &Mat<f64>) -> Result<(Mat<f64>, Mat<f64>), String>,
 ) -> Result<ScfResult, String> {
@@ -105,6 +109,9 @@ pub(super) fn iterate(
     let mut orbitals: Option<Mat<f64>> = None;
     let mut e_old = 0.0;
     let mut err_max = f64::INFINITY;
+    // As in the closed-shell iteration.
+    let (mut checks, mut stable, mut soft, mut converged_soft) = (0, false, false, false);
+    let mut errors = Vec::new();
     for iter in 1..=MAX_ITER {
         let t_iter = std::time::Instant::now();
         if !incremental || (iter - 1) % REBUILD == 0 {
@@ -170,25 +177,79 @@ pub(super) fn iterate(
                 let s2 = spin_square(&ca, &cb, s, na, nb);
                 (ea, ca, Some((eb, cb)), s2)
             };
-            return Ok(ScfResult {
-                energy: e,
-                e_one,
-                e_two,
-                enuc,
-                mo_energy,
-                mo_coeff,
-                beta,
-                iterations: iter,
-                nocc: na,
-                nalpha: na,
-                nbeta: nb,
-                reference: mol.reference,
-                focks: Some(f),
-                s2,
-                model: Model::Exact,
-            });
+            // A minimum, or the way down from a saddle point (see `second_order.rs`).
+            if !stable && checks == MAX_STABILITY_CHECKS {
+                ctx.warn(&format!("stability not checked: {MAX_STABILITY_CHECKS} unstable solutions left already"));
+            }
+            let mut lowest = f64::INFINITY;
+            if !stable && checks < MAX_STABILITY_CHECKS {
+                checks += 1;
+                let sets: Vec<&Mat<f64>> = match &beta {
+                    Some((_, cb)) => vec![&mo_coeff, cb],
+                    None => vec![&mo_coeff],
+                };
+                let o = OpenOrbitals::from_parts(sets.clone(), na, nb, &f);
+                let rotation;
+                (lowest, rotation) = second_order::instability(ctx, &o, false, !incremental, &mut jk)?;
+                if let Some(k) = rotation {
+                    ctx.progress("  unstable: the orbitals rotated along the lowest eigenvector");
+                    let c = second_order::rotate(&sets, &k);
+                    let cb = c.last().expect("a set");
+                    d = [spin_density(&c[0], na), spin_density(cb, nb)];
+                    if rohf {
+                        orbitals = Some(c[0].clone());
+                    }
+                    (diis, errors) = (Diis::new(DIIS_SPACE), Vec::new());
+                    continue;
+                }
+                stable = true;
+            }
+            let tight = second_order::soft_convergence(conv);
+            soft |= lowest < second_order::SOFT;
+            if !soft || converged_soft {
+                return Ok(ScfResult {
+                    energy: e,
+                    e_one,
+                    e_two,
+                    enuc,
+                    mo_energy,
+                    mo_coeff,
+                    beta,
+                    iterations: iter,
+                    nocc: na,
+                    nalpha: na,
+                    nbeta: nb,
+                    reference: mol.reference,
+                    focks: Some(f),
+                    s2,
+                    soft,
+                    model: Model::Exact,
+                });
+            }
+            ctx.progress(&format!("  soft minimum: converging to {tight:.0e}"));
+            (conv, converged_soft) = (tight, true);
         }
 
+        // DIIS stalled: second-order steps to convergence, then the final DIIS iteration.
+        errors.push(err_max);
+        if second_order::stalled(&errors, enuc) {
+            ctx.progress("  DIIS stalled: second-order steps");
+            let det = second_order::Determinant { h, enuc, na, nb, closed: false, psd: !incremental };
+            let cs = if rohf {
+                let (eps, c) = orthogonalize::solve(x, &fx);
+                vec![rohf_occupation(eps, c, &f[0], na, nb).1]
+            } else {
+                vec![orthogonalize::solve(x, &f[0]).1, orthogonalize::solve(x, &f[1]).1]
+            };
+            let c = second_order::newton(ctx, &det, cs, 0.1 * conv, &mut jk)?;
+            let cb = c.last().expect("a set");
+            d = [spin_density(&c[0], na), spin_density(cb, nb)];
+            if rohf {
+                orbitals = Some(c[0].clone());
+            }
+            (diis, errors) = (Diis::new(DIIS_SPACE), Vec::new());
+            continue;
+        }
         let fx = diis.extrapolate(fx, err);
         if rohf {
             let (eps, c) = orthogonalize::solve(x, &fx);

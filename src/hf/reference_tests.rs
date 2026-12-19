@@ -30,8 +30,14 @@ fn compare(case: &Case, report: &mut Report) {
                             // UHF: frontier orbitals of each spin.
                             Some((eb, _)) => {
                                 // (One electron: PySCF gives orbital energies of the core
-                                // Hamiltonian, not compared.)
-                                for (e, n, spin) in [(&r.mo_energy, r.nalpha, "alpha"), (eb, r.nbeta, "beta")] {
+                                // Hamiltonian, not compared.) The spins of a singlet are
+                                // interchangeable: the one with the lower HOMO is reported as α.
+                                let mut spins = [(&r.mo_energy, r.nalpha), (eb, r.nbeta)];
+                                let n = r.nalpha;
+                                if r.nalpha == r.nbeta && n > 0 && eb[n - 1] < r.mo_energy[n - 1] {
+                                    spins.swap(0, 1);
+                                }
+                                for ((e, n), spin) in spins.into_iter().zip(["alpha", "beta"]) {
                                     if r.nalpha + r.nbeta > 1 {
                                         if n > 0 {
                                             report.compare(case, &format!("homo_{spin}"), e[n - 1]);

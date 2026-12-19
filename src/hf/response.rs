@@ -4,7 +4,8 @@
 //! occupied block, and the virtual-occupied block solves A U = −(h^x − S^x ε_i + v[U_oo]) with the
 //! orbital Hessian A_ai,bj = (ε_a − ε_i) δ + 4(ai|bj) − (ab|ij) − (aj|bi). A is the same for all
 //! coordinates and positive definite for a stable RHF solution: it is factorized once (Cholesky)
-//! and every right-hand side is solved exactly, so the response has no convergence threshold.
+//! and every right-hand side is solved exactly, so the response has no convergence threshold
+//! (soft solutions, with zero modes, from its eigenvectors instead).
 //! The Hessian follows as in Pople, Krishnan, Schlegel, Binkley, IJQC S13, 225 (1979); the
 //! expressions match PySCF's `hessian/rhf.py`.
 
@@ -113,9 +114,18 @@ pub fn matrices_fitted(bpo: MatRef<f64>, bvv: MatRef<f64>, eps: &[f64], nocc: us
     ResponseMatrices { a, aoo, boo }
 }
 
+/// Orbital Hessian eigenvalues below this (in magnitude) belong to zero modes of a soft solution
+/// (see `hessian_response`).
+const ZERO_MODE: f64 = 1e-6;
+
 /// The response part of the Hessian (3N × 3N) from the skeleton derivatives of the Fock matrix
 /// in the MO basis `h1mo` (nmo × nocc; one- and two-electron, at fixed orbitals) and of the
-/// overlap `s1ao`, for every coordinate, with the orbital Hessian factorized in place.
+/// overlap `s1ao`, for every coordinate, with the orbital Hessian factorized in place. A `soft`
+/// solution (a broken-symmetry minimum, see `ScfResult::soft`) has zero modes, along which the
+/// orbital Hessian is singular (or, numerically, slightly negative) and the right-hand sides
+/// vanish by symmetry: it is solved from its eigenvectors instead, without those modes (as an
+/// iterative solver, PySCF's, never enters them).
+#[allow(clippy::too_many_arguments)]
 pub fn hessian_response(
     c: &Mat<f64>,
     eps: &[f64],
@@ -123,6 +133,7 @@ pub fn hessian_response(
     h1mo: &[Mat<f64>],
     s1ao: &[Mat<f64>],
     m: ResponseMatrices,
+    soft: bool,
 ) -> Result<Mat<f64>, String> {
     let par = faer::get_global_parallelism();
     let nmo = c.ncols();
@@ -139,17 +150,29 @@ pub fn hessian_response(
         let (av, i) = (nocc + r / nocc, r % nocc);
         -(h1mo[x][(av, i)] - s1mo[x][(av, i)] * eps[i] + voo[(av * nocc + i, x)])
     });
-    // Cholesky of A in place (its lower triangle), then both triangular solves for all coordinates.
-    {
+    if soft {
+        let (lambda, v) = super::linalg::eigh(&a);
+        drop(a);
+        let mut w = v.transpose() * &rhs;
+        for (i, l) in lambda.iter().enumerate() {
+            let inverse = if l.abs() < ZERO_MODE { 0.0 } else { 1.0 / l };
+            for x in 0..nx {
+                w[(i, x)] *= inverse;
+            }
+        }
+        rhs = &v * w;
+    } else {
+        // Cholesky of A in place (its lower triangle), then both triangular solves for all
+        // coordinates.
         use faer::linalg::cholesky::llt::factor::{cholesky_in_place, cholesky_in_place_scratch};
         let req = cholesky_in_place_scratch::<f64>(a.nrows(), par, Default::default());
         let mut buf = faer::dyn_stack::MemBuffer::new(req);
         cholesky_in_place(a.as_mut(), Default::default(), par, faer::dyn_stack::MemStack::new(&mut buf), Default::default())
             .map_err(|_| "orbital Hessian not positive definite: the RHF solution is unstable".to_string())?;
+        solve_lower_triangular_in_place(a.as_ref(), rhs.as_mut(), par);
+        solve_upper_triangular_in_place(a.transpose(), rhs.as_mut(), par);
+        drop(a);
     }
-    solve_lower_triangular_in_place(a.as_ref(), rhs.as_mut(), par);
-    solve_upper_triangular_in_place(a.transpose(), rhs.as_mut(), par);
-    drop(a);
     let uvo = rhs;
     // v[U] on the occupied rows; e1^x_ki = h1_ki + v_ki − ½ S_ki (ε_k + ε_i).
     let mut v = voo.subrows(0, noo).to_owned();

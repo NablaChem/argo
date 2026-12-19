@@ -51,19 +51,27 @@ impl<'a> OpenOrbitals<'a> {
     /// with equal spins and both Fock matrices given (`focks`); this is how the tests check the code
     /// against RHF.
     pub fn new(r: &'a ScfResult, focks: &[Mat<f64>; 2]) -> OpenOrbitals<'a> {
-        let (na, nb) = (r.nalpha, r.nbeta);
-        let nmo = r.mo_coeff.ncols();
-        let (sets, chans, level): (Vec<&Mat<f64>>, _, Vec<Vec<u8>>) = match &r.beta {
-            Some((_, cb)) => (
-                vec![&r.mo_coeff, cb],
+        let sets = match &r.beta {
+            Some((_, cb)) => vec![&r.mo_coeff, cb],
+            None => vec![&r.mo_coeff],
+        };
+        OpenOrbitals::from_parts(sets, r.nalpha, r.nbeta, focks)
+    }
+
+    /// Sets and channels from the orbitals: two sets (α, β) for UHF, one for ROHF and closed
+    /// shells (na = nb), each with its occupied orbitals first, and the Fock matrices of the spins.
+    pub fn from_parts(sets: Vec<&'a Mat<f64>>, na: usize, nb: usize, focks: &[Mat<f64>; 2]) -> OpenOrbitals<'a> {
+        let nmo = sets[0].ncols();
+        let (chans, level): (_, Vec<Vec<u8>>) = if sets.len() == 2 {
+            (
                 [(0, na), (1, nb)],
                 vec![(0..nmo).map(|p| if p < na { 0 } else { 2 }).collect(), (0..nmo).map(|p| if p < nb { 0 } else { 2 }).collect()],
-            ),
-            None => (
-                vec![&r.mo_coeff],
+            )
+        } else {
+            (
                 [(0, na), (0, nb)],
                 vec![(0..nmo).map(|p| if p < nb { 0 } else if p < na { 1 } else { 2 }).collect()],
-            ),
+            )
         };
         let fmo = [0, 1].map(|c| {
             let cs = sets[chans[c].0];
@@ -72,12 +80,12 @@ impl<'a> OpenOrbitals<'a> {
         OpenOrbitals { sets, chans, level, fmo }
     }
 
-    fn nmo(&self) -> usize {
+    pub(super) fn nmo(&self) -> usize {
         self.sets[0].ncols()
     }
 
     /// Whether κ_pq of set `s` is an unknown (p above q).
-    fn free(&self, s: usize, p: usize, q: usize) -> bool {
+    pub(super) fn free(&self, s: usize, p: usize, q: usize) -> bool {
         self.level[s][p] > self.level[s][q]
     }
 
@@ -97,7 +105,7 @@ impl<'a> OpenOrbitals<'a> {
     }
 
     /// U = κ − κᵀ for κ on the free pairs.
-    fn antisym(k: &Mat<f64>) -> Mat<f64> {
+    pub(super) fn antisym(k: &Mat<f64>) -> Mat<f64> {
         k - k.transpose()
     }
 
@@ -135,7 +143,7 @@ impl<'a> OpenOrbitals<'a> {
     }
 
     /// The columns of the occupied orbitals of every channel of U (one U per set).
-    fn columns(&self, us: &[Mat<f64>]) -> [Mat<f64>; 2] {
+    pub(super) fn columns(&self, us: &[Mat<f64>]) -> [Mat<f64>; 2] {
         [0, 1].map(|c| {
             let (s, n) = self.chans[c];
             us[s].subcols(0, n).to_owned()
@@ -145,7 +153,7 @@ impl<'a> OpenOrbitals<'a> {
     /// The stationarity conditions of set `s` on its free pairs, for U and its response v (per
     /// channel, nmo × n_c), and the derivatives of the Fock matrices `f1` (per channel, nmo × n_c),
     /// if any.
-    fn conditions(&self, s: usize, u: &Mat<f64>, v: &[Mat<f64>; 2], f1: Option<&[Mat<f64>; 2]>) -> Mat<f64> {
+    pub(super) fn conditions(&self, s: usize, u: &Mat<f64>, v: &[Mat<f64>; 2], f1: Option<&[Mat<f64>; 2]>) -> Mat<f64> {
         let nmo = self.nmo();
         let mut r = Mat::<f64>::zeros(nmo, nmo);
         for c in self.channels(s) {
@@ -170,24 +178,39 @@ impl<'a> OpenOrbitals<'a> {
         r
     }
 
+    /// The energy gradient on the free pairs of every set, Σ_c (n_c(q) − n_c(p)) F_c,pq: half of
+    /// dE/dκ, on the scale of [`Self::conditions`] (E(κ) ≈ E + 2 g·κ + κ·Aκ).
+    pub(super) fn gradient(&self) -> Vec<Mat<f64>> {
+        let nmo = self.nmo();
+        let zero = Mat::zeros(nmo, nmo);
+        let v = [0, 1].map(|c| Mat::zeros(nmo, self.chans[c].1));
+        let f1 = [0, 1].map(|c| self.fmo[c].subcols(0, self.chans[c].1).to_owned());
+        (0..self.sets.len()).map(|s| self.conditions(s, &zero, &v, Some(&f1))).collect()
+    }
+
     /// The diagonal of the equations, Σ_c (n_c(q) − n_c(p)) (F_c,pp − F_c,qq), kept positive.
-    fn diagonal(&self, s: usize) -> Mat<f64> {
+    pub(super) fn diagonal(&self, s: usize) -> Mat<f64> {
+        let d = self.diagonal_raw(s);
+        Mat::from_fn(d.nrows(), d.ncols(), |p, q| if self.free(s, p, q) { d[(p, q)].max(1e-2) } else { 1.0 })
+    }
+
+    /// Σ_c (n_c(q) − n_c(p)) (F_c,pp − F_c,qq) on the free pairs (0 elsewhere): the orbital
+    /// Hessian's diagonal without its two-electron part.
+    pub(super) fn diagonal_raw(&self, s: usize) -> Mat<f64> {
         let nmo = self.nmo();
         Mat::from_fn(nmo, nmo, |p, q| {
             if !self.free(s, p, q) {
-                return 1.0;
+                return 0.0;
             }
-            let d: f64 = self
-                .channels(s)
+            self.channels(s)
                 .filter(|&c| q < self.chans[c].1 && p >= self.chans[c].1)
                 .map(|c| self.fmo[c][(p, p)] - self.fmo[c][(q, q)])
-                .sum();
-            d.max(1e-2)
+                .sum()
         })
     }
 
     /// Σ over the free pairs of sets of a · b.
-    fn dot(&self, a: &[Mat<f64>], b: &[Mat<f64>]) -> f64 {
+    pub(super) fn dot(&self, a: &[Mat<f64>], b: &[Mat<f64>]) -> f64 {
         let nmo = self.nmo();
         let mut x = 0.0;
         for s in 0..self.sets.len() {

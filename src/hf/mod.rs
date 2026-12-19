@@ -50,6 +50,7 @@ mod orthogonalize;
 mod reference_tests;
 mod response;
 mod scf_df_refined;
+mod second_order;
 #[cfg(test)]
 mod tests;
 
@@ -105,6 +106,10 @@ pub struct ScfResult {
     pub focks: Option<[Mat<f64>; 2]>,
     /// ⟨S²⟩ of the determinant.
     pub s2: f64,
+    /// A soft minimum: the stability analysis found an eigenvalue of the orbital Hessian near zero
+    /// (`second_order::SOFT`; a zero mode of broken symmetry), so response equations are singular
+    /// or nearly so along it.
+    pub soft: bool,
     /// The energy this solution belongs to.
     pub model: crate::planner::Model,
 }
@@ -147,12 +152,16 @@ impl ScfResult {
             reference: Reference::Restricted,
             focks: None,
             s2: 0.0,
+            soft: false,
             model: Model::Exact,
         }
     }
 }
 
 pub(crate) const MAX_ITER: usize = 128;
+/// Stability analyses of converged solutions at most (each unstable one is left and the SCF goes
+/// on; the last one found is kept).
+pub(crate) const MAX_STABILITY_CHECKS: usize = 3;
 /// J and K are built from the density change since the previous iteration (they are linear in
 /// the density), which lets integral screening tighten as the SCF converges; every REBUILD
 /// iterations they are rebuilt from the full density to stop screening errors accumulating.
@@ -207,11 +216,12 @@ impl Edge for Scf {
         };
         let Shape::Density { nocc, scf_iterations, .. } = **density else { return None };
         // Open shells: J and K of the α and of the β density in every iteration.
-        let spins = if *reference == Reference::Restricted { 1 } else { 2 };
+        // Open shells also get a stability analysis (see `second_order.rs`).
+        let (spins, stability) = if *reference == Reference::Restricted { (1, 0) } else { (2, second_order::BUILDS) };
         let jk = ctx.subplan(
             Kind::Jk,
             &[(Kind::Eri, Shape::Eri(eri.clone())), (Kind::Density, (*density).clone())],
-            spins * scf_iterations,
+            spins * (scf_iterations + stability),
         )?;
         let n = *nbf as f64;
         let (cores, time) = crate::par::best_cores(ctx.cores(), |c| scf_iterations as f64 * dense_time(*nbf, c));
@@ -261,7 +271,7 @@ fn iterate(
     h: &Mat<f64>,
     x: &Mat<f64>,
     d0: &Mat<f64>,
-    conv: f64,
+    mut conv: f64,
     incremental: bool,
     mut jk: impl FnMut(&mut RunCtx, &Mat<f64>) -> Result<(Mat<f64>, Mat<f64>), String>,
 ) -> Result<ScfResult, String> {
@@ -273,6 +283,10 @@ fn iterate(
     let mut e_old = 0.0;
     let (mut d_built, mut j, mut k) = (Mat::zeros(n, n), Mat::zeros(n, n), Mat::zeros(n, n));
     let mut err_max = f64::INFINITY;
+    // Stability analyses run, whether the solution converging is a minimum already (only
+    // converged more tightly), a soft one (see `second_order::SOFT`), and converged more tightly.
+    let (mut checks, mut stable, mut soft, mut converged_soft) = (0, false, false, false);
+    let mut errors = Vec::new();
     for iter in 1..=MAX_ITER {
         let t_iter = std::time::Instant::now();
         if !incremental || (iter - 1) % REBUILD == 0 {
@@ -306,9 +320,55 @@ fn iterate(
 
         if iter > 1 && err_max < conv && tolerance < 0.1 * conv {
             let (mo_energy, mo_coeff) = orthogonalize::solve(x, &f);
-            return Ok(ScfResult::closed(e, e_one, e_two, enuc, mo_energy, mo_coeff, iter, nocc));
+            // A minimum, or the way down from a saddle point (see `second_order.rs`).
+            let gap = match (nocc.checked_sub(1), mo_energy.get(nocc)) {
+                (Some(h), Some(l)) => l - mo_energy[h],
+                _ => f64::INFINITY,
+            };
+            // Once a saddle point was left, the gap says nothing: the next solution (stretched N₂, a
+            // gap of 0.5 and a zero mode) is checked too.
+            let check = !stable && (gap < second_order::CLOSED_GAP || checks > 0);
+            if check && checks == MAX_STABILITY_CHECKS {
+                ctx.warn(&format!("stability not checked: {MAX_STABILITY_CHECKS} unstable solutions left already"));
+            }
+            let mut lowest = f64::INFINITY;
+            if check && checks < MAX_STABILITY_CHECKS {
+                checks += 1;
+                let focks = [f.clone(), f.clone()];
+                let o = open_response::OpenOrbitals::from_parts(vec![&mo_coeff], nocc, nocc, &focks);
+                let rotation;
+                (lowest, rotation) = second_order::instability(ctx, &o, true, !incremental, &mut jk)?;
+                if let Some(k) = rotation {
+                    ctx.progress("  unstable: the orbitals rotated along the lowest eigenvector");
+                    let c = second_order::rotate(&[&mo_coeff], &k).pop().expect("one set");
+                    d = density(&c, nocc);
+                    (diis, errors) = (Diis::new(DIIS_SPACE), Vec::new());
+                    continue;
+                }
+                stable = true;
+            }
+            let tight = second_order::soft_convergence(conv);
+            soft |= lowest < second_order::SOFT;
+            if !soft || converged_soft {
+                let mut r = ScfResult::closed(e, e_one, e_two, enuc, mo_energy, mo_coeff, iter, nocc);
+                r.soft = soft;
+                return Ok(r);
+            }
+            ctx.progress(&format!("  soft minimum: converging to {tight:.0e}"));
+            (conv, converged_soft) = (tight, true);
         }
 
+        // DIIS stalled: second-order steps to convergence, then the final DIIS iteration.
+        errors.push(err_max);
+        if second_order::stalled(&errors, enuc) {
+            ctx.progress("  DIIS stalled: second-order steps");
+            let det = second_order::Determinant { h, enuc, na: nocc, nb: nocc, closed: true, psd: !incremental };
+            let (_, c) = orthogonalize::solve(x, &f);
+            let c = second_order::newton(ctx, &det, vec![c], 0.1 * conv, &mut jk)?.pop().expect("one set");
+            d = density(&c, nocc);
+            (diis, errors) = (Diis::new(DIIS_SPACE), Vec::new());
+            continue;
+        }
         let f = diis.extrapolate(f, err);
         let (_, c) = orthogonalize::solve(x, &f);
         d = density(&c, nocc);

@@ -136,7 +136,8 @@ impl Edge for DfRefined {
             ctx.progress(&format!("  exact build {:>2}  E={energy:.12}  err={err:.2e}", build + 1));
             if err < conv {
                 let (mo_energy, mo_coeff) = orthogonalize::solve(x, &f);
-                let result = ScfResult::closed(energy, e_one, e_two, r.enuc, mo_energy, mo_coeff, build + 1, r.nocc);
+                let mut result = ScfResult::closed(energy, e_one, e_two, r.enuc, mo_energy, mo_coeff, build + 1, r.nocc);
+                result.soft = r.soft;
                 return Ok(Value::Scf(Box::new(result)));
             }
             let (jf, kf) = jk_df(&t, &d, false)?;

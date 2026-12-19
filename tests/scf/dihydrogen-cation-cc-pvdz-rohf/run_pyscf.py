@@ -59,23 +59,43 @@ def solve(mol, fitted, dm0=None):
     mf.conv_tol_grad = 1e-10
     mf.conv_tol_cpscf = 1e-12
     mf.direct_scf_tol = 1e-14
+    # A saddle point (triplet O2 ROHF from the default guess) is no reference: follow internal
+    # instabilities, as argo does, to a minimum of the same reference. DIIS may hover at a saddle
+    # point without converging (stretched N2 RHF): it is left all the same.
+    dm = dm0
+    for _ in range(6):
+        converge(mf, dm)
+        status = mf.stability(return_status=True)
+        if status[2]:
+            # Converged: PySCF's criteria, or (where its solvers stall just above them, at 1e-9
+            # for C2 and TiO) argo's own: the largest orbital gradient element below 1e-8. The
+            # energy error is quadratic in it, the gradient's linear.
+            g = np.abs(mf.get_grad(mf.mo_coeff, mf.mo_occ)).max()
+            assert mf.converged or g < 1e-8, "not converged: orbital gradient %.1e" % g
+            return mf
+        dm = mf.make_rdm1(status[0], mf.mo_occ)
+    raise RuntimeError("still unstable after six rotations")
+
+
+def converge(mf, dm0):
     mf.max_cycle = 200
     mf.kernel(dm0)
+    if not mf.converged:
+        # DIIS stalls (stretched N2 after an instability): PySCF's second-order solver, then DIIS
+        # again from its solution, which checks it.
+        so = mf.newton()
+        so.max_cycle = 200
+        so.kernel(mf.mo_coeff, mf.mo_occ)
+        mf.kernel(so.make_rdm1())
     if not mf.converged:
         # DIIS crawls just above conv_tol_grad (ROHF HO2, displaced; PySCF's second-order solver
         # stalls there at 3e-9): more of the same from where it stopped.
         mf.max_cycle = 2000
         mf.kernel(mf.make_rdm1())
-    assert mf.converged
-    return mf
 
 
 def hessian(mf, fitted):
     n = 3 * mol.natm
-    # (PySCF's UHF Hessian fails without β electrons: differences there too.)
-    if METHOD != "rohf" and min(mol.nelec) > 0:
-        h = mf.Hessian().kernel()
-        return h.transpose(0, 2, 1, 3).reshape(n, n)
     x0 = mol.atom_coords()
     dm0 = mf.make_rdm1()
     rows = []

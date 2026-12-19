@@ -1,0 +1,497 @@
+//! Second-order tools of the SCF: is a solution a minimum, and the way there when DIIS fails.
+//!
+//! DIIS finds stationary points of the energy, and some of them are saddle points: stretched N₂
+//! (cc-pVDZ, 2 Å) converges 0.14 Eh above the RHF minimum, and PySCF lands there too; so do C₂,
+//! TiO, triplet O₂ and B₂ ROHF, ScH and stretched water UHF. At a stationary point the orbital
+//! Hessian (half of it, over the rotations that change the energy, as in `open_response.rs`) has a
+//! negative eigenvalue exactly when a rotation of the same reference lowers the energy (an
+//! internal instability). Its lowest eigenpairs come from Davidson iterations, each a J/K build
+//! per trial vector and spin. When one is negative the orbitals are rotated along its eigenvector
+//! (by a unit step, as PySCF's `stability()` does) and the SCF continues from there.
+//!
+//! The analysis costs about as many J/K builds as the SCF, so it runs where saddle points are
+//! found: for every open shell, and for closed shells whose gap between the highest occupied and
+//! the lowest empty orbital is below [`CLOSED_GAP`]. Measured with PySCF's stability analysis
+//! (cc-pVDZ, def2-SVP), unstable RHF solutions had gaps up to 0.45 Eh (C₂ 0.35, TiO 0.31, N₂ at
+//! 1.6 and 2 Å 0.45 and 0.32), stable ones mostly above (water 0.68, CO 0.70, benzene 0.47,
+//! pyridine 0.46; but butadiene 0.36 and ozone 0.44, checked for nothing). Davidson stops once the
+//! sign is clear.
+//!
+//! DIIS also stalls: Fe (quintet, def2-SVP, UHF) crawls from a commutator of 1e-4 to 1e-7 in a
+//! hundred iterations, 0.15 Eh above the minimum. When it stalls ([`stalled`]) the SCF switches to
+//! trust-region Newton steps on the same orbital Hessian ([`newton`]) until converged, and hands
+//! back to DIIS, which confirms the solution and checks its stability.
+
+use faer::Mat;
+
+use super::linalg::{dot, eigh, max_abs};
+use super::open_response::OpenOrbitals;
+use crate::planner::RunCtx;
+
+/// Eigenvalues of the half orbital Hessian below this are an instability (hartree). Davidson
+/// stops at this residual too (as PySCF's stability analysis).
+const UNSTABLE: f64 = -1e-4;
+const RESIDUAL: f64 = 1e-4;
+/// A minimum is soft when its lowest eigenvalue is below this (hartree; zero modes of broken
+/// symmetry, as rotating the spin density of triplet O₂ ROHF about the bond). Such minima have
+/// soft modes besides (C₂ RHF: 1.3e-3), along which the orbitals respond to the remaining
+/// commutator g by about g/λ, and so do forces and Hessians: soft minima are converged ten times
+/// tighter. Measured against PySCF, forces were off by 1.6e-6 (O₂ ROHF, fitted) at Chemical's
+/// 1e-6 and by 1e-7 (C₂ RHF) at Spectroscopic's 1e-8; both agree from a tenth.
+pub(super) const SOFT: f64 = 1e-3;
+
+/// The threshold soft minima are converged to (see [`SOFT`]).
+pub(super) fn soft_convergence(conv: f64) -> f64 {
+    0.1 * conv
+}
+
+/// Closed shells are checked below this gap between the frontier orbitals (hartree).
+pub(super) const CLOSED_GAP: f64 = 0.45;
+/// J/K builds a stability analysis takes, about (per spin): for the planner's estimate.
+pub(crate) const BUILDS: usize = 8;
+/// Davidson iterations at most, and start vectors besides the dense one.
+const MAX_ITERATIONS: usize = 40;
+const START: usize = 3;
+
+/// An orbital rotation: κ per set, on the free pairs.
+pub(super) type Rotation = Vec<Mat<f64>>;
+
+/// J and K of a density, as the SCF builds them.
+pub(super) type JkFn<'a> = dyn FnMut(&mut RunCtx, &Mat<f64>) -> Result<(Mat<f64>, Mat<f64>), String> + 'a;
+
+/// The response v_c[U] of both channels for every U (occupied columns per channel), from J/K
+/// builds of `jk`. A closed shell (`closed`, both channels alike) needs one build per U. With
+/// `psd` (fitted J/K, which factorize the density) the response density X C_oᵀ + C_o Xᵀ is built as
+/// ½ [(C_o + X)(C_o + X)ᵀ − (C_o − X)(C_o − X)ᵀ], from two positive semidefinite densities.
+fn response(
+    ctx: &mut RunCtx,
+    o: &OpenOrbitals,
+    us: &[[Mat<f64>; 2]],
+    closed: bool,
+    psd: bool,
+    jk: &mut JkFn,
+) -> Result<Vec<[Mat<f64>; 2]>, String> {
+    let mut out = Vec::with_capacity(us.len());
+    for u in us {
+        let mut pair: [Option<(Mat<f64>, Mat<f64>)>; 2] = [None, None];
+        for c in 0..if closed { 1 } else { 2 } {
+            let (s, n) = o.chans[c];
+            if n == 0 {
+                continue;
+            }
+            let cs = o.sets[s];
+            let (x, co) = (cs * &u[c], cs.subcols(0, n));
+            pair[c] = Some(if psd {
+                let (plus, minus) = (co + &x, co - &x);
+                let (jp, kp) = jk(ctx, &(&plus * plus.transpose()))?;
+                let (jm, km) = jk(ctx, &(&minus * minus.transpose()))?;
+                ((jp - jm) * faer::Scale(0.5), (kp - km) * faer::Scale(0.5))
+            } else {
+                let xc = &x * co.transpose();
+                jk(ctx, &(&xc + xc.transpose()))?
+            });
+        }
+        if closed {
+            pair[1] = pair[0].clone();
+        }
+        out.push(o.response(pair));
+    }
+    Ok(out)
+}
+
+/// The half orbital Hessian A of `o` applied to rotations κ (per set, on the free pairs).
+fn hessian(
+    ctx: &mut RunCtx,
+    o: &OpenOrbitals,
+    b: &[Vec<Mat<f64>>],
+    closed: bool,
+    psd: bool,
+    jk: &mut JkFn,
+) -> Result<Vec<Vec<Mat<f64>>>, String> {
+    let us: Vec<[Mat<f64>; 2]> =
+        b.iter().map(|k| o.columns(&k.iter().map(OpenOrbitals::antisym).collect::<Vec<_>>())).collect();
+    let v = response(ctx, o, &us, closed, psd, jk)?;
+    Ok(b.iter()
+        .zip(&v)
+        .map(|(k, v)| (0..o.sets.len()).map(|s| o.conditions(s, &OpenOrbitals::antisym(&k[s]), v, None)).collect())
+        .collect())
+}
+
+/// `v` orthogonalized against `b` (twice) and normalized; `None` if nothing is left of it.
+fn orthonormal(o: &OpenOrbitals, b: &[Vec<Mat<f64>>], mut v: Vec<Mat<f64>>) -> Option<Vec<Mat<f64>>> {
+    for _ in 0..2 {
+        for bk in b {
+            let c = o.dot(bk, &v);
+            for (v, bk) in v.iter_mut().zip(bk) {
+                *v -= bk * faer::Scale(c);
+            }
+        }
+    }
+    let n = o.dot(&v, &v).sqrt();
+    (n > 1e-8).then(|| v.into_iter().map(|m| m * faer::Scale(1.0 / n)).collect())
+}
+
+/// The lowest eigenvalue of the half orbital Hessian of `o` (an upper bound) and, if it is an
+/// instability, the rotation that leads away from it: κ per set on the free pairs, unit norm.
+pub(super) fn instability(
+    ctx: &mut RunCtx,
+    o: &OpenOrbitals,
+    closed: bool,
+    psd: bool,
+    jk: &mut JkFn,
+) -> Result<(f64, Option<Rotation>), String> {
+    let t = std::time::Instant::now();
+    let nsets = o.sets.len();
+    let nmo = o.nmo();
+    let diag: Vec<Mat<f64>> = (0..nsets).map(|s| o.diagonal_raw(s)).collect();
+    let mut pairs: Vec<(f64, usize, usize, usize)> = (0..nsets)
+        .flat_map(|s| (0..nmo).flat_map(move |q| (0..nmo).map(move |p| (s, p, q))))
+        .filter(|&(s, p, q)| o.free(s, p, q))
+        .map(|(s, p, q)| (diag[s][(p, q)], s, p, q))
+        .collect();
+    if pairs.is_empty() {
+        return Ok((f64::INFINITY, None));
+    }
+    pairs.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let zero = || -> Vec<Mat<f64>> { (0..nsets).map(|_| Mat::zeros(nmo, nmo)).collect() };
+    // Start: the pairs of the lowest diagonals, and every pair weighted by its inverse diagonal
+    // (as PySCF). Without that one, instabilities behind zero eigenvalues (rotations among
+    // degenerate orbitals of a linear molecule, say) were missed: N₂ at 2 Å, B₂ triplet ROHF.
+    let mut b: Vec<Vec<Mat<f64>>> = pairs
+        .iter()
+        .take(START)
+        .map(|&(_, s, p, q)| {
+            let mut v = zero();
+            v[s][(p, q)] = 1.0;
+            v
+        })
+        .collect();
+    let dense = (0..nsets)
+        .map(|s| {
+            Mat::from_fn(nmo, nmo, |p, q| if o.free(s, p, q) { 1.0 / diag[s][(p, q)].abs().max(1e-2) } else { 0.0 })
+        })
+        .collect();
+    b.extend(orthonormal(o, &b, dense));
+    let mut ab = hessian(ctx, o, &b, closed, psd, jk)?;
+    for it in 1..=MAX_ITERATIONS {
+        let m = b.len();
+        let g = Mat::from_fn(m, m, |i, j| 0.5 * (o.dot(&b[i], &ab[j]) + o.dot(&b[j], &ab[i])));
+        let (theta, y) = eigh(&g);
+        let theta = theta[0];
+        let combine = |vs: &[Vec<Mat<f64>>]| -> Vec<Mat<f64>> {
+            let mut out = zero();
+            for (i, v) in vs.iter().enumerate() {
+                for s in 0..nsets {
+                    out[s] += &v[s] * faer::Scale(y[(i, 0)]);
+                }
+            }
+            out
+        };
+        let (x, ax) = (combine(&b), combine(&ab));
+        let r: Vec<Mat<f64>> = (0..nsets).map(|s| &ax[s] - &x[s] * faer::Scale(theta)).collect();
+        let rn = o.dot(&r, &r).sqrt();
+        // θ bounds the lowest eigenvalue from above: below the threshold it is an instability.
+        // Above it only the sign matters: a residual a tenth of θ settles it.
+        let correction = (theta >= UNSTABLE && rn >= RESIDUAL.max(0.1 * theta) && it < MAX_ITERATIONS)
+            .then(|| {
+                // Davidson: r / (diag − θ), orthogonalized against the space.
+                let t = (0..nsets)
+                    .map(|s| {
+                        Mat::from_fn(nmo, nmo, |p, q| {
+                            if !o.free(s, p, q) {
+                                return 0.0;
+                            }
+                            let den = diag[s][(p, q)] - theta;
+                            r[s][(p, q)] / if den.abs() < 1e-2 { 1e-2_f64.copysign(den) } else { den }
+                        })
+                    })
+                    .collect();
+                orthonormal(o, &b, t)
+            })
+            .flatten();
+        let Some(t) = correction else {
+            ctx.progress(&format!(
+                "  stability: lowest orbital Hessian eigenvalue {theta:.2e} (residual {rn:.0e}, {} vectors) {:.2} s",
+                b.len(),
+                t.elapsed().as_secs_f64()
+            ));
+            if theta >= UNSTABLE {
+                return Ok((theta, None));
+            }
+            let norm = o.dot(&x, &x).sqrt();
+            return Ok((theta, Some(x.iter().map(|k| k * faer::Scale(1.0 / norm)).collect())));
+        };
+        ab.extend(hessian(ctx, o, std::slice::from_ref(&t), closed, psd, jk)?);
+        b.push(t);
+    }
+    unreachable!("Davidson returns by its last iteration")
+}
+
+/// The orbitals of each set rotated by exp(κ − κᵀ).
+pub(super) fn rotate(sets: &[&Mat<f64>], k: &[Mat<f64>]) -> Vec<Mat<f64>> {
+    sets.iter().zip(k).map(|(c, k)| *c * expm(&OpenOrbitals::antisym(k))).collect()
+}
+
+/// exp(A) by scaling and squaring with a Taylor series (A small, antisymmetric: the result is
+/// orthogonal to machine precision).
+fn expm(a: &Mat<f64>) -> Mat<f64> {
+    let n = a.nrows();
+    let norm = (0..n).map(|i| (0..n).map(|j| a[(i, j)].abs()).sum::<f64>()).fold(0.0, f64::max);
+    let squarings = if norm > 0.5 { (norm / 0.5).log2().ceil() as i32 } else { 0 };
+    let a = a * faer::Scale(0.5f64.powi(squarings));
+    let mut e = Mat::<f64>::identity(n, n);
+    let mut term = Mat::<f64>::identity(n, n);
+    for k in 1..=12 {
+        term = &term * &a * faer::Scale(1.0 / k as f64);
+        e += &term;
+    }
+    for _ in 0..squarings {
+        e = &e * &e;
+    }
+    e
+}
+
+/// DIIS has stalled when the smallest error of the last [`STALL_WINDOW`] iterations is not half
+/// the smallest one before them. `enuc` (the nuclear repulsion) identifies the molecule to tests
+/// that declare a stall.
+pub(super) fn stalled(errors: &[f64], enuc: f64) -> bool {
+    let n = errors.len();
+    #[cfg(test)]
+    if *tests::STALL.lock().unwrap() == Some((enuc.to_bits(), n)) {
+        return true;
+    }
+    #[cfg(not(test))]
+    let _ = enuc;
+    if n < 2 * STALL_WINDOW {
+        return false;
+    }
+    let min = |e: &[f64]| e.iter().copied().fold(f64::INFINITY, f64::min);
+    min(&errors[n - STALL_WINDOW..]) > 0.5 * min(&errors[..n - STALL_WINDOW])
+}
+const STALL_WINDOW: usize = 12;
+
+/// The determinant of the orbitals of every set (two for UHF, one for ROHF and closed shells),
+/// `na` and `nb` occupied orbitals of the spins.
+pub(super) struct Determinant<'a> {
+    pub h: &'a Mat<f64>,
+    pub enuc: f64,
+    pub na: usize,
+    pub nb: usize,
+    /// A closed shell (one set, na = nb): one J/K build per density.
+    pub closed: bool,
+    /// Fitted J/K: response densities as differences of positive semidefinite ones.
+    pub psd: bool,
+}
+
+impl Determinant<'_> {
+    /// Energy and Fock matrices of both spins of the orbitals `cs`.
+    fn evaluate(&self, ctx: &mut RunCtx, cs: &[Mat<f64>], jk: &mut JkFn) -> Result<(f64, [Mat<f64>; 2]), String> {
+        let cb = cs.last().expect("a set");
+        let d = [super::spin_density(&cs[0], self.na), super::spin_density(cb, self.nb)];
+        let n = self.h.nrows();
+        let mut jks = [(Mat::zeros(n, n), Mat::zeros(n, n)), (Mat::zeros(n, n), Mat::zeros(n, n))];
+        for c in 0..if self.closed { 1 } else { 2 } {
+            if [self.na, self.nb][c] > 0 {
+                jks[c] = jk(ctx, &d[c])?;
+            }
+        }
+        if self.closed {
+            jks[1] = jks[0].clone();
+        }
+        let jt = &jks[0].0 + &jks[1].0;
+        let f = [0, 1].map(|c| self.h + &jt - &jks[c].1);
+        let e: f64 = (0..2).map(|c| 0.5 * dot(&d[c], &(self.h + &f[c]))).sum::<f64>() + self.enuc;
+        Ok((e, f))
+    }
+}
+
+/// Newton steps and conjugate gradients per step at most, and the first trust radius.
+const NEWTON_STEPS: usize = 64;
+const CG_STEPS: usize = 30;
+const RADIUS: f64 = 0.5;
+
+/// Second-order SCF from the orbitals `cs` (sets as in [`Determinant`]), until the largest
+/// element of the energy gradient is below `conv`: trust-region Newton steps, each solved by
+/// truncated conjugate gradients (Steihaug) on the orbital Hessian, preconditioned by its
+/// diagonal; a step is kept only if it lowers the energy. Returns the orbitals.
+pub(super) fn newton(
+    ctx: &mut RunCtx,
+    det: &Determinant,
+    mut cs: Vec<Mat<f64>>,
+    conv: f64,
+    jk: &mut JkFn,
+) -> Result<Vec<Mat<f64>>, String> {
+    #[cfg(test)]
+    tests::NEWTON_RUNS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let (mut e, mut f) = det.evaluate(ctx, &cs, jk)?;
+    let mut radius = RADIUS;
+    for step in 1..=NEWTON_STEPS {
+        let t_step = std::time::Instant::now();
+        let o = OpenOrbitals::from_parts(cs.iter().collect(), det.na, det.nb, &f);
+        let g = o.gradient();
+        let gmax = g.iter().map(max_abs).fold(0.0, f64::max);
+        if gmax < conv {
+            return Ok(cs);
+        }
+        let precond: Vec<Mat<f64>> = (0..cs.len()).map(|s| o.diagonal(s)).collect();
+        let (kappa, model, iterations) = steihaug(ctx, &o, &g, &precond, radius, det, jk)?;
+        let trial = rotate(&cs.iter().collect::<Vec<_>>(), &kappa);
+        let (e_new, f_new) = det.evaluate(ctx, &trial, jk)?;
+        // The quadratic model predicts ΔE = 2 (g·κ + ½ κ·Aκ).
+        let ratio = (e_new - e) / (2.0 * model);
+        ctx.progress(&format!(
+            "  newton {step:>3}  E={e_new:.12}  dE={:+.2e}  grad={gmax:.2e}  ratio={ratio:.2}  radius={radius:.2e}  cg={iterations}  {:.2} s",
+            e_new - e,
+            t_step.elapsed().as_secs_f64()
+        ));
+        let length = norm(&o, &kappa, &precond);
+        if ratio < 0.25 {
+            radius = 0.25 * length;
+        } else if ratio > 0.75 && length > 0.9 * radius {
+            radius = (2.0 * radius).min(1.0);
+        }
+        if e_new < e || (e_new - e).abs() < 1e-12 * e.abs() {
+            (cs, e, f) = (trial, e_new, f_new);
+        }
+    }
+    Err(format!("second-order SCF did not converge in {NEWTON_STEPS} steps"))
+}
+
+/// ‖κ‖ in the metric of the preconditioner M.
+fn norm(o: &OpenOrbitals, k: &[Mat<f64>], m: &[Mat<f64>]) -> f64 {
+    o.dot(k, &scale(k, m, false)).sqrt()
+}
+
+/// κ ∘ M, or κ ∘ M⁻¹.
+fn scale(k: &[Mat<f64>], m: &[Mat<f64>], inverse: bool) -> Vec<Mat<f64>> {
+    k.iter()
+        .zip(m)
+        .map(|(k, m)| {
+            Mat::from_fn(
+                k.nrows(),
+                k.ncols(),
+                |p, q| if inverse { k[(p, q)] / m[(p, q)] } else { k[(p, q)] * m[(p, q)] },
+            )
+        })
+        .collect()
+}
+
+/// a + t b.
+fn axpy(a: &[Mat<f64>], t: f64, b: &[Mat<f64>]) -> Vec<Mat<f64>> {
+    a.iter().zip(b).map(|(a, b)| a + b * faer::Scale(t)).collect()
+}
+
+/// Minimizes q(κ) = g·κ + ½ κ·Aκ within ‖κ‖_M ≤ radius by preconditioned conjugate gradients,
+/// stopping at the boundary, on negative curvature, or once the residual is small relative to g.
+/// Returns κ, q(κ) and the iterations.
+fn steihaug(
+    ctx: &mut RunCtx,
+    o: &OpenOrbitals,
+    g: &[Mat<f64>],
+    m: &[Mat<f64>],
+    radius: f64,
+    det: &Determinant,
+    jk: &mut JkFn,
+) -> Result<(Vec<Mat<f64>>, f64, usize), String> {
+    let model = |z: &[Mat<f64>], az: &[Mat<f64>]| o.dot(g, z) + 0.5 * o.dot(z, az);
+    // The τ ≥ 0 with ‖z + τ d‖_M = radius.
+    let to_boundary = |z: &[Mat<f64>], d: &[Mat<f64>]| {
+        let (zz, zd, dd) =
+            (o.dot(z, &scale(z, m, false)), o.dot(z, &scale(d, m, false)), o.dot(d, &scale(d, m, false)));
+        (-zd + (zd * zd + dd * (radius * radius - zz)).max(0.0).sqrt()) / dd
+    };
+    let gn = o.dot(g, g).sqrt();
+    let tol = gn * gn.sqrt().min(0.5);
+    let mut z: Vec<Mat<f64>> = g.iter().map(|x| x * faer::Scale(0.0)).collect();
+    let mut az = z.clone();
+    let mut r = g.to_vec();
+    let mut y = scale(&r, m, true);
+    let mut d: Vec<Mat<f64>> = y.iter().map(|x| x * faer::Scale(-1.0)).collect();
+    let mut ry = o.dot(&r, &y);
+    for it in 1..=CG_STEPS {
+        let ad = hessian(ctx, o, std::slice::from_ref(&d), det.closed, det.psd, jk)?.pop().expect("one");
+        let dad = o.dot(&d, &ad);
+        let alpha = ry / dad;
+        let z1 = axpy(&z, alpha, &d);
+        if dad <= 0.0 || norm(o, &z1, m) >= radius {
+            let tau = to_boundary(&z, &d);
+            let (z, az) = (axpy(&z, tau, &d), axpy(&az, tau, &ad));
+            let q = model(&z, &az);
+            return Ok((z, q, it));
+        }
+        (z, az) = (z1, axpy(&az, alpha, &ad));
+        r = axpy(&r, alpha, &ad);
+        if o.dot(&r, &r).sqrt() < tol || it == CG_STEPS {
+            let q = model(&z, &az);
+            return Ok((z, q, it));
+        }
+        y = scale(&r, m, true);
+        let ry1 = o.dot(&r, &y);
+        d = axpy(&y.iter().map(|x| x * faer::Scale(-1.0)).collect::<Vec<_>>(), ry1 / ry, &d);
+        ry = ry1;
+    }
+    unreachable!("the conjugate gradients return by their last step")
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+
+    use crate::input::Reference;
+    use crate::planner::{Accuracy, Kind, Planner, Steering, Value};
+
+    /// Tests declare DIIS stalled at an iteration, for the molecule of a nuclear repulsion (its
+    /// bits). Plans run on a thread pool, so this is process-wide: the test molecule is used by no
+    /// other test.
+    pub(super) static STALL: Mutex<Option<(u64, usize)>> = Mutex::new(None);
+    /// Second-order solutions started.
+    pub(super) static NEWTON_RUNS: AtomicUsize = AtomicUsize::new(0);
+
+    /// The SCF energy of `text` solved as `reference`, with DIIS declared stalled at iteration
+    /// `stall` (0: never).
+    fn energy(text: &str, reference: Reference, accuracy: Accuracy, force: &[&str], stall: usize) -> f64 {
+        let request = crate::input::parse(text).unwrap();
+        let mut given = request.given().unwrap();
+        for (_, v) in given.iter_mut() {
+            if let Value::Molecule(m) = v {
+                m.reference = reference;
+            }
+        }
+        let edges = crate::edges();
+        let steering = Steering { force: force.iter().map(|s| s.to_string()).collect(), ..Steering::default() };
+        let planner = Planner::new(&edges, accuracy, u64::MAX, &steering).unwrap();
+        let shapes: Vec<_> = given.iter().map(|(k, v)| (*k, v.shape())).collect();
+        let plan = planner.solve(&shapes, &[Kind::Scf]).unwrap();
+        let enuc = given.iter().find_map(|(_, v)| if let Value::Molecule(m) = v { Some(m.nuclear_repulsion()) } else { None });
+        *STALL.lock().unwrap() = Some((enuc.unwrap().to_bits(), stall));
+        let result = planner.execute(&plan, given);
+        *STALL.lock().unwrap() = None;
+        let Value::Scf(r) = result.unwrap().pop().unwrap().1 else { panic!() };
+        r.energy
+    }
+
+    /// Second-order steps from an early iterate (third DIIS iteration) reach the DIIS solution of
+    /// every reference, with exact and with fitted J/K (whose response densities are built
+    /// differently).
+    #[test]
+    fn second_order_steps_reach_the_diis_solution() {
+        // Water, distorted as in no other test (see `STALL`).
+        let water = "hf/cc-pvdz\n{}\nO 0 0 0.1173\nH 0 0.7572 -0.4692\nH 0.137 -0.7572 -0.4692\n";
+        for (accuracy, force) in [(Accuracy::Spectroscopic, &[][..]), (Accuracy::Chemical, &["hf.jk.df"][..])] {
+            for (reference, spin) in
+                [(Reference::Restricted, "0 1"), (Reference::Unrestricted, "1 2"), (Reference::RestrictedOpen, "1 2")]
+            {
+                let text = water.replace("{}", spin);
+                let diis = energy(&text, reference, accuracy, force, 0);
+                let runs = NEWTON_RUNS.load(Relaxed);
+                let newton = energy(&text, reference, accuracy, force, 3);
+                assert!(NEWTON_RUNS.load(Relaxed) > runs, "{reference:?} {accuracy:?}: no second-order steps");
+                assert!(
+                    (diis - newton).abs() < 1e-9,
+                    "{reference:?} {accuracy:?}: DIIS {diis:.12}, second order {newton:.12}"
+                );
+            }
+        }
+    }
+}

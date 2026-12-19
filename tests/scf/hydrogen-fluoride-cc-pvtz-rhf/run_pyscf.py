@@ -4,6 +4,9 @@ Hartree-Fock (RHF): total, nuclear repulsion and one-electron energies, frontier
 energies (homo, lumo), and as requested the energy gradient (gradient_<x>, x = 3 atom + direction,
 hartree/bohr) and the Hessian (hessian_<x>_<y>, x <= y, hartree/bohr^2). Then the energy and the
 same derivatives with density fitting (suffix _df).
+The Hessians are five-point central differences (step 1e-3 bohr) of PySCF's analytic RHF
+gradients, symmetrized: PySCF's analytic RHF Hessian of C2 (a broken-symmetry minimum with a
+soft orbital mode) is off by 4e-4.
 """
 import numpy as np
 import pyscf
@@ -145,17 +148,43 @@ def solve(mol, fitted, dm0=None):
     mf.conv_tol_grad = 1e-10
     mf.conv_tol_cpscf = 1e-12
     mf.direct_scf_tol = 1e-14
+    # A saddle point (triplet O2 ROHF from the default guess) is no reference: follow internal
+    # instabilities, as argo does, to a minimum of the same reference. DIIS may hover at a saddle
+    # point without converging (stretched N2 RHF): it is left all the same.
+    dm = dm0
+    for _ in range(6):
+        converge(mf, dm)
+        status = mf.stability(return_status=True)
+        if status[2]:
+            # Converged: PySCF's criteria, or (where its solvers stall just above them, at 1e-9
+            # for C2 and TiO) argo's own: the largest orbital gradient element below 1e-8. The
+            # energy error is quadratic in it, the gradient's linear.
+            g = np.abs(mf.get_grad(mf.mo_coeff, mf.mo_occ)).max()
+            assert mf.converged or g < 1e-8, "not converged: orbital gradient %.1e" % g
+            return mf
+        dm = mf.make_rdm1(status[0], mf.mo_occ)
+    raise RuntimeError("still unstable after six rotations")
+
+
+def converge(mf, dm0):
     mf.max_cycle = 200
     mf.kernel(dm0)
-    assert mf.converged
-    return mf
+    if not mf.converged:
+        # DIIS stalls (stretched N2 after an instability): PySCF's second-order solver, then DIIS
+        # again from its solution, which checks it.
+        so = mf.newton()
+        so.max_cycle = 200
+        so.kernel(mf.mo_coeff, mf.mo_occ)
+        mf.kernel(so.make_rdm1())
+    if not mf.converged:
+        # DIIS crawls just above conv_tol_grad (ROHF HO2, displaced; PySCF's second-order solver
+        # stalls there at 3e-9): more of the same from where it stopped.
+        mf.max_cycle = 2000
+        mf.kernel(mf.make_rdm1())
 
 
 def hessian(mf, fitted):
     n = 3 * mol.natm
-    if METHOD != "rohf":
-        h = mf.Hessian().kernel()
-        return h.transpose(0, 2, 1, 3).reshape(n, n)
     x0 = mol.atom_coords()
     dm0 = mf.make_rdm1()
     rows = []
@@ -183,16 +212,21 @@ for fitted, suffix in ((False, ""), (True, "_df")):
         dm = mf.make_rdm1()
         dm = dm if dm.ndim == 2 else dm[0] + dm[1]
         show("one_electron_energy", np.einsum("ij,ji->", mf.get_hcore(), dm))
-        if METHOD == "uhf":
+        if mol.nelectron == 1:
+            # PySCF solves one-electron systems with the core Hamiltonian alone: same energy,
+            # but its orbital energies are not those of the Fock matrix.
+            pass
+        elif METHOD == "uhf":
             for spin, name in enumerate(("alpha", "beta")):
                 e, occ = mf.mo_energy[spin], mf.mo_occ[spin]
                 if occ.any():
                     show("homo_" + name, e[occ > 0].max())
                 show("lumo_" + name, e[occ == 0].min())
-            show("s2", mf.spin_square()[0])
         else:
             show("homo", mf.mo_energy[mf.mo_occ > 0].max())
             show("lumo", mf.mo_energy[mf.mo_occ == 0].min())
+        if METHOD == "uhf":
+            show("s2", mf.spin_square()[0])
     if FORCES:
         for x, v in enumerate(mf.nuc_grad_method().kernel().ravel()):
             show(f"gradient{suffix}_{x}", v)
