@@ -41,6 +41,14 @@ pub struct Fitted {
     c: Vec<f64>,
 }
 
+/// Open shells: the MO quantities of the fitted energy (see [`Fitting::fitted_open`]).
+pub struct FittedOpen {
+    /// Per spin: occupied orbitals and Z_σ = V⁻¹ (P|ij)_σ (naux × nocc², column i·nocc + j).
+    spins: Vec<(usize, Vec<f64>)>,
+    /// c = V⁻¹ d, d_P = (P|D) for the total density.
+    c: Vec<f64>,
+}
+
 /// What [`Fitting::hessian_part`] gives for a batch of atoms.
 pub struct HessianPart {
     /// Hessian terms (3N × 3N) without the products of û and ŵ.
@@ -215,6 +223,99 @@ impl Fitting {
 
     /// Two-electron part of the energy gradient (x = 3·atom + dir).
     pub fn gradient(&self, f: &Fitted, cmat: &Mat<f64>, d: &Mat<f64>, natm: usize, threshold: f64) -> Vec<f64> {
+        self.gradient_with(natm, threshold, |p| self.gamma3(p, f, cmat, d), &self.gamma2(f))
+    }
+
+    /// Open shells: the MO quantities of the fitted energy over the occupied orbitals `cs` of each
+    /// spin (orbitals, occupied count).
+    pub fn fitted_open(&self, cs: [(&Mat<f64>, usize); 2]) -> FittedOpen {
+        let naux = self.naux;
+        let par = faer::get_global_parallelism();
+        let mut t: Vec<Vec<f64>> = cs.iter().map(|&(_, no)| vec![0.0; naux * no * no]).collect();
+        {
+            let outs: Vec<crate::par::Disjoint<f64>> = t.iter_mut().map(|v| crate::par::Disjoint::new(v)).collect();
+            crate::par::for_each_with(
+                self.ap.len(),
+                || (EriWork::default(), Vec::new()),
+                |(w, block), p| {
+                    let ms = self.ao_blocks(p, w, block);
+                    for (k, m) in ms.iter().enumerate() {
+                        let pf = self.astart[p] + k;
+                        for (&(c, no), out) in cs.iter().zip(&outs) {
+                            let co = c.subcols(0, no);
+                            let oo = co.transpose() * (m * co);
+                            for i in 0..no {
+                                for j in 0..no {
+                                    // SAFETY: row pf of the column-major arrays is this item's alone.
+                                    unsafe { out.write((i * no + j) * naux + pf, oo[(i, j)]) };
+                                }
+                            }
+                        }
+                    }
+                },
+            );
+        }
+        // d = Σ_σ Σ_i (P|ii)_σ, c = V⁻¹ d, Z_σ = V⁻¹ T_σ.
+        let mut c: Vec<f64> = (0..naux)
+            .map(|p| cs.iter().zip(&t).map(|(&(_, no), ts)| (0..no).map(|i| ts[(i * no + i) * naux + p]).sum::<f64>()).sum())
+            .collect();
+        solve_lower_triangular_in_place(self.l.as_ref(), view_mut(&mut c, naux, 1), par);
+        solve_upper_triangular_in_place(self.l.transpose(), view_mut(&mut c, naux, 1), par);
+        let spins = cs
+            .iter()
+            .zip(t)
+            .map(|(&(_, no), mut z)| {
+                solve_lower_triangular_in_place(self.l.as_ref(), view_mut(&mut z, naux, no * no), par);
+                solve_upper_triangular_in_place(self.l.transpose(), view_mut(&mut z, naux, no * no), par);
+                (no, z)
+            })
+            .collect();
+        FittedOpen { spins, c }
+    }
+
+    /// Open shells: two-electron part of the energy gradient for the total density `d` and the
+    /// occupied orbitals `cs` of each spin, with E₂ = ½ dᵀc − ½ Σ_σ Σ_ij T^σ_ijᵀ Z^σ_ij:
+    /// Γ3 = c_P D − Σ_σ C_σ Z^σ_P C_σᵀ, Γ2 = −½ c cᵀ + ½ Σ_σ Σ_ij Z^σ_ij Z^σ_ijᵀ.
+    pub fn gradient_open(
+        &self,
+        f: &FittedOpen,
+        cs: [(&Mat<f64>, usize); 2],
+        d: &Mat<f64>,
+        natm: usize,
+        threshold: f64,
+    ) -> Vec<f64> {
+        let (n, naux) = (self.basis.nbf, self.naux);
+        let gamma3 = |p: usize| -> Vec<Mat<f64>> {
+            (0..self.nf(p))
+                .map(|k| {
+                    let pf = self.astart[p] + k;
+                    let mut g = Mat::from_fn(n, n, |a, b| f.c[pf] * d[(a, b)]);
+                    for (&(c, no), (_, z)) in cs.iter().zip(&f.spins) {
+                        let co = c.subcols(0, no);
+                        let zp = Mat::from_fn(no, no, |i, j| z[(i * no + j) * naux + pf]);
+                        let cz = co * &zp;
+                        matmul(g.as_mut(), Accum::Add, &cz, co.transpose(), -1.0, Par::Seq);
+                    }
+                    g
+                })
+                .collect()
+        };
+        let mut g2 = Mat::from_fn(naux, naux, |p, q| -0.5 * f.c[p] * f.c[q]);
+        for (no, z) in &f.spins {
+            let zv = view(z, naux, no * no);
+            matmul(g2.as_mut(), Accum::Add, zv, zv.transpose(), 0.5, faer::get_global_parallelism());
+        }
+        self.gradient_with(natm, threshold, gamma3, &g2)
+    }
+
+    /// The gradient from Γ3 (per auxiliary shell, `gamma3`) and Γ2 (`g2`).
+    fn gradient_with(
+        &self,
+        natm: usize,
+        threshold: f64,
+        gamma3: impl Fn(usize) -> Vec<Mat<f64>> + Sync,
+        g2: &Mat<f64>,
+    ) -> Vec<f64> {
         let m = 3 * natm;
         let add9 = |grad: &mut [f64], g3: &[f64; 9], atoms: &[usize; 4]| {
             for c in 0..3 {
@@ -227,7 +328,7 @@ impl Fitting {
             self.ap.len(),
             || (vec![0.0; m], Work::default(), Vec::new()),
             |(grad, w, gamma), p| {
-                let g3 = self.gamma3(p, f, cmat, d);
+                let g3 = gamma3(p);
                 for ib in self.kept(p) {
                     if self.orbital.pairs()[ib].bound * self.qaux[p] < threshold {
                         continue;
@@ -239,13 +340,12 @@ impl Fitting {
             },
             |a, b| crate::par::add_into(&mut a.0, &b.0),
         );
-        let g2 = self.gamma2(f);
         let (metric, _, _) = crate::par::accumulate(
             self.ap.len(),
             || (vec![0.0; m], Work::default(), Vec::new()),
             |(grad, w, gamma), p| {
                 for q in 0..=p {
-                    self.gamma2_block(&g2, p, q, gamma);
+                    self.gamma2_block(g2, p, q, gamma);
                     let v = deriv::first_contracted(&self.ap[p], &self.ap[q], gamma, w);
                     add9(grad, &v, &[self.aatom[p], self.aatom[p], self.aatom[q], self.aatom[q]]);
                 }

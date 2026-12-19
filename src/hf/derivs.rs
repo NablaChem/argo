@@ -4,7 +4,9 @@
 //!
 //! With the symmetrized two-particle density Γ_μνλσ = D_μν D_λσ − ¼ (D_μλ D_νσ + D_μσ D_νλ), the
 //! two-electron energy is E₂ = ½ Σ (μν|λσ) Γ_μνλσ; its derivatives at fixed density are the
-//! derivative integrals contracted with Γ, quartet by quartet.
+//! derivative integrals contracted with Γ, quartet by quartet. Open shells (densities Dα, Dβ of
+//! the spins, D = Dα + Dβ) have the exchange of each spin instead:
+//! Γ = D_μν D_λσ − ½ Σ_σ (Dσ_μλ Dσ_νσ + Dσ_μσ Dσ_νλ).
 
 use faer::Mat;
 
@@ -19,18 +21,26 @@ pub fn densities(c: &Mat<f64>, eps: &[f64], nocc: usize) -> (Mat<f64>, Mat<f64>)
     (d, w)
 }
 
-/// Shell-pair data of a quartet loop: the pairs, D row-major, and the largest |D| per shell block.
+/// The densities of the two spins, α and β (open shells).
+pub type SpinDensities<'a> = Option<[&'a Mat<f64>; 2]>;
+
+/// Shell-pair data of a quartet loop: the pairs, D row-major (and the spin densities of an open
+/// shell), and the largest |D| per shell block.
 struct Loop<'a> {
     eri: &'a Direct,
     n: usize,
     ns: usize,
     d: Vec<f64>,
+    /// Open shells: Dα and Dβ, row-major.
+    spins: Option<[Vec<f64>; 2]>,
     dmax: Vec<f64>,
     atom: Vec<usize>,
 }
 
 impl<'a> Loop<'a> {
-    fn new(eri: &'a Direct, basis: &Basis, d: &Mat<f64>) -> Loop<'a> {
+    /// The loop for density `d`, with the exchange of the spin densities where given. The largest
+    /// |D| of a block is that of D, or of 2 Dσ if larger, which bounds the exchange of either.
+    fn new(eri: &'a Direct, basis: &Basis, d: &Mat<f64>, spins: SpinDensities) -> Loop<'a> {
         let n = eri.nbf();
         let shells = eri.shells();
         let ns = shells.len();
@@ -41,13 +51,17 @@ impl<'a> Loop<'a> {
                 for i in s0..s0 + sn {
                     for j in t0..t0 + tn {
                         m = m.max(d[(i, j)].abs());
+                        for ds in spins.iter().flatten() {
+                            m = m.max(2.0 * ds[(i, j)].abs());
+                        }
                     }
                 }
                 dmax[s * ns + t] = m;
             }
         }
         let atom = basis.shells.iter().map(|s| s.atom).collect();
-        Loop { eri, n, ns, d: (0..n * n).map(|x| d[(x / n, x % n)]).collect(), dmax, atom }
+        let row_major = |d: &Mat<f64>| (0..n * n).map(|x| d[(x / n, x % n)]).collect::<Vec<f64>>();
+        Loop { eri, n, ns, d: row_major(d), spins: spins.map(|[a, b]| [row_major(a), row_major(b)]), dmax, atom }
     }
 
     /// Bound on |Γ| over the quartet, times its degeneracy.
@@ -76,13 +90,29 @@ impl<'a> Loop<'a> {
         let s = 0.5 * deg;
         let (n, d) = (self.n, &self.d);
         out.clear();
+        let Some([a, b]) = &self.spins else {
+            for i in p.start_a..p.start_a + p.nfa {
+                for j in p.start_b..p.start_b + p.nfb {
+                    for k in q.start_a..q.start_a + q.nfa {
+                        for l in q.start_b..q.start_b + q.nfb {
+                            let g = d[i * n + j] * d[k * n + l]
+                                - 0.25 * (d[i * n + k] * d[j * n + l] + d[i * n + l] * d[j * n + k]);
+                            out.push(s * g);
+                        }
+                    }
+                }
+            }
+            return;
+        };
         for i in p.start_a..p.start_a + p.nfa {
             for j in p.start_b..p.start_b + p.nfb {
                 for k in q.start_a..q.start_a + q.nfa {
                     for l in q.start_b..q.start_b + q.nfb {
-                        let g = d[i * n + j] * d[k * n + l]
-                            - 0.25 * (d[i * n + k] * d[j * n + l] + d[i * n + l] * d[j * n + k]);
-                        out.push(s * g);
+                        let x = a[i * n + k] * a[j * n + l]
+                            + a[i * n + l] * a[j * n + k]
+                            + b[i * n + k] * b[j * n + l]
+                            + b[i * n + l] * b[j * n + k];
+                        out.push(s * (d[i * n + j] * d[k * n + l] - 0.5 * x));
                     }
                 }
             }
@@ -138,9 +168,9 @@ fn four_centers(g3: &[f64; 9]) -> [[f64; 3]; 4] {
 }
 
 /// Two-electron part of the energy gradient, ½ Σ (μν|λσ)^x Γ_μνλσ, for x = 3·atom + dir.
-pub fn eri_gradient(basis: &Basis, d: &Mat<f64>, natm: usize, threshold: f64) -> Vec<f64> {
+pub fn eri_gradient(basis: &Basis, d: &Mat<f64>, spins: SpinDensities, natm: usize, threshold: f64) -> Vec<f64> {
     let eri = Direct::new(basis);
-    let lp = Loop::new(&eri, basis, d);
+    let lp = Loop::new(&eri, basis, d, spins);
     let (grad, _, _) = lp.for_quartets(
         threshold,
         |p, q| lp.gamma_bound(p, q),
@@ -165,7 +195,7 @@ pub fn eri_gradient(basis: &Basis, d: &Mat<f64>, natm: usize, threshold: f64) ->
 /// J^x_μν = Σ (μν|λσ)^x D_λσ and K^x_μν = Σ (μλ|νσ)^x D_λσ, from one pass over the quartets.
 pub fn eri_hessian_and_fock(basis: &Basis, d: &Mat<f64>, natm: usize, threshold: f64) -> (Mat<f64>, Vec<Mat<f64>>) {
     let eri = Direct::new(basis);
-    let lp = Loop::new(&eri, basis, d);
+    let lp = Loop::new(&eri, basis, d, None);
     let n = lp.n;
     let m = 3 * natm;
     let (h, jt, kt, _, _, _) = lp.for_quartets(
@@ -193,9 +223,9 @@ pub fn eri_hessian_and_fock(basis: &Basis, d: &Mat<f64>, natm: usize, threshold:
 }
 
 /// Two-electron part of the Hessian at fixed density, ½ Σ (μν|λσ)^{xy} Γ_μνλσ (3N × 3N), alone.
-pub fn eri_hessian(basis: &Basis, d: &Mat<f64>, natm: usize, threshold: f64) -> Mat<f64> {
+pub fn eri_hessian(basis: &Basis, d: &Mat<f64>, spins: SpinDensities, natm: usize, threshold: f64) -> Mat<f64> {
     let eri = Direct::new(basis);
-    let lp = Loop::new(&eri, basis, d);
+    let lp = Loop::new(&eri, basis, d, spins);
     let m = 3 * natm;
     let (h, _, _) = lp.for_quartets(
         threshold,
@@ -217,7 +247,7 @@ pub fn eri_hessian(basis: &Basis, d: &Mat<f64>, natm: usize, threshold: f64) -> 
 /// center on one of them. Memory per core: two n × n buffers per coordinate.
 pub fn eri_fock_derivatives(basis: &Basis, d: &Mat<f64>, atoms: std::ops::Range<usize>, threshold: f64) -> Vec<Mat<f64>> {
     let eri = Direct::new(basis);
-    let lp = Loop::new(&eri, basis, d);
+    let lp = Loop::new(&eri, basis, d, None);
     let n = lp.n;
     let m = 3 * atoms.len();
     let (jt, kt, _, _) = lp.for_quartets(

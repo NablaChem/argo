@@ -147,7 +147,7 @@ impl Edge for HessExactCphf {
                 h1mo[k] += gmo;
             }
         } else {
-            hess += eri_hessian(basis, &d, natm, screen);
+            hess += eri_hessian(basis, &d, None, natm, screen);
         }
         for a0 in (0..natm).step_by(l.atoms).filter(|_| l.atoms < natm) {
             let atoms = a0..(a0 + l.atoms).min(natm);

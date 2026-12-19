@@ -8,13 +8,16 @@
 //! | `hf.hess.df`     | Molecule, Basis, AuxBasis, Scf | Hessian  |
 //!
 //! The exact edges apply to the exact energy only, the fitted ones to the fitted energy only (the
-//! planner pairs models, see [`crate::planner::Model`]).
+//! planner pairs models, see [`crate::planner::Model`]). The gradients serve every reference: for
+//! open shells the two-particle density has the exchange of each spin (see `derivs.rs`), and the
+//! energy-weighted density is W = Σ_σ Dσ Fσ Dσ: Σ_σ C_σ ε_σ C_σᵀ for UHF; for ROHF, whose spin Fock
+//! matrices are not diagonal in the orbitals, the Lagrangian of the occupied orbitals (as PySCF).
 
 use faer::Mat;
 
 use super::derivs::{densities, eri_gradient, eri_hessian_and_fock};
 use super::df_derivs::Fitting;
-use super::{mo_ints, response};
+use super::{ScfResult, mo_ints, response};
 use crate::input::Reference;
 use crate::integrals::one_deriv;
 use crate::planner::{Edge, Estimate, Kind, Model, PlanCtx, RunCtx, Shape, Value};
@@ -43,7 +46,7 @@ impl Edge for GradExact {
     }
 
     fn estimate(&self, inputs: &[&Shape], ctx: &mut PlanCtx) -> Option<(Estimate, Shape)> {
-        let [Shape::Molecule { natm, .. }, Shape::Basis { nbf, screened_pair_work: w, .. }, Shape::Scf { reference: Reference::Restricted, .. }] = inputs
+        let [Shape::Molecule { natm, .. }, Shape::Basis { nbf, screened_pair_work: w, .. }, Shape::Scf { .. }] = inputs
         else {
             return None;
         };
@@ -60,9 +63,10 @@ impl Edge for GradExact {
         let [mol, basis, Value::Scf(r)] = inputs else { unreachable!() };
         let (mol, basis) = (mol.molecule(), basis.basis());
         let natm = mol.natm();
-        let (d, w) = densities(&r.mo_coeff, &r.mo_energy, r.nocc);
+        let (d, w, spins) = all_densities(r);
         let (s1, h1) = one_deriv::first(mol, basis);
-        let two = eri_gradient(basis, &d, natm, DERIV_SCREEN * ctx.accuracy().integral_threshold());
+        let spins = spins.as_ref().map(|[a, b]| [a, b]);
+        let two = eri_gradient(basis, &d, spins, natm, DERIV_SCREEN * ctx.accuracy().integral_threshold());
         let nuc = one_deriv::nuclear_repulsion_gradient(mol);
         let gradient = (0..natm)
             .map(|a| {
@@ -150,11 +154,14 @@ fn fitted_cost(inputs: &[&Shape], hessian: bool, ctx: &PlanCtx) -> Option<(Estim
         Shape::Molecule { natm, .. },
         Shape::Basis { nbf, screened_pair_work: w, .. },
         Shape::Basis { nbf: naux, work: aux_work, .. },
-        Shape::Scf { nmo, nocc, reference: Reference::Restricted, .. },
+        Shape::Scf { nmo, nocc, reference, .. },
     ] = inputs
     else {
         return None;
     };
+    if hessian && *reference != Reference::Restricted {
+        return None;
+    }
     let (n, na, no, nm, m) = (*nbf as f64, *naux as f64, *nocc as f64, *nmo as f64, 3.0 * *natm as f64);
     let nv = nm - no;
     let factor = if hessian { FIRST_FACTOR + SECOND_FACTOR + 1.0 } else { FIRST_FACTOR + 1.0 };
@@ -213,6 +220,9 @@ impl Edge for GradDf {
 
     fn estimate(&self, inputs: &[&Shape], ctx: &mut PlanCtx) -> Option<(Estimate, Shape)> {
         let (cost, natm) = fitted_cost(inputs, false, ctx)?;
+        // (Open shells: the occupied blocks of both spins, about twice the work.)
+        let open = matches!(inputs[3], Shape::Scf { reference, .. } if *reference != Reference::Restricted);
+        let cost = if open { Estimate { time_s: 2.0 * cost.time_s, ..cost } } else { cost };
         Some((cost, Shape::Gradient { natm, model: Model::Fitted }))
     }
 
@@ -221,11 +231,17 @@ impl Edge for GradDf {
         let (mol, basis, aux) = (mol.molecule(), basis.basis(), aux.basis());
         let natm = mol.natm();
         let threshold = ctx.accuracy().integral_threshold();
-        let (d, w) = densities(&r.mo_coeff, &r.mo_energy, r.nocc);
+        let (d, w, _) = all_densities(r);
         let (s1, h1) = one_deriv::first(mol, basis);
         let fit = Fitting::new(basis, aux, threshold)?;
-        let f = fit.fitted(&r.mo_coeff, r.nocc, false, false);
-        let two = fit.gradient(&f, &r.mo_coeff, &d, natm, DERIV_SCREEN * threshold);
+        let two = if r.reference == Reference::Restricted {
+            let f = fit.fitted(&r.mo_coeff, r.nocc, false, false);
+            fit.gradient(&f, &r.mo_coeff, &d, natm, DERIV_SCREEN * threshold)
+        } else {
+            let cs = [r.spin(0), r.spin(1)];
+            let f = fit.fitted_open(cs);
+            fit.gradient_open(&f, cs, &d, natm, DERIV_SCREEN * threshold)
+        };
         let nuc = one_deriv::nuclear_repulsion_gradient(mol);
         let gradient = (0..natm)
             .map(|a| {
@@ -296,4 +312,20 @@ impl Edge for HessDf {
 
 fn dot(a: &Mat<f64>, b: &Mat<f64>) -> f64 {
     super::linalg::dot(a, b)
+}
+
+/// The total density D, the energy-weighted density W and, for open shells, the densities of the
+/// two spins (W = Σ_σ Dσ Fσ Dσ).
+pub(super) fn all_densities(r: &ScfResult) -> (Mat<f64>, Mat<f64>, Option<[Mat<f64>; 2]>) {
+    let Some(f) = &r.focks else {
+        let (d, w) = densities(&r.mo_coeff, &r.mo_energy, r.nocc);
+        return (d, w, None);
+    };
+    let spins = [0, 1].map(|s| {
+        let (c, n) = r.spin(s);
+        super::spin_density(c, n)
+    });
+    let d = &spins[0] + &spins[1];
+    let w = &spins[0] * &f[0] * &spins[0] + &spins[1] * &f[1] * &spins[1];
+    (d, w, Some(spins))
 }

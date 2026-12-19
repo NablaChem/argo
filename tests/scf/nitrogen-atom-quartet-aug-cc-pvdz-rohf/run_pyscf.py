@@ -101,7 +101,7 @@ N G
 """,
 }
 METHOD = 'rohf'
-FORCES = False
+FORCES = True
 HESSIAN = False
 # Step of the finite differences (bohr).
 STEP = 1e-3
@@ -157,16 +157,21 @@ for fitted, suffix in ((False, ""), (True, "_df")):
         dm = mf.make_rdm1()
         dm = dm if dm.ndim == 2 else dm[0] + dm[1]
         show("one_electron_energy", np.einsum("ij,ji->", mf.get_hcore(), dm))
-        if METHOD == "uhf":
+        if mol.nelectron == 1:
+            # PySCF solves one-electron systems with the core Hamiltonian alone: same energy,
+            # but its orbital energies are not those of the Fock matrix.
+            pass
+        elif METHOD == "uhf":
             for spin, name in enumerate(("alpha", "beta")):
                 e, occ = mf.mo_energy[spin], mf.mo_occ[spin]
                 if occ.any():
                     show("homo_" + name, e[occ > 0].max())
                 show("lumo_" + name, e[occ == 0].min())
-            show("s2", mf.spin_square()[0])
         else:
             show("homo", mf.mo_energy[mf.mo_occ > 0].max())
             show("lumo", mf.mo_energy[mf.mo_occ == 0].min())
+        if METHOD == "uhf":
+            show("s2", mf.spin_square()[0])
     if FORCES:
         for x, v in enumerate(mf.nuc_grad_method().kernel().ravel()):
             show(f"gradient{suffix}_{x}", v)

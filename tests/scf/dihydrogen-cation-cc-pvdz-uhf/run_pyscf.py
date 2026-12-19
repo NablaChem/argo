@@ -39,7 +39,7 @@ H D
 """,
 }
 METHOD = 'uhf'
-FORCES = False
+FORCES = True
 HESSIAN = False
 # Step of the finite differences (bohr).
 STEP = 1e-3
