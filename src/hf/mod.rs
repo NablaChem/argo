@@ -160,8 +160,9 @@ impl ScfResult {
 
 pub(crate) const MAX_ITER: usize = 128;
 /// Stability analyses of converged solutions at most (each unstable one is left and the SCF goes
-/// on; the last one found is kept).
-pub(crate) const MAX_STABILITY_CHECKS: usize = 3;
+/// on; the last one found is kept). Ozone's cation (ROHF) leaves three saddle points before its
+/// minimum.
+pub(crate) const MAX_STABILITY_CHECKS: usize = 8;
 /// J and K are built from the density change since the previous iteration (they are linear in
 /// the density), which lets integral screening tighten as the SCF converges; every REBUILD
 /// iterations they are rebuilt from the full density to stop screening errors accumulating.
@@ -293,7 +294,8 @@ fn iterate(
     // converged more tightly), a soft one (see `second_order::SOFT`), and converged more tightly.
     let (mut checks, mut stable, mut soft, mut converged_soft) = (0, false, false, false);
     let mut errors = Vec::new();
-    for iter in 1..=MAX_ITER {
+    // MAX_ITER iterations from the start and from every restart (rotation, second-order steps).
+    for iter in 1..=MAX_ITER * (MAX_STABILITY_CHECKS + 2) {
         let t_iter = std::time::Instant::now();
         if !incremental || (iter - 1) % REBUILD == 0 {
             (d_built, j, k) = (Mat::zeros(n, n), Mat::zeros(n, n), Mat::zeros(n, n));
@@ -366,6 +368,9 @@ fn iterate(
 
         // DIIS stalled: second-order steps to convergence, then the final DIIS iteration.
         errors.push(err_max);
+        if errors.len() >= MAX_ITER {
+            break;
+        }
         if second_order::stalled(&errors, enuc) {
             ctx.progress("  DIIS stalled: second-order steps");
             let det = second_order::Determinant { h, enuc, na: nocc, nb: nocc, closed: true, ints };
@@ -379,7 +384,7 @@ fn iterate(
         let (_, c) = orthogonalize::solve(x, &f);
         d = density(&c, nocc);
     }
-    Err(format!("SCF did not converge in {MAX_ITER} iterations"))
+    Err(format!("SCF did not converge: {MAX_ITER} iterations without convergence"))
 }
 
 /// Closed-shell density D = 2 C_occ C_occᵀ.

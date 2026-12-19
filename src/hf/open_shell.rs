@@ -113,7 +113,8 @@ pub(super) fn iterate(
     // As in the closed-shell iteration.
     let (mut checks, mut stable, mut soft, mut converged_soft) = (0, false, false, false);
     let mut errors = Vec::new();
-    for iter in 1..=MAX_ITER {
+    // MAX_ITER iterations from the start and from every restart (rotation, second-order steps).
+    for iter in 1..=MAX_ITER * (MAX_STABILITY_CHECKS + 2) {
         let t_iter = std::time::Instant::now();
         if !incremental || (iter - 1) % REBUILD == 0 {
             (built, j, k) = ([zero(), zero()], [zero(), zero()], [zero(), zero()]);
@@ -233,6 +234,9 @@ pub(super) fn iterate(
 
         // DIIS stalled: second-order steps to convergence, then the final DIIS iteration.
         errors.push(err_max);
+        if errors.len() >= MAX_ITER {
+            break;
+        }
         if second_order::stalled(&errors, enuc) {
             ctx.progress("  DIIS stalled: second-order steps");
             let det = second_order::Determinant { h, enuc, na, nb, closed: false, ints };
@@ -264,5 +268,5 @@ pub(super) fn iterate(
             }
         }
     }
-    Err(format!("SCF did not converge in {MAX_ITER} iterations"))
+    Err(format!("SCF did not converge: {MAX_ITER} iterations without convergence"))
 }
