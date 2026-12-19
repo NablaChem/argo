@@ -32,8 +32,9 @@ fn response_builds(accuracy: Accuracy) -> f64 {
 }
 
 /// Open shells against a closed shell of the same size: two densities per coordinate in every
-/// J/K build and Fock derivative, and more iterations.
-const OPEN_FACTOR: f64 = 2.5;
+/// J/K build and Fock derivative, and more iterations, but half the occupied orbitals each.
+/// Measured: 0.4–0.7 of the estimates with 2.5 (radicals of 3 to 14 atoms, 1 and 4 cores).
+const OPEN_FACTOR: f64 = 1.25;
 
 /// Seconds per integral value added into J and K of one more density.
 const SECONDS_PER_DIGEST: f64 = 0.75e-9;

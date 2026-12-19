@@ -49,8 +49,9 @@ pub(super) fn soft_convergence(conv: f64) -> f64 {
 
 /// Closed shells are checked below this gap between the frontier orbitals (hartree; 12.5 eV).
 pub(super) const CLOSED_GAP: f64 = 0.46;
-/// J/K builds a stability analysis takes, about (per spin): for the planner's estimate.
-pub(crate) const BUILDS: usize = 20;
+/// J/K builds a stability analysis takes the time of, about (per spin): for the planner's
+/// estimate. Measured 19–37 (allyl, benzyl and vinyl UHF, cc-pVDZ, fitted; 1 and 4 cores).
+pub(crate) const BUILDS: usize = 30;
 /// Davidson iterations at most, and start vectors besides the two dense ones.
 const MAX_ITERATIONS: usize = 40;
 const START: usize = 3;

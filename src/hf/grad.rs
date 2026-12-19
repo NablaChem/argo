@@ -179,6 +179,9 @@ fn fitted_cost(inputs: &[&Shape], hessian: bool, ctx: &PlanCtx) -> Option<(Estim
         na * 4.0 * n * n * no
     };
     let serial = ints + crate::integrals::SECONDS_PER_FLOP * flops;
+    // Open shells (gradients only): measured at half the closed-shell model (radicals of 3 to 14
+    // atoms, 1 and 4 cores), the integrals contracted with both spins at once.
+    let serial = if *reference == Reference::Restricted { serial } else { 0.5 * serial };
     let memory = if hessian {
         // B over (all, occupied) and (virtual, virtual), Z over (occupied, occupied); then the
         // larger of the skeleton's t^x and the response's orbital Hessian with its helpers.
