@@ -1,0 +1,167 @@
+# argo
+
+> [!WARNING]
+> This is alpha software and a proof of concept. Developers only write specs, code is all AI.
+
+Argo is an opinionated quantum chemistry package which implements a variety of
+algorithms and dynamically chooses the fastest one given the problem and the capabilities of the
+machine at hand. This means that, based on the currently available disk, cores and memory,
+different algorithms would be chosen for different systems and basis sets. This is facilitated not
+only by implementing different algorithms along the Pareto front, but also by having a clear time
+and resource estimate for each and every algorithm, such that the selection can be done
+efficiently. This code is typically substantially faster than comparable open source
+implementations.
+
+## Water Hessian
+
+```
+$ make build        # binary lands in target/release/argo
+$ cat water.inp
+hf/cc-pvdz
+- forces
+- hessian
+0 1
+O   0.000000   0.000000   0.117300
+H   0.000000   0.757200  -0.469200
+H   0.000000  -0.757200  -0.469200
+```
+
+Ask what it will cost, before anything runs:
+
+```
+$ target/release/argo estimate water.inp
+estimate: 13 ms, memory 673 kB, on 10 cores
+  Overlap        ints.overlap.os      5 µs      ×10
+  Hcore          ints.hcore.os        8 µs      ×10
+  Eri            ints.eri.s8.hgp      271 µs    ×10
+  Orthogonalizer hf.orth.canonical    28 µs     ×10
+  Density        hf.guess.core        41 µs     ×10
+  Scf            hf.scf               458 µs    ×1
+    Jk           hf.jk.s8             12 µs     ×4 18 times
+  Gradient       hf.grad.exact        2 ms      ×10
+  Hessian        hf.hess.exact        11 ms     ×10
+```
+
+Then run it:
+
+```
+$ time target/release/argo run water.inp water.json
+plan (13 ms estimated on 10 cores)
+  Overlap        ints.overlap.os      5 µs      ×10
+  Hcore          ints.hcore.os        8 µs      ×10
+  Eri            ints.eri.s8.hgp      271 µs    ×10
+  Orthogonalizer hf.orth.canonical    28 µs     ×10
+  Density        hf.guess.core        41 µs     ×10
+  Scf            hf.scf               458 µs    ×1
+    Jk           hf.jk.s8             12 µs     ×4 18 times
+  Gradient       hf.grad.exact        2 ms      ×10
+  Hessian        hf.hess.exact        11 ms     ×10
+  ints.overlap.os          0.000 s
+  ints.hcore.os            0.000 s
+  ints.eri.s8.hgp          0.001 s
+  hf.orth.canonical        0.000 s
+  hf.guess.core            0.000 s
+  it   1  E=-68.873846964940  dE=-6.89e1  err=1.63e0  0.00 s
+  it   2  E=-69.949998664383  dE=-1.08e0  err=1.24e0  0.00 s
+  it   3  E=-75.736739519291  dE=-5.79e0  err=5.02e-1  0.00 s
+  it   4  E=-76.001650994369  dE=-2.65e-1  err=1.38e-1  0.00 s
+  it   5  E=-76.026487000436  dE=-2.48e-2  err=1.23e-2  0.00 s
+  it   6  E=-76.026730071188  dE=-2.43e-4  err=7.27e-3  0.00 s
+  it   7  E=-76.026770364608  dE=-4.03e-5  err=8.65e-4  0.00 s
+  it   8  E=-76.026771963817  dE=-1.60e-6  err=2.42e-4  0.00 s
+  it   9  E=-76.026772052613  dE=-8.88e-8  err=1.69e-5  0.00 s
+  it  10  E=-76.026772053347  dE=-7.34e-10  err=5.49e-6  0.00 s
+  it  11  E=-76.026772053392  dE=-4.50e-11  err=3.81e-7  0.00 s
+  hf.scf                   0.002 s
+  hf.grad.exact            0.009 s
+  one-electron derivatives 0.01 s
+  derivative integrals 0.01 s
+  MO integrals 0.00 s
+  response 0.00 s
+  hf.hess.exact            0.017 s
+target/release/argo run water.inp water.json  0.16s user 0.03s system 61% cpu 0.311 total
+```
+
+Energy, forces and Hessian land in `water.json`. The energy, −76.026772053392 Eh, is PySCF's
+(−76.026772053393) to 12 digits.
+
+## The plan
+
+`target/release/argo plan water.inp` prints every algorithm argo considered, with its estimated
+time and memory, and the chosen path in bold (Graphviz text; `| dot -Tsvg`):
+
+![argo plan for water](docs/plan-water.svg)
+
+## Limits
+
+Argo has very few adjustable settings. All the decisions live in the
+code and react to the system at hand. What you can give is what argo cannot know: the resources it may use. `run`, `plan` and
+`estimate` all take them:
+
+| option | default |
+|---|---|
+| `--max-cores <n>` | every core |
+| `--max-memory <size>` | 75 % of physical memory |
+| `--max-disk <size>` | free space in the current directory less 1 GB; `0` for none |
+
+There is no time limit: within the limits, argo always picks the fastest plan. Squeeze the memory
+and it picks other algorithms (aspirin, HF/cc-pVDZ Hessian, 10 cores):
+
+```
+$ target/release/argo estimate aspirin.inp
+estimate: 11.6 s, memory 2.8 GB, on 10 cores
+  Eri            ints.eri.df          323 ms    ×10
+  Hessian        hf.hess.df           10.9 s    ×10
+$ target/release/argo estimate aspirin.inp --max-memory 1GB
+estimate: 35.0 s, memory 859 MB, disk 641 MB, on 10 cores
+  Eri            ints.eri.df          323 ms    ×10
+  Hessian        hf.hess.df.cphf      34.2 s    ×10
+$ target/release/argo estimate aspirin.inp --max-memory 300MB
+estimate: 70.8 s, memory 253 MB, on 10 cores
+  Eri            ints.eri.direct      0 µs      ×10
+  Hessian        hf.hess.exact.cphf   61.9 s    ×10
+```
+
+(Lines trimmed: only the steps that change are shown.)
+
+## Something bigger
+
+HF Hessians of aspirin (21 atoms) and ibuprofen (33 atoms), wall time in seconds on an Apple M4
+(10 cores, 24 GB):
+
+|                | aspirin<br>cc-pVDZ, 1 core | aspirin<br>cc-pVDZ, 10 cores | ibuprofen<br>cc-pVDZ, 10 cores | aspirin<br>cc-pVTZ, 10 cores |
+|----------------|------:|------:|------:|------:|
+| argo estimate  |    57 |    12 |    33 |    58 |
+| argo actual    |    46 |    11 |    31 |    56 |
+| ORCA 6         |   370 |   114 |   180 |   367 |
+| PySCF          |   616 |   164 |   628 | >1200 |
+| Psi4           | >1200 | >1200 |     – |     – |
+
+Runs that exceed 20 minutes are stopped, and a code that hits the cap does not get the bigger jobs.
+
+The Hessians match PySCF's to within 1e-6 Eh/bohr² (aspirin) and 4e-8 Eh/bohr² (water, exact
+integrals).
+
+All codes compute the analytic HF Hessian in C1 with density fitting, converged to argo's default
+(`chemical`) accuracy. argo, PySCF and Psi4 fit with the same auxiliary basis
+(def2-universal-JKFIT). ORCA has no analytic Hessian with RI-JK, so it runs RIJCOSX, which is a
+different and stronger approximation: exchange is evaluated on a numerical grid. For water/cc-pVDZ,
+its energy is 1.0e-4 Eh away from the exact one, compared with 3e-5 Eh for RI-JK.
+
+No fitting at all? Ask for `spectroscopic` and argo switches to exact integrals. Same aspirin,
+cc-pVDZ, 10 cores, each code with its default algorithms and its own parallel mode:
+
+| code                                  | seconds |
+|---------------------------------------|--------:|
+| argo estimate                         |      40 |
+| argo actual                           |      29 |
+| PySCF (OpenMP)                        |     244 |
+| NWChem 7.3 (10 MPI ranks)             |     270 |
+| Dalton (10 MPI ranks)                 |     417 |
+| OpenMolcas (OpenMP)                   |     426 |
+| CFOUR (OpenMP)                        |     731 |
+| ORCA 6 (10 MPI ranks)                 |    1075 |
+| Psi4 (OpenMP)                         |   >1200 |
+| MRCC (OpenMP, numerical Hessian)      |   >1200 |
+
+cc-pVTZ did not fit into 20 minutes for anyone, argo included.
