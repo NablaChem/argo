@@ -1,3 +1,4 @@
+# make build: the release binary, at target/release/argo (nothing is installed).
 # make test: the test suite (correctness).
 # make speed: the speed suite (tests/speed.rs), comparing the working tree with BASE.
 #   BASE                  git revision of the baseline (default HEAD), e.g. BASE=origin/main
@@ -7,7 +8,10 @@
 BASE ?= HEAD
 SPEED := $(CURDIR)/target/speed
 
-.PHONY: test speed
+.PHONY: build test speed
+
+build:
+	cargo build --release
 
 test:
 	cargo test --release
