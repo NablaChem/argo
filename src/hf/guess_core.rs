@@ -4,8 +4,14 @@
 //! Cheap but far from the solution, so the SCF needs more iterations than from better guesses. The
 //! predicted iteration count is part of the output shape, which lets the planner weigh a cheap
 //! guess against a better one.
+//!
+//! Closed shells only: from it open shells converge to excited states. NH₂ (6-31G*) lands 0.08 Eh
+//! up in ²A₁ instead of ²B₁, as ROHF from the density shared evenly by the spins and as UHF from
+//! the spin densities, and PySCF does the same from the evenly shared density. The superposed
+//! atomic densities find the ground states (and PySCF's default guess is of that kind).
 
 use super::{orthogonalize, spin_density};
+use crate::input::Reference;
 use crate::planner::{Edge, Estimate, Kind, PlanCtx, RunCtx, Shape, Value};
 
 /// Typical SCF iterations from this guess.
@@ -30,9 +36,12 @@ impl Edge for CoreGuess {
     }
 
     fn estimate(&self, inputs: &[&Shape], _: &mut PlanCtx) -> Option<(Estimate, Shape)> {
-        let [Shape::Molecule { nelec, multiplicity, .. }, _, Shape::Orthogonalizer { nbf, nmo }] = inputs else {
+        let [Shape::Molecule { nelec, multiplicity, reference, .. }, _, Shape::Orthogonalizer { nbf, nmo }] = inputs else {
             return None;
         };
+        if *reference != Reference::Restricted {
+            return None;
+        }
         // The occupied orbitals (of the α electrons) must fit.
         let nalpha = (nelec + *multiplicity as usize - 1) / 2;
         if nalpha > *nmo {

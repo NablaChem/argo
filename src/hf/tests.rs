@@ -77,8 +77,11 @@ fn triplet_h2_in_a_minimal_basis_has_one_determinant() {
         let s = Mat::from_fn(2, 2, |i, j| if i == j { 1.0 } else { 0.6593 });
         let h = Mat::from_fn(2, 2, |i, j| if i == j { -1.1204 } else { -0.9584 });
         let eri = vec![0.7746, 0.4441, 0.2970, 0.5697, 0.4441, 0.7746];
+        // (The basis only for the guess of atomic densities: open shells take no other.)
+        let basis = crate::integrals::Basis::new(&mol, "sto-3g").unwrap();
         let given = vec![
             (Kind::Molecule, Value::Molecule(mol)),
+            (Kind::Basis, Value::Basis(basis)),
             (Kind::Overlap, Value::Mat(s)),
             (Kind::Hcore, Value::Mat(h)),
             (Kind::Eri, Value::Eri(Eri::S8Packed(eri))),
