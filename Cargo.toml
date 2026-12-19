@@ -14,14 +14,9 @@ opt-level = 3
 lto = "fat"
 codegen-units = 1
 
-# Speed regressions: a separate category, run by `make speed` against a baseline binary.
+# Performance: end-to-end timings of tests/perf/, run by `make perf` (its own main, no test harness).
 [[test]]
-name = "speed"
-path = "tests/speed.rs"
+name = "perf"
+path = "tests/perf.rs"
 test = false
-
-# SCF convergence sets: a separate category, run by `make scf` when the SCF changed.
-[[test]]
-name = "convergence"
-path = "tests/convergence.rs"
-test = false
+harness = false

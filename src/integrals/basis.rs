@@ -20,6 +20,7 @@ const DATA: &[(&str, &str)] = &[
     ("aug-cc-pvdz", include_str!("../../data/basis/aug-cc-pvdz.nw")),
     ("def2-svp", include_str!("../../data/basis/def2-svp.nw")),
     ("def2-tzvp", include_str!("../../data/basis/def2-tzvp.nw")),
+    ("def2-tzvpp", include_str!("../../data/basis/def2-tzvpp.nw")),
     ("def2-universal-jkfit", include_str!("../../data/basis/def2-universal-jkfit.nw")),
 ];
 

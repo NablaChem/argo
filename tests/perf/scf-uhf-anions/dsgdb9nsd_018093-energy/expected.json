@@ -1,0 +1,1 @@
+{"property": "energy", "value": -308.7012279542, "check": "not_above", "source": "lowest converged energy of the paper's runs (pyscf); argo may be lower"}

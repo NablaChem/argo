@@ -1,7 +1,7 @@
 # Tests
 
 - `cli.rs`: the command line (`argo run <input> <result.json>`, `argo plan [input]`, `argo estimate <input>`).
-- `speed.rs`, `speed/`: speed against a baseline build; run with `make speed` (see below).
+- `perf.rs`, `perf/`: end-to-end performance cases; run with `make perf` (see below).
 - `<module>/<case>/`: reference values from other codes for the tests of `src/<module>`.
 
 ## Reference cases
@@ -38,12 +38,39 @@ and property, with the value from argo and from each code side by side. Toleranc
 are in `reference::tolerance`. Tests also check that the reference codes agree with each other and
 that case directories contain nothing but these small text files.
 
-## Speed
+## Performance
 
-`make speed` runs `speed.rs`, a separate category that `cargo test` (and `make test`) leaves out. It
-builds a baseline argo from a git revision (`BASE`, default `HEAD`; kept in `target/speed/` per
-commit) and times it against the working tree on each input in `speed/`, alternating the two on the
-same machine. A case fails if the working tree is more than 5 % slower (`ARGO_SPEED_TOLERANCE`, a
-fraction) plus 2 ms, or if the two disagree on the energy. Run it on a quiet machine. The cases
-cover each regime the planner picks today, from stored exact integrals for water to fitted J/K for
-benzene and decane; add a case by adding its input and a line in `speed.rs`.
+`make perf` runs `perf.rs`, a separate category that `cargo test` leaves out. It is no bug hunt but an
+indicator: how fast argo computes each property for each kind of system, compared with other codes
+and with itself as committed. Cases are grouped in topics, `perf/<topic>/` (a `README.md` says what
+the topic measures), and each case belongs to one topic:
+
+| file | what |
+|---|---|
+| `argo.inp` | the case: method, basis, exactly **one** property, geometry; **no accuracy level** |
+| `expected.json` | `{"property", "value", "source"}`: the value (a Hessian as the full 3N×3N matrix), independent of any timing; optional `"check": "not_above"` (an upper bound) and `"tolerance": {level: value}` |
+| `timings.jsonl` | one line per timed run: `{"code", "version", "accuracy", "cores", "wall_s"}`, other codes and argo alike |
+
+Every case runs at each accuracy level (screening, chemical, spectroscopic) on 1, 8 and 64 cores (no
+more than the machine has: the line records the cores used, `requested_cores` the asked-for ones),
+with 4 GB of memory per core up to `MEMORY` (default 32GB, which may swap here). A run argo
+estimates (`argo estimate`) to take longer than `MAX_MIN` minutes (default 15) is skipped; a run is timed once (best of three below 2 s). `python tools/perf_reference.py` writes missing
+`expected.json` files from PySCF (exact integrals, argo's basis sets).
+
+argo's line also holds its own estimate (`estimated_s`, and `worst_step`, the plan step furthest
+off), the deviation from the expected value and whether it is within the level's tolerance
+(`correct`). A run from a working tree whose `src/`, `data/` or Cargo files differ from git is
+`temporary` and replaces the previous temporary line; commit the `timings.jsonl` files after a run
+of committed code to make it the new baseline.
+
+The report (`make perf-report` prints it from the files alone) shows every topic on its own:
+
+- the **median speed-up** over each other code (its time / argo's, over the runs both did at the
+  same accuracy and cores; a code's latest line counts), and how often argo is **rank 1**;
+- the **worst case**: the run with the lowest speed-up against any code;
+- **estimate / actual**: the median ratio over runs of 1 s or more, and the worst one;
+- runs **slower than git** (10 % plus 20 ms over argo's last committed line), **wrong**, or **failed**:
+  any of these makes `make perf` fail.
+
+Filters (comma lists) narrow a run for a quick look: `TOPIC=acenes,peptides ACCURACY=chemical
+CORES=1,8 ONLY=gly4`.

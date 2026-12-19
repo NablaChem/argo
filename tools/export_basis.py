@@ -14,7 +14,7 @@ from pathlib import Path
 import basis_set_exchange as bse
 from basis_set_exchange import lut
 
-NAMES = ["sto-3g", "6-31g", "6-31g*", "6-31++g**", "cc-pvdz", "cc-pvtz", "cc-pvqz", "aug-cc-pvdz", "def2-svp", "def2-tzvp", "def2-universal-jkfit"]
+NAMES = ["sto-3g", "6-31g", "6-31g*", "6-31++g**", "cc-pvdz", "cc-pvtz", "cc-pvqz", "aug-cc-pvdz", "def2-svp", "def2-tzvp", "def2-tzvpp", "def2-universal-jkfit"]
 MAX_Z = 36  # H to Kr
 LETTERS = "SPDFGHI"
 

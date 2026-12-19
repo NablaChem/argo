@@ -1,0 +1,1 @@
+{"property": "energy", "value": -455.1321163453, "check": "not_above", "source": "lowest converged energy of the paper's runs (terachem); argo may be lower"}

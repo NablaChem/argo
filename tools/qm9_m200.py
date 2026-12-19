@@ -1,17 +1,20 @@
-"""Write the tests/convergence/qm9-m200 inputs from the QM9-M200 geometries (figshare 32227395).
+"""Write the tests/perf/scf-uhf-anions cases from the QM9-M200 geometries (figshare 32227395).
 
 Usage: python tools/qm9_m200.py [directory-of-xyz-files]
 Without an argument the 200 files are read from the figshare archive by HTTP range requests (only
 those files, not the 6 GB archive, are transferred). Each QM9 file (extended xyz: atom count,
-properties, atoms with Mulliken charge, frequencies, SMILES, InChI) becomes one argo input:
-UHF/6-31++G** of the doublet anion, the setup of the paper's default test set.
+properties, atoms with Mulliken charge, frequencies, SMILES, InChI) becomes one case
+`<name>-energy/` with an argo input: the UHF/6-31++G** energy of the doublet anion, the setup of
+the paper's default test set (the accuracy level is left to the runner).
 
-It also writes reference.txt: the final energies of the paper's own runs of these molecules
-(TeraChem "default" and PySCF), where the run converged (fewer iterations than its limit). Needs numpy. The pickles are read with an unpickler that
+Each case's expected.json is the lowest final energy of the paper's own runs of the molecule
+(TeraChem "default" and PySCF) that converged (fewer iterations than its limit), as an upper bound
+(`"check": "not_above"`): argo may find a lower minimum. Cases without one have no expected.json. Needs numpy. The pickles are read with an unpickler that
 only builds numpy arrays: a pickle can run code.
 """
 import csv
 import io
+import json
 import pickle
 import sys
 import urllib.error
@@ -24,7 +27,7 @@ MEMBER = "Time-Series-SCF-Convergence-Data/molecule_sets/QM9-M200/"
 SETS = "Time-Series-SCF-Convergence-Data/SCF_data_sets/"
 # (pickle, code, row of the final energy in a molecule's array, iterations at which a run gave up)
 RUNS = [("iQM9-default", "terachem", 1, 2000), ("iQM9-pyscf", "pyscf", 0, 2000)]
-OUT = Path(__file__).resolve().parent.parent / "tests" / "convergence" / "qm9-m200"
+OUT = Path(__file__).resolve().parent.parent / "tests" / "perf" / "scf-uhf-anions"
 
 
 class Ranged(io.RawIOBase):
@@ -91,7 +94,7 @@ def to_input(text):
     for line in lines[2 : 2 + natoms]:
         symbol, *xyz = line.split()[:4]
         atoms.append(f"{symbol} " + " ".join(v.replace("*^", "e") for v in xyz))  # QM9 writes 1.0*^-6
-    return "\n".join(["uhf/6-31++g**", "-1 2", *atoms]) + "\n"
+    return "\n".join(["uhf/6-31++g**", "- energy", "-1 2", *atoms]) + "\n"
 
 
 class ArraysOnly(pickle.Unpickler):
@@ -123,17 +126,21 @@ def reference(names):
     return sorted(lines)
 
 
-OUT.mkdir(parents=True, exist_ok=True)
 count = 0
 for name, text in sources(sys.argv[1] if len(sys.argv) > 1 else None):
-    (OUT / f"{name}.inp").write_text(to_input(text))
+    case = OUT / f"{name}-energy"
+    case.mkdir(parents=True, exist_ok=True)
+    (case / "argo.inp").write_text(to_input(text))
+    (case / "timings.jsonl").touch()
     count += 1
-print(f"{count} inputs in {OUT}", file=sys.stderr)
-names = {p.stem for p in OUT.glob("*.inp")}
-header = (
-    "# Final UHF/6-31++G** energies (Eh) of the doublet anions, from the paper's own runs (see README.md).\n"
-    "# case code energy. Only runs that converged. Written by tools/qm9_m200.py.\n"
-)
-lines = reference(names)
-(OUT / "reference.txt").write_text(header + "".join(f"{c} {code} {e:.10f}\n" for c, code, e in lines))
-print(f"{len(lines)} reference energies", file=sys.stderr)
+print(f"{count} cases in {OUT}", file=sys.stderr)
+names = {p.name.removesuffix("-energy") for p in OUT.iterdir() if p.is_dir()}
+lowest = {}
+for c, code, e in reference(names):
+    if c not in lowest or e < lowest[c][1]:
+        lowest[c] = (code, float(e))
+for c, (code, e) in lowest.items():
+    expected = {"property": "energy", "value": e, "check": "not_above",
+                "source": f"lowest converged energy of the paper's runs ({code}); argo may be lower"}
+    (OUT / f"{c}-energy" / "expected.json").write_text(json.dumps(expected) + "\n")
+print(f"{len(lowest)} reference energies", file=sys.stderr)
