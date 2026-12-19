@@ -11,11 +11,13 @@
 //!
 //! The analysis costs about as many J/K builds as the SCF, so it runs where saddle points are
 //! found: for every open shell, and for closed shells whose gap between the highest occupied and
-//! the lowest empty orbital is below [`CLOSED_GAP`]. Measured with PySCF's stability analysis
-//! (cc-pVDZ, def2-SVP), unstable RHF solutions had gaps up to 0.45 Eh (C₂ 0.35, TiO 0.31, N₂ at
-//! 1.6 and 2 Å 0.45 and 0.32), stable ones mostly above (water 0.68, CO 0.70, benzene 0.47,
-//! pyridine 0.46; but butadiene 0.36 and ozone 0.44, checked for nothing). Davidson stops once the
-//! sign is clear.
+//! the lowest empty orbital is below [`CLOSED_GAP`]. Hartree–Fock gaps are Koopmans gaps, several
+//! eV above DFT ones: in a survey of 39 closed shells (cc-pVDZ, def2-SVP for metals; PySCF's
+//! stability analysis) the smallest was 6.0 eV (Cr₂), the unstable solutions had gaps of
+//! 6.0–12.2 eV (Cr₂ 6.0, TiO 8.5, N₂ at 2 Å 8.6, C₂ 9.5, N₂ at 1.6 Å 12.2), the stable ones
+//! 6.1–21.3 eV (p-benzyne 6.1, Be₂ 7.2, butadiene 9.7, ozone 11.9, benzene 12.8, water 18.5).
+//! A threshold of a few eV would miss every instability; checked are gaps below 12.5 eV.
+//! Davidson stops once the sign is clear.
 //!
 //! DIIS also stalls: Fe (quintet, def2-SVP, UHF) crawls from a commutator of 1e-4 to 1e-7 in a
 //! hundred iterations, 0.15 Eh above the minimum. When it stalls ([`stalled`]) the SCF switches to
@@ -45,8 +47,8 @@ pub(super) fn soft_convergence(conv: f64) -> f64 {
     0.1 * conv
 }
 
-/// Closed shells are checked below this gap between the frontier orbitals (hartree).
-pub(super) const CLOSED_GAP: f64 = 0.45;
+/// Closed shells are checked below this gap between the frontier orbitals (hartree; 12.5 eV).
+pub(super) const CLOSED_GAP: f64 = 0.46;
 /// J/K builds a stability analysis takes, about (per spin): for the planner's estimate.
 pub(crate) const BUILDS: usize = 8;
 /// Davidson iterations at most, and start vectors besides the dense one.
