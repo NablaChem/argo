@@ -3,7 +3,7 @@
 Usage: python tools/bench_pyscf.py [--memory 2GB] [--cores 1] [--df] input.inp
 
 Computes what the argo input asks for (energy, `- forces`, `- hessian`) with argo's own basis
-sets (data/basis), RHF in C1, PySCF's max_memory set to --memory and its scratch directory to the
+sets (data/basis), with argo's reference (RHF, UHF or ROHF; PySCF has no ROHF Hessian) in C1, PySCF's max_memory set to --memory and its scratch directory to the
 current one. --df uses density fitting with argo's fitting basis (def2-universal-JKFIT), as argo
 does at chemical and screening accuracy; without it the integrals are exact (in memory if they
 fit, else direct SCF). Convergence: the orbital gradient threshold of argo's accuracy level.
@@ -16,7 +16,7 @@ import sys
 import time
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-from references import read_argo, read_basis, pyscf_basis, ANGSTROM_PER_BOHR  # noqa: E402
+from references import read_argo, read_basis, pyscf_basis, reference  # noqa: E402
 
 GRADIENT = {"spectroscopic": 1e-8, "chemical": 1e-6, "screening": 1e-5}
 
@@ -41,17 +41,16 @@ def main():
     lib.num_threads(a.cores)
     lib.param.TMPDIR = os.getcwd()
     path = pathlib.Path(a.input)
-    basis, charge, mult, atoms = read_argo(path)
+    method, basis, props, charge, mult, atoms = read_argo(path)
     first = path.read_text().splitlines()[0].split()
-    accuracy = first[1] if len(first) > 1 else "chemical"
-    props = [l[2:].strip() for l in path.read_text().splitlines() if l.startswith("- ")]
+    accuracy = first[1].lower() if len(first) > 1 else "chemical"
     symbols = sorted({s for s, _ in atoms})
     shells = read_basis(basis, symbols)
     bas = {s: gto.basis.parse(t) for s, t in eval(pyscf_basis(shells)).items()}
     mol = gto.M(atom=[(s, xyz) for s, xyz in atoms], unit="Bohr", basis=bas, charge=charge, spin=mult - 1,
                 cart=False, verbose=0, max_memory=megabytes(a.memory))
     t0 = time.time()
-    mf = scf.RHF(mol)
+    mf = {"rhf": scf.RHF, "uhf": scf.UHF, "rohf": scf.ROHF}[reference(method, mult)](mol)
     if a.df:
         aux = read_basis("def2-universal-jkfit", symbols)
         mf = mf.density_fit(auxbasis={s: gto.basis.parse(t) for s, t in eval(pyscf_basis(aux)).items()})
@@ -70,7 +69,9 @@ def main():
         t2 = time.time()
         print(f"forces   {t2 - t1:9.2f} s")
         t1 = t2
-    if "hessian" in props:
+    if "hessian" in props and reference(method, mult) == "rohf":
+        print("hessian        n/a (PySCF has no ROHF Hessian)")
+    elif "hessian" in props:
         h = mf.Hessian()
         h.max_memory = megabytes(a.memory)
         h.kernel()
