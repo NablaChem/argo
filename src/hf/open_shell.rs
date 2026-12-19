@@ -86,7 +86,7 @@ pub(super) fn iterate(
     x: &Mat<f64>,
     d0: &Mat<f64>,
     mut conv: f64,
-    incremental: bool,
+    ints: second_order::Integrals,
     mut jk: impl FnMut(&mut RunCtx, &Mat<f64>) -> Result<(Mat<f64>, Mat<f64>), String>,
 ) -> Result<ScfResult, String> {
     let rohf = match mol.reference {
@@ -95,6 +95,7 @@ pub(super) fn iterate(
         Reference::Restricted => unreachable!("closed shells take the closed-shell iteration"),
     };
     let enuc = mol.nuclear_repulsion();
+    let incremental = matches!(ints, second_order::Integrals::Exact);
     let (na, nb) = (mol.nalpha(), mol.nbeta());
     let n = d0.nrows();
     if na > x.ncols() {
@@ -190,7 +191,7 @@ pub(super) fn iterate(
                 };
                 let o = OpenOrbitals::from_parts(sets.clone(), na, nb, &f);
                 let rotation;
-                (lowest, rotation) = second_order::instability(ctx, &o, false, !incremental, &mut jk)?;
+                (lowest, rotation) = second_order::instability(ctx, &o, false, ints, &mut jk)?;
                 if let Some(k) = rotation {
                     ctx.progress("  unstable: the orbitals rotated along the lowest eigenvector");
                     let c = second_order::rotate(&sets, &k);
@@ -234,7 +235,7 @@ pub(super) fn iterate(
         errors.push(err_max);
         if second_order::stalled(&errors, enuc) {
             ctx.progress("  DIIS stalled: second-order steps");
-            let det = second_order::Determinant { h, enuc, na, nb, closed: false, psd: !incremental };
+            let det = second_order::Determinant { h, enuc, na, nb, closed: false, ints };
             let cs = if rohf {
                 let (eps, c) = orthogonalize::solve(x, &fx);
                 vec![rohf_occupation(eps, c, &f[0], na, nb).1]

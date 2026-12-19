@@ -361,6 +361,41 @@ fn fitted_jk_from_rows_on_disk_equals_jk_from_memory() {
     }
 }
 
+/// Open-shell fitted responses from kept occupied blocks (as the stability analysis and the
+/// second-order steps use them) equal those made in the pass, also with rows on disk and on
+/// several cores; the spins have different orbitals and occupied counts.
+#[test]
+fn fitted_open_responses_from_kept_blocks_equal_those_made_in_the_pass() {
+    let request = crate::input::parse(WATER).unwrap();
+    let basis = crate::integrals::Basis::new(&request.molecule, &request.basis).unwrap();
+    let aux = crate::integrals::Basis::new(&request.molecule, crate::integrals::JKFIT).unwrap();
+    let n = basis.nbf;
+    let ca = faer::Mat::from_fn(n, n, |i, j| ((i * 7 + j * 3) % 11) as f64 / 11.0 - 0.5);
+    let cb = faer::Mat::from_fn(n, n, |i, j| ((i * 5 + j * 2) % 13) as f64 / 13.0 - 0.5);
+    let cs = [(&ca, 5), (&cb, 4)];
+    let us: Vec<[faer::Mat<f64>; 2]> = (0..3)
+        .map(|k| [5, 4].map(|no| faer::Mat::from_fn(n, no, |p, i| ((p + 3 * i + k) % 7) as f64 / 7.0 - 0.4)))
+        .collect();
+    let reference = {
+        let t = crate::integrals::eri_df::build(&basis, &aux, 1e-12, 1.0, 0).unwrap();
+        super::jk_df::response_df_open(&t, cs, &us).unwrap()
+    };
+    for (cores, share) in [(1, 1.0), (3, 1.0), (3, 0.5)] {
+        let pool = rayon::ThreadPoolBuilder::new().num_threads(cores).build().unwrap();
+        let kept = pool.install(|| {
+            let t = crate::integrals::eri_df::build(&basis, &aux, 1e-12, share, 4096).unwrap();
+            let blocks = super::jk_df::occupied_blocks(&t, cs).unwrap();
+            super::jk_df::response_df_kept(&t, cs, &blocks, &us).unwrap()
+        });
+        for (a, b) in kept.iter().zip(&reference) {
+            for c in 0..2 {
+                let diff = (&a[c] - &b[c]).norm_max();
+                assert!(diff < 1e-10 * b[c].norm_max(), "{cores} cores, share {share}, spin {c}: {diff}");
+            }
+        }
+    }
+}
+
 /// Fitted J and K with the three-index integrals computed again (all columns of the density's
 /// factor in one pass, and one per pass) equal those from the stored tensor.
 #[test]

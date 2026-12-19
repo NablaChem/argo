@@ -241,7 +241,12 @@ impl Edge for Scf {
         }
         // Fitted J/K cost the same for any density and need a positive semidefinite one: no
         // incremental builds.
-        let incremental = !matches!(eri, Value::Eri(Eri::Df(_) | Eri::DfDirect(_)));
+        let ints = match eri {
+            Value::Eri(Eri::Df(t)) => second_order::Integrals::Fitted(t),
+            Value::Eri(Eri::DfDirect(_)) => second_order::Integrals::FittedDirect,
+            _ => second_order::Integrals::Exact,
+        };
+        let incremental = matches!(ints, second_order::Integrals::Exact);
         let conv = ctx.accuracy().scf_gradient();
         let jk = |ctx: &mut RunCtx, dv: &Mat<f64>| match ctx
             .run_sub(Kind::Jk, &[(Kind::Eri, eri), (Kind::Density, &Value::Mat(dv.clone()))])?
@@ -251,9 +256,9 @@ impl Edge for Scf {
         };
         let mol = mol.molecule();
         let mut r = if mol.reference == Reference::Restricted {
-            iterate(ctx, mol, s.mat(), h.mat(), x, d0.mat(), conv, incremental, jk)?
+            iterate(ctx, mol, s.mat(), h.mat(), x, d0.mat(), conv, ints, jk)?
         } else {
-            open_shell::iterate(ctx, mol, s.mat(), h.mat(), x, d0.mat(), conv, incremental, jk)?
+            open_shell::iterate(ctx, mol, s.mat(), h.mat(), x, d0.mat(), conv, ints, jk)?
         };
         r.model = if incremental { Model::Exact } else { Model::Fitted };
         Ok(Value::Scf(Box::new(r)))
@@ -261,7 +266,7 @@ impl Edge for Scf {
 }
 
 /// The SCF iteration from density `d0` until the largest commutator element is below `conv`.
-/// `jk` builds J and K for a density or, when `incremental`, for the change of the density since
+/// `jk` builds J and K for a density or, with exact integrals, for the change of the density since
 /// the previous build.
 #[allow(clippy::too_many_arguments)]
 fn iterate(
@@ -272,10 +277,11 @@ fn iterate(
     x: &Mat<f64>,
     d0: &Mat<f64>,
     mut conv: f64,
-    incremental: bool,
+    ints: second_order::Integrals,
     mut jk: impl FnMut(&mut RunCtx, &Mat<f64>) -> Result<(Mat<f64>, Mat<f64>), String>,
 ) -> Result<ScfResult, String> {
     let enuc = mol.nuclear_repulsion();
+    let incremental = matches!(ints, second_order::Integrals::Exact);
     let nocc = mol.nelec() / 2;
     let mut d = d0.clone();
     let n = d.nrows();
@@ -337,7 +343,7 @@ fn iterate(
                 let focks = [f.clone(), f.clone()];
                 let o = open_response::OpenOrbitals::from_parts(vec![&mo_coeff], nocc, nocc, &focks);
                 let rotation;
-                (lowest, rotation) = second_order::instability(ctx, &o, true, !incremental, &mut jk)?;
+                (lowest, rotation) = second_order::instability(ctx, &o, true, ints, &mut jk)?;
                 if let Some(k) = rotation {
                     ctx.progress("  unstable: the orbitals rotated along the lowest eigenvector");
                     let c = second_order::rotate(&[&mo_coeff], &k).pop().expect("one set");
@@ -362,7 +368,7 @@ fn iterate(
         errors.push(err_max);
         if second_order::stalled(&errors, enuc) {
             ctx.progress("  DIIS stalled: second-order steps");
-            let det = second_order::Determinant { h, enuc, na: nocc, nb: nocc, closed: true, psd: !incremental };
+            let det = second_order::Determinant { h, enuc, na: nocc, nb: nocc, closed: true, ints };
             let (_, c) = orthogonalize::solve(x, &f);
             let c = second_order::newton(ctx, &det, vec![c], 0.1 * conv, &mut jk)?.pop().expect("one set");
             d = density(&c, nocc);

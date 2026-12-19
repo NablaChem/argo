@@ -314,9 +314,47 @@ pub fn response_df_open(
     cs: [(&Mat<f64>, usize); 2],
     us: &[[Mat<f64>; 2]],
 ) -> Result<Vec<[Mat<f64>; 2]>, String> {
+    open_responses(t, cs, us, None)
+}
+
+/// The blocks M_c of every auxiliary function P (see [`response_df_open`]), each spin's in one
+/// vector of naux matrices nmo × n_c, for responses of the same orbitals again and again
+/// ([`response_df_kept`]): a pass then multiplies B^P by the responses only, not by C_o too.
+pub fn occupied_blocks(t: &DfTensor, cs: [(&Mat<f64>, usize); 2]) -> Result<[Vec<f64>; 2], String> {
+    let out = [0, 1].map(|c| std::sync::Mutex::new(vec![0.0; t.naux * cs[c].0.ncols() * cs[c].1]));
+    let none: [[Mat<f64>; 2]; 0] = [];
+    open_responses(t, cs, &none, Some(Blocks::Make(&out)))?;
+    Ok(out.map(|m| m.into_inner().expect("no panics")))
+}
+
+/// [`response_df_open`] with the blocks of [`occupied_blocks`].
+pub fn response_df_kept(
+    t: &DfTensor,
+    cs: [(&Mat<f64>, usize); 2],
+    blocks: &[Vec<f64>; 2],
+    us: &[[Mat<f64>; 2]],
+) -> Result<Vec<[Mat<f64>; 2]>, String> {
+    open_responses(t, cs, us, Some(Blocks::Kept(blocks)))
+}
+
+/// The blocks M_c of a pass: made by it, or kept from an earlier one.
+#[derive(Clone, Copy)]
+enum Blocks<'a> {
+    Make(&'a [std::sync::Mutex<Vec<f64>>; 2]),
+    Kept(&'a [Vec<f64>; 2]),
+}
+
+fn open_responses(
+    t: &DfTensor,
+    cs: [(&Mat<f64>, usize); 2],
+    us: &[[Mat<f64>; 2]],
+    blocks: Option<Blocks>,
+) -> Result<Vec<[Mat<f64>; 2]>, String> {
     let (n, np, nd) = (t.nbf, t.pairs.len(), us.len());
     let o = &t.order;
-    // Per spin: C in the tensor's band order, X of all responses side by side, then C_o.
+    let kept = matches!(blocks, Some(Blocks::Kept(_)));
+    // Per spin: C in the tensor's band order, X of all responses side by side, then C_o (unless
+    // its blocks are kept).
     let spins: Vec<(Mat<f64>, Mat<f64>, usize)> = (0..2)
         .map(|c| {
             let (cmat, no) = cs[c];
@@ -327,11 +365,13 @@ pub fn response_df_open(
                     cp[(o[mu] as usize, p)] = cmat[(mu, p)];
                 }
             }
-            let mut xp = Mat::<f64>::zeros(n, nd * no + no);
+            let mut xp = Mat::<f64>::zeros(n, nd * no + if kept { 0 } else { no });
             for (k, u) in us.iter().enumerate() {
                 faer::linalg::matmul::matmul(xp.as_mut().subcols_mut(k * no, no), Accum::Replace, &cp, &u[c], 1.0, Par::Seq);
             }
-            xp.as_mut().subcols_mut(nd * no, no).copy_from(cp.subcols(0, no));
+            if !kept {
+                xp.as_mut().subcols_mut(nd * no, no).copy_from(cp.subcols(0, no));
+            }
             (cp, xp, no)
         })
         .collect();
@@ -348,8 +388,9 @@ pub fn response_df_open(
     let (_, acc) = t.for_row_blocks(
         1,
         zero,
-        |(slice, acc), _, rows| {
-            for row in rows.chunks_exact(np) {
+        |(slice, acc), p0, rows| {
+            for (pp, row) in rows.chunks_exact(np).enumerate() {
+                let aux = p0 + pp;
                 for (&b, &(lower, upper)) in row.iter().zip(&t.slots) {
                     slice[lower as usize] = b;
                     slice[upper as usize] = b;
@@ -367,9 +408,16 @@ pub fn response_df_open(
                         *g += 2.0 * (0..*no).map(|i| cz[(i, k * no + i)]).sum::<f64>();
                     }
                 }
-                for ((_, _, no), (v, _, cz)) in spins.iter().zip(acc.iter_mut()) {
-                    let no = *no;
-                    let m = cz.subcols(nd * no, no);
+                for (c, ((cp, _, no), (v, _, cz))) in spins.iter().zip(acc.iter_mut()).enumerate() {
+                    let (no, nmo) = (*no, cp.ncols());
+                    let m = match blocks {
+                        Some(Blocks::Kept(b)) => MatRef::from_column_major_slice(&b[c][aux * nmo * no..][..nmo * no], nmo, no),
+                        _ => cz.subcols(nd * no, no),
+                    };
+                    if let Some(Blocks::Make(b)) = blocks {
+                        let mut b = b[c].lock().expect("no panics");
+                        MatMut::from_column_major_slice_mut(&mut b[aux * nmo * no..][..nmo * no], nmo, no).copy_from(m);
+                    }
                     let oo = m.subrows(0, no);
                     for (k, &g) in gamma.iter().enumerate() {
                         let czk = cz.subcols(k * no, no);

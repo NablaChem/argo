@@ -17,6 +17,7 @@ use faer::{Mat, Scale};
 
 use super::jk_df::{self, jk_df};
 use super::linalg::{dot, max_abs};
+use super::second_order::Integrals;
 use super::{MAX_ITER, REBUILD, ScfResult, density, guess_sad, iterate, orthogonalize};
 use crate::integrals::eri_df;
 use crate::planner::{Edge, Estimate, Kind, PlanCtx, RunCtx, Shape, Value};
@@ -108,7 +109,7 @@ impl Edge for DfRefined {
         let (mut d_built, mut j, mut k) = (zero(), zero(), zero());
         let mut inner = CONV_FIRST;
         for build in 0..MAX_ITER {
-            let r = iterate(ctx, mol, s, h, x, &d, inner, false, |ctx, dd| {
+            let r = iterate(ctx, mol, s, h, x, &d, inner, Integrals::Fitted(&t), |ctx, dd| {
                 let (jf, kf) = jk_df(&t, dd, ctx.tolerance() >= jk_df::SINGLE_TOLERANCE)?;
                 Ok((jf + &dj, kf + &dk))
             })?;

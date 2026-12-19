@@ -58,21 +58,71 @@ const START: usize = 3;
 /// An orbital rotation: κ per set, on the free pairs.
 pub(super) type Rotation = Vec<Mat<f64>>;
 
+/// The integrals of the SCF: exact (J/K of any density), fitted and kept (responses in one pass
+/// over them, [`super::jk_df::response_df_open`]), or fitted and made again by every J/K build.
+/// Fitted J/K need positive semidefinite densities and are not built incrementally.
+#[derive(Clone, Copy)]
+pub(super) enum Integrals<'a> {
+    Exact,
+    Fitted(&'a crate::integrals::DfTensor),
+    FittedDirect,
+    /// Fitted and kept, with the occupied blocks of an open shell's orbitals
+    /// ([`super::jk_df::occupied_blocks`]): made once for the many responses of the same orbitals.
+    Blocks(&'a crate::integrals::DfTensor, &'a [Vec<f64>; 2]),
+}
+
+impl<'a> Integrals<'a> {
+    /// The occupied blocks of `o`'s orbitals, where they help (open shells, kept fitted integrals):
+    /// pass them to [`Integrals::with`].
+    fn blocks(self, o: &OpenOrbitals, closed: bool) -> Result<Option<[Vec<f64>; 2]>, String> {
+        match self {
+            Integrals::Fitted(t) if !closed => Ok(Some(super::jk_df::occupied_blocks(t, channels(o))?)),
+            _ => Ok(None),
+        }
+    }
+
+    fn with(self, blocks: &'a Option<[Vec<f64>; 2]>) -> Self {
+        match (self, blocks) {
+            (Integrals::Fitted(t), Some(b)) => Integrals::Blocks(t, b),
+            _ => self,
+        }
+    }
+}
+
+/// Orbitals and occupied count of both channels of `o`.
+fn channels<'a>(o: &'a OpenOrbitals) -> [(&'a Mat<f64>, usize); 2] {
+    [0, 1].map(|c| (o.sets[o.chans[c].0], o.chans[c].1))
+}
+
 /// J and K of a density, as the SCF builds them.
 pub(super) type JkFn<'a> = dyn FnMut(&mut RunCtx, &Mat<f64>) -> Result<(Mat<f64>, Mat<f64>), String> + 'a;
 
-/// The response v_c[U] of both channels for every U (occupied columns per channel), from J/K
-/// builds of `jk`. A closed shell (`closed`, both channels alike) needs one build per U. With
-/// `psd` (fitted J/K, which factorize the density) the response density X C_oᵀ + C_o Xᵀ is built as
-/// ½ [(C_o + X)(C_o + X)ᵀ − (C_o − X)(C_o − X)ᵀ], from two positive semidefinite densities.
+/// The response v_c[U] of both channels for every U (occupied columns per channel): with kept
+/// fitted integrals all in one pass over them, else from J/K builds of `jk`. A closed shell
+/// (`closed`, both channels alike) needs one build per U. Fitted J/K factorize the density: the
+/// response density X C_oᵀ + C_o Xᵀ is built as ½ [(C_o + X)(C_o + X)ᵀ − (C_o − X)(C_o − X)ᵀ],
+/// from two positive semidefinite densities.
 fn response(
     ctx: &mut RunCtx,
     o: &OpenOrbitals,
     us: &[[Mat<f64>; 2]],
     closed: bool,
-    psd: bool,
+    ints: Integrals,
     jk: &mut JkFn,
 ) -> Result<Vec<[Mat<f64>; 2]>, String> {
+    if let Integrals::Fitted(t) = ints {
+        if closed {
+            let (s, n) = o.chans[0];
+            let us: Vec<Mat<f64>> = us.iter().map(|u| u[0].clone()).collect();
+            let v = super::jk_df::response_df(t, o.sets[s], n, &us)?;
+            return Ok(v.into_iter().map(|v| [v.clone(), v]).collect());
+        }
+        return super::jk_df::response_df_open(t, channels(o), us);
+    }
+    if let Integrals::Blocks(t, blocks) = ints {
+        return super::jk_df::response_df_kept(t, channels(o), blocks, us);
+    }
+    let psd = matches!(ints, Integrals::FittedDirect);
     let mut out = Vec::with_capacity(us.len());
     for u in us {
         let mut pair: [Option<(Mat<f64>, Mat<f64>)>; 2] = [None, None];
@@ -107,12 +157,12 @@ fn hessian(
     o: &OpenOrbitals,
     b: &[Vec<Mat<f64>>],
     closed: bool,
-    psd: bool,
+    ints: Integrals,
     jk: &mut JkFn,
 ) -> Result<Vec<Vec<Mat<f64>>>, String> {
     let us: Vec<[Mat<f64>; 2]> =
         b.iter().map(|k| o.columns(&k.iter().map(OpenOrbitals::antisym).collect::<Vec<_>>())).collect();
-    let v = response(ctx, o, &us, closed, psd, jk)?;
+    let v = response(ctx, o, &us, closed, ints, jk)?;
     Ok(b.iter()
         .zip(&v)
         .map(|(k, v)| (0..o.sets.len()).map(|s| o.conditions(s, &OpenOrbitals::antisym(&k[s]), v, None)).collect())
@@ -139,7 +189,7 @@ pub(super) fn instability(
     ctx: &mut RunCtx,
     o: &OpenOrbitals,
     closed: bool,
-    psd: bool,
+    ints: Integrals,
     jk: &mut JkFn,
 ) -> Result<(f64, Option<Rotation>), String> {
     let t = std::time::Instant::now();
@@ -174,7 +224,9 @@ pub(super) fn instability(
         })
         .collect();
     b.extend(orthonormal(o, &b, dense));
-    let mut ab = hessian(ctx, o, &b, closed, psd, jk)?;
+    let blocks = ints.blocks(o, closed)?;
+    let ints = ints.with(&blocks);
+    let mut ab = hessian(ctx, o, &b, closed, ints, jk)?;
     for it in 1..=MAX_ITERATIONS {
         let m = b.len();
         let g = Mat::from_fn(m, m, |i, j| 0.5 * (o.dot(&b[i], &ab[j]) + o.dot(&b[j], &ab[i])));
@@ -223,7 +275,7 @@ pub(super) fn instability(
             let norm = o.dot(&x, &x).sqrt();
             return Ok((theta, Some(x.iter().map(|k| k * faer::Scale(1.0 / norm)).collect())));
         };
-        ab.extend(hessian(ctx, o, std::slice::from_ref(&t), closed, psd, jk)?);
+        ab.extend(hessian(ctx, o, std::slice::from_ref(&t), closed, ints, jk)?);
         b.push(t);
     }
     unreachable!("Davidson returns by its last iteration")
@@ -281,8 +333,7 @@ pub(super) struct Determinant<'a> {
     pub nb: usize,
     /// A closed shell (one set, na = nb): one J/K build per density.
     pub closed: bool,
-    /// Fitted J/K: response densities as differences of positive semidefinite ones.
-    pub psd: bool,
+    pub ints: Integrals<'a>,
 }
 
 impl Determinant<'_> {
@@ -410,8 +461,10 @@ fn steihaug(
     let mut y = scale(&r, m, true);
     let mut d: Vec<Mat<f64>> = y.iter().map(|x| x * faer::Scale(-1.0)).collect();
     let mut ry = o.dot(&r, &y);
+    let blocks = det.ints.blocks(o, det.closed)?;
+    let ints = det.ints.with(&blocks);
     for it in 1..=CG_STEPS {
-        let ad = hessian(ctx, o, std::slice::from_ref(&d), det.closed, det.psd, jk)?.pop().expect("one");
+        let ad = hessian(ctx, o, std::slice::from_ref(&d), det.closed, ints, jk)?.pop().expect("one");
         let dad = o.dot(&d, &ad);
         let alpha = ry / dad;
         let z1 = axpy(&z, alpha, &d);
