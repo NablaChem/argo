@@ -233,7 +233,7 @@ pub(super) fn iterate(
         }
 
         // DIIS stalled: second-order steps to convergence, then the final DIIS iteration.
-        errors.push(err_max);
+        errors.push((err_max, e));
         if errors.len() >= MAX_ITER {
             break;
         }
@@ -247,6 +247,11 @@ pub(super) fn iterate(
                 vec![orthogonalize::solve(x, &f[0]).1, orthogonalize::solve(x, &f[1]).1]
             };
             let c = second_order::newton(ctx, &det, cs, 0.1 * conv, &mut jk)?;
+            // The next build is of a converged solution: exact, not at the precision the error
+            // before the second-order steps allowed (in single precision the commutator of a
+            // doublet anion with diffuse functions came out at 2e-2 where it was 5e-9, and DIIS
+            // left the solution again).
+            err_max = 0.0;
             let cb = c.last().expect("a set");
             d = [spin_density(&c[0], na), spin_density(cb, nb)];
             if rohf {
@@ -255,7 +260,16 @@ pub(super) fn iterate(
             (diis, errors) = (Diis::new(DIIS_SPACE), Vec::new());
             continue;
         }
-        let fx = diis.extrapolate(fx, err);
+        // ADIIS needs the energy's derivative: UHF's Fock pair is, ROHF's effective matrix is not.
+        // Nor does the guess density (see `diis.rs`), that of the first iteration only.
+        let dx = (!rohf && iter > 1).then(|| {
+            let mut dx = Mat::<f64>::zeros(n, 2 * n);
+            for spin in 0..2 {
+                dx.as_mut().subcols_mut(spin * n, n).copy_from(&d[spin]);
+            }
+            dx
+        });
+        let fx = diis.extrapolate(fx, err, dx);
         if rohf {
             let (eps, c) = orthogonalize::solve(x, &fx);
             let (_, c) = rohf_occupation(eps, c, &f[0], na, nb);

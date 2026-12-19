@@ -227,8 +227,21 @@ impl Edge for Scf {
         let n = *nbf as f64;
         let (cores, time) = crate::par::best_cores(ctx.cores(), |c| scf_iterations as f64 * dense_time(*nbf, c));
         ctx.use_cores(cores);
-        let dense =
-            Estimate { disk_bytes: 0, time_s: time, memory_bytes: ((2 * DIIS_SPACE + 8) as f64 * n * n * 8.0) as u64 };
+        // UHF's stability analysis keeps the fitted integrals in the orbitals' basis where that
+        // pays and fits (the rule of `second_order::mo_tensor`; nocc is that of the α electrons,
+        // which the β ones have one less of, here immaterial).
+        let mo = if *reference == Reference::Unrestricted && eri.layout == crate::planner::EriLayout::Df {
+            let bytes = jk_df::mo_bytes(*nmo, eri.aux, 2);
+            let fits = (bytes + eri.values as u64 * 8) as f64 <= 0.8 * ctx.memory_bytes() as f64;
+            if fits && jk_df::mo_pays(*nbf, nocc, second_order::BUILDS) { bytes } else { 0 }
+        } else {
+            0
+        };
+        let dense = Estimate {
+            disk_bytes: 0,
+            time_s: time,
+            memory_bytes: ((2 * DIIS_SPACE + 8) as f64 * n * n * 8.0) as u64 + mo,
+        };
         let fitted = matches!(eri.layout, crate::planner::EriLayout::Df | crate::planner::EriLayout::DfDirect);
         let model = if fitted { Model::Fitted } else { Model::Exact };
         Some((jk.then(dense), Shape::Scf { nbf: *nbf, nmo: *nmo, nocc, model, reference: *reference }))
@@ -367,7 +380,7 @@ fn iterate(
         }
 
         // DIIS stalled: second-order steps to convergence, then the final DIIS iteration.
-        errors.push(err_max);
+        errors.push((err_max, e));
         if errors.len() >= MAX_ITER {
             break;
         }
@@ -376,11 +389,14 @@ fn iterate(
             let det = second_order::Determinant { h, enuc, na: nocc, nb: nocc, closed: true, ints };
             let (_, c) = orthogonalize::solve(x, &f);
             let c = second_order::newton(ctx, &det, vec![c], 0.1 * conv, &mut jk)?.pop().expect("one set");
+            // The next build is of a converged solution: exact (see `open_shell.rs`).
+            err_max = 0.0;
             d = density(&c, nocc);
             (diis, errors) = (Diis::new(DIIS_SPACE), Vec::new());
             continue;
         }
-        let f = diis.extrapolate(f, err);
+        // ADIIS takes no guess density (see `diis.rs`): it is that of the first iteration only.
+        let f = diis.extrapolate(f, err, (iter > 1).then(|| d.clone()));
         let (_, c) = orthogonalize::solve(x, &f);
         d = density(&c, nocc);
     }

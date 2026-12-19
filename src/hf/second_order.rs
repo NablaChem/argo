@@ -76,6 +76,9 @@ pub(super) enum Integrals<'a> {
     /// Fitted and kept, with the occupied blocks of the orbitals
     /// ([`super::jk_df::occupied_blocks`]): made once for the many responses of the same orbitals.
     Blocks(&'a crate::integrals::DfTensor, &'a [Vec<f64>]),
+    /// Fitted and kept in the orbitals' basis ([`super::jk_df::MoTensor`], single precision), for
+    /// the many products of a stability analysis.
+    Mo(&'a super::jk_df::MoTensor),
 }
 
 impl<'a> Integrals<'a> {
@@ -108,20 +111,23 @@ pub(super) type JkFn<'a> = dyn FnMut(&mut RunCtx, &Mat<f64>) -> Result<(Mat<f64>
 /// fitted integrals all in one pass over them, else from J/K builds of `jk`. A closed shell
 /// (`closed`, both channels alike) needs one build per U. Fitted J/K factorize the density: the
 /// response density X C_oᵀ + C_o Xᵀ is built as ½ [(C_o + X)(C_o + X)ᵀ − (C_o − X)(C_o − X)ᵀ],
-/// from two positive semidefinite densities.
+/// from two positive semidefinite densities. `single`: kept fitted integrals may work in single
+/// precision (see [`super::jk_df::response_df_kept`]).
 fn response(
     ctx: &mut RunCtx,
     o: &OpenOrbitals,
     us: &[[Mat<f64>; 2]],
     closed: bool,
     ints: Integrals,
+    single: bool,
     jk: &mut JkFn,
 ) -> Result<Vec<[Mat<f64>; 2]>, String> {
     match ints {
-        Integrals::Blocks(t, blocks) => return super::jk_df::response_df_kept(t, &channels(o, closed), blocks, us),
+        Integrals::Mo(m) => return Ok(super::jk_df::response_mo(m, us)),
+        Integrals::Blocks(t, blocks) => return super::jk_df::response_df_kept(t, &channels(o, closed), blocks, us, single),
         Integrals::Fitted(t) => {
             let cs = channels(o, closed);
-            return super::jk_df::response_df_kept(t, &cs, &super::jk_df::occupied_blocks(t, &cs)?, us);
+            return super::jk_df::response_df_kept(t, &cs, &super::jk_df::occupied_blocks(t, &cs)?, us, single);
         }
         _ => {}
     }
@@ -154,18 +160,20 @@ fn response(
     Ok(out)
 }
 
-/// The half orbital Hessian A of `o` applied to rotations κ (per set, on the free pairs).
+/// The half orbital Hessian A of `o` applied to rotations κ (per set, on the free pairs), in
+/// single precision if `single` (see [`response`]).
 fn hessian(
     ctx: &mut RunCtx,
     o: &OpenOrbitals,
     b: &[Vec<Mat<f64>>],
     closed: bool,
     ints: Integrals,
+    single: bool,
     jk: &mut JkFn,
 ) -> Result<Vec<Vec<Mat<f64>>>, String> {
     let us: Vec<[Mat<f64>; 2]> =
         b.iter().map(|k| o.columns(&k.iter().map(OpenOrbitals::antisym).collect::<Vec<_>>())).collect();
-    let v = response(ctx, o, &us, closed, ints, jk)?;
+    let v = response(ctx, o, &us, closed, ints, single, jk)?;
     Ok(b.iter()
         .zip(&v)
         .map(|(k, v)| (0..o.sets.len()).map(|s| o.conditions(s, &OpenOrbitals::antisym(&k[s]), v, None)).collect())
@@ -184,6 +192,28 @@ fn orthonormal(o: &OpenOrbitals, b: &[Vec<Mat<f64>>], mut v: Vec<Mat<f64>>) -> O
     }
     let n = o.dot(&v, &v).sqrt();
     (n > 1e-8).then(|| v.into_iter().map(|m| m * faer::Scale(1.0 / n)).collect())
+}
+
+/// The [`super::jk_df::MoTensor`] of `o` for a stability analysis, where it applies (kept fitted
+/// integrals; UHF or a closed shell, whose rotations are between occupied and empty orbitals
+/// only), pays for [`BUILDS`] products and fits, with the kept integrals, in 80% of the memory.
+fn mo_tensor(
+    ctx: &RunCtx,
+    o: &OpenOrbitals,
+    closed: bool,
+    ints: Integrals,
+) -> Result<Option<super::jk_df::MoTensor>, String> {
+    let Integrals::Fitted(t) = ints else { return Ok(None) };
+    if !(closed || o.sets.len() == 2) {
+        return Ok(None);
+    }
+    let cs = channels(o, closed);
+    let nocc = cs.iter().map(|c| c.1).min().unwrap_or(0);
+    let bytes = super::jk_df::mo_bytes(o.nmo(), t.naux, cs.len()) + (t.b.len() * 8) as u64;
+    if !super::jk_df::mo_pays(t.nbf, nocc, BUILDS) || bytes as f64 > 0.8 * ctx.memory_bytes() as f64 {
+        return Ok(None);
+    }
+    super::jk_df::mo_tensor(t, &cs).map(Some)
 }
 
 /// The lowest eigenvalue of the half orbital Hessian of `o` (an upper bound) and, if it is an
@@ -243,9 +273,15 @@ pub(super) fn instability(
         .map(|s| Mat::from_fn(nmo, nmo, |p, q| if o.free(s, p, q) { sign(s, p, q) / diag[s][(p, q)].abs().max(1e-2) } else { 0.0 }))
         .collect();
     b.extend(orthonormal(o, &b, mixed));
-    let blocks = ints.blocks(o, closed)?;
-    let ints = ints.with(&blocks);
-    let mut ab = hessian(ctx, o, &b, closed, ints, jk)?;
+    let mo = mo_tensor(ctx, o, closed, ints)?;
+    let blocks = if mo.is_some() { None } else { ints.blocks(o, closed)? };
+    let ints = match &mo {
+        Some(m) => Integrals::Mo(m),
+        None => ints.with(&blocks),
+    };
+    // Single precision: its errors (about 10⁻⁶ of the products) are far below the residual
+    // Davidson stops at.
+    let mut ab = hessian(ctx, o, &b, closed, ints, true, jk)?;
     for it in 1..=MAX_ITERATIONS {
         let m = b.len();
         let g = Mat::from_fn(m, m, |i, j| 0.5 * (o.dot(&b[i], &ab[j]) + o.dot(&b[j], &ab[i])));
@@ -299,7 +335,7 @@ pub(super) fn instability(
             let norm = o.dot(&x, &x).sqrt();
             return Ok((theta, Some(x.iter().map(|k| k * faer::Scale(1.0 / norm)).collect())));
         }
-        ab.extend(hessian(ctx, o, &new, closed, ints, jk)?);
+        ab.extend(hessian(ctx, o, &new, closed, ints, true, jk)?);
         b.extend(new);
     }
     unreachable!("Davidson returns by its last iteration")
@@ -329,24 +365,42 @@ fn expm(a: &Mat<f64>) -> Mat<f64> {
     e
 }
 
-/// DIIS has stalled when the smallest error of the last [`STALL_WINDOW`] iterations is not half
-/// the smallest one before them. `enuc` (the nuclear repulsion) identifies the molecule to tests
-/// that declare a stall.
-pub(super) fn stalled(errors: &[f64], enuc: f64) -> bool {
-    let n = errors.len();
+/// DIIS has stalled, given (error, energy) of every iteration since the last restart, when
+///
+/// - the smallest error of the last [`STALL_WINDOW`] iterations is not half the smallest one
+///   before them, or
+/// - the energy oscillates: it turns (a local extremum) at least [`TURNS`] times in the last
+///   [`OSCILLATION_WINDOW`] iterations while the error falls less than tenfold over them. The
+///   number of turns of the energy in a window of ten iterations is the strongest early sign of a
+///   failing SCF in Dong, Liu, JCTC (2026), doi:10.1021/acs.jctc.6c00928 (doublet anions of QM9,
+///   UHF/6-31++G**). Changes below [`ENERGY_NOISE`] are noise of the J/K builds, not turns.
+///
+/// `enuc` (the nuclear repulsion) identifies the molecule to tests that declare a stall.
+pub(super) fn stalled(history: &[(f64, f64)], enuc: f64) -> bool {
+    let n = history.len();
     #[cfg(test)]
     if *tests::STALL.lock().unwrap() == Some((enuc.to_bits(), n)) {
         return true;
     }
     #[cfg(not(test))]
     let _ = enuc;
-    if n < 2 * STALL_WINDOW {
+    let min = |h: &[(f64, f64)]| h.iter().map(|x| x.0).fold(f64::INFINITY, f64::min);
+    if n >= 2 * STALL_WINDOW && min(&history[n - STALL_WINDOW..]) > 0.5 * min(&history[..n - STALL_WINDOW]) {
+        return true;
+    }
+    // The first iteration (from the guess) is no part of the trend.
+    if n < OSCILLATION_WINDOW + 1 {
         return false;
     }
-    let min = |e: &[f64]| e.iter().copied().fold(f64::INFINITY, f64::min);
-    min(&errors[n - STALL_WINDOW..]) > 0.5 * min(&errors[..n - STALL_WINDOW])
+    let window = &history[n - OSCILLATION_WINDOW..];
+    let de: Vec<f64> = window.windows(2).map(|w| w[1].1 - w[0].1).collect();
+    let turns = de.windows(2).filter(|d| d[0].abs() > ENERGY_NOISE && d[1].abs() > ENERGY_NOISE && d[0] * d[1] < 0.0).count();
+    turns >= TURNS && min(window) > 0.1 * window[0].0
 }
 const STALL_WINDOW: usize = 12;
+const OSCILLATION_WINDOW: usize = 10;
+const TURNS: usize = 4;
+const ENERGY_NOISE: f64 = 1e-6;
 
 /// The determinant of the orbitals of every set (two for UHF, one for ROHF and closed shells),
 /// `na` and `nb` occupied orbitals of the spins.
@@ -381,6 +435,10 @@ impl Determinant<'_> {
         Ok((e, f))
     }
 }
+
+/// Gradient norm from which the Newton steps' Hessian products are in single precision: the
+/// conjugate gradients then stop at a residual of √‖g‖ ≥ 1% of ‖g‖.
+const SINGLE_GRADIENT: f64 = 1e-4;
 
 /// Newton steps and conjugate gradients per step at most, and the first trust radius.
 const NEWTON_STEPS: usize = 64;
@@ -487,8 +545,11 @@ fn steihaug(
     let mut ry = o.dot(&r, &y);
     let blocks = det.ints.blocks(o, det.closed)?;
     let ints = det.ints.with(&blocks);
+    // Single precision while the conjugate gradients stop at a residual of 1% of g or more, far
+    // above its errors; the last steps, at small gradients, in double.
+    let single = gn >= SINGLE_GRADIENT;
     for it in 1..=CG_STEPS {
-        let ad = hessian(ctx, o, std::slice::from_ref(&d), det.closed, ints, jk)?.pop().expect("one");
+        let ad = hessian(ctx, o, std::slice::from_ref(&d), det.closed, ints, single, jk)?.pop().expect("one");
         let dad = o.dot(&d, &ad);
         let alpha = ry / dad;
         let z1 = axpy(&z, alpha, &d);

@@ -413,9 +413,9 @@ fn fitted_responses_from_kept_blocks_equal_those_made_in_the_pass() {
         let (kept, kept_closed) = pool.install(|| {
             let t = crate::integrals::eri_df::build(&basis, &aux, 1e-12, share, 4096).unwrap();
             let blocks = super::jk_df::occupied_blocks(&t, &cs).unwrap();
-            let open = super::jk_df::response_df_kept(&t, &cs, &blocks, &us).unwrap();
+            let open = super::jk_df::response_df_kept(&t, &cs, &blocks, &us, false).unwrap();
             let blocks = super::jk_df::occupied_blocks(&t, &cs[..1]).unwrap();
-            (open, super::jk_df::response_df_kept(&t, &cs[..1], &blocks, &us).unwrap())
+            (open, super::jk_df::response_df_kept(&t, &cs[..1], &blocks, &us, false).unwrap())
         });
         let close = |a: &faer::Mat<f64>, b: &faer::Mat<f64>| (a - b).norm_max() < 1e-10 * b.norm_max();
         for (a, b) in kept.iter().zip(&reference) {
@@ -423,6 +423,39 @@ fn fitted_responses_from_kept_blocks_equal_those_made_in_the_pass() {
         }
         for (a, b) in kept_closed.iter().zip(&closed) {
             assert!(close(&a[0], b) && close(&a[1], b), "{cores} cores, share {share}: closed shell");
+        }
+    }
+    // In single precision, to its rounding.
+    let t = crate::integrals::eri_df::build(&basis, &aux, 1e-12, 1.0, 0).unwrap();
+    let blocks = super::jk_df::occupied_blocks(&t, &cs).unwrap();
+    let single = super::jk_df::response_df_kept(&t, &cs, &blocks, &us, true).unwrap();
+    for (a, b) in single.iter().zip(&reference) {
+        for c in 0..2 {
+            assert!((&a[c] - &b[c]).norm_max() < 1e-5 * b[c].norm_max(), "single precision");
+        }
+    }
+    // From the integrals in the orbitals' basis, for U on the empty rows only (UHF rotations), on
+    // the empty rows (the others are not made), also on several cores; and of a closed shell.
+    let nocc = [5, 4];
+    let us: Vec<[faer::Mat<f64>; 2]> =
+        us.iter().map(|u| [0, 1].map(|c| faer::Mat::from_fn(n, nocc[c], |p, i| if p < nocc[c] { 0.0 } else { u[c][(p, i)] }))).collect();
+    let reference = super::jk_df::response_df_open(&t, cs, &us).unwrap();
+    let closed: Vec<_> = us.iter().map(|u| u[0].clone()).collect();
+    let closed = super::jk_df::response_df(&t, &ca, 5, &closed).unwrap();
+    for cores in [1, 3] {
+        let pool = rayon::ThreadPoolBuilder::new().num_threads(cores).build().unwrap();
+        let (mo, mo_closed) = pool.install(|| {
+            let m = super::jk_df::mo_tensor(&t, &cs).unwrap();
+            let mc = super::jk_df::mo_tensor(&t, &cs[..1]).unwrap();
+            (super::jk_df::response_mo(&m, &us), super::jk_df::response_mo(&mc, &us))
+        });
+        let close = |a: &faer::Mat<f64>, b: &faer::Mat<f64>, no: usize| {
+            let (a, b) = (a.subrows(no, n - no), b.subrows(no, n - no));
+            (a - b).norm_max() < 1e-5 * b.norm_max()
+        };
+        for ((a, b), (ac, bc)) in mo.iter().zip(&reference).zip(mo_closed.iter().zip(&closed)) {
+            assert!(close(&a[0], &b[0], 5) && close(&a[1], &b[1], 4), "{cores} cores: open shell from the orbitals' basis");
+            assert!(close(&ac[0], bc, 5) && close(&ac[1], bc, 5), "{cores} cores: closed shell from the orbitals' basis");
         }
     }
 }

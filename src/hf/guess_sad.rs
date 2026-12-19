@@ -159,7 +159,7 @@ pub(super) fn atomic_density_up_to(symbol: &str, basis_name: &str, lmax: usize) 
         if max_abs(&err) < 1e-6 {
             break;
         }
-        let f = diis.extrapolate(f, err);
+        let f = diis.extrapolate(f, err, None);
         let (e, c) = orthogonalize::solve(&x, &f);
         d = occupy(&e, &c);
     }
