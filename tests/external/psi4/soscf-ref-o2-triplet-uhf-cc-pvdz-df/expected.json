@@ -1,0 +1,1 @@
+{"property": "energy", "value": -149.6286212486619, "tolerance": 1e-06, "source": "psi4 tests/soscf-ref/input.dat", "psi4_commit": "cded02e", "options": {"guess": "sad", "soscf": true, "scf_type": "df"}, "cartesian": false, "notes": "O2 R=1.2 A, second-order SCF in psi4 (convergence aid only)."}

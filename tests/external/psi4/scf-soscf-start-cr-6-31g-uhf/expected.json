@@ -1,0 +1,1 @@
+{"property": "energy", "value": -1043.192207629, "tolerance": 1e-06, "source": "psi4 tests/scf-soscf-start/input.dat", "psi4_commit": "cded02e", "options": {"scf_type": "pk", "guess": "core", "maxiter": 100, "soscf_start": 1, "soscf_start_convergence": 100.0}, "cartesian": true, "notes": "Cr atom septet (multiplicity 7), 6-31G. Difficult convergence (SOSCF from iteration 1)."}

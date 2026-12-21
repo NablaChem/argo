@@ -1,0 +1,1 @@
+{"property":"energy","value":-108.34691774091894,"tolerance":5e-10,"source":"pyscf pyscf/scf/test/test_uhf.py:298 test_n2_symm","pyscf_commit":"026563e","options":{"symmetry":1,"charge":1,"spin":1},"cartesian":false,"notes":""}

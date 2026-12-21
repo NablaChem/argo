@@ -1,0 +1,1 @@
+{"property":"energy","value":-0.181799,"tolerance":5e-7,"source":"pyscf pyscf/gto/test/test_ecp.py:114 test_bfd","pyscf_commit":"026563e","options":{"ecp":{"Na":"bfd-pp"},"spin":1,"charge":0},"cartesian":false,"notes":"BFD pseudopotential on Na (one valence electron)."}

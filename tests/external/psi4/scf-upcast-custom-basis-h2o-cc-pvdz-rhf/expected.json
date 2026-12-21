@@ -1,0 +1,1 @@
+{"property": "energy", "value": -76.02663273485877, "tolerance": 1e-06, "source": "psi4 tests/scf-upcast-custom-basis/input.dat", "psi4_commit": "cded02e", "options": {"d_convergence": 6, "guess": "read"}, "cartesian": false, "notes": "Orbitals read in from the sto-3g run (basis upcast); the answer does not depend on it."}

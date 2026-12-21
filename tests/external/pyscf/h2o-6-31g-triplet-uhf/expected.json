@@ -1,0 +1,1 @@
+{"property":"energy","value":-75.726396909036637,"tolerance":5e-10,"source":"pyscf pyscf/scf/test/test_uhf.py:240 test_scf_negative_spin","pyscf_commit":"026563e","options":{"conv_tol":1e-10,"spin":-2,"charge":0},"cartesian":false,"notes":"spin=-2: n_alpha - n_beta = -2; multiplicity 3."}

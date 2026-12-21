@@ -1,0 +1,1 @@
+{"property": "energy", "value": -38.92533462457996, "tolerance": 1e-06, "source": "psi4 tests/tu2-ch2-energy/input.dat", "psi4_commit": "cded02e", "options": {"scf_type": "df"}, "cartesian": true, "notes": "CH2 triplet (R=1.075 A, A=133.93 deg)."}

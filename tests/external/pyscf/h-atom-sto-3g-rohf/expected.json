@@ -1,0 +1,1 @@
+{"property":"energy","value":-0.46658184955727555,"tolerance":5e-10,"source":"pyscf pyscf/scf/test/test_rhf.py:284 test_1e","pyscf_commit":"026563e","options":{"spin":1,"charge":0,"basis_default":"sto-3g"},"cartesian":false,"notes":"scf.RHF(gto.M(atom='H', spin=1)) dispatches to a one-electron ROHF-type solver (PySCF 'HF1e'); STO-3G default basis."}

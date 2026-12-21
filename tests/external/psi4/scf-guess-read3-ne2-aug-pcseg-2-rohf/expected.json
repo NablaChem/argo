@@ -1,0 +1,1 @@
+{"property": "energy", "value": -247.03173864745776, "tolerance": 1e-06, "source": "psi4 tests/scf-guess-read3/input.dat", "psi4_commit": "cded02e", "options": {"scf_type": "df", "s_tolerance": 4, "d_convergence": 1e-08, "guess": "sad"}, "cartesian": false, "notes": "Ne2 triplet at 0.5 A; s_tolerance 4 (linear dependencies are kept with this setting)."}

@@ -1,0 +1,1 @@
+{"property":"energy","value":-0.499045,"tolerance":5e-7,"source":"pyscf pyscf/gto/test/test_ecp.py:106 test_bfd","pyscf_commit":"026563e","options":{"ecp":{"H":"bfd-pp"},"spin":1,"charge":0},"cartesian":false,"notes":"BFD pseudopotential on H; scf.RHF with spin=1 -> ROHF/one-electron. Needs bfd-vdz and bfd-pp data."}

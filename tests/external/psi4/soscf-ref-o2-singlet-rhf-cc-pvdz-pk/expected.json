@@ -1,0 +1,1 @@
+{"property": "energy", "value": -149.54421474773622, "tolerance": 1e-06, "source": "psi4 tests/soscf-ref/input.dat", "psi4_commit": "cded02e", "options": {"guess": "sad", "soscf": true, "scf_type": "pk"}, "cartesian": false, "notes": "Psi4 uses the same value for scf_type out_of_core. O2 R=1.2 A, second-order SCF in psi4 (convergence aid only)."}

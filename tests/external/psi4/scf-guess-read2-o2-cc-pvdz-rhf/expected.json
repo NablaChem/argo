@@ -1,0 +1,1 @@
+{"property": "energy", "value": -149.54395801861, "tolerance": 1e-06, "source": "psi4 tests/scf-guess-read2/input.dat", "psi4_commit": "cded02e", "options": {"scf_type": "df", "d_convergence": 1e-10, "guess": "sad"}, "cartesian": false, "notes": "Singlet O2, R=1.2 A. Psi4 also checks that a read-in guess converges in 1 iteration."}

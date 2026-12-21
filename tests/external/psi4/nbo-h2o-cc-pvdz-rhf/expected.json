@@ -1,0 +1,1 @@
+{"property": "energy", "value": -76.02141844, "tolerance": 1e-06, "source": "psi4 tests/nbo/input.dat", "psi4_commit": "cded02e", "options": {"scf_type": "pk", "r_convergence": 12}, "cartesian": false, "notes": "Water, O-H 1.0 A, 104.5 deg. Psi4 also writes an NBO .47 file (not compared)."}

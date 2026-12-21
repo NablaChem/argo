@@ -1,0 +1,1 @@
+{"property":"energy","value":-2.8077839575399737,"tolerance":5e-13,"source":"pyscf pyscf/scf/test/test_uhf.py:482 test_get_occ_extreme_case","pyscf_commit":"026563e","options":{"charge":0,"spin":0,"basis_default":"sto-3g (PySCF default basis)"},"cartesian":false,"notes":"He atom, STO-3G (PySCF's default basis when none is given)."}

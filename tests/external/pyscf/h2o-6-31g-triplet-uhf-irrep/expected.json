@@ -1,0 +1,1 @@
+{"property":"energy","value":-75.224503772055755,"tolerance":5e-10,"source":"pyscf pyscf/scf/test/test_uhf.py:254 test_scf_negative_spin","pyscf_commit":"026563e","options":{"conv_tol":1e-10,"spin":-2,"charge":0,"symmetry":1,"irrep_nelec":{"B2":[1,2],"B1":[1,0]}},"cartesian":false,"notes":"Symmetry C2v with fixed irrep occupations; spin=-2."}

@@ -1,0 +1,1 @@
+{"property":"energy","value":-76.026765673119627,"tolerance":5e-10,"source":"pyscf pyscf/scf/test/test_rhf.py:738 test_complex_orbitals","pyscf_commit":"026563e","options":{"init_guess":"zero complex density matrix","charge":0,"spin":0},"cartesian":false,"notes":"Closed-shell molecule run with the ROHF code; also :742 with max_memory=0. Equals the RHF energy."}

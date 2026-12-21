@@ -1,0 +1,1 @@
+{"property":"energy","value":-75.010623169610966,"tolerance":5e-10,"source":"pyscf pyscf/scf/test/test_uhf.py:288 test_uhf_symm_fixnocc","pyscf_commit":"026563e","options":{"symmetry":1,"irrep_nelec":{"B2":[2,1]},"charge":1,"spin":1},"cartesian":false,"notes":"Fixed irrep occupation B2: (2 alpha, 1 beta), symmetry C2v."}

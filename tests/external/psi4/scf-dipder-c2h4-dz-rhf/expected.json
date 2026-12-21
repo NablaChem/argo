@@ -1,0 +1,1 @@
+{"property": "energy", "value": -78.01198983530274, "tolerance": 1e-08, "source": "psi4 tests/scf-dipder/input.dat", "psi4_commit": "cded02e", "options": {"scf_type": "pk", "d_convergence": 1e-10}, "cartesian": true, "notes": "Ethylene (geometry in bohr in psi4). Energy checked in a frequency/dipole-derivative test. Tolerance given as absolute 1e-8 in psi4."}

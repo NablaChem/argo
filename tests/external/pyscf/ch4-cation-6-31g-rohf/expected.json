@@ -1,0 +1,1 @@
+{"property":"energy","value":-39.365972147397649,"tolerance":5e-10,"source":"pyscf pyscf/soscf/test/test_newton_ah.py:362 test_nr_rohf_fast_newton","pyscf_commit":"026563e","options":{"fast_newton":true,"symmetry":1,"charge":1,"spin":1},"cartesian":false,"notes":"Tetrahedral CH4+ with C-H = 1.732 A (unusually long), symmetry labels on (Td->D2). Doublet."}

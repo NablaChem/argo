@@ -1,0 +1,1 @@
+{"property":"energy","value":-75.626515724371899,"tolerance":5e-10,"source":"pyscf pyscf/scf/test/test_h2o_vdz.py:87 test_nr_df_rohf","pyscf_commit":"026563e","options":{"conv_tol":1e-11,"df":true,"auxbasis":"weigend","charge":1,"spin":1},"cartesian":false,"notes":"Also pyscf/df/test/test_df_jk.py:78 test_rohf (-75.626515724371814, 8 places) and :102 (symmetry)."}

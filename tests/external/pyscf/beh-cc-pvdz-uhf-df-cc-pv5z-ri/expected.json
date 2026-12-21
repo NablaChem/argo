@@ -1,0 +1,1 @@
+{"property":"energy","value":-15.0910903300424,"tolerance":5e-5,"source":"pyscf pyscf/agf2/test/test_dfuagf2_beh.py:43 test_dfuagf2_beh_ground_state","pyscf_commit":"026563e","options":{"conv_tol":1e-12,"df":true,"auxbasis":"cc-pv5z-ri","charge":0,"spin":1},"cartesian":false,"notes":"Density fitting with cc-pv5z-ri; exact-integral literal reused at 4 places."}

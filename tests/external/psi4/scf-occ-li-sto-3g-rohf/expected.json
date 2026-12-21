@@ -1,0 +1,1 @@
+{"property": "energy", "value": -7.31560391523898, "tolerance": 1e-09, "source": "psi4 tests/scf-occ/input.dat", "psi4_commit": "cded02e", "options": {"guess": "sad", "docc": [1, 0, 0, 0, 0, 0, 0, 0], "socc": [1, 0, 0, 0, 0, 0, 0, 0]}, "cartesian": false, "notes": "Li doublet, occupations fixed by symmetry."}

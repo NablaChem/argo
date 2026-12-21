@@ -1,0 +1,1 @@
+{"property": "energy", "value": -7.41681960717086, "tolerance": 1e-06, "source": "psi4 tests/scf-coverage/input.dat", "psi4_commit": "cded02e", "options": {"scf_type": "out_of_core", "sad_frac_occ": true, "e_convergence": 1e-08, "d_convergence": 1e-08, "stability_analysis": "check"}, "cartesian": false, "notes": "Li- closed-shell atom; SAD with fractional occupation."}

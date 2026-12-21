@@ -1,0 +1,1 @@
+{"property": "energy", "value": -159.78459593607246, "tolerance": 1e-09, "source": "psi4 tests/scf-occ/input.dat", "psi4_commit": "cded02e", "options": {"d_convergence": 1e-09, "guess": "sad", "sad_frac_occ": true}, "cartesian": false, "notes": ""}

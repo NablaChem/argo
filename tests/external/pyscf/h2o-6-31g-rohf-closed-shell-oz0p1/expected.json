@@ -1,0 +1,1 @@
+{"property":"energy","value":-75.97974371226907,"tolerance":5e-9,"source":"pyscf pyscf/scf/test/test_h2o.py:325 test_scanner","pyscf_commit":"026563e","options":{"fast_newton":true,"symmetry":1,"charge":0,"spin":0},"cartesian":false,"notes":"Geometry mol1: O at z=0.1; scanner reuses previous orbitals."}

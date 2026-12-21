@@ -1,0 +1,1 @@
+{"property":"energy","value":-75.619358861084052,"tolerance":1e-8,"source":"pyscf pyscf/scf/hf_symm.py:677 docstring SymAdaptedROHF","pyscf_commit":"026563e","options":{"symmetry":true,"charge":1,"spin":1},"cartesian":false,"notes":"Docstring: scf.RHF on an open-shell molecule -> ROHF. Example/docstring value: not asserted by PySCF; tolerance 1e-8 chosen by us."}

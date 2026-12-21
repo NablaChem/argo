@@ -1,0 +1,1 @@
+{"property":"energy","value":-230.720825199,"tolerance":5e-10,"source":"pyscf pyscf/scf/test/test_bz.py:56 test_nr_rhf_high_cost","pyscf_commit":"026563e","options":{"conv_tol":1e-11,"charge":0,"spin":0},"cartesian":false,"notes":"Geometry taken literally from the test (Angstrom). Basis given as dict {'H':'ccpvdz','C':'ccpvdz'}."}
