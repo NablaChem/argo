@@ -63,15 +63,17 @@ Fix: either the reference value is of a symmetry-restricted determinant (replace
 case), or argo needs a way to ask for the symmetric solution. Since occupation control is out of scope, the likely
 outcome is to replace the reference by the lowest energy and verify against PySCF/Psi4 runs.
 
-## 4. Test-side tolerances and data digits, not argo features (19 cases)
+## 4. Test-side tolerances and data digits (resolved)
 
-The energies agree to 2e-10 to 7e-8 while the tolerance is 1e-10 to 5e-10: basis-set data digits, or Psi4/PySCF
-constants. To pass, set the tolerance of these cases to about 1e-7 or fix the geometry conversion (Psi4 uses CODATA
-2014 bohr, PySCF CODATA 2010).
+The energies agreed to 2e-10 to 7e-8 while the tolerance was 1e-10 to 5e-10. Two causes, both test data:
 
-- psi4 scf4-h2o-{r0p9-a102, r0p9-a104, r1p0-a104, r1p1-a102, r1p1-a104}-cc-pvdz-rhf (nuclear repulsion).
-- pyscf h-atom-sto-3g-{rohf, uhf}, he-sto-3g-{rhf, uhf}, hf-sto-3g-rhf-{r1p1, r1p5}, h2o-6-31g-{rhf, uhf,
-  rohf-closed-shell, rohf-closed-shell-oz0p1, cation-rohf, cation-uhf, triplet-rohf, triplet-uhf}.
+- psi4 scf4-h2o-* (nuclear repulsion, 4e-10): `argo.inp` coordinates written from a conversion with too few
+  digits; regenerated from Psi4's geometry at full precision, they agree to 1e-12.
+- pyscf h-atom, he and hf in STO-3G, h2o in 6-31G (14 cases, 8e-10 to 7e-8): PySCF's basis library has 8
+  significant digits where the Basis Set Exchange has 10. PySCF with argo's basis data reproduces argo to 1e-12; the
+  tolerances now cover the difference (PySCF's literal values kept). The constants (CODATA 2010 bohr in PySCF, 2018
+  in argo) contribute 2e-11 at most.
+- psi4 aediis-1-cdimidazole-3-21g-rhf (1.0e-5): Psi4's 3-21G for Cd has fewer digits; tolerance 2e-5.
 
 ## Summary
 
@@ -80,4 +82,3 @@ constants. To pass, set the tolerance of these cases to about 1e-7 or fix the ge
 | 1 custom and mixed basis | 5 |
 | 2 exact-integral deviations (investigation) | 12 |
 | 3 other SCF stationary point | 5 |
-| 4 test tolerances and data digits | 19 |
