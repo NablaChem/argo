@@ -14,19 +14,23 @@ from pathlib import Path
 import basis_set_exchange as bse
 from basis_set_exchange import lut
 
-NAMES = ["sto-3g", "6-31g", "6-31g*", "6-31++g**", "cc-pvdz", "cc-pvtz", "cc-pvqz", "aug-cc-pvdz", "def2-svp", "def2-tzvp", "def2-tzvpp", "def2-universal-jkfit"]
+NAMES = ["sto-3g", "3-21g", "6-31g", "6-31g*", "6-31g**", "6-31+g*", "6-31++g**", "dz", "cc-pvdz", "cc-pvdz-dk", "cc-pvtz", "cc-pvqz", "aug-cc-pvdz", "def2-svp", "def2-tzvp", "def2-tzvpp", "def2-universal-jkfit"]
+# argo name -> Basis Set Exchange name, where they differ.
+BSE_NAMES = {"dz": "DZ (Dunning-Hay)"}
 MAX_Z = 36  # H to Kr
+# Basis sets exported further, to Xe.
+MAX_Z_OF = {"3-21g": 54}
 LETTERS = "SPDFGHI"
 
 out = Path(__file__).resolve().parent.parent / "data" / "basis"
 out.mkdir(parents=True, exist_ok=True)
 for name in NAMES:
-    data = bse.get_basis(name)
+    data = bse.get_basis(BSE_NAMES.get(name, name))
     lines = [
         f"# {data['name']} (version {data['version']}) from the Basis Set Exchange {bse.__version__},",
         f"# exported by tools/export_basis.py. Cite the original publications: bse get-refs '{data['name']}' txt",
     ]
-    for z in sorted((z for z in data["elements"] if int(z) <= MAX_Z), key=int):
+    for z in sorted((z for z in data["elements"] if int(z) <= MAX_Z_OF.get(name, MAX_Z)), key=int):
         symbol = lut.element_sym_from_Z(int(z), normalize=True)
         element = data["elements"][z]
         if "ecp_potentials" in element:

@@ -11,10 +11,15 @@ use crate::input::Molecule;
 /// Embedded basis set files (see tools/export_basis.py).
 const DATA: &[(&str, &str)] = &[
     ("sto-3g", include_str!("../../data/basis/sto-3g.nw")),
+    ("3-21g", include_str!("../../data/basis/3-21g.nw")),
     ("6-31g", include_str!("../../data/basis/6-31g.nw")),
     ("6-31g*", include_str!("../../data/basis/6-31gs.nw")),
+    ("6-31g**", include_str!("../../data/basis/6-31gss.nw")),
+    ("6-31+g*", include_str!("../../data/basis/6-31+gs.nw")),
     ("6-31++g**", include_str!("../../data/basis/6-31++gss.nw")),
+    ("dz", include_str!("../../data/basis/dz.nw")),
     ("cc-pvdz", include_str!("../../data/basis/cc-pvdz.nw")),
+    ("cc-pvdz-dk", include_str!("../../data/basis/cc-pvdz-dk.nw")),
     ("cc-pvtz", include_str!("../../data/basis/cc-pvtz.nw")),
     ("cc-pvqz", include_str!("../../data/basis/cc-pvqz.nw")),
     ("aug-cc-pvdz", include_str!("../../data/basis/aug-cc-pvdz.nw")),
@@ -29,9 +34,22 @@ const LETTERS: &str = "SPDFGHI";
 /// Auxiliary basis for density-fitted J and K, used with every orbital basis.
 pub const JKFIT: &str = "def2-universal-jkfit";
 
+/// Other names of basis sets: (alias, name in [`DATA`]).
+const ALIASES: &[(&str, &str)] =
+    &[("6-31g(d)", "6-31g*"), ("6-31g(d,p)", "6-31g**"), ("6-31+g(d)", "6-31+g*"), ("6-31++g(d,p)", "6-31++g**")];
+
 /// Names of the available basis sets.
 pub fn names() -> Vec<&'static str> {
     DATA.iter().map(|(n, _)| *n).collect()
+}
+
+/// The data file of a basis name (an alias resolved).
+fn lookup(name: &str) -> Result<&'static str, String> {
+    let name = ALIASES.iter().find(|(a, _)| *a == name).map_or(name, |(_, n)| *n);
+    DATA.iter()
+        .find(|(n, _)| *n == name)
+        .map(|(_, t)| *t)
+        .ok_or_else(|| format!("unknown basis set '{name}'; known: {}", names().join(", ")))
 }
 
 /// One contracted shell on one center.
@@ -89,11 +107,7 @@ impl Basis {
     /// Place the named basis set on the atoms of `mol`.
     pub fn new(mol: &Molecule, name: &str) -> Result<Self, String> {
         let name = name.to_ascii_lowercase();
-        let text = DATA
-            .iter()
-            .find(|(n, _)| *n == name)
-            .map(|(_, t)| *t)
-            .ok_or_else(|| format!("unknown basis set '{name}'; known: {}", names().join(", ")))?;
+        let text = lookup(&name)?;
         let mut shells = Vec::new();
         let mut nbf = 0;
         for (atom, (symbol, center)) in mol.symbols.iter().zip(&mol.coords_bohr).enumerate() {

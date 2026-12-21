@@ -121,12 +121,13 @@ impl Molecule {
     }
 }
 
-const ELEMENTS: [&str; 36] = [
+const ELEMENTS: [&str; 54] = [
     "H", "He", "Li", "Be", "B", "C", "N", "O", "F", "Ne", "Na", "Mg", "Al", "Si", "P", "S", "Cl", "Ar", "K", "Ca",
-    "Sc", "Ti", "V", "Cr", "Mn", "Fe", "Co", "Ni", "Cu", "Zn", "Ga", "Ge", "As", "Se", "Br", "Kr",
+    "Sc", "Ti", "V", "Cr", "Mn", "Fe", "Co", "Ni", "Cu", "Zn", "Ga", "Ge", "As", "Se", "Br", "Kr", "Rb", "Sr", "Y",
+    "Zr", "Nb", "Mo", "Tc", "Ru", "Rh", "Pd", "Ag", "Cd", "In", "Sn", "Sb", "Te", "I", "Xe",
 ];
 
-/// Atomic number of an element symbol (case-insensitive), H to Kr.
+/// Atomic number of an element symbol (case-insensitive), H to Xe.
 pub fn atomic_number(symbol: &str) -> Option<u32> {
     ELEMENTS.iter().position(|e| e.eq_ignore_ascii_case(symbol)).map(|i| i as u32 + 1)
 }
