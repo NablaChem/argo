@@ -100,3 +100,9 @@ pub fn hcore(mol: &crate::input::Molecule, basis: &super::Basis) -> faer::Mat<f6
     };
     one_electron(basis, nuclear, true)
 }
+
+/// The kinetic energy matrix on its own.
+#[cfg(test)]
+pub fn kinetic(basis: &super::Basis) -> faer::Mat<f64> {
+    one_electron(basis, |_, _, _, _, _, _| {}, true)
+}

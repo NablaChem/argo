@@ -1,0 +1,292 @@
+//! Molecular integration grids: atomic grids (radial × Lebedev, fewer directions near the nucleus and
+//! far from it)
+//! joined by a smooth partition of space, in batches of points close to each other.
+//!
+//! - radial: Gauss–Chebyshev of the second kind with the map M4 of Treutler, Ahlrichs, JCP 102,
+//!   346 (1995);
+//! - partition: Stratmann, Scuseria, Frisch, Chem. Phys. Lett. 257, 213 (1996), whose cell
+//!   functions are exactly 0 or 1 away from the boundary, so only atoms near a point matter.
+
+mod lebedev;
+
+use std::f64::consts::{LN_2, PI};
+
+use crate::input::Molecule;
+
+/// Size of an atomic grid.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Spec {
+    /// Radial points of an atom of the second period (fewer for H and He, more below).
+    pub radial: usize,
+    /// Directions in five regions from the nucleus outwards, separated at the multiples
+    /// [`REGIONS`] of the element's Bragg radius (as ORCA and PySCF prune their grids).
+    pub angular: [usize; 5],
+}
+
+/// Region boundaries in Bragg radii: H and He, second period, the rest.
+const REGIONS: [[f64; 4]; 3] = [[0.25, 0.5, 1.0, 4.5], [0.1667, 0.5, 0.9, 3.5], [0.1, 0.4, 0.8, 2.5]];
+
+impl Spec {
+    fn radial_points(&self, z: usize) -> usize {
+        match z {
+            0..=2 => self.radial - self.radial / 6,
+            3..=10 => self.radial,
+            11..=18 => self.radial + self.radial / 6,
+            _ => self.radial + self.radial / 3,
+        }
+    }
+
+    /// Directions at distance `r` from a nucleus of charge `z`.
+    fn directions(&self, r: f64, z: usize) -> usize {
+        let bounds = &REGIONS[match z {
+            0..=2 => 0,
+            3..=10 => 1,
+            _ => 2,
+        }];
+        self.angular[bounds.iter().filter(|&&b| r > b * bragg(z)).count()]
+    }
+
+    /// Points of the grid of an atom before the partition drops those deep in other atoms' cells.
+    pub fn atom_points(&self, z: usize) -> usize {
+        radial(self.radial_points(z), scale(z)).iter().map(|&(r, _)| self.directions(r, z)).sum()
+    }
+}
+
+/// Points per batch at most.
+pub const BATCH: usize = 128;
+
+/// Points close to each other, coordinate by coordinate.
+#[derive(Clone, Debug)]
+pub struct Batch {
+    pub x: [Vec<f64>; 3],
+    pub w: Vec<f64>,
+    /// Corners of the box around the points.
+    pub lo: [f64; 3],
+    pub hi: [f64; 3],
+}
+
+impl Batch {
+    pub fn len(&self) -> usize {
+        self.w.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.w.is_empty()
+    }
+
+    /// Smallest distance of `c` from the box around the points.
+    pub fn distance(&self, c: &[f64; 3]) -> f64 {
+        (0..3).map(|k| (self.lo[k] - c[k]).max(c[k] - self.hi[k]).max(0.0).powi(2)).sum::<f64>().sqrt()
+    }
+}
+
+/// Grid points with weights: ∫ f(r) d³r ≈ Σ_g w_g f(r_g).
+pub struct Grid {
+    pub batches: Vec<Batch>,
+    pub points: usize,
+}
+
+/// Points with a smaller weight are left out.
+const WEIGHT_CUTOFF: f64 = 1e-14;
+
+impl Grid {
+    pub fn new(mol: &Molecule, spec: Spec) -> Grid {
+        let atoms = &mol.coords_bohr;
+        let near = Neighbours::new(atoms);
+        let mut points: Vec<[f64; 4]> = crate::par::map(atoms.len(), |a| {
+            let z = mol.charges()[a] as usize;
+            let radial = radial(spec.radial_points(z), scale(z));
+            let mut out = Vec::new();
+            for &(r, wr) in &radial {
+                for &(u, wu) in lebedev::rule(spec.directions(r, z)) {
+                    let p: [f64; 3] = std::array::from_fn(|k| atoms[a][k] + r * u[k]);
+                    let w = 4.0 * PI * wr * wu * near.share(a, &p);
+                    if w > WEIGHT_CUTOFF {
+                        out.push([p[0], p[1], p[2], w]);
+                    }
+                }
+            }
+            out
+        })
+        .concat();
+        let n = points.len();
+        let mut batches = Vec::with_capacity(n / BATCH + 1);
+        split(&mut points, &mut batches);
+        Grid { batches, points: n }
+    }
+}
+
+/// Halve the points along the longest edge of their box (at a whole number of batches) until they
+/// fit a batch.
+fn split(points: &mut [[f64; 4]], out: &mut Vec<Batch>) {
+    if points.is_empty() {
+        return;
+    }
+    let lo: [f64; 3] = std::array::from_fn(|k| points.iter().map(|p| p[k]).fold(f64::INFINITY, f64::min));
+    let hi: [f64; 3] = std::array::from_fn(|k| points.iter().map(|p| p[k]).fold(f64::NEG_INFINITY, f64::max));
+    if points.len() <= BATCH {
+        let x = std::array::from_fn(|k| points.iter().map(|p| p[k]).collect());
+        out.push(Batch { x, w: points.iter().map(|p| p[3]).collect(), lo, hi });
+        return;
+    }
+    let k = (0..3).max_by(|&a, &b| (hi[a] - lo[a]).total_cmp(&(hi[b] - lo[b]))).expect("three axes");
+    let mid = points.len().div_ceil(BATCH).div_ceil(2) * BATCH;
+    points.select_nth_unstable_by(mid, |a, b| a[k].total_cmp(&b[k]));
+    let (a, b) = points.split_at_mut(mid);
+    split(a, out);
+    split(b, out);
+}
+
+/// Radii and weights (r² included) of `n` radial points, from the nucleus outwards.
+fn radial(n: usize, xi: f64) -> Vec<(f64, f64)> {
+    const ALPHA: f64 = 0.6;
+    (1..=n)
+        .rev()
+        .map(|i| {
+            let theta = i as f64 * PI / (n + 1) as f64;
+            let x = theta.cos();
+            // 1 − x and 1 + x without cancellation.
+            let (minus, plus) = (2.0 * (0.5 * theta).sin().powi(2), 2.0 * (0.5 * theta).cos().powi(2));
+            let ln = (2.0 / minus).ln();
+            let r = xi / LN_2 * plus.powf(ALPHA) * ln;
+            let dr = xi / LN_2 * plus.powf(ALPHA) * (ALPHA * ln / plus + 1.0 / minus);
+            debug_assert!(x.abs() < 1.0);
+            (r, PI / (n + 1) as f64 * theta.sin() * dr * r * r)
+        })
+        .collect()
+}
+
+/// The radial scale ξ of an element: Treutler and Ahlrichs' values for H to Kr, 1 beyond.
+fn scale(z: usize) -> f64 {
+    const XI: [f64; 36] = [
+        0.8, 0.9, 1.8, 1.4, 1.3, 1.1, 0.9, 0.9, 0.9, 0.9, 1.4, 1.3, 1.3, 1.2, 1.1, 1.0, 1.0, 1.0, 1.5, 1.4, 1.3, 1.2, 1.2,
+        1.2, 1.2, 1.2, 1.2, 1.1, 1.1, 1.1, 1.1, 1.0, 0.9, 0.9, 0.9, 0.9,
+    ];
+    z.checked_sub(1).and_then(|i| XI.get(i)).copied().unwrap_or(1.0)
+}
+
+/// Bragg–Slater radius in bohr (H: 0.35 Å); 1.4 Å beyond Xe.
+fn bragg(z: usize) -> f64 {
+    const ANGSTROM: [f64; 54] = [
+        0.35, 1.40, 1.45, 1.05, 0.85, 0.70, 0.65, 0.60, 0.50, 1.50, 1.80, 1.50, 1.25, 1.10,
+        1.00, 1.00, 1.00, 1.80, 2.20, 1.80, 1.60, 1.40, 1.35, 1.40, 1.40, 1.40, 1.35, 1.35,
+        1.35, 1.35, 1.30, 1.25, 1.15, 1.15, 1.15, 1.90, 2.35, 2.00, 1.80, 1.55, 1.45, 1.45,
+        1.35, 1.30, 1.35, 1.40, 1.60, 1.55, 1.55, 1.45, 1.45, 1.40, 1.40, 2.10,
+    ];
+    z.checked_sub(1).and_then(|i| ANGSTROM.get(i)).copied().unwrap_or(1.4) / crate::input::ANGSTROM_PER_BOHR
+}
+
+/// The atoms around every atom, nearest first (itself left out).
+struct Neighbours<'a> {
+    atoms: &'a [[f64; 3]],
+    near: Vec<Vec<(f64, usize)>>,
+}
+
+/// Width of the boundary between two cells: s(μ) = 1 for μ ≤ −A and 0 for μ ≥ A.
+const A: f64 = 0.64;
+
+fn distance(a: &[f64; 3], b: &[f64; 3]) -> f64 {
+    ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt()
+}
+
+impl<'a> Neighbours<'a> {
+    fn new(atoms: &'a [[f64; 3]]) -> Self {
+        let near = crate::par::map(atoms.len(), |a| {
+            let mut v: Vec<(f64, usize)> =
+                (0..atoms.len()).filter(|&b| b != a).map(|b| (distance(&atoms[a], &atoms[b]), b)).collect();
+            v.sort_by(|x, y| x.0.total_cmp(&y.0));
+            v
+        });
+        Neighbours { atoms, near }
+    }
+
+    /// Unnormalized cell function of atom `a` at `p`: Π_b s((r_a − r_b)/R_ab). An atom b takes
+    /// part only if (r_a − r_b)/R_ab > −A, for which R_ab < 2 r_a / (1 − A) (r_b ≥ R_ab − r_a).
+    fn cell(&self, a: usize, p: &[f64; 3]) -> f64 {
+        let ra = distance(&self.atoms[a], p);
+        let mut c = 1.0;
+        for &(rab, b) in &self.near[a] {
+            if rab * (1.0 - A) >= 2.0 * ra {
+                break;
+            }
+            let mu = (ra - distance(&self.atoms[b], p)) / rab;
+            if mu >= A {
+                return 0.0;
+            }
+            if mu > -A {
+                let m = mu / A;
+                let m2 = m * m;
+                c *= 0.5 * (1.0 - m * (35.0 - 35.0 * m2 + 21.0 * m2 * m2 - 5.0 * m2 * m2 * m2) / 16.0);
+            }
+        }
+        c
+    }
+
+    /// The share of atom `a` in point `p` of its grid. Other atoms b have a share only within
+    /// r_b < r_a (1 + A)/(1 − A) (else a itself excludes them), so R_ab < 2 r_a / (1 − A).
+    fn share(&self, a: usize, p: &[f64; 3]) -> f64 {
+        let own = self.cell(a, p);
+        if own == 0.0 || own == 1.0 {
+            return own;
+        }
+        let ra = distance(&self.atoms[a], p);
+        let near = self.near[a].iter().take_while(|(rab, _)| rab * (1.0 - A) < 2.0 * ra);
+        own / (own + near.map(|&(_, b)| self.cell(b, p)).sum::<f64>())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn water() -> Molecule {
+        let xyz = vec![[0.0, 0.0, 0.2217], [0.0, 1.4309, -0.8867], [0.0, -1.4309, -0.8867]];
+        Molecule::new(vec!["O".into(), "H".into(), "H".into()], xyz, 0, 1, "sto-3g".into()).unwrap()
+    }
+
+    /// Gaussians of very different widths on every atom integrate to (π/a)^{3/2} each.
+    #[test]
+    fn grids_integrate_gaussians_on_every_atom() {
+        let mol = water();
+        let g = Grid::new(&mol, Spec { radial: 60, angular: [50, 110, 302, 434, 302] });
+        assert_eq!(g.points, g.batches.iter().map(Batch::len).sum::<usize>());
+        for a in [0.2, 1.0, 30.0, 1000.0] {
+            for c in &mol.coords_bohr {
+                let mut sum = 0.0;
+                for b in &g.batches {
+                    for i in 0..b.len() {
+                        let r2: f64 = (0..3).map(|k| (b.x[k][i] - c[k]).powi(2)).sum();
+                        sum += b.w[i] * (-a * r2).exp();
+                    }
+                }
+                let exact = (PI / a).powf(1.5);
+                assert!((sum / exact - 1.0).abs() < 2e-5, "exponent {a}: {}", sum / exact - 1.0);
+            }
+        }
+    }
+
+    /// The shares of all atoms add up to one at any point, and the shortcuts (which atoms are
+    /// looked at) change nothing.
+    #[test]
+    fn atom_shares_add_up_to_one() {
+        let atoms: Vec<[f64; 3]> =
+            (0..20).map(|i| [(i * 7 % 11) as f64, (i * 5 % 13) as f64, (i * 3 % 7) as f64 * 1.3]).collect();
+        let near = Neighbours::new(&atoms);
+        for i in 0..200 {
+            let p = [0.055 * i as f64, (0.7 * i as f64).sin() * 6.0 + 6.0, (0.3 * i as f64).cos() * 4.0 + 4.0];
+            let sum: f64 = (0..atoms.len()).map(|a| near.share(a, &p)).sum();
+            assert!((sum - 1.0).abs() < 1e-12, "{p:?}: {sum}");
+        }
+    }
+
+    #[test]
+    fn batches_hold_at_most_their_size_and_stay_inside_their_box() {
+        let g = Grid::new(&water(), Spec { radial: 30, angular: [14, 26, 50, 110, 50] });
+        for b in &g.batches {
+            assert!(!b.is_empty() && b.len() <= BATCH);
+            for i in 0..b.len() {
+                assert!(b.distance(&[b.x[0][i], b.x[1][i], b.x[2][i]]) == 0.0);
+            }
+        }
+    }
+}

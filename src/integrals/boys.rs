@@ -87,6 +87,76 @@ pub fn boys(nmax: usize, t: f64, out: &mut [f64]) {
     }
 }
 
+/// Values handled together by [`boys_points`].
+const LANES: usize = 8;
+
+/// F_0 … F_nmax at many T: `out[n · t.len() + g]` = F_n(t[g]), to about 10⁻¹⁵ absolute. Written so
+/// that the compiler vectorizes over the points.
+pub fn boys_points(nmax: usize, t: &[f64], out: &mut [f64]) {
+    assert!(nmax <= NMAX && out.len() >= (nmax + 1) * t.len());
+    static EXP: OnceLock<Vec<f64>> = OnceLock::new();
+    let exp = EXP.get_or_init(|| (0..NPOINT).map(|i| (-(i as f64) * STEP).exp()).collect());
+    let table = table();
+    let m = t.len();
+    for start in (0..m).step_by(LANES) {
+        let n = LANES.min(m - start);
+        // A short last group is filled up with its first value.
+        let mut x = [t[start]; LANES];
+        x[..n].copy_from_slice(&t[start..start + n]);
+        let mut f = [[0.0; LANES]; NMAX + 1];
+        let large = x.iter().filter(|&&x| x >= T_LARGE).count();
+        if large == LANES {
+            // e^{−T} < 3·10⁻¹⁶ is left out of the upward recursion.
+            let h: [f64; LANES] = std::array::from_fn(|k| 0.5 / x[k]);
+            f[0] = std::array::from_fn(|k| 0.5 * (std::f64::consts::TAU * h[k]).sqrt());
+            for j in 0..nmax {
+                f[j + 1] = std::array::from_fn(|k| h[k] * (2 * j + 1) as f64 * f[j][k]);
+            }
+        } else if large == 0 {
+            let i: [usize; LANES] = std::array::from_fn(|k| (x[k] * (1.0 / STEP) + 0.5) as usize);
+            let d: [f64; LANES] = std::array::from_fn(|k| i[k] as f64 * STEP - x[k]);
+            let mut c = [[0.0; LANES]; TAYLOR];
+            for k in 0..LANES {
+                let row = &table[i[k] * NCOL + nmax..][..TAYLOR];
+                for j in 0..TAYLOR {
+                    c[j][k] = row[j];
+                }
+            }
+            let mut p = c[TAYLOR - 1];
+            // e^{−T} = e^{−T₀} e^{d}, |d| ≤ 0.05: seven terms.
+            let mut e = [1.0f64; LANES];
+            for j in (0..TAYLOR - 1).rev() {
+                let r = 1.0 / (j + 1) as f64;
+                for k in 0..LANES {
+                    p[k] = p[k].mul_add(d[k] * r, c[j][k]);
+                    e[k] = e[k].mul_add(d[k] * r, 1.0);
+                }
+            }
+            for k in 0..LANES {
+                e[k] *= exp[i[k]];
+            }
+            f[nmax] = p;
+            for j in (0..nmax).rev() {
+                let r = 1.0 / (2 * j + 1) as f64;
+                for k in 0..LANES {
+                    f[j][k] = (2.0 * x[k] * f[j + 1][k] + e[k]) * r;
+                }
+            }
+        } else {
+            let mut one = [0.0; NMAX + 1];
+            for k in 0..n {
+                boys(nmax, x[k], &mut one);
+                for j in 0..=nmax {
+                    f[j][k] = one[j];
+                }
+            }
+        }
+        for j in 0..=nmax {
+            out[j * m + start..][..n].copy_from_slice(&f[j][..n]);
+        }
+    }
+}
+
 /// Series for the highest order, then downward recursion: accurate for any T, slow for large T.
 pub fn series(nmax: usize, t: f64, out: &mut [f64]) {
     // F_n(T) = e^{−T} Σ_k (2T)^k / ((2n+1)(2n+3)…(2n+2k+1)).
@@ -119,6 +189,22 @@ mod tests {
             s += f(i as f64 * h) * if i % 2 == 1 { 4.0 } else { 2.0 };
         }
         s * h / 3.0
+    }
+
+    /// Many points at once, in groups below, above and across the table's end.
+    #[test]
+    fn points_together_equal_points_one_by_one() {
+        let t: Vec<f64> = (0..83).map(|i| if i < 20 { 0.31 * i as f64 } else { 0.9 * i as f64 }).collect();
+        for nmax in [0, 3, 8] {
+            let (mut all, mut one) = (vec![0.0; (nmax + 1) * t.len()], [0.0; 9]);
+            boys_points(nmax, &t, &mut all);
+            for (g, &t0) in t.iter().enumerate() {
+                boys(nmax, t0, &mut one);
+                for n in 0..=nmax {
+                    assert!((all[n * t.len() + g] - one[n]).abs() < 2e-15, "F_{n}({t0})");
+                }
+            }
+        }
     }
 
     #[test]
