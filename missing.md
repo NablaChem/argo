@@ -50,18 +50,20 @@ the integrals. benzene-cc-pvdz-rhf is off by 7.8e-5 at `chemical` (DF) and withi
 h4-chain-sto-3g-diffuse-s-rhf is off by 4.9e-4 at both: a different treatment of the near-linear dependency
 (PySCF `remove_overlap_zero_eigenvalue`). One run per case at `spectroscopic` separates the two.
 
-## 3. SCF finds a different stationary point (5 cases)
+## 3. The reference is a saddle point (5 cases)
 
-Argo ends below the reference, so the reference is a higher, usually symmetry-constrained, solution.
+Argo ends below the reference. PySCF, following internal instabilities to a minimum from four different guesses,
+ends where argo does (to 1e-10): the references are saddle points of the same reference, not minima.
 
-- psi4 scf5-o2-singlet-uhf-cc-pvtz-pk (-5.7e-2: argo finds the broken-symmetry UHF, Psi4 the RHF-like one).
-- pyscf ch4-cation-6-31g-rohf (-2.0e-2), n2-cc-pvdz-cation-rohf (-1.4e-2), n2-cc-pvdz-cation-uhf (-1.6e-2).
-- pyscf h2o-stretched-6-31g-rhf-diis-restart (-1.7e-2 in this run, -2.8e-2 in the one before: argo lands on
-  different lower solutions).
+- psi4 scf5-o2-singlet-uhf-cc-pvtz-pk (-5.7e-2: argo and PySCF find the broken-symmetry UHF at -149.6441004107,
+  Psi4's number is the unstable RHF-like one).
+- pyscf ch4-cation-6-31g-rohf (-2.0e-2), n2-cc-pvdz-cation-rohf (-1.4e-2), n2-cc-pvdz-cation-uhf (-1.6e-2), from
+  PySCF runs with symmetry, which keeps the symmetric saddle point.
+- pyscf h2o-stretched-6-31g-rhf-diis-restart (-2.8e-2): PySCF's number, -75.4460694, is a saddle point with minima on
+  both sides, -75.4631440 and -75.4739099. Argo used to end in either, depending on the run; it now always reaches
+  the lower one, which is also where PySCF's stability following ends.
 
-Fix: either the reference value is of a symmetry-restricted determinant (replace with the lowest state or remove the
-case), or argo needs a way to ask for the symmetric solution. Since occupation control is out of scope, the likely
-outcome is to replace the reference by the lowest energy and verify against PySCF/Psi4 runs.
+Open: replace these references by the minima (with a note), or remove the cases.
 
 ## 4. Test-side tolerances and data digits (resolved)
 
@@ -81,4 +83,4 @@ The energies agreed to 2e-10 to 7e-8 while the tolerance was 1e-10 to 5e-10. Two
 |---|---|
 | 1 custom and mixed basis | 5 |
 | 2 exact-integral deviations (investigation) | 12 |
-| 3 other SCF stationary point | 5 |
+| 3 reference is a saddle point | 5 |

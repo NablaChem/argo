@@ -194,8 +194,8 @@ pub(super) fn iterate(
                 let rotation;
                 (lowest, rotation) = second_order::instability(ctx, &o, false, ints, &mut jk)?;
                 if let Some(k) = rotation {
-                    ctx.progress("  unstable: the orbitals rotated along the lowest eigenvector");
-                    let c = second_order::rotate(&sets, &k);
+                    let det = second_order::Determinant { h, enuc, na, nb, closed: false, ints };
+                    let c = second_order::descend(ctx, &det, &sets, &k, &mut jk)?;
                     let cb = c.last().expect("a set");
                     d = [spin_density(&c[0], na), spin_density(cb, nb)];
                     if rohf {

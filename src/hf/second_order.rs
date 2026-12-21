@@ -323,7 +323,12 @@ pub(super) fn instability(
             lowest.get_or_insert((theta, x, rn));
         }
         let (theta, x, rn) = lowest.expect("a root");
-        if theta < UNSTABLE || new.is_empty() || it == MAX_ITERATIONS {
+        // An instability is followed only once its vector has converged like the other roots: a
+        // Ritz vector at the first θ below the threshold (residual 2e-1 for stretched water,
+        // 6-31G) points somewhere different on every run, and a rotation along it ends in either
+        // of two minima 1e-2 apart.
+        let leave = theta < UNSTABLE && rn < RESIDUAL.max(0.1 * theta.abs());
+        if leave || new.is_empty() || it == MAX_ITERATIONS {
             ctx.progress(&format!(
                 "  stability: lowest orbital Hessian eigenvalue {theta:.2e} (residual {rn:.0e}, {} vectors) {:.2} s",
                 b.len(),
@@ -340,6 +345,47 @@ pub(super) fn instability(
     }
     unreachable!("Davidson returns by its last iteration")
 }
+
+/// The way down from a saddle point along the unstable direction κ (unit norm): the orbitals
+/// rotated by ±t κ at the lowest energy of t = ¼, ½, 1, … (doubled while the energy falls, up to
+/// [`MAX_STEP`]) on either side.
+///
+/// Both the side and the length matter. Stretched water (RHF/6-31G) has minima 1.1e-2 apart on
+/// the two sides of its saddle point, and a unit step went to either; steps below 0.25 let DIIS
+/// return to the saddle point. The side reaching lower along the line led to the lower minimum.
+pub(super) fn descend(
+    ctx: &mut RunCtx,
+    det: &Determinant,
+    sets: &[&Mat<f64>],
+    k: &[Mat<f64>],
+    jk: &mut JkFn,
+) -> Result<Vec<Mat<f64>>, String> {
+    let mut best: Option<(f64, f64, Vec<Mat<f64>>)> = None;
+    for side in [1.0, -1.0] {
+        let mut t = FIRST_STEP;
+        let mut previous = f64::INFINITY;
+        while t <= MAX_STEP {
+            let kt: Vec<Mat<f64>> = k.iter().map(|k| k * faer::Scale(side * t)).collect();
+            let c = rotate(sets, &kt);
+            let (e, _) = det.evaluate(ctx, &c, jk)?;
+            if best.as_ref().is_none_or(|b| e < b.0) {
+                best = Some((e, side * t, c));
+            }
+            if e >= previous {
+                break;
+            }
+            previous = e;
+            t *= 2.0;
+        }
+    }
+    let (e, t, c) = best.expect("a step");
+    ctx.progress(&format!("  unstable: the orbitals rotated by {t:+.2} along the lowest eigenvector, E={e:.12}"));
+    Ok(c)
+}
+
+/// First and largest step of [`descend`], in units of the unit-norm rotation.
+const FIRST_STEP: f64 = 0.25;
+const MAX_STEP: f64 = 2.0;
 
 /// The orbitals of each set rotated by exp(κ − κᵀ).
 pub(super) fn rotate(sets: &[&Mat<f64>], k: &[Mat<f64>]) -> Vec<Mat<f64>> {
@@ -604,9 +650,15 @@ mod tests {
         let shapes: Vec<_> = given.iter().map(|(k, v)| (*k, v.shape())).collect();
         let plan = planner.solve(&shapes, &[Kind::Scf]).unwrap();
         let enuc = given.iter().find_map(|(_, v)| if let Value::Molecule(m) = v { Some(m.nuclear_repulsion()) } else { None });
-        *STALL.lock().unwrap() = Some((enuc.unwrap().to_bits(), stall));
+        // Only a declared stall takes the slot: tests run in parallel, and one that declares none
+        // must not clear another's.
+        if stall > 0 {
+            *STALL.lock().unwrap() = Some((enuc.unwrap().to_bits(), stall));
+        }
         let result = planner.execute(&plan, given);
-        *STALL.lock().unwrap() = None;
+        if stall > 0 {
+            *STALL.lock().unwrap() = None;
+        }
         let Value::Scf(r) = result.unwrap().pop().unwrap().1 else { panic!() };
         r.energy
     }
@@ -632,6 +684,19 @@ mod tests {
                     "{reference:?} {accuracy:?}: DIIS {diis:.12}, second order {newton:.12}"
                 );
             }
+        }
+    }
+
+    /// Stretched water (RHF/6-31G) converges to a saddle point with minima on both sides, 1.1e-2
+    /// apart; the way down leads to the lower one on every run. PySCF, following the instability
+    /// from any of its guesses: −75.4739098537 (the saddle point: −75.4460693906; the other
+    /// minimum −75.4631440; PySCF's own 6-31G digits move these by 2e-8).
+    #[test]
+    fn an_instability_is_left_towards_the_lower_minimum() {
+        let water = "rhf/6-31g\n0 1\nO 0 0 0\nH 0 -1.757 1.587\nH 0 1.757 1.587\n";
+        for _ in 0..5 {
+            let e = energy(water, Reference::Restricted, Accuracy::Spectroscopic, &[], 0);
+            assert!((e - -75.4739098537).abs() < 1e-6, "{e:.10}");
         }
     }
 }

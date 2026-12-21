@@ -360,8 +360,8 @@ fn iterate(
                 let rotation;
                 (lowest, rotation) = second_order::instability(ctx, &o, true, ints, &mut jk)?;
                 if let Some(k) = rotation {
-                    ctx.progress("  unstable: the orbitals rotated along the lowest eigenvector");
-                    let c = second_order::rotate(&[&mo_coeff], &k).pop().expect("one set");
+                    let det = second_order::Determinant { h, enuc, na: nocc, nb: nocc, closed: true, ints };
+                    let c = second_order::descend(ctx, &det, &[&mo_coeff], &k, &mut jk)?.pop().expect("one set");
                     d = density(&c, nocc);
                     (diis, errors) = (Diis::new(DIIS_SPACE), Vec::new());
                     continue;
