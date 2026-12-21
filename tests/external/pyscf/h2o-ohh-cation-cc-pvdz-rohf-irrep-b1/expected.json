@@ -1,1 +1,0 @@
-{"property":"energy","value":-75.425669486776457,"tolerance":1e-8,"source":"pyscf pyscf/scf/hf_symm.py:682 docstring SymAdaptedROHF","pyscf_commit":"026563e","options":{"symmetry":true,"irrep_nelec":{"B1":[1,0]},"charge":1,"spin":1},"cartesian":false,"notes":"Fixed irrep occupation B1:(1,0). Example/docstring value: not asserted by PySCF; tolerance 1e-8 chosen by us."}

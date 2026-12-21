@@ -1,1 +1,0 @@
-{"property": "energy", "value": -2.8613053511779594, "tolerance": 1e-09, "source": "psi4 tests/x2c-perturb-h/input.dat", "psi4_commit": "cded02e", "options": {"relativistic": "x2c", "scf_type": "df"}, "cartesian": false, "notes": "He atom with X2C Hamiltonian, zero field."}

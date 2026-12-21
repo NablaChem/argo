@@ -1,1 +1,0 @@
-{"property": "energy", "value": -76.05694013116914, "tolerance": 1e-09, "source": "psi4 tests/x2c2/input.dat", "psi4_commit": "cded02e", "options": {"scf_type": "pk", "relativistic": "x2c"}, "cartesian": false, "notes": "Spin-free exact two-component (X2C) one-electron Hamiltonian; basis_relativistic defaults to the decontracted cc-pvdz-dk."}

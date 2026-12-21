@@ -1,1 +1,0 @@
-{"property":"energy","value":-106.52905502298771,"tolerance":5e-10,"source":"pyscf pyscf/scf/test/test_rhf.py:554 test_n2_symm_fixnocc","pyscf_commit":"026563e","options":{"symmetry":1,"charge":0,"spin":0,"irrep_nelec":{"A1g":8,"A1u":2,"E1ux":2,"E1uy":2}},"cartesian":false,"notes":"Excited closed-shell determinant with fixed irrep occupation (2 electrons in A1u, 8 in A1g)."}

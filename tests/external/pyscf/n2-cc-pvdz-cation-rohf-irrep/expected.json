@@ -1,1 +1,0 @@
-{"property":"energy","value":-108.21954550790898,"tolerance":5e-10,"source":"pyscf pyscf/scf/test/test_rhf.py:562 test_n2_symm_rohf_fixnocc","pyscf_commit":"026563e","options":{"symmetry":1,"charge":1,"spin":1,"irrep_nelec":{"A1g":6,"A1u":3,"E1ux":2,"E1uy":2}},"cartesian":false,"notes":"Fixed irrep occupation (electron removed from A1u instead of A1g)."}

@@ -1,1 +1,0 @@
-{"property":"energy","value":-0.784579,"tolerance":5e-7,"source":"pyscf pyscf/gto/test/test_ecp.py:122 test_bfd","pyscf_commit":"026563e","options":{"ecp":{"Mg":"bfd-pp"},"spin":0,"charge":0},"cartesian":false,"notes":"BFD pseudopotential on Mg (two valence electrons). A commented-out Ne case (-34.709059) exists at :129 and is not taken."}

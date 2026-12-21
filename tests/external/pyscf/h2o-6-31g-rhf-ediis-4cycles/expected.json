@@ -1,1 +1,0 @@
-{"property":"energy","value":-75.983875341696987,"tolerance":5e-10,"source":"pyscf pyscf/scf/test/test_diis.py:54 test_input_diis","pyscf_commit":"026563e","options":{"DIIS":"EDIIS","max_cycle":4,"charge":0,"spin":0},"cartesian":false,"notes":"Energy after 4 SCF cycles with the EDIIS accelerator (not converged to 1e-9). | case: Energy-after-N-cycles reference."}

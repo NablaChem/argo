@@ -1,1 +1,0 @@
-{"property":"energy","value":-75.561433366671935,"tolerance":5e-10,"source":"pyscf pyscf/scf/test/test_rhf.py:420 test_scf_negative_spin","pyscf_commit":"026563e","options":{"conv_tol":1e-10,"spin":-2,"charge":0,"symmetry":1,"irrep_nelec":{"A1":[2,3]}},"cartesian":false,"notes":"Symmetry C2v; A1 occupied with (2 alpha, 3 beta) because spin=-2; excited triplet ROHF state."}
