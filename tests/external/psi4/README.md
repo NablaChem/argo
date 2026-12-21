@@ -17,26 +17,26 @@ Angstrom; Psi4 reorients to the inertial frame, which does not change energies.
 `<case>/argo.inp` has the format of `src/input/intent.md`: first line `<rhf|uhf|rohf>/<basis lowercase>`, then
 `charge multiplicity` and `Symbol x y z` (Angstrom). Ghost atoms (Psi4 `@Ne`) are written with an `@` prefix before the
 symbol; this is not yet part of the input language. Dummy atoms of z-matrices are removed. Where the basis is not a
-library basis the first line has `custom` (user-defined basis, given verbatim as Psi4 basis block in `basis.gbs`) or
-`mixed` (different bases on different atoms, described in `notes`).
+library basis the first line names `basis.nw`.
 
 `<case>/expected.json` has one JSON object per line and per reference value:
 `property` (`energy`, `nuclear_repulsion_energy`, `iterations`), `value`, `tolerance` (absolute, Eh = 10^-decimals of the
 Psi4 `compare_values`; omitted for iterations, where `value` is the largest iteration count Psi4 accepts and argo must
 not exceed it), `source`, `psi4_commit`, `options` (Psi4 options that influence the answer; only options the test set,
 `scf_type` is `df` when Psi4's default applies and nothing else is set), `cartesian` (true if Psi4 used Cartesian
-functions, from `puream` of the test or the header of the `.gbs` file; null for mixed bases) and `notes` (ghost atoms,
-ECP, external charges, frozen/fractional occupations, mixed bases, level of approximation, ...).
+functions, from `puream` of the test or the header of the `.gbs` file) and `notes` (ghost atoms,
+ECP, external charges, frozen/fractional occupations, level of approximation, ...).
 
 Only exact-integral references are included: `scf_type` pk (or direct, out_of_core). Cases with `scf_type` df, cd,
 dfdirj+cosx or dfdirj+link, or without `scf_type` (Psi4's default is df), are not: their numbers carry the fitting error
 of Psi4's choice of auxiliary basis. Cartesian cases (6-31G*, 3-21G, ... in Psi4) name a basis ending in `:cart` in
 `argo.inp`. A user-defined basis is in `basis.nw` (argo's format, converted from the test's `basis.gbs` with every
-number kept). Cases needing features argo does not have yet (mixed bases) are kept and described in `notes`.
+number kept).
 
-Cases: 35. Tests that compare an energy after a fixed number of iterations (partial
+Cases: 33. Tests that compare an energy after a fixed number of iterations (partial
 convergence, e.g. `sad-scf-type` with maxiter 2) are not included. Also not included (out of scope): density fitting and Cholesky (see above), ECP, ghost atoms, orbital occupation control
-(docc/socc, fractional occupation, MOM), perturbations (external charges, fields) and relativistic Hamiltonians (X2C, ZORA).
+(docc/socc, fractional occupation, MOM), mixed basis sets (a different basis per labelled atom, as in mints2 and
+mints2-bse), perturbations (external charges, fields) and relativistic Hamiltonians (X2C, ZORA).
 
 ## Cases
 
@@ -49,8 +49,6 @@ convergence, e.g. `sad-scf-type` with maxiter 2) are not included. Also not incl
 | density-screen-1-h2o-aug-cc-pvdz-rhf | tests/density-screen-1 | rhf | aug-cc-pvdz | direct | energy |
 | explicit-am-basis-ne-pvdz-rhf | tests/explicit-am-basis | rhf | basis.nw | pk | energy |
 | mints10-h2-custom-basis-rhf | tests/mints10 | rhf | sto-3g | pk | energy |
-| mints2-benzene-mixed-basis-rhf | tests/mints2 | rhf | mixed | pk | energy,nuclear_repulsion_energy |
-| mints2-bse-benzene-mixed-basis-rhf | tests/mints2-bse | rhf | mixed | pk | energy,nuclear_repulsion_energy |
 | mom-h2o-cc-pvdz-rhf-ground | tests/mom | rhf | cc-pvdz | pk | energy,nuclear_repulsion_energy |
 | nbo-h2o-6-31pgd-rhf | tests/nbo | rhf | 6-31+g(d) | pk | energy |
 | nbo-h2o-cc-pvdz-rhf | tests/nbo | rhf | cc-pvdz | pk | energy |

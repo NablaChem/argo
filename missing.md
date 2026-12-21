@@ -1,16 +1,17 @@
 # Missing features, from the external test cases
 
-Source: `tests/external/{psi4,pyscf}` (78 cases after the removals below), failures of the last full run
+Source: `tests/external/{psi4,pyscf}` (76 cases after the removals below), failures of the last full run
 (`target/references/external.jsonl`: 42 of them have at least one failing value). A feature lists the cases it
 should fix; "fix" means the case passes once the feature is in, provided the remaining items of that case are met
 (a case in two lists needs both). Differences are |argo - reference| in Eh, taken from that run.
 
-## Out of scope (cases removed from `tests/external`, 143 in all)
+## Out of scope (cases removed from `tests/external`, 145 in all)
 
 | group | cases | reason |
 |---|---|---|
 | partial convergence after a fixed number of cycles | 9: PySCF adiis-1cycle, ediis-4cycles, dynamic-level-shift-4cycles, rollback, nodiis-3cycles, maxcycle0; Psi4 sad-scf-type (pk, df, cd) | the reference is not a converged energy |
 | ECP | 6: Psi4 basis-ecp-i-anion-def2-tzvppd, scf-ecp-ar-water-lanl2dz; PySCF h-atom-bfd-vdz, mg-atom-bfd-vtz, na-atom-bfd-vtz, nah-lanl2dz | no ECP integrals |
+| mixed basis sets | 2: Psi4 mints2-benzene-mixed-basis, mints2-bse-benzene-mixed-basis | a different basis per labelled atom; argo has no such input |
 | ghost atoms | 3: Psi4 mints8-trimer-ghost; PySCF h2o-ghost, ghost-2e-qmmm | no `@` atoms in the input |
 | orbital occupation control | 34: Psi4 frac-* (fractional), mom-* (MOM), docc/socc cases (scf-guess-hf, scf-occ-li/na-rohf, scf3-ch2, stability1/2); PySCF all `irrep_nelec` cases | the reference state is chosen by the user, not by aufbau |
 | perturbations | 14: Psi4 embpot1 (2), extern1, props1 field (4), scf-coverage dipole-y and sphere; PySCF mm-gaussian/mm-point (5) | external charges and fields |
@@ -29,11 +30,12 @@ those basis sets and the modifier were not added (`6-31g**` was, being plain dat
   amidogen-6-31gs-cart-uhf}` (energies, gradients, Hessians, exact and fitted) and by a test that the spherical
   integrals of a basis up to g are the transformed Cartesian ones. The Cartesian external cases name `:cart`.
 
-## 1. Mixed basis sets (2 cases)
+## 1. Mixed basis sets (removed)
 
 A different basis per labelled atom: psi4 mints2-benzene-mixed-basis-rhf, mints2-bse-benzene-mixed-basis-rhf (Psi4
-assigns by labels like C1 and H1, not by element, so a basis file per element does not express them). The
-user-defined bases are basis files now (`basis.nw`); mints10 turned out to be STO-3G.
+assigns by labels like C1 and H1, not by element, so a basis file per element does not express them). argo has no
+such input, so the two cases are removed. The user-defined bases are basis files now (`basis.nw`); mints10 turned
+out to be STO-3G.
 
 ## 2. Exact-integral deviations (12 cases): investigate
 
@@ -47,7 +49,8 @@ Energies that should agree to better than 1e-6 but differ by 7e-6 to 5e-4:
 Most are not argo defects: the cases give no accuracy level, so argo runs at `chemical`, where the planner may fit
 the integrals. benzene-cc-pvdz-rhf is off by 7.8e-5 at `chemical` (DF) and within 1e-9 at `spectroscopic` (exact).
 h4-chain-sto-3g-diffuse-s-rhf is off by 4.9e-4 at both: a different treatment of the near-linear dependency
-(PySCF `remove_overlap_zero_eigenvalue`). One run per case at `spectroscopic` separates the two.
+(PySCF `remove_overlap_zero_eigenvalue`). Every case now runs at `spectroscopic`; scf5-o2 (cc-pVTZ), scf1-bh,
+scf-bz2, benzene-cc-pvdz and crco6 pass there. The five that do not are in `remaining.md`.
 
 ## 3. The reference was a saddle point (resolved)
 
@@ -73,5 +76,5 @@ The energies agreed to 2e-10 to 7e-8 while the tolerance was 1e-10 to 5e-10. Two
 
 | item | cases |
 |---|---|
-| 1 mixed basis | 2 |
+| 1 mixed basis (removed) | 2 |
 | 2 exact-integral deviations (investigation) | 12 |
