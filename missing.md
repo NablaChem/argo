@@ -63,7 +63,7 @@ Fix: either the reference value is of a symmetry-restricted determinant (replace
 case), or argo needs a way to ask for the symmetric solution. Since occupation control is out of scope, the likely
 outcome is to replace the reference by the lowest energy and verify against PySCF/Psi4 runs.
 
-## 4. Test-side tolerances and data digits, not argo features (20 cases)
+## 4. Test-side tolerances and data digits, not argo features (19 cases)
 
 The energies agree to 2e-10 to 7e-8 while the tolerance is 1e-10 to 5e-10: basis-set data digits, or Psi4/PySCF
 constants. To pass, set the tolerance of these cases to about 1e-7 or fix the geometry conversion (Psi4 uses CODATA
@@ -72,8 +72,6 @@ constants. To pass, set the tolerance of these cases to about 1e-7 or fix the ge
 - psi4 scf4-h2o-{r0p9-a102, r0p9-a104, r1p0-a104, r1p1-a102, r1p1-a104}-cc-pvdz-rhf (nuclear repulsion).
 - pyscf h-atom-sto-3g-{rohf, uhf}, he-sto-3g-{rhf, uhf}, hf-sto-3g-rhf-{r1p1, r1p5}, h2o-6-31g-{rhf, uhf,
   rohf-closed-shell, rohf-closed-shell-oz0p1, cation-rohf, cation-uhf, triplet-rohf, triplet-uhf}.
-- psi4 aediis-1-cdimidazole-3-21g-rhf (1.0e-5, tolerance 1e-6): Psi4's 3-21G for Cd has fewer digits than the Basis
-  Set Exchange's. Psi4 with the Basis Set Exchange numbers gives -5663.1433811, 1.2e-7 from argo.
 
 ## Summary
 
@@ -82,4 +80,4 @@ constants. To pass, set the tolerance of these cases to about 1e-7 or fix the ge
 | 1 custom and mixed basis | 5 |
 | 2 exact-integral deviations (investigation) | 12 |
 | 3 other SCF stationary point | 5 |
-| 4 test tolerances and data digits | 20 |
+| 4 test tolerances and data digits | 19 |
