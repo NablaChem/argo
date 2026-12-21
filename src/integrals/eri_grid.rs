@@ -239,6 +239,9 @@ pub struct EriDfGrid;
 /// Shares of the plan's memory the three-index integrals may use (one variant each).
 const BUDGET_SHARES: [f64; 4] = [0.6, 0.3, 0.1, 0.0];
 
+/// Seconds per point and function near it of setting up a grid (Ryzen 5 3600).
+const SECONDS_PER_VALUE: f64 = 2.5e-8;
+
 /// Share of the points of an atomic grid of the second period that is left after the partition,
 /// averaged over organic molecules with their hydrogens.
 const POINTS_LEFT: f64 = 0.85;
@@ -250,8 +253,8 @@ fn points(spec: &Spec, natm: usize) -> usize {
 /// Atoms that exchange reaches from a point, in a molecule of `natm`: all of a small one, at most
 /// [`REACH`] of a large one.
 pub fn near(natm: f64) -> f64 {
-    /// Fitted to K builds of real densities on 12 to 115 atoms.
-    const REACH: f64 = 60.0;
+    /// Fitted to K builds with converged densities on 12 to 62 atoms (see `hf/jk_snk.rs`).
+    const REACH: f64 = 44.0;
     natm / (1.0 + natm / REACH)
 }
 
@@ -299,7 +302,8 @@ impl Edge for EriDfGrid {
                 }
                 let fraction = kept as f64 / total.max(1) as f64;
                 let serial = SECONDS_PER_WORK3 * aux_work * (screened_pair_work * fraction + aux_work)
-                    + SECONDS_PER_FLOP * (na * na * na / 3.0 + 6.0 * n * n * n + 2.0 * setup as f64 * local * local);
+                    + SECONDS_PER_FLOP * (na * na * na / 3.0 + 6.0 * n * n * n + 2.0 * setup as f64 * local * local)
+                    + SECONDS_PER_VALUE * setup as f64 * local;
                 let cost = Estimate {
                     time_s: crate::par::wall_time(serial, ctx.cores(), 0.7),
                     memory_bytes: ((values as f64 + ctx.cores() as f64 * n * n + na * na) * 8.0) as u64,

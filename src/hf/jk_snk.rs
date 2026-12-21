@@ -29,22 +29,24 @@ fn threshold(accuracy: Accuracy) -> f64 {
     if accuracy == Accuracy::Screening { 1e-5 } else { 1e-6 }
 }
 
-/// Seconds of the potential integrals, per atom's pair work, atom within reach, and
-/// points^[`POINTS_POWER`]: from builds in real SCFs (benzene, icosane, penicillin V, gly₁₆: within
-/// 15%), on the scale of the other J/K routes' constants (which are half their times on the machine
-/// these were measured on, a Ryzen 5 3600), so that the planner's comparison is fair.
-/// Provisional: some of the runs shared the machine with other jobs; to be fitted again together with
-/// those constants (`snk_builds`, `snk_scf` below).
-const SECONDS_PER_POINT_WORK: f64 = 7.2e-9;
+/// Seconds of the potential integrals, per unit of the molecule's pair work, atom within reach and
+/// (points per atom)^[`POINTS_POWER`]. This and the constants below: single builds with converged
+/// densities on 1 and 6 threads (`snk_builds`; benzene to icosane, double and triple zeta; Ryzen 5
+/// 3600), most within 15%, the worst 26% off.
+const SECONDS_PER_POINT_WORK: f64 = 9.9e-9;
 
 /// More points per atom make smaller batches, for which more pairs are left out.
-const POINTS_POWER: f64 = 0.8;
+const POINTS_POWER: f64 = 0.835;
 
-/// Seconds per three-index integral kept in memory and build of J: limited by reading them.
-const SECONDS_PER_KEPT: f64 = 3.0e-9;
+/// Seconds per three-index integral kept in memory and build of J.
+const SECONDS_PER_KEPT: f64 = 2.4e-9;
 
-/// Share of every further core a build puts to use.
-const EFFICIENCY: f64 = 0.8;
+/// A pass over the three-index integrals relative to `SECONDS_PER_WORK3`.
+const PASS: f64 = 0.76;
+
+/// Share of every further core a build puts to use, and where kept integrals are read from memory.
+const EFFICIENCY: f64 = 0.88;
+const EFFICIENCY_KEPT: f64 = 0.6;
 
 pub struct JkSnk;
 
@@ -76,12 +78,12 @@ impl Edge for JkSnk {
         let [coarse, fine] = eri.points.map(k);
         let k = coarse + (fine - coarse) / *scf_iterations as f64;
         let kept = (eri.values as f64 - na * na - 2.0 * n * n).max(0.0);
-        let j = 2.0 * SECONDS_PER_WORK3 * eri.screened_pair_work * eri.aux_work * (1.0 - eri.cached_fraction)
-            + SECONDS_PER_KEPT * kept
+        let j = 2.0 * PASS * SECONDS_PER_WORK3 * eri.screened_pair_work * eri.aux_work * (1.0 - eri.cached_fraction)
             + SECONDS_PER_FLOP * 2.0 * na * na;
         let cores = ctx.cores();
         let cost = Estimate {
-            time_s: crate::par::wall_time(j + k + SECONDS_PER_FLOP * 4.0 * n * n * n, cores, EFFICIENCY),
+            time_s: crate::par::wall_time(j + k + SECONDS_PER_FLOP * 4.0 * n * n * n, cores, EFFICIENCY)
+                + crate::par::wall_time(SECONDS_PER_KEPT * kept, cores, EFFICIENCY_KEPT),
             memory_bytes: ((cores as f64 + 4.0) * n * n * 8.0) as u64,
             disk_bytes: 0,
         };
@@ -434,9 +436,19 @@ mod tests {
             let mol = crate::input::parse(&format!("hf/{name}\n{}", text.split_once('\n').unwrap().1)).unwrap().molecule;
             let basis = Basis::new(&mol, name).unwrap();
             let aux = Basis::new(&mol, JKFIT).unwrap();
-            let d = super::super::guess_sad::sad(&mol, &basis).unwrap();
-            let s = crate::integrals::overlap(&basis);
-            let d = (&d * &s * &d) * Scale(0.5);
+            // The density of a fitted SCF.
+            let d = {
+                use crate::planner::{Planner, Steering};
+                let edges = crate::edges();
+                let steering = Steering { force: vec!["hf.jk.df".into()], ..Steering::default() };
+                let planner = Planner::new(&edges, Accuracy::Screening, 40_000_000_000, &steering).unwrap().with_cores(6);
+                let request = crate::input::parse(&format!("hf/{name}\n{}", text.split_once('\n').unwrap().1)).unwrap();
+                let given = request.given().unwrap();
+                let shapes: Vec<_> = given.iter().map(|(k, v)| (*k, v.shape())).collect();
+                let plan = planner.solve(&shapes, &[Kind::Scf]).unwrap();
+                let Value::Scf(r) = planner.execute(&plan, given).unwrap().remove(0).1 else { panic!() };
+                super::super::density(&r.mo_coeff, r.nocc)
+            };
             let timed = |f: &mut dyn FnMut()| {
                 let start = std::time::Instant::now();
                 f();
@@ -477,7 +489,7 @@ mod tests {
         let edges = crate::edges();
         for route in var("ARGO_SNK_ROUTES", "hf.jk.snk,hf.jk.df,hf.jk.df.direct,hf.jk.direct").split(',') {
             let steering = Steering { force: vec![route.into()], forbid: vec!["hf.scf.df_refined".into()] };
-            let cores = var("ARGO_SNK_CORES", "10").parse().unwrap();
+            let cores = var("ARGO_SNK_CORES", "6").parse().unwrap();
             let planner = Planner::new(&edges, accuracy, 40_000_000_000, &steering).unwrap().with_cores(cores);
             let given = request.given().unwrap();
             let shapes: Vec<_> = given.iter().map(|(k, v)| (*k, v.shape())).collect();
