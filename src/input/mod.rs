@@ -74,8 +74,18 @@ impl Request {
     }
 }
 
-/// Read and validate an input file.
+/// Read and validate an input file. A basis set file is found relative to the input file.
 pub fn read(path: &Path) -> Result<Request, String> {
     let text = std::fs::read_to_string(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
-    parse(&text)
+    let mut request = parse(&text)?;
+    let (file, cart) = match request.basis.strip_suffix(crate::integrals::CARTESIAN) {
+        Some(f) => (f, crate::integrals::CARTESIAN),
+        None => (request.basis.as_str(), ""),
+    };
+    if crate::integrals::is_file(file) {
+        let file = path.parent().unwrap_or(Path::new("")).join(file);
+        request.basis = format!("{}{cart}", file.display());
+        request.molecule.basis = request.basis.clone();
+    }
+    Ok(request)
 }

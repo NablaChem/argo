@@ -138,3 +138,56 @@ fn properties_map_to_planner_targets() {
     let r = parse("hf/sto-3g\n- energy\n0 1\nH 0 0 0\nH 0 0 0.74\n").unwrap();
     assert_eq!(r.targets().unwrap(), [crate::planner::Kind::Scf]);
 }
+
+/// A directory of its own under the system's temporary directory, removed when dropped.
+struct TempDir(std::path::PathBuf);
+
+impl TempDir {
+    fn new(name: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!("argo-input-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        TempDir(dir)
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+const STO3G: &str = include_str!("../../data/basis/sto-3g.nw");
+
+#[test]
+fn a_basis_set_file_is_read_relative_to_the_input_file() {
+    use crate::integrals::Basis;
+    let dir = TempDir::new("basis-file");
+    std::fs::create_dir_all(dir.0.join("case")).unwrap();
+    std::fs::write(dir.0.join("case/My-Basis.nw"), STO3G).unwrap();
+    for (suffix, pure) in [("", true), (":cart", false)] {
+        let input = dir.0.join("case/argo.inp");
+        std::fs::write(&input, WATER.replace("hf/cc-pvdz", &format!("hf/My-Basis.nw{suffix}"))).unwrap();
+        let r = read(&input).unwrap();
+        assert_eq!(r.basis, format!("{}{suffix}", dir.0.join("case/My-Basis.nw").display()));
+        let file = Basis::new(&r.molecule, &r.basis).unwrap();
+        let library = Basis::new(&r.molecule, &format!("sto-3g{suffix}")).unwrap();
+        assert_eq!(file.nbf, library.nbf);
+        for (a, b) in file.shells.iter().zip(&library.shells) {
+            assert_eq!((a.l, a.atom, a.pure, &a.exps, &a.coefs), (b.l, b.atom, pure, &b.exps, &b.coefs));
+        }
+    }
+}
+
+#[test]
+fn a_malformed_basis_set_file_is_reported_with_its_line() {
+    let dir = TempDir::new("bad-basis-file");
+    std::fs::write(dir.0.join("bad.nw"), "H S\n  3.4  0.15\nH X\n  1.0  1.0\n").unwrap();
+    let input = dir.0.join("argo.inp");
+    std::fs::write(&input, WATER.replace("hf/cc-pvdz", "hf/bad.nw")).unwrap();
+    let Err(e) = read(&input).unwrap().given() else { panic!("accepted") };
+    assert!(e.contains("bad.nw") && e.contains("line 3") && e.contains("'Element L'"), "{e}");
+    std::fs::write(&input, WATER.replace("hf/cc-pvdz", "hf/missing.nw")).unwrap();
+    let Err(e) = read(&input).unwrap().given() else { panic!("accepted") };
+    assert!(e.contains("cannot read basis set file"), "{e}");
+}

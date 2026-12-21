@@ -57,15 +57,75 @@ pub fn names() -> Vec<&'static str> {
 /// The data file of a basis name (an alias resolved, without the Cartesian suffix), and whether
 /// the functions are spherical (pure).
 fn lookup(name: &str) -> Result<(&'static str, bool), String> {
-    let (name, pure) = match name.strip_suffix(CARTESIAN) {
-        Some(n) => (n, false),
+    let lower = name.to_ascii_lowercase();
+    let (name, pure) = match lower.strip_suffix(CARTESIAN) {
+        Some(_) => (&name[..name.len() - CARTESIAN.len()], false),
         None => (name, true),
     };
-    let name = ALIASES.iter().find(|(a, _)| *a == name).map_or(name, |(_, n)| *n);
+    if is_file(name) {
+        return Ok((read_file(name)?, pure));
+    }
+    let name = name.to_ascii_lowercase();
+    let name = ALIASES.iter().find(|(a, _)| *a == name).map_or(name.as_str(), |(_, n)| *n);
     let text = DATA.iter().find(|(n, _)| *n == name).map(|(_, t)| *t).ok_or_else(|| {
         format!("unknown basis set '{name}'; known: {} (append '{CARTESIAN}' for Cartesian functions)", names().join(", "))
     })?;
     Ok((text, pure))
+}
+
+/// Extension of a basis set file in argo's format (that of `data/basis/`), named instead of a
+/// basis set: `hf/basis.nw`.
+pub const FILE_EXTENSION: &str = ".nw";
+
+/// Whether a basis name (without the Cartesian suffix) is a file.
+pub fn is_file(name: &str) -> bool {
+    name.to_ascii_lowercase().ends_with(FILE_EXTENSION)
+}
+
+/// The text of a basis set file, read once per path: every atom and every atomic guess asks again.
+fn read_file(path: &str) -> Result<&'static str, String> {
+    static FILES: std::sync::Mutex<Vec<(String, &'static str)>> = std::sync::Mutex::new(Vec::new());
+    let mut files = FILES.lock().unwrap();
+    if let Some((_, text)) = files.iter().find(|(p, _)| p == path) {
+        return Ok(text);
+    }
+    let text = std::fs::read_to_string(path).map_err(|e| format!("cannot read basis set file {path}: {e}"))?;
+    check_file(&text).map_err(|e| format!("basis set file {path}: {e}"))?;
+    let text: &'static str = Box::leak(text.into_boxed_str());
+    files.push((path.to_string(), text));
+    Ok(text)
+}
+
+/// A basis set file is lines 'Element L' (L one of S P D F G H I), each followed by lines
+/// 'exponent coefficient...'; '#' starts a comment.
+fn check_file(text: &str) -> Result<(), String> {
+    let mut columns = None;
+    for (no, line) in text.lines().enumerate() {
+        let line = line.split('#').next().unwrap().trim();
+        if line.is_empty() {
+            continue;
+        }
+        let at = |m: String| format!("line {}: {m}", no + 1);
+        let words: Vec<&str> = line.split_whitespace().collect();
+        if words[0].starts_with(|c: char| c.is_ascii_alphabetic()) {
+            if words.len() != 2 || words[1].len() != 1 || !LETTERS.contains(&words[1].to_ascii_uppercase()) {
+                return Err(at(format!("expected 'Element L' (L one of {LETTERS}), got '{line}'")));
+            }
+            columns = Some(0);
+            continue;
+        }
+        let Some(n) = columns.as_mut() else {
+            return Err(at(format!("numbers before the first 'Element L' line: '{line}'")));
+        };
+        if words.len() < 2 || words.iter().any(|w| w.parse::<f64>().is_err()) {
+            return Err(at(format!("expected 'exponent coefficient...', got '{line}'")));
+        }
+        if *n != 0 && *n != words.len() {
+            return Err(at(format!("{} coefficients after {} in the shell before", words.len() - 1, *n - 1)));
+        }
+        *n = words.len();
+    }
+    Ok(())
 }
 
 /// One contracted shell on one center.
@@ -124,8 +184,8 @@ pub struct Basis {
 impl Basis {
     /// Place the named basis set on the atoms of `mol`.
     pub fn new(mol: &Molecule, name: &str) -> Result<Self, String> {
-        let name = name.to_ascii_lowercase();
-        let (text, pure) = lookup(&name)?;
+        let (text, pure) = lookup(name)?;
+        let name = name.to_string();
         let mut shells = Vec::new();
         let mut nbf = 0;
         for (atom, (symbol, center)) in mol.symbols.iter().zip(&mol.coords_bohr).enumerate() {
@@ -246,7 +306,7 @@ fn element_shells(text: &str, symbol: &str) -> Vec<(usize, Vec<f64>, Vec<Vec<f64
         if words.len() == 2 && words[0].chars().all(|c| c.is_ascii_alphabetic()) {
             current = words[0].eq_ignore_ascii_case(symbol);
             if current {
-                let l = LETTERS.find(words[1]).expect("bad shell letter in basis data");
+                let l = LETTERS.find(&words[1].to_ascii_uppercase()).expect("bad shell letter in basis data");
                 out.push((l, Vec::new(), Vec::new()));
             }
             continue;

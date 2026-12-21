@@ -19,6 +19,9 @@ H   0.000000  -0.757200  -0.469200
    `chemical`. Functions are spherical; a basis name ending in `:cart` (`6-31g*:cart`) asks for
    Cartesian ones (6d, 10f, …), in the fitting basis too, as other codes use them for some basis
    sets (Psi4: Pople sets, 3-21G).
+   The basis may also be a file ending in `.nw` (`hf/basis.nw`), found relative to the input file
+   and written like argo's own basis sets in `data/basis/` (lines `Element L`, each followed by
+   lines `exponent coefficient…`); `:cart` applies to it too.
 2. **Properties: one per line, starting with `- ` (dash, space).** A property is a name such as
    `energy` or `ir_spectrum`, optionally followed by `.flavor` to fix the treatment
    (`ir_spectrum.harmonic`, `ir_spectrum.anharmonic`). Without a flavor the code chooses. The

@@ -63,7 +63,10 @@ fn parse_header(line: &str) -> Result<(String, String, Accuracy), String> {
     }
     let (method, basis) =
         words[0].split_once('/').ok_or_else(|| format!("expected 'method/basis', got '{}'", words[0]))?;
-    let (method, basis) = (method.to_ascii_lowercase(), basis.to_ascii_lowercase());
+    // A basis set file keeps its case (file systems may not ignore it).
+    let file = crate::integrals::is_file(basis.trim_end_matches(crate::integrals::CARTESIAN));
+    let basis = if file { basis.to_string() } else { basis.to_ascii_lowercase() };
+    let method = method.to_ascii_lowercase();
     if !METHODS.contains(&method.as_str()) {
         return Err(format!("unknown method '{method}'; known: {}", METHODS.join(", ")));
     }
