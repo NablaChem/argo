@@ -1,0 +1,1 @@
+{"property": "energy", "value": -304.66203406535044, "source": "PySCF 2.13.1, UHF, exact integrals, argo's basis, orbital gradient 1e-8; another code's UHF minimum: an upper bound, argo may be lower", "check": "not_above"}

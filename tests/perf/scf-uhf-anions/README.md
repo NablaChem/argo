@@ -1,6 +1,6 @@
 # scf-uhf-anions
 
-The UHF energies of QM9-M200, 200 doublet anions that are easy and difficult to converge: the cost of getting a hard SCF to its lowest solution.
+The UHF energies of the 100 QM9-M200 doublet anions labelled Easy in the paper's default runs (the 100 Hard ones are the topic `scf-uhf-anions-hard`): the cost of getting a hard SCF to its lowest solution.
 
 Each case `dsgdb9nsd_<QM9 index>-energy/` has an argo input:
 
