@@ -226,6 +226,8 @@ pub fn shape(nbf: usize, naux: usize, pairs: usize, screened_pair_work: f64, aux
         cached_fraction: 1.0,
         disk_values: 0,
         aux_work,
+        points: [0; 2],
+        natm: 0,
     }
 }
 

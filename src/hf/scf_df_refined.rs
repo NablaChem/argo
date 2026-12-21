@@ -71,7 +71,7 @@ impl Edge for DfRefined {
         }
         // The refinement's builds must be exact: on fitted integrals they would give the fitted
         // energy under the exact model's name.
-        if matches!(eri.layout, crate::planner::EriLayout::Df | crate::planner::EriLayout::DfDirect) {
+        if super::model(eri.layout) != crate::planner::Model::Exact {
             return None;
         }
         let nocc = nelec / 2;

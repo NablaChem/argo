@@ -7,6 +7,8 @@
 //! | `ints.eri.s8.hgp`    | Basis              | Eri      | `eri_s8.rs`   |
 //! | `ints.eri.direct`    | Basis              | Eri      | `eri_direct.rs` |
 //! | `ints.eri.df`        | Basis, AuxBasis    | Eri      | `eri_df.rs`   |
+//! | `ints.eri.df.direct` | Basis, AuxBasis    | Eri      | `eri_df_direct.rs` |
+//! | `ints.eri.df.grid`   | Molecule, Basis, AuxBasis | Eri | `eri_grid.rs` |
 //!
 //! The basis on the atoms ([`Basis`]) is built from the input before planning; its shape (number
 //! of functions, work measure) feeds the cost models. Shared building blocks: `boys.rs` (Boys
@@ -23,6 +25,7 @@ pub(crate) mod eri;
 pub mod eri_df;
 mod eri_df_direct;
 mod eri_direct;
+pub mod eri_grid;
 mod eri_s8;
 mod hcore;
 pub mod one_deriv;
@@ -58,5 +61,6 @@ pub fn edges() -> Vec<Box<dyn Edge>> {
         Box::new(eri_direct::EriDirect),
         Box::new(eri_df::EriDf),
         Box::new(eri_df_direct::EriDfDirect),
+        Box::new(eri_grid::EriDfGrid),
     ]
 }

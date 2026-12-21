@@ -302,6 +302,34 @@ fn fitted_integrals_are_used_for_chemical_but_not_for_spectroscopic_accuracy() {
     }
 }
 
+/// Seminumerical exchange, forced, gives the exact energy to 2e-5 hartree per atom for every
+/// reference; it is never used for spectroscopic accuracy nor for derivatives.
+#[test]
+fn seminumerical_exchange_gives_energies_of_chemical_accuracy_only() {
+    let edges = crate::edges();
+    let steering = Steering { force: vec!["hf.jk.snk".into()], ..Steering::default() };
+    for water in every_reference(&WATER.replace("cc-pvtz", "cc-pvdz")) {
+        let request = crate::input::parse(&water).unwrap();
+        let shapes: Vec<_> = request.given().unwrap().iter().map(|(k, v)| (*k, v.shape())).collect();
+        let energy = |accuracy, steering: &Steering| {
+            let planner = Planner::new(&edges, accuracy, u64::MAX, steering).unwrap();
+            let plan = planner.solve(&shapes, &[Kind::Scf]).unwrap();
+            let out = planner.execute(&plan, request.given().unwrap()).unwrap();
+            let Value::Scf(r) = &out[0].1 else { panic!() };
+            (r.energy, r.model)
+        };
+        let (exact, _) = energy(Accuracy::Spectroscopic, &Steering::default());
+        let (e, model) = energy(Accuracy::Chemical, &steering);
+        assert_eq!(model, crate::planner::Model::Seminumerical);
+        assert!((e - exact).abs() < 6e-5, "{water}: {}", e - exact);
+        assert!(Planner::new(&edges, Accuracy::Spectroscopic, u64::MAX, &steering).unwrap().solve(&shapes, &[Kind::Scf]).is_err());
+        let planner = Planner::new(&edges, Accuracy::Chemical, u64::MAX, &steering).unwrap();
+        for derivative in [Kind::Gradient, Kind::Hessian] {
+            assert!(planner.solve(&shapes, &[derivative]).is_err(), "{water}: {derivative:?}");
+        }
+    }
+}
+
 /// The pivoted Cholesky factor reproduces a positive semidefinite matrix of lower rank.
 #[test]
 fn pivoted_cholesky_reproduces_a_low_rank_density() {

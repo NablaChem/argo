@@ -87,72 +87,88 @@ pub fn boys(nmax: usize, t: f64, out: &mut [f64]) {
     }
 }
 
-/// Values handled together by [`boys_points`].
-const LANES: usize = 8;
+/// Points the vectorized integral code handles together.
+pub const LANES: usize = 8;
 
-/// F_0 … F_nmax at many T: `out[n · t.len() + g]` = F_n(t[g]), to about 10⁻¹⁵ absolute. Written so
-/// that the compiler vectorizes over the points.
-pub fn boys_points(nmax: usize, t: &[f64], out: &mut [f64]) {
-    assert!(nmax <= NMAX && out.len() >= (nmax + 1) * t.len());
+/// One value at each of [`LANES`] points.
+pub type Lanes = [f64; LANES];
+
+/// Taylor terms of [`boys_lanes`]: relative error below 0.05⁶/6! = 2·10⁻¹¹.
+const TERMS: usize = 6;
+
+/// `out[n]` = F_n(t) for n ≤ nmax at [`LANES`] points, to about 2·10⁻¹¹. Written so that the
+/// compiler vectorizes over the points.
+#[inline]
+pub fn boys_lanes(nmax: usize, t: &Lanes, out: &mut [Lanes]) {
     static EXP: OnceLock<Vec<f64>> = OnceLock::new();
-    let exp = EXP.get_or_init(|| (0..NPOINT).map(|i| (-(i as f64) * STEP).exp()).collect());
-    let table = table();
-    let m = t.len();
-    for start in (0..m).step_by(LANES) {
-        let n = LANES.min(m - start);
-        // A short last group is filled up with its first value.
-        let mut x = [t[start]; LANES];
-        x[..n].copy_from_slice(&t[start..start + n]);
-        let mut f = [[0.0; LANES]; NMAX + 1];
-        let large = x.iter().filter(|&&x| x >= T_LARGE).count();
-        if large == LANES {
-            // e^{−T} < 3·10⁻¹⁶ is left out of the upward recursion.
-            let h: [f64; LANES] = std::array::from_fn(|k| 0.5 / x[k]);
-            f[0] = std::array::from_fn(|k| 0.5 * (std::f64::consts::TAU * h[k]).sqrt());
-            for j in 0..nmax {
-                f[j + 1] = std::array::from_fn(|k| h[k] * (2 * j + 1) as f64 * f[j][k]);
-            }
-        } else if large == 0 {
-            let i: [usize; LANES] = std::array::from_fn(|k| (x[k] * (1.0 / STEP) + 0.5) as usize);
-            let d: [f64; LANES] = std::array::from_fn(|k| i[k] as f64 * STEP - x[k]);
-            let mut c = [[0.0; LANES]; TAYLOR];
+    let out = &mut out[..=nmax];
+    let (mut least, mut most) = (f64::INFINITY, 0.0);
+    for &t in t {
+        least = if t < least { t } else { least };
+        most = if t > most { t } else { most };
+    }
+    if least >= T_LARGE {
+        // e^{−T} < 3·10⁻¹⁶ is left out of the upward recursion.
+        let mut h = [0.0; LANES];
+        for k in 0..LANES {
+            h[k] = 0.5 / t[k];
+            out[0][k] = 0.5 * (std::f64::consts::TAU * h[k]).sqrt();
+        }
+        for j in 0..nmax {
+            let c = (2 * j + 1) as f64;
             for k in 0..LANES {
-                let row = &table[i[k] * NCOL + nmax..][..TAYLOR];
-                for j in 0..TAYLOR {
-                    c[j][k] = row[j];
-                }
+                out[j + 1][k] = h[k] * c * out[j][k];
             }
-            let mut p = c[TAYLOR - 1];
-            // e^{−T} = e^{−T₀} e^{d}, |d| ≤ 0.05: seven terms.
+        }
+    } else if most < T_LARGE {
+        assert!(nmax <= NMAX);
+        let table = table();
+        let (mut d, mut i) = ([0.0; LANES], [0i32; LANES]);
+        for k in 0..LANES {
+            // SAFETY: 0 ≤ t < 36 (a NaN fails both comparisons above and reaches the last branch).
+            i[k] = unsafe { (t[k] * (1.0 / STEP) + 0.5).to_int_unchecked::<i32>() };
+            d[k] = i[k] as f64 * STEP - t[k];
+        }
+        let mut c = [[0.0; LANES]; TERMS];
+        for k in 0..LANES {
+            let row: &[f64; TERMS] = table[i[k] as usize * NCOL + nmax..].first_chunk().expect("inside the table");
+            for j in 0..TERMS {
+                c[j][k] = row[j];
+            }
+        }
+        const R: [f64; TERMS] = [1.0, 1.0 / 2.0, 1.0 / 3.0, 1.0 / 4.0, 1.0 / 5.0, 1.0 / 6.0];
+        let mut p = c[TERMS - 1];
+        for j in (0..TERMS - 1).rev() {
+            for k in 0..LANES {
+                p[k] = p[k].mul_add(d[k] * R[j], c[j][k]);
+            }
+        }
+        out[nmax] = p;
+        if nmax > 0 {
+            let exp = EXP.get_or_init(|| (0..NPOINT).map(|i| (-(i as f64) * STEP).exp()).collect());
             let mut e = [1.0f64; LANES];
-            for j in (0..TAYLOR - 1).rev() {
-                let r = 1.0 / (j + 1) as f64;
+            for j in (0..TERMS).rev() {
                 for k in 0..LANES {
-                    p[k] = p[k].mul_add(d[k] * r, c[j][k]);
-                    e[k] = e[k].mul_add(d[k] * r, 1.0);
+                    e[k] = e[k].mul_add(d[k] * R[j], 1.0);
                 }
             }
             for k in 0..LANES {
-                e[k] *= exp[i[k]];
+                e[k] *= exp[i[k] as usize];
             }
-            f[nmax] = p;
             for j in (0..nmax).rev() {
                 let r = 1.0 / (2 * j + 1) as f64;
                 for k in 0..LANES {
-                    f[j][k] = (2.0 * x[k] * f[j + 1][k] + e[k]) * r;
-                }
-            }
-        } else {
-            let mut one = [0.0; NMAX + 1];
-            for k in 0..n {
-                boys(nmax, x[k], &mut one);
-                for j in 0..=nmax {
-                    f[j][k] = one[j];
+                    out[j][k] = (2.0 * t[k]).mul_add(out[j + 1][k], e[k]) * r;
                 }
             }
         }
-        for j in 0..=nmax {
-            out[j * m + start..][..n].copy_from_slice(&f[j][..n]);
+    } else {
+        let mut one = [0.0; 33];
+        for k in 0..LANES {
+            boys(nmax, t[k], &mut one);
+            for j in 0..=nmax {
+                out[j][k] = one[j];
+            }
         }
     }
 }
@@ -191,17 +207,19 @@ mod tests {
         s * h / 3.0
     }
 
-    /// Many points at once, in groups below, above and across the table's end.
+    /// Points together, all below, above and across the table's end.
     #[test]
     fn points_together_equal_points_one_by_one() {
-        let t: Vec<f64> = (0..83).map(|i| if i < 20 { 0.31 * i as f64 } else { 0.9 * i as f64 }).collect();
-        for nmax in [0, 3, 8] {
-            let (mut all, mut one) = (vec![0.0; (nmax + 1) * t.len()], [0.0; 9]);
-            boys_points(nmax, &t, &mut all);
-            for (g, &t0) in t.iter().enumerate() {
-                boys(nmax, t0, &mut one);
-                for n in 0..=nmax {
-                    assert!((all[n * t.len() + g] - one[n]).abs() < 2e-15, "F_{n}({t0})");
+        for start in 0..60 {
+            let t: Lanes = std::array::from_fn(|k| 0.7 * start as f64 + 0.31 * k as f64);
+            for nmax in [0, 3, 8] {
+                let (mut all, mut one) = ([[0.0; LANES]; 9], [0.0; 9]);
+                boys_lanes(nmax, &t, &mut all);
+                for k in 0..LANES {
+                    boys(nmax, t[k], &mut one);
+                    for n in 0..=nmax {
+                        assert!((all[n][k] - one[n]).abs() < 3e-11, "F_{n}({})", t[k]);
+                    }
                 }
             }
         }

@@ -51,6 +51,8 @@ pub enum Model {
     Exact,
     /// Density-fitted J and K with the Coulomb metric (auxiliary basis `JKFIT`).
     Fitted,
+    /// Density-fitted J, K with one electron on a grid. Its derivatives are not implemented.
+    Seminumerical,
 }
 
 /// How two-electron integrals are held.
@@ -65,6 +67,9 @@ pub enum EriLayout {
     /// Density fitting with the three-index integrals computed again by every J/K build: only
     /// the auxiliary metric is stored.
     DfDirect,
+    /// Density fitting for J (`cached_fraction` of the three-index integrals kept) and grids for
+    /// seminumerical K.
+    DfGrid,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -86,6 +91,10 @@ pub struct EriShape {
     /// Work of the auxiliary basis (fitted layouts): a pass over all three-index integrals takes
     /// about `SECONDS_PER_WORK3 · screened_pair_work · aux_work`.
     pub aux_work: f64,
+    /// Points of the coarse and the fine grid, the same for a single one (layout DfGrid), else 0.
+    pub points: [usize; 2],
+    /// Atoms of the molecule (layout DfGrid), else 0.
+    pub natm: usize,
 }
 
 /// What is known about a piece of information before it is computed.
@@ -185,6 +194,7 @@ pub enum Eri {
     Direct(crate::integrals::Direct),
     Df(crate::integrals::DfTensor),
     DfDirect(crate::integrals::DfDirect),
+    DfGrid(Box<crate::integrals::eri_grid::DfGrid>),
 }
 
 /// A piece of information.
@@ -272,6 +282,8 @@ impl Value {
                     cached_fraction: 1.0,
                     disk_values: 0,
                     aux_work: 0.0,
+                    points: [0; 2],
+                    natm: 0,
                 })
             }
             Value::Eri(Eri::Direct(d)) => Shape::Eri(EriShape {
@@ -283,6 +295,14 @@ impl Value {
                 cached_fraction: d.cached_fraction(),
                 disk_values: 0,
                 aux_work: 0.0,
+                points: [0; 2],
+                natm: 0,
+            }),
+            Value::Eri(Eri::DfGrid(t)) => Shape::Eri(EriShape {
+                layout: EriLayout::DfGrid,
+                values: t.stored_values() + t.df.naux * t.df.naux + 2 * t.df.basis.nbf * t.df.basis.nbf,
+                points: t.points(),
+                ..crate::integrals::eri_df_direct_shape(t.df.basis.nbf, t.df.naux, 0.0, 0.0)
             }),
             Value::Eri(Eri::DfDirect(t)) => Shape::Eri(crate::integrals::eri_df_direct_shape(t.basis.nbf, t.naux, 0.0, 0.0)),
             Value::Eri(Eri::Df(t)) => Shape::Eri(EriShape {

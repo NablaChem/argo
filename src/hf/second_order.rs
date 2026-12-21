@@ -73,6 +73,11 @@ pub(super) enum Integrals<'a> {
     Exact,
     Fitted(&'a crate::integrals::DfTensor),
     FittedDirect,
+    /// Fitted J, K on grids: linear builds, on the coarse grid if the tolerance allows.
+    Seminumerical {
+        /// Largest change of the density allowed on the coarse grid.
+        change: f64,
+    },
     /// Fitted and kept, with the occupied blocks of the orbitals
     /// ([`super::jk_df::occupied_blocks`]): made once for the many responses of the same orbitals.
     Blocks(&'a crate::integrals::DfTensor, &'a [Vec<f64>]),
@@ -132,6 +137,12 @@ fn response(
         _ => {}
     }
     let psd = matches!(ints, Integrals::FittedDirect);
+    // Responses to small changes: the coarse grid does.
+    let coarse = matches!(ints, Integrals::Seminumerical { .. });
+    let tolerance = ctx.tolerance();
+    if coarse {
+        ctx.set_tolerance(super::jk_snk::COARSE_TOLERANCE);
+    }
     let mut out = Vec::with_capacity(us.len());
     for u in us {
         let mut pair: [Option<(Mat<f64>, Mat<f64>)>; 2] = [None, None];
@@ -157,6 +168,7 @@ fn response(
         }
         out.push(o.response(pair));
     }
+    ctx.set_tolerance(tolerance);
     Ok(out)
 }
 

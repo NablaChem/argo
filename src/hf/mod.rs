@@ -12,6 +12,8 @@
 //! | `hf.jk.s8`           | Eri, Density                                  | Jk              | `jk_s8.rs`         |
 //! | `hf.jk.direct`       | Eri, Density                                  | Jk              | `jk_direct.rs`     |
 //! | `hf.jk.df`           | Eri, Density                                  | Jk              | `jk_df.rs`         |
+//! | `hf.jk.df.direct`    | Eri, Density                                  | Jk              | `jk_df_direct.rs`  |
+//! | `hf.jk.snk`          | Eri, Density                                  | Jk              | `jk_snk.rs`        |
 //! | `hf.scf`             | Molecule, Overlap, Hcore, Eri, Orthogonalizer, Density | Scf    | this file          |
 //! | `hf.scf.df_refined`  | Molecule, Basis, AuxBasis, Overlap, Hcore, Eri, Orthogonalizer | Scf | `scf_df_refined.rs` |
 //! | `hf.grad.exact`      | Molecule, Basis, Scf                          | Gradient        | `grad.rs`          |
@@ -41,6 +43,7 @@ mod jk_df;
 mod jk_df_direct;
 mod jk_direct;
 mod jk_s8;
+mod jk_snk;
 mod linalg;
 mod mo_ints;
 mod open_response;
@@ -71,6 +74,7 @@ pub fn edges() -> Vec<Box<dyn Edge>> {
         Box::new(jk_direct::JkDirect),
         Box::new(jk_df::JkDf),
         Box::new(jk_df_direct::JkDfDirect),
+        Box::new(jk_snk::JkSnk),
         Box::new(Scf),
         Box::new(scf_df_refined::DfRefined),
         Box::new(grad::GradExact),
@@ -185,6 +189,85 @@ pub(crate) fn dense_time(n: usize, cores: usize) -> f64 {
     SECONDS_PER_N3 * n.powi(3) / (1.0 + 0.7 * (capacity - 1.0)) + (cores - 1) as f64 * (5e-5 + 1e-9 * n * n)
 }
 
+/// The energy model of an SCF on integrals of this layout.
+fn model(layout: crate::planner::EriLayout) -> Model {
+    use crate::planner::EriLayout::*;
+    match layout {
+        S8Packed | Direct => Model::Exact,
+        Df | DfDirect => Model::Fitted,
+        DfGrid => Model::Seminumerical,
+    }
+}
+
+/// How the next J/K build of an SCF is made.
+struct Build {
+    /// From the full density, not from the change since the previous build.
+    full: bool,
+    tolerance: f64,
+    /// Accurate enough to accept convergence at the threshold asked about.
+    accurate: bool,
+}
+
+/// Which builds an SCF makes from full densities, and how accurately:
+///
+/// - exact integrals: changes of the density, with a full build every [`REBUILD`] iterations;
+/// - fitted integrals: full builds, less accurate far from convergence (J/K errors well below the
+///   current commutator do not slow convergence; such builds are not accumulated);
+/// - seminumerical K: changes of the density, on the coarse grid as long as what they add up to
+///   since the last full build on the fine grid is within the error budget (`change`). That full
+///   build is made as soon as the density's last step was that small, so the rest of the way is
+///   likely to stay within it, and again if it did not. With a single grid it is the first.
+struct Builds {
+    kind: BuildKind,
+    /// Densities of the last build on the fine grid.
+    fine: Option<Vec<Mat<f64>>>,
+    /// Densities of the previous iteration.
+    previous: Option<Vec<Mat<f64>>>,
+}
+
+#[derive(PartialEq)]
+enum BuildKind {
+    Exact,
+    Fitted,
+    Seminumerical { change: f64 },
+}
+
+impl Builds {
+    fn new(ints: second_order::Integrals) -> Builds {
+        let kind = match ints {
+            second_order::Integrals::Exact => BuildKind::Exact,
+            second_order::Integrals::Seminumerical { change } => BuildKind::Seminumerical { change },
+            _ => BuildKind::Fitted,
+        };
+        Builds { kind, fine: None, previous: None }
+    }
+
+    /// The build of `d` (per spin) in iteration `iter`, after a commutator of `err`.
+    fn next(&mut self, iter: usize, err: f64, conv: f64, d: &[Mat<f64>]) -> Build {
+        match self.kind {
+            BuildKind::Exact => Build { full: (iter - 1) % REBUILD == 0, tolerance: 0.0, accurate: true },
+            BuildKind::Fitted => {
+                let tolerance = (TOLERANCE_SHARE * err).min(1.0);
+                Build { full: true, tolerance, accurate: tolerance < 0.1 * conv }
+            }
+            BuildKind::Seminumerical { change } => {
+                let within = |from: &Option<Vec<Mat<f64>>>| match from {
+                    Some(from) => from.iter().zip(d).all(|(f, d)| max_abs(&(d - f)) <= change),
+                    None => change == f64::INFINITY,
+                };
+                let near = self.fine.is_some() && within(&self.fine);
+                let refine = !near && within(&self.previous);
+                self.previous = Some(d.to_vec());
+                if refine {
+                    self.fine = Some(d.to_vec());
+                }
+                let tolerance = if refine { 0.0 } else { jk_snk::COARSE_TOLERANCE };
+                Build { full: refine || iter == 1, tolerance, accurate: near || refine }
+            }
+        }
+    }
+}
+
 /// The SCF iteration: DIIS on the orthogonalized commutator Xᵀ(FDS − SDF)X, incremental J/K.
 ///
 /// Converged when the largest commutator element is below the orbital-gradient threshold of the
@@ -242,8 +325,7 @@ impl Edge for Scf {
             time_s: time,
             memory_bytes: ((2 * DIIS_SPACE + 8) as f64 * n * n * 8.0) as u64 + mo,
         };
-        let fitted = matches!(eri.layout, crate::planner::EriLayout::Df | crate::planner::EriLayout::DfDirect);
-        let model = if fitted { Model::Fitted } else { Model::Exact };
+        let model = model(eri.layout);
         Some((jk.then(dense), Shape::Scf { nbf: *nbf, nmo: *nmo, nocc, model, reference: *reference }))
     }
 
@@ -258,9 +340,9 @@ impl Edge for Scf {
         let ints = match eri {
             Value::Eri(Eri::Df(t)) => second_order::Integrals::Fitted(t),
             Value::Eri(Eri::DfDirect(_)) => second_order::Integrals::FittedDirect,
+            Value::Eri(Eri::DfGrid(t)) => second_order::Integrals::Seminumerical { change: t.change },
             _ => second_order::Integrals::Exact,
         };
-        let incremental = matches!(ints, second_order::Integrals::Exact);
         let conv = ctx.accuracy().scf_gradient();
         let jk = |ctx: &mut RunCtx, dv: &Mat<f64>| match ctx
             .run_sub(Kind::Jk, &[(Kind::Eri, eri), (Kind::Density, &Value::Mat(dv.clone()))])?
@@ -274,7 +356,11 @@ impl Edge for Scf {
         } else {
             open_shell::iterate(ctx, mol, s.mat(), h.mat(), x, d0.mat(), conv, ints, jk)?
         };
-        r.model = if incremental { Model::Exact } else { Model::Fitted };
+        r.model = match ints {
+            second_order::Integrals::Exact => Model::Exact,
+            second_order::Integrals::Seminumerical { .. } => Model::Seminumerical,
+            _ => Model::Fitted,
+        };
         Ok(Value::Scf(Box::new(r)))
     }
 }
@@ -295,7 +381,7 @@ fn iterate(
     mut jk: impl FnMut(&mut RunCtx, &Mat<f64>) -> Result<(Mat<f64>, Mat<f64>), String>,
 ) -> Result<ScfResult, String> {
     let enuc = mol.nuclear_repulsion();
-    let incremental = matches!(ints, second_order::Integrals::Exact);
+    let mut builds = Builds::new(ints);
     let nocc = mol.nelec() / 2;
     let mut d = d0.clone();
     let n = d.nrows();
@@ -310,14 +396,11 @@ fn iterate(
     // MAX_ITER iterations from the start and from every restart (rotation, second-order steps).
     for iter in 1..=MAX_ITER * (MAX_STABILITY_CHECKS + 2) {
         let t_iter = std::time::Instant::now();
-        if !incremental || (iter - 1) % REBUILD == 0 {
+        let build = builds.next(iter, err_max, conv, std::slice::from_ref(&d));
+        if build.full {
             (d_built, j, k) = (Mat::zeros(n, n), Mat::zeros(n, n), Mat::zeros(n, n));
         }
-        // J/K errors well below the current commutator do not slow convergence. Builds that use
-        // this (lower precision) are not accumulated incrementally, and convergence is only
-        // accepted from a build accurate to a tenth of the threshold.
-        let tolerance = if incremental { 0.0 } else { (TOLERANCE_SHARE * err_max).min(1.0) };
-        ctx.set_tolerance(tolerance);
+        ctx.set_tolerance(build.tolerance);
         let (dj, dk) = jk(ctx, &(&d - &d_built))?;
         ctx.set_tolerance(0.0);
         j += dj;
@@ -339,7 +422,7 @@ fn iterate(
         ));
         e_old = e;
 
-        if iter > 1 && err_max < conv && tolerance < 0.1 * conv {
+        if iter > 1 && err_max < conv && build.accurate {
             let (mo_energy, mo_coeff) = orthogonalize::solve(x, &f);
             // A minimum, or the way down from a saddle point (see `second_order.rs`).
             let gap = match (nocc.checked_sub(1), mo_energy.get(nocc)) {

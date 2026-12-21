@@ -27,8 +27,8 @@ use faer::{Mat, Scale};
 use super::diis::Diis;
 use super::linalg::{dot, max_abs};
 use super::open_response::OpenOrbitals;
-use super::{
-    DIIS_SPACE, MAX_ITER, MAX_STABILITY_CHECKS, REBUILD, ScfResult, TOLERANCE_SHARE, orthogonalize, second_order,
+use super::{Builds, 
+    DIIS_SPACE, MAX_ITER, MAX_STABILITY_CHECKS, ScfResult, orthogonalize, second_order,
     spin_density,
 };
 use crate::input::{Molecule, Reference};
@@ -95,7 +95,7 @@ pub(super) fn iterate(
         Reference::Restricted => unreachable!("closed shells take the closed-shell iteration"),
     };
     let enuc = mol.nuclear_repulsion();
-    let incremental = matches!(ints, second_order::Integrals::Exact);
+    let mut builds = Builds::new(ints);
     let (na, nb) = (mol.nalpha(), mol.nbeta());
     let n = d0.nrows();
     if na > x.ncols() {
@@ -116,11 +116,11 @@ pub(super) fn iterate(
     // MAX_ITER iterations from the start and from every restart (rotation, second-order steps).
     for iter in 1..=MAX_ITER * (MAX_STABILITY_CHECKS + 2) {
         let t_iter = std::time::Instant::now();
-        if !incremental || (iter - 1) % REBUILD == 0 {
+        let build = builds.next(iter, err_max, conv, &d);
+        if build.full {
             (built, j, k) = ([zero(), zero()], [zero(), zero()], [zero(), zero()]);
         }
-        let tolerance = if incremental { 0.0 } else { (TOLERANCE_SHARE * err_max).min(1.0) };
-        ctx.set_tolerance(tolerance);
+        ctx.set_tolerance(build.tolerance);
         for spin in 0..2 {
             // No β electrons: no β density, no J and K of it.
             if spin == 1 && nb == 0 {
@@ -167,7 +167,7 @@ pub(super) fn iterate(
         ));
         e_old = e;
 
-        if iter > 1 && err_max < conv && tolerance < 0.1 * conv {
+        if iter > 1 && err_max < conv && build.accurate {
             let (mo_energy, mo_coeff, beta, s2) = if rohf {
                 let (eps, c) = orthogonalize::solve(x, &fx);
                 let (eps, c) = rohf_occupation(eps, c, &f[0], na, nb);

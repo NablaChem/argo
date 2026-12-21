@@ -73,6 +73,8 @@ impl Edge for EriDirect {
                 cached_fraction: fraction,
                 disk_values: 0,
                 aux_work: 0.0,
+                points: [0; 2],
+                natm: 0,
             };
             out.push((cost, Shape::Eri(shape)));
         }

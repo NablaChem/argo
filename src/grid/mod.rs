@@ -55,6 +55,10 @@ impl Spec {
 /// Points per batch at most.
 pub const BATCH: usize = 128;
 
+/// Batches are filled up to a multiple of this with copies of their last point of weight 0, for
+/// code that works on groups of points.
+pub const GROUP: usize = 8;
+
 /// Points close to each other, coordinate by coordinate.
 #[derive(Clone, Debug)]
 pub struct Batch {
@@ -125,8 +129,11 @@ fn split(points: &mut [[f64; 4]], out: &mut Vec<Batch>) {
     let lo: [f64; 3] = std::array::from_fn(|k| points.iter().map(|p| p[k]).fold(f64::INFINITY, f64::min));
     let hi: [f64; 3] = std::array::from_fn(|k| points.iter().map(|p| p[k]).fold(f64::NEG_INFINITY, f64::max));
     if points.len() <= BATCH {
-        let x = std::array::from_fn(|k| points.iter().map(|p| p[k]).collect());
-        out.push(Batch { x, w: points.iter().map(|p| p[3]).collect(), lo, hi });
+        let full = points.len().next_multiple_of(GROUP);
+        let filled = |k: usize| (0..full).map(|i| points[i.min(points.len() - 1)][k]).collect();
+        let mut b = Batch { x: std::array::from_fn(filled), w: filled(3), lo, hi };
+        b.w[points.len()..].fill(0.0);
+        out.push(b);
         return;
     }
     let k = (0..3).max_by(|&a, &b| (hi[a] - lo[a]).total_cmp(&(hi[b] - lo[b]))).expect("three axes");
@@ -249,7 +256,7 @@ mod tests {
     fn grids_integrate_gaussians_on_every_atom() {
         let mol = water();
         let g = Grid::new(&mol, Spec { radial: 60, angular: [50, 110, 302, 434, 302] });
-        assert_eq!(g.points, g.batches.iter().map(Batch::len).sum::<usize>());
+        assert_eq!(g.points, g.batches.iter().flat_map(|b| &b.w).filter(|&&w| w > 0.0).count());
         for a in [0.2, 1.0, 30.0, 1000.0] {
             for c in &mol.coords_bohr {
                 let mut sum = 0.0;
@@ -283,7 +290,7 @@ mod tests {
     fn batches_hold_at_most_their_size_and_stay_inside_their_box() {
         let g = Grid::new(&water(), Spec { radial: 30, angular: [14, 26, 50, 110, 50] });
         for b in &g.batches {
-            assert!(!b.is_empty() && b.len() <= BATCH);
+            assert!(!b.is_empty() && b.len() <= BATCH && b.len() % GROUP == 0);
             for i in 0..b.len() {
                 assert!(b.distance(&[b.x[0][i], b.x[1][i], b.x[2][i]]) == 0.0);
             }
