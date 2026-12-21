@@ -1,2 +1,0 @@
-{"property": "energy", "value": -76.02663273485877, "tolerance": 1e-06, "source": "psi4 tests/scf-guess-read1/input.dat", "psi4_commit": "cded02e", "options": {"scf_type": "df", "d_convergence": 1e-06}, "cartesian": false, "notes": ""}
-{"property": "iterations", "value": 14, "source": "psi4 tests/scf-guess-read1/input.dat", "psi4_commit": "cded02e", "options": {"scf_type": "df", "d_convergence": 1e-06}, "cartesian": false, "notes": "Psi4 requires 5 < iterations < 15 (2 < it < 10 with soscf); value is largest allowed."}

@@ -48,10 +48,8 @@ Cu3 complex coordinates were evaluated/parsed with numpy/python from the script 
   occupation; in that case the energy belongs to the constrained (often excited) determinant and `irrep_nelec`
   is in `options`. Irrep names follow PySCF (C2v with the molecule in the yz plane, D2h/Dinfh/SO(3) labels).
 - Multiplicity in `argo.inp` is `spin+1` of the final molecule. `spin=-2` (alpha/beta swapped) gives multiplicity 3.
-- Density-fitted cases list `df` and `auxbasis`. `weigend` is PySCF's alias of def2-universal-jkfit. Cases marked
-  `PySCF default` use PySCF's default auxiliary basis for the orbital basis (not weigend).
 - Tests that compare the energy after a fixed number of cycles (partial convergence: ADIIS/EDIIS one-to-four cycles,
-  dynamic level shift, rollback, no-DIIS, `max_cycle=0`) are not included. Also not included (out of scope): ECP, ghost atoms, irrep/orbital occupation control,
+  dynamic level shift, rollback, no-DIIS, `max_cycle=0`) are not included. Also not included (out of scope): density fitting (the numbers carry the fitting error of PySCF's auxiliary basis), ECP, ghost atoms, irrep/orbital occupation control,
   QM/MM and other external perturbations.
 - Several PySCF assertions state the same energy for the same molecule (different integral handling, symmetry,
   `max_memory`, ...). They are merged into one case; the other lines are listed in `notes`.
@@ -67,24 +65,14 @@ Cu3 complex coordinates were evaluated/parsed with numpy/python from the script 
 | h2o-cc-pvdz-rohf-complex-guess | rohf | cc-pvdz | no | -76.026765673119627 | pyscf/scf/test/test_rhf.py:738 test_complex_orbitals |
 | h2o-cc-pvdz-rhf-cart | rhf | cc-pvdz | yes | -76.027107008870573 | pyscf/scf/test/test_rhf.py:426 test_nr_rhf_cart |
 | h2o-cc-pvdz-uhf-cart | uhf | cc-pvdz | yes | -76.027107008870573 | pyscf/scf/test/test_uhf.py:260 test_nr_uhf_cart |
-| h2o-cc-pvdz-uhf-cart-df-weigend | uhf | cc-pvdz | yes | -76.026760700636046 | pyscf/df/test/test_df_jk.py:70 test_uhf_cart |
-| h2o-cc-pvdz-rhf-df-weigend | rhf | cc-pvdz | no | -76.025936299701982 | pyscf/scf/test/test_h2o_vdz.py:71 test_nr_df_rhf |
-| h2o-cc-pvdz-uhf-df-weigend | uhf | cc-pvdz | no | -76.025936299702096 | pyscf/scf/test/test_h2o_vdz.py:92 test_nr_df_uhf |
-| h2o-cc-pvdz-rhf-df-default-aux | rhf | cc-pvdz | no | -76.026744737355 | examples/scf/20-density_fitting.py:38 example |
 | h2o-cc-pvdz-cation-rohf | rohf | cc-pvdz | no | -75.627354109594179 | pyscf/scf/test/test_rhf.py:434 test_nr_rohf |
-| h2o-cc-pvdz-cation-rohf-df-weigend | rohf | cc-pvdz | no | -75.626515724371899 | pyscf/scf/test/test_h2o_vdz.py:87 test_nr_df_rohf |
 | h2o-6-31g-triplet-rohf | rohf | 6-31g | no | -75.723654936331599 | pyscf/scf/test/test_rhf.py:406 test_scf_negative_spin |
 | h2o-6-31g-triplet-uhf | uhf | 6-31g | no | -75.726396909036637 | pyscf/scf/test/test_uhf.py:240 test_scf_negative_spin |
 | h2o-6-31g-rhf | rhf | 6-31g | no | -75.98394849812 | pyscf/scf/test/test_h2o.py:55 test_nr_rhf |
 | h2o-6-31g-uhf | uhf | 6-31g | no | -75.98394849812 | pyscf/scf/test/test_h2o.py:80 test_nr_uhf |
-| h2o-6-31g-rhf-df-weigend | rhf | 6-31g | no | -75.983210886950 | pyscf/scf/test/test_h2o.py:85 test_nr_df_rhf |
-| h2o-6-31g-uhf-df-weigend | uhf | 6-31g | no | -75.983210886950 | pyscf/scf/test/test_h2o.py:107 test_nr_df_uhf |
 | h2o-6-31g-cation-rohf | rohf | 6-31g | no | -75.578396379589748 | pyscf/scf/test/test_h2o.py:72 test_nr_rohf |
-| h2o-6-31g-cation-rohf-df-weigend | rohf | 6-31g | no | -75.5775921401438 | pyscf/scf/test/test_h2o.py:102 test_nr_df_rohf |
 | h2o-6-31g-cation-uhf | uhf | 6-31g | no | -75.58051984397145 | pyscf/soscf/test/test_newton_ah.py:173 test_nr_uhf |
 | h2o-6-31g-rohf-closed-shell | rohf | 6-31g | no | -75.983948498066198 | pyscf/scf/test/test_h2o.py:324 test_scanner |
-| h2o-6-31g-rhf-df-default-aux-newton | rhf | 6-31g | no | -75.983944727996 | pyscf/soscf/test/test_newton_ah.py:384 test_with_df |
-| h2o-6-31g-uhf-df-weigend-oz0p1 | uhf | 6-31g | no | -75.97901175977492 | pyscf/scf/test/test_h2o.py:321 test_scanner |
 | h2o-6-31g-rohf-closed-shell-oz0p1 | rohf | 6-31g | no | -75.97974371226907 | pyscf/scf/test/test_h2o.py:325 test_scanner |
 | h2o-stretched-6-31g-rhf-diis-restart | rhf | 6-31g | no | -75.44606939063496 | pyscf/scf/test/test_diis.py:89 test_diis_restart |
 | n2-cc-pvdz-rhf | rhf | cc-pvdz | no | -108.9298383856092 | pyscf/scf/test/test_rhf.py:542 test_n2_symm |
@@ -109,15 +97,11 @@ Cu3 complex coordinates were evaluated/parsed with numpy/python from the script 
 | h2-cc-pvdz-rhf-r0p9 | rhf | cc-pvdz | no | -1.1163913004438035 | pyscf/scf/test/test_rhf.py:784 test_as_scanner |
 | h2-cc-pvdz-rhf-r1p1 | rhf | cc-pvdz | no | -1.0811707843775884 | pyscf/scf/hf.py:1760 docstring of scf() |
 | h2o-ohh-cc-pvdz-rhf | rhf | cc-pvdz | no | -76.0167894720742 | pyscf/agf2/test/test_ragf2_h2o.py:45 test_ragf2_h2o_ground_state |
-| h2o-ohh-cc-pvdz-rhf-df-cc-pv5z-ri | rhf | cc-pvdz | no | -76.0167894720742 | pyscf/agf2/test/test_dfragf2_h2o.py:43 test_dfragf2_h2o_ground_state |
 | h2o-ohh-cation-cc-pvdz-uhf | uhf | cc-pvdz | no | -75.623975516256706 | pyscf/scf/uhf.py:533 docstring |
 | h2o-ohh-cation-cc-pvdz-rohf | rohf | cc-pvdz | no | -75.619358861084052 | pyscf/scf/hf_symm.py:677 docstring SymAdaptedROHF |
 | beh-cc-pvdz-uhf | uhf | cc-pvdz | no | -15.0910903300424 | pyscf/agf2/test/test_uagf2_beh.py:44 test_uagf2_beh_ground_state |
-| beh-cc-pvdz-uhf-df-cc-pv5z-ri | uhf | cc-pvdz | no | -15.0910903300424 | pyscf/agf2/test/test_dfuagf2_beh.py:43 test_dfuagf2_beh_ground_state |
 | hf-sto-3g-rhf-r1p1 | rhf | sto-3g | no | -98.552190448277955 | pyscf/scf/hf.py:1629 docstring as_scanner |
 | hf-sto-3g-rhf-r1p5 | rhf | sto-3g | no | -98.414750424294368 | pyscf/scf/hf.py:1631 docstring as_scanner |
-| hf-cc-pvdz-rhf-df-default-aux | rhf | cc-pvdz | no | -100.005306000435510 | pyscf/df/df_jk.py:64 docstring density_fit |
-| hf-cc-pvdz-uhf-df-default-aux | uhf | cc-pvdz | no | -100.005306000435510 | pyscf/df/df_jk.py:70 docstring density_fit |
 | cu3-cc-pvdz-rohf | rohf | cc-pvdz | no | -5668.38221757799 | examples/scf/12-fast_newton.py:67 example |
 
 ## PySCF HF numbers not taken, with reason

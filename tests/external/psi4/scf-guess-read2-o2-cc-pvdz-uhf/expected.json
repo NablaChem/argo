@@ -1,1 +1,0 @@
-{"property": "energy", "value": -149.6286212486728, "tolerance": 1e-06, "source": "psi4 tests/scf-guess-read2/input.dat", "psi4_commit": "cded02e", "options": {"scf_type": "df", "d_convergence": 1e-10, "guess": "sad"}, "cartesian": false, "notes": "Triplet O2, R=1.2 A."}

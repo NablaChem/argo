@@ -1,1 +1,0 @@
-{"property": "energy", "value": -74.9634059, "tolerance": 1e-06, "source": "psi4 tests/scf-upcast-custom-basis/input.dat", "psi4_commit": "cded02e", "options": {"d_convergence": 6}, "cartesian": false, "notes": ""}

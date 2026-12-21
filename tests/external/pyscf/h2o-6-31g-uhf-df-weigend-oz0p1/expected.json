@@ -1,1 +1,0 @@
-{"property":"energy","value":-75.97901175977492,"tolerance":5e-9,"source":"pyscf pyscf/scf/test/test_h2o.py:321 test_scanner","pyscf_commit":"026563e","options":{"df":true,"auxbasis":"weigend","symmetry":1,"charge":0,"spin":0},"cartesian":false,"notes":"Geometry mol1: O moved to z=0.1 (set_geom_), evaluated by the scanner after an earlier geometry."}

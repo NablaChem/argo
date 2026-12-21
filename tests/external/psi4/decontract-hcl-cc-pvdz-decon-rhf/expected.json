@@ -1,1 +1,0 @@
-{"property": "energy", "value": -460.08989223006836, "tolerance": 1e-09, "source": "psi4 tests/decontract/input.dat", "psi4_commit": "cded02e", "options": {"scf_type": "df", "df_basis_scf": "cc-pvdz-jkfit", "e_convergence": 1e-10}, "cartesian": false, "notes": "Basis cc-pVDZ with all contracted functions decontracted (-decon suffix); spherical as cc-pvdz."}

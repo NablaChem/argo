@@ -1,1 +1,0 @@
-{"property":"energy","value":-76.025936299702096,"tolerance":5e-10,"source":"pyscf pyscf/scf/test/test_h2o_vdz.py:92 test_nr_df_uhf","pyscf_commit":"026563e","options":{"conv_tol":1e-11,"df":true,"auxbasis":"weigend","charge":0,"spin":0},"cartesian":false,"notes":"Also pyscf/df/test/test_df_jk.py:64 test_uhf (-76.025936299702536, 8 places), :93 (symmetry)."}

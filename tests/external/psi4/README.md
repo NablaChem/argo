@@ -28,13 +28,14 @@ not exceed it), `source`, `psi4_commit`, `options` (Psi4 options that influence 
 functions, from `puream` of the test or the header of the `.gbs` file; null for mixed bases) and `notes` (ghost atoms,
 ECP, external charges, frozen/fractional occupations, mixed bases, level of approximation, ...).
 
-Important for comparisons: `scf_type` df, cd, dfdirj+cosx and dfdirj+link are not exact-integral values and are
-marked in `options`. Cartesian cases (6-31G*, 3-21G, ... in Psi4) differ from spherical results. Many cases need features
-argo does not have yet (Cartesian functions, ECP, external charges, mixed bases, X2C/ZORA, fractional occupations, MOM,
-field perturbations, ghost atoms); they are kept and described in `notes`.
+Only exact-integral references are included: `scf_type` pk (or direct, out_of_core). Cases with `scf_type` df, cd,
+dfdirj+cosx or dfdirj+link, or without `scf_type` (Psi4's default is df), are not: their numbers carry the fitting error
+of Psi4's choice of auxiliary basis. Cartesian cases (6-31G*, 3-21G, ... in Psi4) differ from spherical results. Cases needing
+features argo does not have yet (Cartesian functions, other basis sets, user-defined and mixed bases) are kept and
+described in `notes`.
 
-Cases: 92 (rhf 54, uhf 28, rohf 10). Tests that compare an energy after a fixed number of iterations (partial
-convergence, e.g. `sad-scf-type` with maxiter 2) are not included. Also not included (out of scope): ECP, ghost atoms, orbital occupation control
+Cases: 35. Tests that compare an energy after a fixed number of iterations (partial
+convergence, e.g. `sad-scf-type` with maxiter 2) are not included. Also not included (out of scope): density fitting and Cholesky (see above), ECP, ghost atoms, orbital occupation control
 (docc/socc, fractional occupation, MOM), perturbations (external charges, fields) and relativistic Hamiltonians (X2C, ZORA).
 
 ## Cases
@@ -42,95 +43,38 @@ convergence, e.g. `sad-scf-type` with maxiter 2) are not included. Also not incl
 | case | source | reference | basis | scf_type | properties |
 |---|---|---|---|---|---|
 | aediis-1-cdimidazole-3-21g-rhf | tests/aediis-1 | rhf | 3-21g | pk | energy |
-| basis-ecp-i-anion-3-21g-rhf | tests/basis-ecp | rhf | 3-21g | df | energy |
 | castup1-h2o-cc-pvdz-rhf | tests/castup1 | rhf | cc-pvdz | pk | energy,nuclear_repulsion_energy |
-| castup2-c-6-31gs-rhf-df-cartesian | tests/castup2 | rhf | 6-31g* | df | energy |
-| castup2-c-6-31gs-rhf-df-spherical | tests/castup2 | rhf | 6-31g* | df | energy |
 | castup2-c-6-31gs-rhf-pk-cartesian | tests/castup2 | rhf | 6-31g* | pk | energy |
 | castup2-c-6-31gs-rhf-pk-spherical | tests/castup2 | rhf | 6-31g* | pk | energy |
-| ddd-deriv-h2o-cc-pvdz-rhf | tests/ddd-deriv | rhf | cc-pvdz | df | energy |
-| decontract-hcl-cc-pvdz-decon-rhf | tests/decontract | rhf | cc-pvdz-decon | df | energy |
 | density-screen-1-h2o-aug-cc-pvdz-rhf | tests/density-screen-1 | rhf | aug-cc-pvdz | direct | energy |
-| dfscf-bz2-benzene-dimer-cc-pvdz-rhf | tests/dfscf-bz2 | rhf | cc-pvdz | df | energy,nuclear_repulsion_energy |
 | explicit-am-basis-ne-pvdz-rhf | tests/explicit-am-basis | rhf | custom | pk | energy |
-| frac-c-aug-cc-pvdz-uhf-neutral | tests/frac | uhf | aug-cc-pvdz | df | energy |
-| link-1-h2o-aug-cc-pvdz-rhf | tests/linK-1 | rhf | aug-cc-pvdz | dfdirj+link | energy,iterations |
-| link-3-benzyl-cation-6-31gs-rohf | tests/linK-3 | rohf | 6-31g* | dfdirj+link | energy,iterations |
-| link-3-benzyl-cation-6-31gs-uhf | tests/linK-3 | uhf | 6-31g* | dfdirj+link | energy,iterations |
 | mints10-h2-custom-basis-rhf | tests/mints10 | rhf | custom | pk | energy |
 | mints2-benzene-mixed-basis-rhf | tests/mints2 | rhf | mixed | pk | energy,nuclear_repulsion_energy |
 | mints2-bse-benzene-mixed-basis-rhf | tests/mints2-bse | rhf | mixed | pk | energy,nuclear_repulsion_energy |
-| mints6-alanine-cc-pvdz-rhf | tests/mints6 | rhf | cc-pvdz | df | energy,nuclear_repulsion_energy |
 | mom-h2o-cc-pvdz-rhf-ground | tests/mom | rhf | cc-pvdz | pk | energy,nuclear_repulsion_energy |
 | nbo-h2o-6-31pgd-rhf | tests/nbo | rhf | 6-31+g(d) | pk | energy |
 | nbo-h2o-cc-pvdz-rhf | tests/nbo | rhf | cc-pvdz | pk | energy |
-| props2-benzene-hydronium-r4-sto-3g-rhf | tests/props2 | rhf | sto-3g | df | energy,nuclear_repulsion_energy |
-| props2-benzene-hydronium-r5-sto-3g-rhf | tests/props2 | rhf | sto-3g | df | energy,nuclear_repulsion_energy |
-| props2-hydronium-r4-sto-3g-rhf | tests/props2 | rhf | sto-3g | df | energy,nuclear_repulsion_energy |
-| props2-hydronium-r5-sto-3g-rhf | tests/props2 | rhf | sto-3g | df | energy,nuclear_repulsion_energy |
 | sad1-h2o-90deg-cc-pvdz-rhf | tests/sad1 | rhf | cc-pvdz | direct | energy,nuclear_repulsion_energy |
-| scf-auto-cholesky-ch4-custom-basis-rhf | tests/scf-auto-cholesky | rhf | custom | default (df requested) | energy |
 | scf-bz2-benzene-dimer-cc-pvdz-rhf | tests/scf-bz2 | rhf | cc-pvdz | out_of_core | energy,nuclear_repulsion_energy |
-| scf-cholesky-basis-benzene-anion-daug-pcseg-1-uhf-canonical | tests/scf-cholesky-basis | uhf | custom | df | energy |
-| scf-cholesky-basis-benzene-anion-daug-pcseg-1-uhf-chol1e-10 | tests/scf-cholesky-basis | uhf | custom | df | energy |
-| scf-cholesky-basis-benzene-anion-daug-pcseg-1-uhf-chol1e-11 | tests/scf-cholesky-basis | uhf | custom | df | energy |
-| scf-cholesky-basis-benzene-anion-daug-pcseg-1-uhf-chol1e-4 | tests/scf-cholesky-basis | uhf | custom | df | energy |
-| scf-cholesky-basis-benzene-anion-daug-pcseg-1-uhf-chol1e-5 | tests/scf-cholesky-basis | uhf | custom | df | energy |
-| scf-cholesky-basis-benzene-anion-daug-pcseg-1-uhf-chol1e-6 | tests/scf-cholesky-basis | uhf | custom | df | energy |
-| scf-cholesky-basis-benzene-anion-daug-pcseg-1-uhf-chol1e-7 | tests/scf-cholesky-basis | uhf | custom | df | energy |
-| scf-cholesky-basis-benzene-anion-daug-pcseg-1-uhf-chol1e-8 | tests/scf-cholesky-basis | uhf | custom | df | energy |
-| scf-cholesky-basis-benzene-anion-daug-pcseg-1-uhf-chol1e-9 | tests/scf-cholesky-basis | uhf | custom | df | energy |
 | scf-coverage-li-anion-cc-pvdz-rhf | tests/scf-coverage | rhf | cc-pvdz | out_of_core | energy |
-| scf-coverage-water-cc-pvdz-rhf | tests/scf-coverage | rhf | cc-pvdz | df | energy |
 | scf-dipder-c2h4-dz-rhf | tests/scf-dipder | rhf | dz | pk | energy |
-| scf-guess-read1-h2o-cation-cc-pvdz-uhf | tests/scf-guess-read1 | uhf | cc-pvdz | df | energy,iterations |
-| scf-guess-read1-h2o-cc-pvdz-rhf | tests/scf-guess-read1 | rhf | cc-pvdz | df | energy,iterations |
-| scf-guess-read2-o2-cc-pvdz-rhf | tests/scf-guess-read2 | rhf | cc-pvdz | df | energy |
-| scf-guess-read2-o2-cc-pvdz-rohf | tests/scf-guess-read2 | rohf | cc-pvdz | df | energy |
-| scf-guess-read2-o2-cc-pvdz-uhf | tests/scf-guess-read2 | uhf | cc-pvdz | df | energy |
-| scf-guess-read3-ne2-aug-pcseg-2-rohf | tests/scf-guess-read3 | rohf | aug-pcseg-2 | df | energy |
-| scf-guess-read3-ne2-aug-pcseg-2-uhf | tests/scf-guess-read3 | uhf | aug-pcseg-2 | df | energy |
 | scf-hess1-h2o-sto-3g-rhf | tests/scf-hess1 | rhf | sto-3g | pk | energy |
 | scf-hess2-h2o-sto-3g-uhf | tests/scf-hess2 | uhf | sto-3g | pk | energy |
-| scf-level-shift-rohf-bo-pcseg-1-rohf | tests/scf-level-shift-rohf | rohf | pcseg-1 | df (psi4 default) | energy |
-| scf-level-shift-uhf-ho3-pcseg-0-uhf | tests/scf-level-shift-uhf | uhf | pcseg-0 | df (psi4 default) | energy |
-| scf-occ-na-cation-sto-3g-rhf | tests/scf-occ | rhf | sto-3g | df (psi4 default) | energy |
 | scf-soscf-start-cr-6-31g-uhf | tests/scf-soscf-start | uhf | 6-31g | pk | energy |
-| scf-upcast-custom-basis-h2o-cc-pvdz-rhf | tests/scf-upcast-custom-basis | rhf | cc-pvdz | df (psi4 default) | energy |
-| scf-upcast-custom-basis-h2o-sto-3g-rhf | tests/scf-upcast-custom-basis | rhf | sto-3g | df (psi4 default) | energy |
 | scf1-bh-cc-pvqz-rhf | tests/scf1 | rhf | cc-pvqz | direct | energy,nuclear_repulsion_energy |
-| scf2-h2o-cc-pvtz-rhf | tests/scf2 | rhf | cc-pvtz | df | energy,iterations,nuclear_repulsion_energy |
 | scf4-h2o-r0p9-a102-cc-pvdz-rhf | tests/scf4 | rhf | cc-pvdz | pk | energy,nuclear_repulsion_energy |
 | scf4-h2o-r0p9-a104-cc-pvdz-rhf | tests/scf4 | rhf | cc-pvdz | pk | energy,nuclear_repulsion_energy |
 | scf4-h2o-r1p0-a102-cc-pvdz-rhf | tests/scf4 | rhf | cc-pvdz | pk | energy,nuclear_repulsion_energy |
 | scf4-h2o-r1p0-a104-cc-pvdz-rhf | tests/scf4 | rhf | cc-pvdz | pk | energy,nuclear_repulsion_energy |
 | scf4-h2o-r1p1-a102-cc-pvdz-rhf | tests/scf4 | rhf | cc-pvdz | pk | energy,nuclear_repulsion_energy |
 | scf4-h2o-r1p1-a104-cc-pvdz-rhf | tests/scf4 | rhf | cc-pvdz | pk | energy,nuclear_repulsion_energy |
-| scf5-o2-singlet-rhf-cc-pvtz-cosx | tests/scf5 | rhf | cc-pvtz | dfdirj+cosx | energy |
-| scf5-o2-singlet-rhf-cc-pvtz-df | tests/scf5 | rhf | cc-pvtz | df | energy |
-| scf5-o2-singlet-rhf-cc-pvtz-link | tests/scf5 | rhf | cc-pvtz | dfdirj+link | energy |
 | scf5-o2-singlet-rhf-cc-pvtz-pk | tests/scf5 | rhf | cc-pvtz | pk | energy,nuclear_repulsion_energy |
-| scf5-o2-singlet-uhf-cc-pvtz-cosx | tests/scf5 | uhf | cc-pvtz | dfdirj+cosx | energy |
-| scf5-o2-singlet-uhf-cc-pvtz-df | tests/scf5 | uhf | cc-pvtz | df | energy |
-| scf5-o2-singlet-uhf-cc-pvtz-link | tests/scf5 | uhf | cc-pvtz | dfdirj+link | energy |
 | scf5-o2-singlet-uhf-cc-pvtz-pk | tests/scf5 | uhf | cc-pvtz | pk | energy |
-| scf5-o2-triplet-rohf-cc-pvtz-cosx | tests/scf5 | rohf | cc-pvtz | dfdirj+cosx | energy |
-| scf5-o2-triplet-rohf-cc-pvtz-df | tests/scf5 | rohf | cc-pvtz | df | energy |
-| scf5-o2-triplet-rohf-cc-pvtz-link | tests/scf5 | rohf | cc-pvtz | dfdirj+link | energy |
 | scf5-o2-triplet-rohf-cc-pvtz-pk | tests/scf5 | rohf | cc-pvtz | pk | energy |
-| scf5-o2-triplet-uhf-cc-pvtz-cosx | tests/scf5 | uhf | cc-pvtz | dfdirj+cosx | energy |
-| scf5-o2-triplet-uhf-cc-pvtz-df | tests/scf5 | uhf | cc-pvtz | df | energy |
-| scf5-o2-triplet-uhf-cc-pvtz-link | tests/scf5 | uhf | cc-pvtz | dfdirj+link | energy |
 | scf5-o2-triplet-uhf-cc-pvtz-pk | tests/scf5 | uhf | cc-pvtz | pk | energy |
-| soscf-large-benzene-cc-pvdz-rhf | tests/soscf-large | rhf | cc-pvdz | df | energy |
-| soscf-ref-o2-singlet-rhf-cc-pvdz-df | tests/soscf-ref | rhf | cc-pvdz | df | energy |
 | soscf-ref-o2-singlet-rhf-cc-pvdz-pk | tests/soscf-ref | rhf | cc-pvdz | pk | energy |
-| soscf-ref-o2-triplet-rohf-cc-pvdz-df | tests/soscf-ref | rohf | cc-pvdz | df | energy |
 | soscf-ref-o2-triplet-rohf-cc-pvdz-pk | tests/soscf-ref | rohf | cc-pvdz | pk | energy |
-| soscf-ref-o2-triplet-uhf-cc-pvdz-df | tests/soscf-ref | uhf | cc-pvdz | df | energy |
 | soscf-ref-o2-triplet-uhf-cc-pvdz-pk | tests/soscf-ref | uhf | cc-pvdz | pk | energy |
-| tu1-h2o-energy-cc-pvdz-rhf | tests/tu1-h2o-energy | rhf | cc-pvdz | df | energy |
-| tu2-ch2-energy-6-31gss-uhf | tests/tu2-ch2-energy | uhf | 6-31g** | df | energy |
 | x2c2-h2o-cc-pvdz-dk-rhf-nonrelativistic | tests/x2c2 | rhf | cc-pvdz-dk | pk | energy,nuclear_repulsion_energy |
 | zora-ne2-3-21g-rhf-nonrelativistic | tests/zora | rhf | 3-21g | pk | energy |
 

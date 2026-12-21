@@ -1,1 +1,0 @@
-{"property": "energy", "value": -76.02663273410671, "tolerance": 1e-06, "source": "psi4 tests/tu1-h2o-energy/input.dat", "psi4_commit": "cded02e", "options": {"scf_type": "df"}, "cartesian": false, "notes": "Same molecule/value as ddd-deriv and psithon2 (built-in energy)."}

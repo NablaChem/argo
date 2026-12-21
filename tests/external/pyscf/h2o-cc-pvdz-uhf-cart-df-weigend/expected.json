@@ -1,1 +1,0 @@
-{"property":"energy","value":-76.026760700636046,"tolerance":5e-9,"source":"pyscf pyscf/df/test/test_df_jk.py:70 test_uhf_cart","pyscf_commit":"026563e","options":{"cart":true,"df":true,"auxbasis":"weigend","charge":0,"spin":0},"cartesian":true,"notes":"Density fitting with auxbasis 'weigend' (def2-universal-jkfit alias in PySCF); Cartesian AOs."}

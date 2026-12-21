@@ -1,1 +1,0 @@
-{"property":"energy","value":-75.983210886950,"tolerance":5e-10,"source":"pyscf pyscf/scf/test/test_h2o.py:107 test_nr_df_uhf","pyscf_commit":"026563e","options":{"conv_tol":1e-11,"df":true,"auxbasis":"weigend","charge":0,"spin":0},"cartesian":false,"notes":""}

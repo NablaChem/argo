@@ -1,1 +1,0 @@
-{"property": "energy", "value": -37.68776054577717, "tolerance": 1e-08, "source": "psi4 tests/frac/input.dat", "psi4_commit": "cded02e", "options": {"scf_type": "df", "symmetry": "c1"}, "cartesian": false, "notes": "Neutral carbon triplet, ordinary UHF (Nelec 6.0 point of the frac scan)."}
