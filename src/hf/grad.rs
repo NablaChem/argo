@@ -26,10 +26,40 @@ use crate::planner::{Edge, Estimate, Kind, Model, PlanCtx, RunCtx, Shape, Value}
 /// Derivative contributions below this share of the integral threshold are skipped.
 pub(super) const DERIV_SCREEN: f64 = 1e-2;
 
-/// Seconds per (pair work)² / 2 for a pass of first (second) derivative integrals: rough, relative
-/// to the integrals themselves.
-pub(super) const FIRST_FACTOR: f64 = 6.0;
-pub(super) const SECOND_FACTOR: f64 = 30.0;
+/// Time of a pass of first (second) derivative integrals relative to the integrals themselves,
+/// measured on a Ryzen 5 3600; three-index second derivatives gain less from shared work.
+pub(super) const FIRST_FACTOR: f64 = 5.1;
+pub(super) const SECOND_FACTOR: f64 = 18.0;
+pub(super) const SECOND_FACTOR_FITTED: f64 = 24.0;
+
+/// Setting up the derivative integrals' classes: seconds for first and second derivatives.
+const SECONDS_SETUP: [f64; 2] = [1e-2, 4e-2];
+
+/// Shares of every further core put to use: exact and fitted derivatives.
+pub(super) const EFFICIENCY: f64 = 0.74;
+const EFFICIENCY_FITTED: f64 = 0.6;
+
+/// Bytes of the one-electron derivatives while `one_deriv::first` makes them: ∂S and ∂h for every
+/// coordinate, on every core.
+pub(super) fn one_electron_bytes(natm: usize, n: usize, cores: usize) -> u64 {
+    (cores * 6 * natm * n * n * 8) as u64
+}
+
+/// Bytes of work space of derivative integrals of `order` 1 or 2: the class tables once and
+/// buffers per core. They grow steeply with the angular momentum (measured in cc-pVDZ to cc-pVQZ).
+pub(super) fn work_bytes(lmax: usize, order: usize, cores: usize) -> u64 {
+    let g = if order == 2 { 95e6 } else { 22e6 };
+    (g * 6.5f64.powi(lmax as i32 - 4) * (cores + 1) as f64) as u64
+}
+
+/// The most cores on which a gradient that needs `memory(cores)` fits in what the plan may use (a
+/// tenth is left to the values kept meanwhile), and its memory.
+fn cores_within(ctx: &mut PlanCtx, memory: impl Fn(usize) -> u64) -> (usize, u64) {
+    let limit = ctx.memory_bytes() - ctx.memory_bytes() / 10;
+    let cores = (1..=ctx.cores()).rev().find(|&c| memory(c) <= limit).unwrap_or(1);
+    ctx.use_cores(cores);
+    (cores, memory(cores))
+}
 
 pub struct GradExact;
 
@@ -47,15 +77,19 @@ impl Edge for GradExact {
     }
 
     fn estimate(&self, inputs: &[&Shape], ctx: &mut PlanCtx) -> Option<(Estimate, Shape)> {
-        let [Shape::Molecule { natm, .. }, Shape::Basis { nbf, screened_pair_work: w, .. }, Shape::Scf { .. }] = inputs
+        let [Shape::Molecule { natm, .. }, Shape::Basis { nbf, lmax, screened_pair_work: w, .. }, Shape::Scf { .. }] = inputs
         else {
             return None;
         };
         let serial = FIRST_FACTOR * crate::integrals::SECONDS_PER_WORK2 * w * w / 2.0;
+        // The one-electron derivatives are kept while the integrals are made.
+        let (cores, memory_bytes) = cores_within(ctx, |c| {
+            one_electron_bytes(*natm, *nbf, c).max(one_electron_bytes(*natm, *nbf, 1) + work_bytes(*lmax, 1, c))
+        });
         let cost = Estimate {
             disk_bytes: 0,
-            time_s: crate::par::wall_time(serial, ctx.cores(), 0.9),
-            memory_bytes: (ctx.cores() * 3 * natm * 8 + 4 * nbf * nbf * 8) as u64,
+            time_s: SECONDS_SETUP[0] + crate::par::wall_time(serial, cores, EFFICIENCY),
+            memory_bytes,
         };
         Some((cost, Shape::Gradient { natm: *natm, model: Model::Exact }))
     }
@@ -99,7 +133,7 @@ impl Edge for HessExact {
     fn estimate(&self, inputs: &[&Shape], ctx: &mut PlanCtx) -> Option<(Estimate, Shape)> {
         let [
             Shape::Molecule { natm, .. },
-            Shape::Basis { nbf, screened_pair_work: w, .. },
+            Shape::Basis { nbf, lmax, screened_pair_work: w, .. },
             Shape::Scf { nmo, nocc, reference: Reference::Restricted, .. },
         ] = inputs
         else {
@@ -110,12 +144,16 @@ impl Edge for HessExact {
         let ints = (FIRST_FACTOR + SECOND_FACTOR + 2.0) * crate::integrals::SECONDS_PER_WORK2 * w * w / 2.0;
         let flops = 4.0 * n * n * n * n * no + nov * nov * nov / 3.0 + 2.0 * (nm * no).powi(2) * nov;
         let serial = ints + crate::integrals::SECONDS_PER_FLOP * flops;
-        let memory =
-            8.0 * ((nm * no).powi(2) + 2.0 * nov * nm * no + n * n * nm * no / 2.0 + 6.0 * (*natm as f64) * n * n);
+        // Derivative integrals: J and K derivatives on every core. MO integrals: the
+        // half-transformed ones twice (as rows, then as a matrix), and the transformed ones.
+        let one = one_electron_bytes(*natm, *nbf, 1);
+        let derivatives = one_electron_bytes(*natm, *nbf, ctx.cores() + 1) + work_bytes(*lmax, 2, ctx.cores());
+        let mo = 8.0 * (n * (n + 1.0) * nm * no + (nm * no).powi(2) + nov * nov);
+        let memory = derivatives.max(mo as u64 + 3 * one / 2);
         let cost = Estimate {
             disk_bytes: 0,
-            time_s: crate::par::wall_time(serial, ctx.cores(), 0.8),
-            memory_bytes: memory as u64,
+            time_s: SECONDS_SETUP[1] + crate::par::wall_time(serial, ctx.cores(), EFFICIENCY),
+            memory_bytes: memory,
         };
         Some((cost, Shape::Hessian { natm: *natm, model: Model::Exact }))
     }
@@ -150,7 +188,7 @@ impl Edge for HessExact {
 
 /// Rough cost of the fitted derivatives: three-index derivative integrals (first and, for the
 /// Hessian, second) and the dense algebra over auxiliary functions.
-fn fitted_cost(inputs: &[&Shape], hessian: bool, ctx: &PlanCtx) -> Option<(Estimate, usize)> {
+fn fitted_cost(inputs: &[&Shape], hessian: bool, ctx: &mut PlanCtx) -> Option<(Estimate, usize)> {
     let [
         Shape::Molecule { natm, .. },
         Shape::Basis { nbf, screened_pair_work: w, .. },
@@ -165,7 +203,7 @@ fn fitted_cost(inputs: &[&Shape], hessian: bool, ctx: &PlanCtx) -> Option<(Estim
     }
     let (n, na, no, nm, m) = (*nbf as f64, *naux as f64, *nocc as f64, *nmo as f64, 3.0 * *natm as f64);
     let nv = nm - no;
-    let factor = if hessian { FIRST_FACTOR + SECOND_FACTOR + 1.0 } else { FIRST_FACTOR + 1.0 };
+    let factor = if hessian { FIRST_FACTOR + SECOND_FACTOR_FITTED + 1.0 } else { FIRST_FACTOR + 1.0 };
     let ints = factor * crate::integrals::SECONDS_PER_WORK3 * w * aux_work;
     let npair = no * (no + 1.0) / 2.0;
     let flops = if hessian {
@@ -180,28 +218,32 @@ fn fitted_cost(inputs: &[&Shape], hessian: bool, ctx: &PlanCtx) -> Option<(Estim
         na * 4.0 * n * n * no
     };
     let serial = ints + crate::integrals::SECONDS_PER_FLOP * flops;
-    // Open shells (gradients only): measured at half the closed-shell model (radicals of 3 to 14
-    // atoms, 1 and 4 cores), the integrals contracted with both spins at once.
-    let serial = if *reference == Reference::Restricted { serial } else { 0.5 * serial };
-    let memory = if hessian {
+    let (cores, memory) = if hessian {
         // B over (all, occupied) and (virtual, virtual), Z over (occupied, occupied); then the
         // larger of the skeleton's t^x and the response's orbital Hessian with its helpers.
         let skeleton = na * m * npair + 3.0 * na * na;
         let (aoo, boo) = (no * no * nv * no, nm * no * no * no);
         let response = (nv * no).powi(2) + aoo + boo + aoo.max(boo);
-        // (And the one-electron derivatives of all coordinates in the AO basis.)
-        8.0 * (na * nm * no + na * no * no + na * nv * nv + skeleton.max(response) + 2.0 * m * n * n)
-            + (ctx.cores() as f64) * 128e6
+        // (And the one-electron derivatives of all coordinates in the AO basis; about half of what
+        // making them on every core took stays with the allocator.)
+        let memory = 8.0 * (na * nm * no + na * no * no + na * nv * nv + skeleton.max(response) + 2.0 * m * n * n)
+            + 0.5 * one_electron_bytes(*natm, *nbf, ctx.cores()) as f64
+            + 4e7;
+        (ctx.cores(), memory as u64)
     } else {
         // Occupied-block MO integrals (B and Z), the metric and its factor, and per core the
         // integrals of an auxiliary shell as dense matrices (up to 9 functions) and its Γ.
-        8.0 * (2.0 * na * no * no + 2.0 * na * na + ctx.cores() as f64 * 18.0 * n * n)
+        // Before that, the one-electron derivatives.
+        let arrays = 8.0 * (2.0 * na * no * no + 2.0 * na * na);
+        cores_within(ctx, |c| {
+            arrays as u64 + one_electron_bytes(*natm, *nbf, c).max((c * 18 * nbf * nbf * 8) as u64)
+        })
     };
     Some((
         Estimate {
             disk_bytes: 0,
-            time_s: crate::par::wall_time(serial, ctx.cores(), 0.8),
-            memory_bytes: memory as u64,
+            time_s: SECONDS_SETUP[hessian as usize] + crate::par::wall_time(serial, cores, EFFICIENCY_FITTED),
+            memory_bytes: memory,
         },
         *natm,
     ))
@@ -224,9 +266,6 @@ impl Edge for GradDf {
 
     fn estimate(&self, inputs: &[&Shape], ctx: &mut PlanCtx) -> Option<(Estimate, Shape)> {
         let (cost, natm) = fitted_cost(inputs, false, ctx)?;
-        // (Open shells: the occupied blocks of both spins, about twice the work.)
-        let open = matches!(inputs[3], Shape::Scf { reference, .. } if *reference != Reference::Restricted);
-        let cost = if open { Estimate { time_s: 2.0 * cost.time_s, ..cost } } else { cost };
         Some((cost, Shape::Gradient { natm, model: Model::Fitted }))
     }
 

@@ -13,13 +13,17 @@ use faer::Mat;
 use crate::integrals::{Direct, EriWork};
 use crate::planner::{Edge, Eri, EriLayout, Estimate, Kind, PlanCtx, RunCtx, Shape, Value};
 
-/// Seconds per kept integral value read and added to J and K: measured 2.2e-9 (benzene,
-/// cc-pVTZ, all integrals kept).
-const SECONDS_PER_VALUE: f64 = 2.2e-9;
+/// Seconds per kept integral value read and added to J and K: measured 3.0e-9 to
+/// 3.4e-9 on a Ryzen 5 3600 (water to benzene, all integrals kept).
+const SECONDS_PER_VALUE: f64 = 3.2e-9;
 
-/// Share of every further core the build puts to use: measured 0.87 (glycine, cc-pVDZ) and above
-/// 1 (benzene, cc-pVTZ) on 4 and 10 cores.
-const EFFICIENCY: f64 = 0.9;
+/// Share of every further core the build puts to use: measured on 6 and 10
+/// threads of a Ryzen 5 3600.
+const EFFICIENCY: f64 = 0.72;
+
+/// Work of the integrals computed again by a build against that of all significant ones: density
+/// changes screen some away. Measured on a Ryzen 5 3600.
+const RECOMPUTED: f64 = 0.62;
 
 pub struct JkDirect;
 
@@ -43,7 +47,7 @@ impl Edge for JkDirect {
         }
         let w = eri.screened_pair_work;
         let n = *nbf as f64;
-        let compute = crate::integrals::SECONDS_PER_WORK2 * w * w / 2.0 * (1.0 - eri.cached_fraction);
+        let compute = RECOMPUTED * crate::integrals::SECONDS_PER_WORK2 * w * w / 2.0 * (1.0 - eri.cached_fraction);
         // J and K, and an accumulator pair per core.
         let (cores, time) = crate::par::best_cores(ctx.cores(), |c| {
             crate::par::wall_time(compute + SECONDS_PER_VALUE * eri.values as f64, c, EFFICIENCY)

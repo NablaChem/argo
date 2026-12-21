@@ -14,11 +14,11 @@ use super::{orthogonalize, spin_density};
 use crate::input::Reference;
 use crate::planner::{Edge, Estimate, Kind, PlanCtx, RunCtx, Shape, Value};
 
-/// Typical SCF iterations from this guess.
-const SCF_ITERATIONS: usize = 18;
+/// SCF iterations from this guess beyond those from superposed atomic densities.
+const MORE_ITERATIONS: usize = 4;
 
-/// One diagonalization: seconds per n³. Rough; to be calibrated.
-const SECONDS_PER_N3: f64 = 3.0e-9;
+/// One diagonalization: seconds per n³. Measured on a Ryzen 5 3600.
+const SECONDS_PER_N3: f64 = 1.5e-9;
 
 pub struct CoreGuess;
 
@@ -35,7 +35,7 @@ impl Edge for CoreGuess {
         Kind::Density
     }
 
-    fn estimate(&self, inputs: &[&Shape], _: &mut PlanCtx) -> Option<(Estimate, Shape)> {
+    fn estimate(&self, inputs: &[&Shape], ctx: &mut PlanCtx) -> Option<(Estimate, Shape)> {
         let [Shape::Molecule { nelec, multiplicity, reference, .. }, _, Shape::Orthogonalizer { nbf, nmo }] = inputs else {
             return None;
         };
@@ -50,7 +50,7 @@ impl Edge for CoreGuess {
         let n = *nbf as f64;
         let cost =
             Estimate { disk_bytes: 0, time_s: SECONDS_PER_N3 * n.powi(3), memory_bytes: (4.0 * n * n * 8.0) as u64 };
-        Some((cost, Shape::Density { nbf: *nbf, nocc: nalpha, scf_iterations: SCF_ITERATIONS }))
+        Some((cost, Shape::Density { nbf: *nbf, nocc: nalpha, scf_iterations: super::guess_sad::scf_iterations(ctx.accuracy()) + MORE_ITERATIONS }))
     }
 
     fn run(&self, inputs: &[&Value], _: &mut RunCtx) -> Result<Value, String> {

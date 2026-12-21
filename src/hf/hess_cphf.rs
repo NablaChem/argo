@@ -21,23 +21,24 @@ use crate::integrals::one_deriv;
 use crate::planner::{Accuracy, Edge, Eri, EriLayout, Estimate, Kind, Model, PlanCtx, RunCtx, Shape, Value};
 
 /// J/K builds of the response, expected: the occupied block, the start and the iterations to the
-/// residual the accuracy asks for (measured on the cc-pVDZ water octamer: 8 builds at
-/// spectroscopic accuracy, 6 at chemical).
+/// residual the accuracy asks for (measured on closed shells of 3 to 32 atoms: 8 to 10
+/// builds at spectroscopic accuracy, 6 to 8 at chemical).
 fn response_builds(accuracy: Accuracy) -> f64 {
     match accuracy {
-        Accuracy::Spectroscopic => 8.0,
-        Accuracy::Chemical => 6.0,
-        _ => 5.0,
+        Accuracy::Spectroscopic => 10.0,
+        Accuracy::Chemical => 8.0,
+        _ => 6.0,
     }
 }
 
-/// Open shells against a closed shell of the same size: two densities per coordinate in every
-/// J/K build and Fock derivative, and more iterations, but half the occupied orbitals each.
-/// Measured: 0.4–0.7 of the estimates with 2.5 (radicals of 3 to 14 atoms, 1 and 4 cores).
-const OPEN_FACTOR: f64 = 1.25;
+/// Response of an open shell against a closed shell of the same size: two densities per coordinate
+/// in every J/K build, and more iterations (radicals and anions of 5 to 14 atoms). The derivative
+/// integrals take the same time.
+const OPEN_FACTOR: f64 = 3.0;
 
 /// Seconds per integral value added into J and K of one more density.
-const SECONDS_PER_DIGEST: f64 = 0.75e-9;
+/// (Ryzen 5 3600.)
+const SECONDS_PER_DIGEST: f64 = 1.2e-9;
 
 /// How the work is split to fit in memory.
 #[derive(Debug, PartialEq)]
@@ -50,7 +51,8 @@ struct Layout {
     memory_bytes: u64,
 }
 
-/// The largest batches that fit in `memory` next to the integrals the SCF kept (`kept_bytes`).
+/// The largest batches that fit in `memory` next to the integrals the SCF kept and the work space
+/// of the derivative integrals (together `kept_bytes`).
 fn layout(natm: usize, n: usize, nmo: usize, nocc: usize, kept_bytes: u64, memory: u64, cores: usize) -> Option<Layout> {
     let (n2, nx) = ((n * n * 8) as u64, 3 * natm as u64);
     // Per coordinate: h1, s1, U_oo, its response, the right-hand side, U, v[U], r, z and p.
@@ -94,7 +96,7 @@ impl Edge for HessExactCphf {
     fn estimate(&self, inputs: &[&Shape], ctx: &mut PlanCtx) -> Option<(Estimate, Shape)> {
         let [
             Shape::Molecule { natm, .. },
-            Shape::Basis { nbf, screened_pair_work: w, screened_pair_functions: spf, .. },
+            Shape::Basis { nbf, lmax, screened_pair_work: w, screened_pair_functions: spf, .. },
             Shape::Scf { nmo, nocc, model: Model::Exact, reference, .. },
             eri @ Shape::Eri(e),
         ] = inputs
@@ -108,14 +110,15 @@ impl Edge for HessExactCphf {
         // coordinate, and about twice the work (see `open_factor`).
         let open = *reference != Reference::Restricted;
         let nocc = if open { 2 * nmo } else { *nocc };
-        let l = layout(*natm, *nbf, *nmo, nocc, eri.bytes(), ctx.memory_bytes(), ctx.cores())?;
+        let work = super::grad::work_bytes(*lmax, 2, ctx.cores());
+        let l = layout(*natm, *nbf, *nmo, nocc, eri.bytes() + work, ctx.memory_bytes(), ctx.cores())?;
         let w2 = crate::integrals::SECONDS_PER_WORK2 * w * w / 2.0;
         let nx = 3 * natm;
         // Fock derivatives: a quartet is visited once per batch holding one of its atoms.
         let batches = natm.div_ceil(l.atoms) as f64;
         // (All in one batch: one pass for both.)
         let ints = if l.atoms == *natm {
-            (super::grad::SECOND_FACTOR + super::grad::FIRST_FACTOR + 2.0) * w2
+            (super::grad::SECOND_FACTOR + super::grad::FIRST_FACTOR) * w2
         } else {
             (super::grad::SECOND_FACTOR * 1.1 + super::grad::FIRST_FACTOR * batches.min(2.5)) * w2
         };
@@ -125,11 +128,14 @@ impl Edge for HessExactCphf {
         let passes = nx.div_ceil(l.densities) as f64;
         let build = passes * (1.0 - e.cached_fraction) * w2 + nx as f64 * values * SECONDS_PER_DIGEST;
         let dense = crate::integrals::SECONDS_PER_FLOP * (nx * nx * nmo * nocc * 2 + nx * 6 * nbf * nbf * nocc) as f64;
-        let serial = ints + response_builds(ctx.accuracy()) * build + dense;
-        let serial = if open { OPEN_FACTOR * serial } else { serial };
+        let response = response_builds(ctx.accuracy()) * build + dense;
+        let serial = ints + if open { OPEN_FACTOR * response } else { response };
+        // Either the one-electron derivatives on every core, or the batches and the integrals' buffers.
+        let one = super::grad::one_electron_bytes(*natm, *nbf, ctx.cores());
+        let memory_bytes = (l.memory_bytes - eri.bytes()).max(one);
         let cost = Estimate {
-            time_s: crate::par::wall_time(serial, ctx.cores(), 0.85),
-            memory_bytes: l.memory_bytes - eri.bytes(),
+            time_s: crate::par::wall_time(serial, ctx.cores(), super::grad::EFFICIENCY),
+            memory_bytes,
             disk_bytes: 0,
         };
         Some((cost, Shape::Hessian { natm: *natm, model: Model::Exact }))
@@ -140,7 +146,9 @@ impl Edge for HessExactCphf {
         let (mol, basis) = (mol.molecule(), basis.basis());
         let (natm, n, nocc, c) = (mol.natm(), basis.nbf, r.nocc, &r.mo_coeff);
         let open = r.reference != Reference::Restricted;
-        let l = layout(natm, n, c.ncols(), if open { 2 * c.ncols() } else { nocc }, eri_value.shape().bytes(), ctx.memory_bytes(), ctx.cores())
+        let lmax = basis.shells.iter().map(|s| s.l).max().unwrap_or(0);
+        let kept = eri_value.shape().bytes() + super::grad::work_bytes(lmax, 2, ctx.cores());
+        let l = layout(natm, n, c.ncols(), if open { 2 * c.ncols() } else { nocc }, kept, ctx.memory_bytes(), ctx.cores())
             .ok_or("planner bug: the Hessian does not fit in memory")?;
         if open {
             let hessian = exact_open(mol, basis, r, eri, &l, ctx)?;
@@ -364,8 +372,11 @@ fn fitted_layout(z: FittedSizes, kept_bytes: u64, rows_on_disk: bool, memory: u6
     let per_core = 33 * n2 + nx * nx * 8 + natm * nocc * nocc * 8;
     let free = free.checked_sub(cores * per_core)?;
     // Per atom: ŵ and û (twice, with the batch it is paired with), GA on every core and G.
-    let atom = 2 * z.w_atom() + 3 * (cores + 1) * n * nocc * 8;
-    let atoms = (free / atom).min(natm);
+    let per_atom = |copies: u64| copies * z.w_atom() + 3 * (cores + 1) * n * nocc * 8;
+    // (A single batch has no other to be paired with.)
+    let single = natm * per_atom(1) <= free;
+    let atom = per_atom(if single { 1 } else { 2 });
+    let atoms = if single { natm } else { (free / atom).min(natm - 1) };
     // Per response: X, and on every core v, Z and Cᵀ Z.
     let per_density = nocc * 8 * (n + cores * (2 * nmo + n));
     // (Rows of the fitted integrals on disk are read two pieces at a time.)
@@ -441,7 +452,7 @@ impl Edge for HessDfCphf {
         let batches = natm.div_ceil(l.atoms) as f64;
         let passes = if l.disk { batches } else { batches * (batches + 1.0) / 2.0 };
         let w3 = crate::integrals::SECONDS_PER_WORK3 * w * aux_work;
-        let ints = (super::grad::SECOND_FACTOR + 1.0) * w3 + super::grad::FIRST_FACTOR * passes * w3;
+        let ints = (super::grad::SECOND_FACTOR_FITTED + 1.0) * w3 + super::grad::FIRST_FACTOR * passes * w3;
         // MO integrals, t^x and G^x per pass, the products of ŵ.
         let skeleton = na * (2.0 * n * n * no + 2.0 * n * nm * no)
             + passes / batches * (na * m * 4.0 * n * n * no + na * na * m * np)
@@ -455,7 +466,7 @@ impl Edge for HessDfCphf {
             let read = e.disk_values as f64 * 8.0 * ctx.disk_speed()?.read_s_per_byte;
             build = build.max(rpasses * read);
         }
-        let mut serial = ints + crate::integrals::SECONDS_PER_FLOP * skeleton + response_builds(ctx.accuracy()) * build;
+        let mut serial = ints + crate::integrals::SECONDS_PER_FLOP * skeleton + response_builds(ctx.accuracy()) * if open { OPEN_FACTOR * build } else { build };
         if l.disk {
             let speed = ctx.disk_speed()?;
             let bytes = l.disk_bytes as f64;
@@ -463,10 +474,11 @@ impl Edge for HessDfCphf {
         }
         // Open shells: both spins in every step, and per coordinate the nmo × nmo matrices of
         // the response.
-        let (serial, extra) = if open { (OPEN_FACTOR * serial, 10 * 3 * *natm as u64 * (nmo * nmo * 8) as u64) } else { (serial, 0) };
+        let (serial, extra) = if open { (serial, 10 * 3 * *natm as u64 * (nmo * nmo * 8) as u64) } else { (serial, 0) };
         let cost = Estimate {
-            time_s: crate::par::wall_time(serial, ctx.cores(), 0.8),
-            memory_bytes: l.memory_bytes - eri.bytes() + extra,
+            time_s: crate::par::wall_time(serial, ctx.cores(), 0.58),
+            memory_bytes: (l.memory_bytes - eri.bytes() + extra)
+                .max(super::grad::one_electron_bytes(*natm, *nbf, ctx.cores())),
             disk_bytes: l.disk_bytes,
         };
         Some((cost, Shape::Hessian { natm: *natm, model: Model::Fitted }))

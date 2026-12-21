@@ -117,9 +117,12 @@ fn exact_hessian_in_little_memory_equals_the_direct_one() {
         _ => unreachable!(),
     };
     let iterative = ["ints.eri.direct", "hf.hess.exact.cphf"];
-    for (head, reference, little) in [(RHF, hessian(RHF, &["hf.hess.exact"], u64::MAX), 240_000)]
+    // The integrals' work space is needed whatever the batches (d functions, one core), and a
+    // tenth of the memory stays free.
+    let work = super::grad::work_bytes(2, 2, 1) * 10 / 9;
+    for (head, reference, little) in [(RHF, hessian(RHF, &["hf.hess.exact"], u64::MAX), work + 240_000)]
         .into_iter()
-        .chain(OPEN.map(|head| (head, hessian(head, &iterative, u64::MAX), 1_200_000)))
+        .chain(OPEN.map(|head| (head, hessian(head, &iterative, u64::MAX), work + 1_100_000)))
     {
         for memory in [u64::MAX, little] {
             let h = hessian(head, &iterative, memory);

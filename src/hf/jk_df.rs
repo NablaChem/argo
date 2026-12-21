@@ -19,9 +19,12 @@ use crate::planner::{Accuracy, Edge, Eri, EriLayout, Estimate, Kind, PlanCtx, Ru
 /// mixed precision as in Vysotskiy, Cederbaum, JCTC 7, 320 (2011)): twice as fast.
 pub const SINGLE_TOLERANCE: f64 = 1e-4;
 
-/// Share of every further core a build puts to use: measured 0.8 (decane, cc-pVDZ; benzene,
-/// cc-pVTZ) on 4 and 10 cores.
-const EFFICIENCY: f64 = 0.8;
+/// Share of every further core a build puts to use: measured on 6 and 10
+/// threads of a Ryzen 5 3600.
+const EFFICIENCY: f64 = 0.6;
+
+/// Time of J and of handling an auxiliary function's matrix, in operations per element of it.
+const OPERATIONS_PER_ELEMENT: f64 = 55.0;
 
 pub struct JkDf;
 
@@ -69,11 +72,12 @@ impl Edge for JkDf {
 /// from atomic densities, about half of the K builds are in single precision at half the cost.
 pub fn cost(nbf: usize, naux: usize, nocc: usize, cores: usize) -> Estimate {
     let (n, na, no) = (nbf as f64, naux as f64, nocc as f64);
-    // Per core: a block of X, an auxiliary function's matrix and a share of K.
-    let block = (BLOCK as f64).min(n * no * na);
+    // Per core: a block of X (as `jk` sizes it), an auxiliary function's matrix and a share of K.
+    let share = if cores > 1 { naux.div_ceil(4 * cores) as f64 } else { na };
+    let block = (BLOCK as f64).max(n * no).min(n * no * share);
     Estimate {
         disk_bytes: 0,
-        time_s: crate::par::wall_time(SECONDS_PER_FLOP * n * n * na * (4.0 + 0.75 * 3.0 * no), cores, EFFICIENCY)
+        time_s: crate::par::wall_time(SECONDS_PER_FLOP * n * n * na * (OPERATIONS_PER_ELEMENT + 0.75 * 3.0 * no), cores, EFFICIENCY)
             + (cores - 1) as f64 * crate::par::SECONDS_PER_ACCUMULATED * 3.0 * n * n,
         memory_bytes: ((cores as f64 * (block + 2.0 * n * n) + 3.0 * n * n) * 8.0) as u64,
     }

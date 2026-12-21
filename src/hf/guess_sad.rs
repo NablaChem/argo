@@ -18,13 +18,21 @@ use super::linalg::{eigh, max_abs, sym_from_accumulator};
 use super::orthogonalize;
 use crate::input::Molecule;
 use crate::integrals::{Basis, eri_s8, hcore, overlap};
-use crate::planner::{Edge, Estimate, Kind, PlanCtx, RunCtx, Shape, Value};
+use crate::planner::{Accuracy, Edge, Estimate, Kind, PlanCtx, RunCtx, Shape, Value};
 
-/// Typical SCF iterations from this guess.
-const SCF_ITERATIONS: usize = 13;
+/// Typical SCF iterations of a closed shell from this guess (water to tetraglycine: 9 to 16 at
+/// chemical, 12 to 21 at spectroscopic accuracy).
+pub(super) fn scf_iterations(accuracy: Accuracy) -> usize {
+    match accuracy {
+        Accuracy::Spectroscopic => 15,
+        Accuracy::Chemical => 12,
+        Accuracy::Screening => 10,
+    }
+}
 
-/// Seconds per atom (atomic SCF in the largest basis sets). Rough.
-const SECONDS_PER_ATOM: f64 = 1.0e-3;
+/// Seconds of the atomic SCFs, and per atom to place its density. Measured on a Ryzen 5 3600.
+const SECONDS_SETUP: f64 = 2.0e-3;
+const SECONDS_PER_ATOM: f64 = 1.0e-4;
 
 pub struct SadGuess;
 
@@ -41,7 +49,7 @@ impl Edge for SadGuess {
         Kind::Density
     }
 
-    fn estimate(&self, inputs: &[&Shape], _: &mut PlanCtx) -> Option<(Estimate, Shape)> {
+    fn estimate(&self, inputs: &[&Shape], ctx: &mut PlanCtx) -> Option<(Estimate, Shape)> {
         let [Shape::Molecule { natm, nelec, multiplicity, .. }, _, Shape::Orthogonalizer { nbf, nmo }] = inputs else {
             return None;
         };
@@ -53,10 +61,10 @@ impl Edge for SadGuess {
         let n = *nbf as f64;
         let cost = Estimate {
             disk_bytes: 0,
-            time_s: SECONDS_PER_ATOM * *natm as f64,
+            time_s: SECONDS_SETUP + SECONDS_PER_ATOM * *natm as f64,
             memory_bytes: (2.0 * n * n * 8.0) as u64,
         };
-        Some((cost, Shape::Density { nbf: *nbf, nocc: nalpha, scf_iterations: SCF_ITERATIONS }))
+        Some((cost, Shape::Density { nbf: *nbf, nocc: nalpha, scf_iterations: scf_iterations(ctx.accuracy()) }))
     }
 
     fn run(&self, inputs: &[&Value], _: &mut RunCtx) -> Result<Value, String> {

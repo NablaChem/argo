@@ -12,13 +12,12 @@ use faer::Mat;
 use super::linalg::{col, pair, sym_from_accumulator};
 use crate::planner::{Edge, Eri, EriLayout, Estimate, Kind, PlanCtx, RunCtx, Shape, Value};
 
-/// Seconds per n⁴ and build, single core.
-const SECONDS_PER_N4: f64 = 8.0e-11;
+/// Seconds per n⁴ and build, single core (Ryzen 5 3600).
+const SECONDS_PER_N4: f64 = 1.25e-10;
 
-/// Share of every further core the build puts to use: measured 0.7 (glycine, cc-pVDZ) to 0.85
-/// (water, cc-pVQZ) and above 1 (benzene, cc-pVTZ: the accumulators of a core fit its cache), on
-/// 4 and 10 cores.
-const EFFICIENCY: f64 = 0.75;
+/// Share of every further core the build puts to use: measured on 6 and 10
+/// threads of a Ryzen 5 3600 (water to hexane).
+const EFFICIENCY: f64 = 0.46;
 
 pub struct S8Packed;
 

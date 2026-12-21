@@ -176,17 +176,17 @@ const DIIS_SPACE: usize = 8;
 /// J and K may be built with an error of this share of the previous iteration's commutator.
 const TOLERANCE_SHARE: f64 = 0.01;
 
-/// Dense linear algebra per iteration (Fock, commutator, DIIS, diagonalization): seconds per n³.
-/// Rough; to be calibrated.
-pub(crate) const SECONDS_PER_N3: f64 = 1.0e-9;
+/// Dense linear algebra per iteration (Fock, commutator, DIIS, diagonalization): seconds per n³
+/// and per n² (n = 58 to 308, Ryzen 5 3600).
+const SECONDS_PER_N3: f64 = 1.6e-10;
+const SECONDS_PER_N2: f64 = 1.3e-7;
 
-/// Wall time of the dense linear algebra of one iteration on `cores`. faer splits it evenly over
-/// the cores, and every further core costs synchronization: measured, the best is one core below
-/// n ≈ 60 and the performance cores above (Apple M4, n = 30 to 1000).
+/// Wall time of the dense linear algebra of one iteration on `cores`. faer splits the
+/// n³ part evenly over the cores, and every further core costs synchronization.
 pub(crate) fn dense_time(n: usize, cores: usize) -> f64 {
     let n = n as f64;
     let capacity = crate::machine::capacity_evenly_split(cores);
-    SECONDS_PER_N3 * n.powi(3) / (1.0 + 0.7 * (capacity - 1.0)) + (cores - 1) as f64 * (5e-5 + 1e-9 * n * n)
+    SECONDS_PER_N3 * n.powi(3) / (1.0 + 0.7 * (capacity - 1.0)) + SECONDS_PER_N2 * n * n + (cores - 1) as f64 * 1e-4
 }
 
 /// The energy model of an SCF on integrals of this layout.
@@ -301,6 +301,9 @@ impl Edge for Scf {
         let Shape::Density { nocc, scf_iterations, .. } = **density else { return None };
         // Open shells: J and K of the α and of the β density in every iteration.
         // Open shells also get a stability analysis (see `second_order.rs`).
+        // They also take about half as many iterations again.
+        let open = *reference != Reference::Restricted;
+        let scf_iterations = if open { scf_iterations * 3 / 2 } else { scf_iterations };
         let (spins, stability) = if *reference == Reference::Restricted { (1, 0) } else { (2, second_order::BUILDS) };
         let jk = ctx.subplan(
             Kind::Jk,
@@ -323,7 +326,10 @@ impl Edge for Scf {
         let dense = Estimate {
             disk_bytes: 0,
             time_s: time,
-            memory_bytes: ((2 * DIIS_SPACE + 8) as f64 * n * n * 8.0) as u64 + mo,
+            memory_bytes: ((2 * DIIS_SPACE + 8) as f64 * n * n * 8.0) as u64
+                + mo
+                + jk.memory_bytes
+                + ctx.cores() as u64 * 2_000_000,
         };
         let model = model(eri.layout);
         Some((jk.then(dense), Shape::Scf { nbf: *nbf, nmo: *nmo, nocc, model, reference: *reference }))

@@ -11,7 +11,7 @@ use super::recur::{hrr, ncum, tables};
 use crate::planner::{Edge, Estimate, Kind, PlanCtx, RunCtx, Shape, Value};
 
 /// Seconds per unit of pair work and atom, single core.
-const SECONDS_PER_PAIR_WORK_ATOM: f64 = 2.0e-9;
+const SECONDS_PER_PAIR_WORK_ATOM: f64 = 1.5e-8;
 
 pub struct Hcore;
 

@@ -9,7 +9,7 @@ use super::recur::{PAIR_CUTOFF, ncart, ncum, sph, tables};
 use crate::planner::{Edge, Estimate, Kind, PlanCtx, RunCtx, Shape, Value};
 
 /// Seconds per unit of pair work, single core.
-const SECONDS_PER_PAIR_WORK: f64 = 5.0e-9;
+const SECONDS_PER_PAIR_WORK: f64 = 7.0e-8;
 
 pub struct Overlap;
 

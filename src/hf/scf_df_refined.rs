@@ -86,7 +86,12 @@ impl Edge for DfRefined {
         };
         let (cores, _) = crate::par::best_cores(ctx.cores(), |c| fitted(c).time_s);
         ctx.use_cores(cores);
-        let cost = fitted(cores).then(exact);
+        // The fitted integrals stay in memory next to the builds and the SCF's matrices.
+        let mut cost = fitted(cores).then(exact);
+        let tensor = (*screened_pair_functions * *naux as f64 * 8.0) as u64;
+        let matrices = (2 * super::DIIS_SPACE + 8) as u64 * (nbf * nbf * 8) as u64;
+        let builds = jk_df::cost(*nbf, *naux, nocc, cores).memory_bytes.max(exact.memory_bytes);
+        cost.memory_bytes = cost.memory_bytes.max(tensor + matrices + builds);
         Some((cost, Shape::Scf {
                 nbf: *nbf,
                 nmo: *nmo,

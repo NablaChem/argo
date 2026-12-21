@@ -9,10 +9,9 @@
 use super::eri::Direct;
 use crate::planner::{Edge, Eri, EriLayout, EriShape, Estimate, Kind, PlanCtx, RunCtx, Shape, Value};
 
-/// Seconds per (pair work)² / 2 for computing integrals, single core. Measured on an Apple M4 over
-/// all significant quartets: 2.3e-9 (benzene, cc-pVDZ) to 3.6e-9 (water, cc-pVQZ); higher angular
-/// momentum costs more per unit of work.
-pub const SECONDS_PER_WORK2: f64 = 3.0e-9;
+/// Seconds per (pair work)² / 2 for computing integrals, single core. Measured on a Ryzen 5 3600
+/// over all significant quartets (water to decane, cc-pVDZ to cc-pVQZ): 6.3e-9 to 9.6e-9.
+pub const SECONDS_PER_WORK2: f64 = 7.7e-9;
 
 /// Shares of the plan's memory the cache may use (one variant each).
 const BUDGET_SHARES: [f64; 5] = [0.8, 0.5, 0.25, 0.1, 0.0];
@@ -21,9 +20,9 @@ const BUDGET_SHARES: [f64; 5] = [0.8, 0.5, 0.25, 0.1, 0.0];
 /// (and density changes) are below ~10 in magnitude, so smaller quartets never matter.
 const KEEP_FACTOR: f64 = 0.1;
 
-/// Share of every further core the integral loop puts to use: measured 0.9 (benzene, cc-pVTZ, on
-/// 4 and 10 cores).
-const EFFICIENCY: f64 = 0.9;
+/// Share of every further core the integral loop puts to use: measured on 6 and
+/// 10 threads of a Ryzen 5 3600.
+const EFFICIENCY: f64 = 0.78;
 
 pub struct EriDirect;
 

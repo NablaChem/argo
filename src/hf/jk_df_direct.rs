@@ -16,8 +16,14 @@ use super::linalg::pivoted_cholesky;
 use crate::integrals::{DfDirect, EriWork, SECONDS_PER_FLOP, SECONDS_PER_WORK3};
 use crate::planner::{Accuracy, Edge, Eri, EriLayout, Estimate, Kind, PlanCtx, RunCtx, Shape, Value};
 
-/// Share of every further core a build puts to use.
-const EFFICIENCY: f64 = 0.8;
+/// Share of every further core a build puts to use. This and the next two: measured on a Ryzen 5
+/// 3600 (water to tetraglycine, 1 to 10 threads).
+const EFFICIENCY: f64 = 0.68;
+
+/// Time of a pass over the integrals against that of `ints.eri.df`, and of an operation against
+/// that of a large matrix product.
+const PASS: f64 = 0.7;
+const OPERATION: f64 = 2.0;
 
 /// Columns of C per pass: X̃ in at most half of `memory`.
 fn columns(naux: usize, n: usize, r: usize, memory: u64) -> usize {
@@ -47,10 +53,10 @@ impl Edge for JkDfDirect {
         let (n, na, r) = (*nbf as f64, eri.aux as f64, *nocc as f64);
         let cols = columns(eri.aux, *nbf, *nocc, ctx.memory_bytes());
         let passes = nocc.div_ceil(cols) as f64 + 1.0;
-        let ints = SECONDS_PER_WORK3 * eri.screened_pair_work * eri.aux_work;
+        let ints = PASS * SECONDS_PER_WORK3 * eri.screened_pair_work * eri.aux_work;
         // X̃, its fit, K, J and d.
         let flops = 2.0 * n * n * r * na + na * na * n * r + 2.0 * n * n * na * r + 4.0 * n * n * na;
-        let serial = passes * ints + SECONDS_PER_FLOP * flops;
+        let serial = passes * ints + OPERATION * SECONDS_PER_FLOP * flops;
         let cores = ctx.cores();
         let cost = Estimate {
             time_s: crate::par::wall_time(serial, cores, EFFICIENCY),

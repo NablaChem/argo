@@ -122,8 +122,9 @@ impl Edge for EriDfDirect {
         // The metric's integrals are few; its factor na³/3.
         let serial = SECONDS_PER_FLOP * na * na * na / 3.0 + super::SECONDS_PER_WORK3 * aux_work * aux_work;
         let cost = Estimate {
-            time_s: crate::par::wall_time(serial, ctx.cores(), 0.8),
-            memory_bytes: (2.0 * na * na * 8.0) as u64,
+            time_s: super::eri_df::SECONDS_SETUP + crate::par::wall_time(serial, ctx.cores(), 0.5),
+            // The metric, its factor and a copy, and the shell pairs.
+            memory_bytes: (3.0 * na * na * 8.0) as u64 + 8_000_000,
             disk_bytes: 0,
         };
         Some((cost, Shape::Eri(shape(*nbf, *naux, *screened_pair_work, *aux_work))))

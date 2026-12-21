@@ -23,12 +23,12 @@ impl Edge for EriS8 {
     }
 
     fn estimate(&self, inputs: &[&Shape], ctx: &mut PlanCtx) -> Option<(Estimate, Shape)> {
-        let [Shape::Basis { nbf, pair_work, screened_pair_work, .. }] = inputs else { return None };
+        let [Shape::Basis { nbf, screened_pair_work, .. }] = inputs else { return None };
         let np = nbf * (nbf + 1) / 2;
         let values = np * (np + 1) / 2;
         let cost = Estimate {
             disk_bytes: 0,
-            time_s: wall_time(super::SECONDS_PER_WORK2 * pair_work * pair_work / 2.0, ctx.cores(), EFFICIENCY),
+            time_s: wall_time(super::SECONDS_PER_WORK2 * screened_pair_work * screened_pair_work / 2.0, ctx.cores(), EFFICIENCY),
             memory_bytes: (values * 8) as u64,
         };
         Some((
@@ -63,9 +63,9 @@ fn shell_pairs(basis: &Basis) -> Vec<Pair> {
     (0..ns).flat_map(|a| (0..=a).map(move |b| (a, b))).map(|(a, b)| Pair::new(basis, a, b)).collect()
 }
 
-/// Share of every further core the integral loop puts to use: measured 0.91 (benzene, cc-pVTZ,
-/// on 4 and 10 cores).
-const EFFICIENCY: f64 = 0.9;
+/// Share of every further core the integral loop puts to use: measured on 6 and
+/// 10 threads of a Ryzen 5 3600.
+const EFFICIENCY: f64 = 0.74;
 
 /// All unique integrals, packed as eri[pair(pair(i,j), pair(k,l))].
 pub fn eri_s8(basis: &Basis) -> Vec<f64> {

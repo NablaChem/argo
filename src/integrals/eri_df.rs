@@ -19,17 +19,17 @@ use crate::planner::{Edge, Eri, EriLayout, EriShape, Estimate, Kind, PlanCtx, Ru
 use crate::scratch::Scratch;
 
 /// Seconds per (orbital pair work × auxiliary shell work) for the three-centre integrals.
-pub const SECONDS_PER_WORK3: f64 = 1.0e-8;
+/// (This and the constants below: measured on a Ryzen 5 3600.)
+pub const SECONDS_PER_WORK3: f64 = 1.45e-8;
 
 /// Fixed cost of a fitted build: setting up the high angular momenta of the fitting basis.
-const SECONDS_SETUP: f64 = 5e-3;
+pub(super) const SECONDS_SETUP: f64 = 5.5e-2;
 
 /// Seconds per floating-point operation of dense matrix products (single core).
-pub const SECONDS_PER_FLOP: f64 = 2.0e-11;
+pub const SECONDS_PER_FLOP: f64 = 1.9e-11;
 
-/// Share of every further core the build puts to use: measured 0.75 (decane, cc-pVDZ) and 0.6
-/// (benzene, cc-pVTZ) on 4 and 10 cores.
-const EFFICIENCY: f64 = 0.7;
+/// Share of every further core the build puts to use: measured on 6 and 10 threads.
+const EFFICIENCY: f64 = 0.52;
 
 /// Columns of the three-index integrals fitted at a time.
 const BLOCK_COLUMNS: usize = 1024;
@@ -204,7 +204,7 @@ fn stage_bytes(disk_bytes: u64, memory_bytes: u64, rest: u64) -> u64 {
 }
 
 /// Cost of building the fitted integrals on `cores`, all in memory; `pairs` is the number of
-/// significant function pairs. Memory: the tensor, the metric and its factor, and a block of
+/// significant function pairs. Memory: the tensor, the metric, its factor and a copy, and a block of
 /// three-index integrals per core.
 pub fn cost(naux: f64, pair_work: f64, aux_work: f64, pairs: f64, cores: usize) -> Estimate {
     let serial = SECONDS_PER_WORK3 * pair_work * aux_work + SECONDS_PER_FLOP * naux * naux * pairs;
@@ -212,7 +212,7 @@ pub fn cost(naux: f64, pair_work: f64, aux_work: f64, pairs: f64, cores: usize) 
     Estimate {
         disk_bytes: 0,
         time_s: SECONDS_SETUP + crate::par::wall_time(serial, cores, EFFICIENCY),
-        memory_bytes: ((pairs * naux + 2.0 * naux * naux + blocks) * 8.0) as u64,
+        memory_bytes: ((pairs * naux + 3.0 * naux * naux + blocks) * 8.0) as u64,
     }
 }
 

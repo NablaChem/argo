@@ -10,15 +10,16 @@ pub fn cores() -> usize {
     std::thread::available_parallelism().map_or(1, |n| n.get())
 }
 
-/// Speed of an efficiency core relative to a performance core in argo's loops, on machines that
-/// have both (Apple silicon). Measured on an Apple M4 (integral loops, 4 against 10 cores): 0.33.
-const EFFICIENCY_CORE_SPEED: f64 = 0.33;
+/// What a slower core adds in argo's loops, in units of a fast one: the second hardware thread of
+/// a core (or an efficiency core). Measured on a Ryzen 5 3600 (6 cores, 12 threads; integral, J/K
+/// and derivative loops on 6 against 10 threads): 0.25.
+const SLOW_CORE_SPEED: f64 = 0.25;
 
 /// What `cores` cores of this machine can compute, in units of its fastest core. The operating
 /// system puts busy threads on the fastest cores first.
 pub fn capacity(cores: usize) -> f64 {
     let fast = fast_cores().unwrap_or(cores);
-    cores.min(fast) as f64 + EFFICIENCY_CORE_SPEED * cores.saturating_sub(fast) as f64
+    cores.min(fast) as f64 + SLOW_CORE_SPEED * cores.saturating_sub(fast) as f64
 }
 
 /// The same for loops split evenly over the cores (dense linear algebra): only the fastest cores
@@ -27,7 +28,8 @@ pub fn capacity_evenly_split(cores: usize) -> f64 {
     cores.min(fast_cores().unwrap_or(cores)) as f64
 }
 
-/// Number of performance cores, if the machine has cores of different speeds.
+/// Number of performance cores, if the machine has cores of different speeds; on Linux the
+/// physical cores, if they run several hardware threads each.
 fn fast_cores() -> Option<usize> {
     #[cfg(target_os = "macos")]
     {
@@ -41,7 +43,21 @@ fn fast_cores() -> Option<usize> {
         };
         if get(c"hw.nperflevels")? > 1 { get(c"hw.perflevel0.physicalcpu") } else { None }
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
+    {
+        static CORES: std::sync::OnceLock<Option<usize>> = std::sync::OnceLock::new();
+        *CORES.get_or_init(|| {
+            // One line per hardware thread: the threads of its core.
+            let siblings: Vec<String> = (0..)
+                .map_while(|i| {
+                    std::fs::read_to_string(format!("/sys/devices/system/cpu/cpu{i}/topology/thread_siblings_list")).ok()
+                })
+                .collect();
+            let physical = siblings.iter().collect::<std::collections::HashSet<_>>().len();
+            (0 < physical && physical < siblings.len()).then_some(physical)
+        })
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
         None
     }
