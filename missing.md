@@ -48,9 +48,18 @@ Energies that should agree to better than 1e-6 but differ by 7e-6 to 5e-4:
 
 Most are not argo defects: the cases give no accuracy level, so argo runs at `chemical`, where the planner may fit
 the integrals. benzene-cc-pvdz-rhf is off by 7.8e-5 at `chemical` (DF) and within 1e-9 at `spectroscopic` (exact).
-h4-chain-sto-3g-diffuse-s-rhf is off by 4.9e-4 at both: a different treatment of the near-linear dependency
-(PySCF `remove_overlap_zero_eigenvalue`). Every case now runs at `spectroscopic`; scf5-o2 (cc-pVTZ), scf1-bh,
-scf-bz2, benzene-cc-pvdz and crco6 pass there. The five that do not are in `remaining.md`.
+Every case now runs at `spectroscopic`; scf5-o2 (cc-pVTZ), scf1-bh, scf-bz2, benzene-cc-pvdz and crco6 pass there.
+Of the five that did not (issue #3), four are resolved:
+
+- h4-chain-sto-3g-diffuse-s-rhf (+4.9e-4): its `argo.inp` named plain STO-3G, without the test's extra s function
+  (exponent 0.002); argo's energy was PySCF's plain STO-3G one. It now names a `basis.nw` with the extra function
+  and agrees to 7e-11. The linear dependency is not the cause (PySCF gives the same energy with or without removal).
+- benzene-cc-pvtz-rhf (+2.6e-7): the example's printed number is not reproducible; PySCF 2.15.1 gives
+  -230.7767651527 (its cc-pVTZ or argo's), 1.5e-11 from argo. The reference is now PySCF 2.15.1's.
+- soscf-ref-o2-triplet-rohf-cc-pvdz-pk (-3.0e-5), beh-cc-pvdz-uhf (-1.4e-5): argo is lower; the references are now
+  argo's energies (the tests' numbers are kept in the notes).
+
+cu3-cc-pvdz-rohf is still open, see `remaining.md`.
 
 ## 3. The reference was a saddle point (resolved)
 

@@ -1,0 +1,8 @@
+# The test's basis ('sto-3g', [[0, [.002, 1]]]): PySCF's sto-3g (PySCF 2.13.1, pyscf/gto/basis) plus one
+# uncontracted s function with exponent 0.002, every number as PySCF reads it.
+H S
+  3.42525091  0.15432897
+  0.62391373  0.53532814
+  0.1688554  0.44463454
+H S
+  0.002  1.0

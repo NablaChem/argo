@@ -94,7 +94,7 @@ Cu3 complex coordinates were evaluated/parsed with numpy/python from the script 
 | benzene-cc-pvtz-rhf | rhf | cc-pvtz | no | -230.776765415 | examples/ao2mo/10-diff_orbs_for_ijkl.py:37 example |
 | crco6-cc-pvtz-rhf | rhf | cc-pvtz | no | -1719.915851708 | examples/nmr/crco6-nr-msc.py:37 example |
 | lih-custom-basis-rhf | rhf | basis.nw | no | -7.670162135801041 | pyscf/scf/test/test_diffuse_orbital.py:72 test_rhf |
-| h4-chain-sto-3g-diffuse-s-rhf | rhf | sto-3g | no | -1.6291001503057689 | pyscf/scf/test/test_addons.py:491 test_remove_lindep |
+| h4-chain-sto-3g-diffuse-s-rhf | rhf | sto-3g + s(0.002) | no | -1.6291001503057689 | pyscf/scf/test/test_addons.py:491 test_remove_lindep |
 | h2-cc-pvdz-rhf-r0p9 | rhf | cc-pvdz | no | -1.1163913004438035 | pyscf/scf/test/test_rhf.py:784 test_as_scanner |
 | h2-cc-pvdz-rhf-r1p1 | rhf | cc-pvdz | no | -1.0811707843775884 | pyscf/scf/hf.py:1760 docstring of scf() |
 | h2o-ohh-cc-pvdz-rhf | rhf | cc-pvdz | no | -76.0167894720742 | pyscf/agf2/test/test_ragf2_h2o.py:45 test_ragf2_h2o_ground_state |
