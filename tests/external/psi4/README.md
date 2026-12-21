@@ -31,8 +31,8 @@ ECP, external charges, frozen/fractional occupations, mixed bases, level of appr
 Only exact-integral references are included: `scf_type` pk (or direct, out_of_core). Cases with `scf_type` df, cd,
 dfdirj+cosx or dfdirj+link, or without `scf_type` (Psi4's default is df), are not: their numbers carry the fitting error
 of Psi4's choice of auxiliary basis. Cartesian cases (6-31G*, 3-21G, ... in Psi4) name a basis ending in `:cart` in
-`argo.inp`. Cases needing features argo does not have yet (user-defined and mixed bases) are kept and described in
-`notes`.
+`argo.inp`. A user-defined basis is in `basis.nw` (argo's format, converted from the test's `basis.gbs` with every
+number kept). Cases needing features argo does not have yet (mixed bases) are kept and described in `notes`.
 
 Cases: 35. Tests that compare an energy after a fixed number of iterations (partial
 convergence, e.g. `sad-scf-type` with maxiter 2) are not included. Also not included (out of scope): density fitting and Cholesky (see above), ECP, ghost atoms, orbital occupation control
@@ -47,8 +47,8 @@ convergence, e.g. `sad-scf-type` with maxiter 2) are not included. Also not incl
 | castup2-c-6-31gs-rhf-pk-cartesian | tests/castup2 | rhf | 6-31g* | pk | energy |
 | castup2-c-6-31gs-rhf-pk-spherical | tests/castup2 | rhf | 6-31g* | pk | energy |
 | density-screen-1-h2o-aug-cc-pvdz-rhf | tests/density-screen-1 | rhf | aug-cc-pvdz | direct | energy |
-| explicit-am-basis-ne-pvdz-rhf | tests/explicit-am-basis | rhf | custom | pk | energy |
-| mints10-h2-custom-basis-rhf | tests/mints10 | rhf | custom | pk | energy |
+| explicit-am-basis-ne-pvdz-rhf | tests/explicit-am-basis | rhf | basis.nw | pk | energy |
+| mints10-h2-custom-basis-rhf | tests/mints10 | rhf | sto-3g | pk | energy |
 | mints2-benzene-mixed-basis-rhf | tests/mints2 | rhf | mixed | pk | energy,nuclear_repulsion_energy |
 | mints2-bse-benzene-mixed-basis-rhf | tests/mints2-bse | rhf | mixed | pk | energy,nuclear_repulsion_energy |
 | mom-h2o-cc-pvdz-rhf-ground | tests/mom | rhf | cc-pvdz | pk | energy,nuclear_repulsion_energy |

@@ -29,12 +29,11 @@ those basis sets and the modifier were not added (`6-31g**` was, being plain dat
   amidogen-6-31gs-cart-uhf}` (energies, gradients, Hessians, exact and fitted) and by a test that the spherical
   integrals of a basis up to g are the transformed Cartesian ones. The Cartesian external cases name `:cart`.
 
-## 1. User-defined and mixed basis sets (5 cases)
+## 1. Mixed basis sets (2 cases)
 
-Input syntax for a basis given explicitly (as in `basis.gbs`) and for a different basis per atom or per element.
-
-- Custom basis (3): psi4 explicit-am-basis-ne-pvdz-rhf, mints10-h2-custom-basis-rhf, pyscf lih-custom-basis-rhf.
-- Mixed basis (2): psi4 mints2-benzene-mixed-basis-rhf, mints2-bse-benzene-mixed-basis-rhf.
+A different basis per labelled atom: psi4 mints2-benzene-mixed-basis-rhf, mints2-bse-benzene-mixed-basis-rhf (Psi4
+assigns by labels like C1 and H1, not by element, so a basis file per element does not express them). The
+user-defined bases are basis files now (`basis.nw`); mints10 turned out to be STO-3G.
 
 ## 2. Exact-integral deviations (12 cases): investigate
 
@@ -81,6 +80,6 @@ The energies agreed to 2e-10 to 7e-8 while the tolerance was 1e-10 to 5e-10. Two
 
 | item | cases |
 |---|---|
-| 1 custom and mixed basis | 5 |
+| 1 mixed basis | 2 |
 | 2 exact-integral deviations (investigation) | 12 |
 | 3 reference is a saddle point | 5 |
