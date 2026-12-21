@@ -30,9 +30,9 @@ ECP, external charges, frozen/fractional occupations, mixed bases, level of appr
 
 Only exact-integral references are included: `scf_type` pk (or direct, out_of_core). Cases with `scf_type` df, cd,
 dfdirj+cosx or dfdirj+link, or without `scf_type` (Psi4's default is df), are not: their numbers carry the fitting error
-of Psi4's choice of auxiliary basis. Cartesian cases (6-31G*, 3-21G, ... in Psi4) differ from spherical results. Cases needing
-features argo does not have yet (Cartesian functions, other basis sets, user-defined and mixed bases) are kept and
-described in `notes`.
+of Psi4's choice of auxiliary basis. Cartesian cases (6-31G*, 3-21G, ... in Psi4) name a basis ending in `:cart` in
+`argo.inp`. Cases needing features argo does not have yet (user-defined and mixed bases) are kept and described in
+`notes`.
 
 Cases: 35. Tests that compare an energy after a fixed number of iterations (partial
 convergence, e.g. `sad-scf-type` with maxiter 2) are not included. Also not included (out of scope): density fitting and Cholesky (see above), ECP, ghost atoms, orbital occupation control

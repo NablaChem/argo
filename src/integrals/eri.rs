@@ -13,7 +13,7 @@ use std::f64::consts::PI;
 
 use super::basis::{Basis, Shell};
 use super::boys::boys;
-use super::recur::{PAIR_CUTOFF, PRIM_CUTOFF, hrr, ncart, ncum, sph};
+use super::recur::{PAIR_CUTOFF, PRIM_CUTOFF, hrr, ncart, ncum, nfn, sph};
 use super::rys;
 use super::vrr_gen::{self, Vrr};
 
@@ -35,6 +35,9 @@ pub struct Pair {
     pub b: usize,
     pub(super) la: usize,
     pub(super) lb: usize,
+    /// Spherical (true) or Cartesian functions on a and b.
+    pub(super) pure_a: bool,
+    pub(super) pure_b: bool,
     /// Contractions of a and b.
     pub(super) nca: usize,
     pub(super) ncb: usize,
@@ -61,7 +64,7 @@ impl Pair {
     pub fn with_unit(basis: &Basis, a: usize) -> Pair {
         let sa = &basis.shells[a];
         let unit =
-            Shell { l: 0, atom: sa.atom, center: sa.center, exps: vec![0.0], nctr: 1, coefs: vec![1.0], start: 0 };
+            Shell { l: 0, atom: sa.atom, center: sa.center, exps: vec![0.0], nctr: 1, coefs: vec![1.0], pure: true, start: 0 };
         Pair::of(sa, &unit, a, usize::MAX)
     }
 
@@ -98,6 +101,8 @@ impl Pair {
             b,
             la: sa.l,
             lb: sb.l,
+            pure_a: sa.pure,
+            pure_b: sb.pure,
             nca: sa.nctr,
             ncb: sb.nctr,
             ab,
@@ -113,7 +118,7 @@ impl Pair {
     /// Schwarz bound per primitive pair (see `bound`).
     fn prim_bounds(&self) -> Vec<f64> {
         let (mut w, mut out) = (Work::default(), Vec::new());
-        let n = (2 * self.la + 1) * (2 * self.lb + 1);
+        let n = nfn(self.la, self.pure_a) * nfn(self.lb, self.pure_b);
         (0..self.prims.len())
             .map(|i| {
                 let p = &self.prims[i];
@@ -122,6 +127,8 @@ impl Pair {
                     b: self.b,
                     la: self.la,
                     lb: self.lb,
+                    pure_a: self.pure_a,
+                    pure_b: self.pure_b,
                     nca: 1,
                     ncb: 1,
                     ab: self.ab,
@@ -149,7 +156,7 @@ impl Pair {
 
     /// Functions on a and b.
     pub fn nfunc(&self) -> (usize, usize) {
-        (self.nca * (2 * self.la + 1), self.ncb * (2 * self.lb + 1))
+        (self.nca * nfn(self.la, self.pure_a), self.ncb * nfn(self.lb, self.pure_b))
     }
 }
 
@@ -305,7 +312,8 @@ fn finish(bra: &Pair, ket: &Pair, w: &mut Work, out: &mut [f64]) {
     let ne = ncum(la + lb + 1) - ncum(la);
     let nf = ncum(lc + ld + 1) - ncum(lc);
     let nef = ne * nf;
-    let (sa, sb, sc, sd) = (2 * la + 1, 2 * lb + 1, 2 * lc + 1, 2 * ld + 1);
+    let (sa, sb, sc, sd) =
+        (nfn(la, bra.pure_a), nfn(lb, bra.pure_b), nfn(lc, ket.pure_a), nfn(ld, ket.pure_b));
     let nsab = sa * sb;
     // [lane][e][f] → [e][f][lane].
     if nl == 1 {
@@ -320,10 +328,11 @@ fn finish(bra: &Pair, ket: &Pair, w: &mut Work, out: &mut [f64]) {
     }
     // Bra: [e][f·lane] → [a][b][f·lane] → [ma][mb][f][lane].
     let col = nf * nl;
-    // (Steps that are the identity, lb = 0 or l ≤ 1, swap buffers instead of copying.)
+    // (Steps that are the identity, lb = 0, l ≤ 1 or Cartesian, swap buffers instead of copying.)
     step(&mut w.t0, &mut w.t1, lb == 0, |s, o, t| hrr(s, la, lb, bra.ab, col, t, o), &mut w.t2);
-    step(&mut w.t1, &mut w.t0, lb <= 1, |s, o, _| sph(s, lb, ncart(la), col, o), &mut w.t2);
-    step(&mut w.t0, &mut w.t1, la <= 1, |s, o, _| sph(s, la, 1, sb * col, o), &mut w.t2);
+    let (pa, pb) = (bra.pure_a, bra.pure_b);
+    step(&mut w.t1, &mut w.t0, lb <= 1 || !pb, |s, o, _| sph(s, lb, pb, ncart(la), col, o), &mut w.t2);
+    step(&mut w.t0, &mut w.t1, la <= 1 || !pa, |s, o, _| sph(s, la, pa, 1, sb * col, o), &mut w.t2);
     // [x][f][lane] → [f][x][lane].
     w.t0.resize(nf * nsab * nl, 0.0); // every element is written below
     for x in 0..nsab {
@@ -333,8 +342,9 @@ fn finish(bra: &Pair, ket: &Pair, w: &mut Work, out: &mut [f64]) {
     }
     let col = nsab * nl;
     step(&mut w.t0, &mut w.t1, ld == 0, |s, o, t| hrr(s, lc, ld, ket.ab, col, t, o), &mut w.t2);
-    step(&mut w.t1, &mut w.t0, ld <= 1, |s, o, _| sph(s, ld, ncart(lc), col, o), &mut w.t2);
-    step(&mut w.t0, &mut w.t1, lc <= 1, |s, o, _| sph(s, lc, 1, sd * col, o), &mut w.t2);
+    let (pc, pd) = (ket.pure_a, ket.pure_b);
+    step(&mut w.t1, &mut w.t0, ld <= 1 || !pd, |s, o, _| sph(s, ld, pd, ncart(lc), col, o), &mut w.t2);
+    step(&mut w.t0, &mut w.t1, lc <= 1 || !pc, |s, o, _| sph(s, lc, pc, 1, sd * col, o), &mut w.t2);
     // [mc][md][ma][mb][lane] → out[i][j][k][l].
     let g = &w.t1;
     for cab in 0..nab {

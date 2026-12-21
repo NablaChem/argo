@@ -145,12 +145,12 @@ pub(super) fn one_electron(
                     }
                 }
             }
-            let (sa, sb) = (a.nsph(), b.nsph());
+            let (sa, sb) = (a.ncomp(), b.ncomp());
             for ca in 0..a.nctr {
                 for cb in 0..b.nctr {
                     let src = &cblock[(ca * b.nctr + cb) * na * nb..][..na * nb];
-                    sph(src, b.l, na, 1, &mut t0);
-                    sph(&t0, a.l, 1, sb, &mut t1);
+                    sph(src, b.l, b.pure, na, 1, &mut t0);
+                    sph(&t0, a.l, a.pure, 1, sb, &mut t1);
                     for x in 0..sa {
                         for y in 0..sb {
                             let (r, c) = (a.start + ca * sa + x, b.start + cb * sb + y);

@@ -48,6 +48,7 @@ Cu3 complex coordinates were evaluated/parsed with numpy/python from the script 
   occupation; in that case the energy belongs to the constrained (often excited) determinant and `irrep_nelec`
   is in `options`. Irrep names follow PySCF (C2v with the molecule in the yz plane, D2h/Dinfh/SO(3) labels).
 - Multiplicity in `argo.inp` is `spin+1` of the final molecule. `spin=-2` (alpha/beta swapped) gives multiplicity 3.
+- Cartesian cases (`cartesian` true) name a basis ending in `:cart` in `argo.inp`.
 - Tests that compare the energy after a fixed number of cycles (partial convergence: ADIIS/EDIIS one-to-four cycles,
   dynamic level shift, rollback, no-DIIS, `max_cycle=0`) are not included. Also not included (out of scope): density fitting (the numbers carry the fitting error of PySCF's auxiliary basis), ECP, ghost atoms, irrep/orbital occupation control,
   QM/MM and other external perturbations.

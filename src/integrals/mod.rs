@@ -32,7 +32,7 @@ mod vrr_gen;
 #[cfg(test)]
 mod tests;
 
-pub use basis::{Basis, JKFIT, Shell, names as basis_names};
+pub use basis::{Basis, CARTESIAN, JKFIT, Shell, aux_name, names as basis_names};
 pub use eri::{Direct, PairInfo, Work as EriWork};
 pub use eri_df_direct::{DfDirect, EriDfDirect, shape as eri_df_direct_shape};
 pub use eri_df::{DfTensor, SECONDS_PER_FLOP, SECONDS_PER_WORK3, shape as eri_df_shape};

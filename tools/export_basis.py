@@ -4,7 +4,8 @@ Format: a header line '<Element> <L>' (L one of S P D F G H I) starts a shell; e
 is 'exponent coef1 [coef2 ...]'. Several coefficient columns are a general contraction (one
 contracted function per column). Coefficients refer to normalized primitives. '#' starts a comment.
 Numbers are copied from the Basis Set Exchange as given. Combined SP shells (Pople) are split into
-an S and a P shell over the same exponents. argo always uses spherical functions.
+an S and a P shell over the same exponents. Whether functions are spherical or Cartesian is not
+part of the file: argo uses spherical functions unless the basis name carries ':cart'.
 
 Usage: python tools/export_basis.py    (needs the basis_set_exchange package)
 """

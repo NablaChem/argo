@@ -113,7 +113,7 @@ pub(super) fn atomic_density_up_to(symbol: &str, basis_name: &str, lmax: usize) 
     // The shells up to lmax, renumbered, and where their functions are in the full basis.
     let (mut shells, mut map) = (Vec::new(), Vec::new());
     for sh in full.shells.iter().filter(|sh| sh.l <= lmax) {
-        let size = sh.nctr * (2 * sh.l + 1);
+        let size = sh.nfunc();
         let mut sh = sh.clone();
         map.extend(sh.start..sh.start + size);
         sh.start = map.len() - size;

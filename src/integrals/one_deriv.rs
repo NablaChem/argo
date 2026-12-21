@@ -208,15 +208,15 @@ fn nuclear(
 /// `out[x]` (and mirrored), x = target index of each component.
 fn scatter(a: &Shell, b: &Shell, cblock: &[f64], targets: &[usize], out: &mut [Mat<f64>], t: &mut [Vec<f64>; 3]) {
     let (na, nb) = (ncart(a.l), ncart(b.l));
-    let (sa, sb) = (a.nsph(), b.nsph());
+    let (sa, sb) = (a.ncomp(), b.ncomp());
     let ncomp = targets.len();
     for ca in 0..a.nctr {
         for cb in 0..b.nctr {
             for (x, &target) in targets.iter().enumerate() {
                 let src = &cblock[((ca * b.nctr + cb) * ncomp + x) * na * nb..][..na * nb];
                 let [t0, t1, _] = t;
-                sph(src, b.l, na, 1, t0);
-                sph(t0, a.l, 1, sb, t1);
+                sph(src, b.l, b.pure, na, 1, t0);
+                sph(t0, a.l, a.pure, 1, sb, t1);
                 let m = &mut out[target];
                 for i in 0..sa {
                     for j in 0..sb {
@@ -407,7 +407,7 @@ pub fn second_contracted(mol: &Molecule, basis: &Basis, d: &Mat<f64>, w: &Mat<f6
 /// contraction pair and scaled by f: [ca·ncb + cb][a][b].
 fn to_cart(a: &Shell, b: &Shell, m: &Mat<f64>, f: f64) -> Vec<f64> {
     let (na, nb) = (ncart(a.l), ncart(b.l));
-    let (sa, sb) = (a.nsph(), b.nsph());
+    let (sa, sb) = (a.ncomp(), b.ncomp());
     let rows_a = super::recur::sph_rows(a.l);
     let rows_b = super::recur::sph_rows(b.l);
     let mut out = vec![0.0; a.nctr * b.nctr * na * nb];
@@ -417,9 +417,9 @@ fn to_cart(a: &Shell, b: &Shell, m: &Mat<f64>, f: f64) -> Vec<f64> {
             for i in 0..sa {
                 for j in 0..sb {
                     let v = f * m[(a.start + ca * sa + i, b.start + cb * sb + j)];
-                    // Spherical function i = Σ_c w_ic (Cartesian c); l ≤ 1 is the identity.
-                    let ra: Vec<(usize, f64)> = if a.l <= 1 { vec![(i, 1.0)] } else { rows_a[i].clone() };
-                    let rb: Vec<(usize, f64)> = if b.l <= 1 { vec![(j, 1.0)] } else { rows_b[j].clone() };
+                    // Spherical function i = Σ_c w_ic (Cartesian c); l ≤ 1 and Cartesian shells are the identity.
+                    let ra: Vec<(usize, f64)> = if a.l <= 1 || !a.pure { vec![(i, 1.0)] } else { rows_a[i].clone() };
+                    let rb: Vec<(usize, f64)> = if b.l <= 1 || !b.pure { vec![(j, 1.0)] } else { rows_b[j].clone() };
                     for &(x, wx) in &ra {
                         for &(y, wy) in &rb {
                             o[x * nb + y] += v * wx * wy;

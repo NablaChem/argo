@@ -22,7 +22,7 @@ use std::sync::OnceLock;
 
 use super::basis::cart;
 use super::eri::Pair;
-use super::recur::{PRIM_CUTOFF, hrr, ncart, ncum, sph, sph_rows, tables};
+use super::recur::{PRIM_CUTOFF, hrr, ncart, ncum, nfn, sph, sph_rows, tables};
 use super::rys;
 
 /// Highest shell angular momentum with derivative integrals.
@@ -425,11 +425,11 @@ fn contract_terms(cl: &Class, terms: &[TermPlan], nl: usize, w: &Work) -> f64 {
 }
 
 /// Transpose of the spherical transformation of the middle index: [outer][2l+1][inner] →
-/// [outer][ncart(l)][inner].
-fn sph_t(src: &[f64], l: usize, outer: usize, inner: usize, out: &mut Vec<f64>) {
+/// [outer][ncart(l)][inner]. For l ≤ 1 or Cartesian functions (not `pure`) a plain copy.
+fn sph_t(src: &[f64], l: usize, pure: bool, outer: usize, inner: usize, out: &mut Vec<f64>) {
     out.clear();
-    if l <= 1 {
-        out.extend_from_slice(&src[..outer * (2 * l + 1) * inner]);
+    if l <= 1 || !pure {
+        out.extend_from_slice(&src[..outer * nfn(l, pure) * inner]);
         return;
     }
     let (nc, ns) = (ncart(l), 2 * l + 1);
@@ -452,7 +452,8 @@ fn sph_t(src: &[f64], l: usize, outer: usize, inner: usize, out: &mut Vec<f64>) 
 /// integrals, to Cartesian functions in w.gamma, layout [c][d][a][b][lane].
 fn gamma_to_cart(bra: &Pair, ket: &Pair, gamma: &[f64], w: &mut Work) {
     let (la, lb, lc, ld) = (bra.la, bra.lb, ket.la, ket.lb);
-    let (sa, sb, sc, sd) = (2 * la + 1, 2 * lb + 1, 2 * lc + 1, 2 * ld + 1);
+    let (sa, sb, sc, sd) =
+        (nfn(la, bra.pure_a), nfn(lb, bra.pure_b), nfn(lc, ket.pure_a), nfn(ld, ket.pure_b));
     let (nab, ncd) = (bra.nca * bra.ncb, ket.nca * ket.ncb);
     let nl = nab * ncd;
     let (fb, fc, fd) = (bra.ncb * sb, ket.nca * sc, ket.ncb * sd);
@@ -476,10 +477,10 @@ fn gamma_to_cart(bra: &Pair, ket: &Pair, gamma: &[f64], w: &mut Work) {
             }
         }
     }
-    sph_t(&w.t0, lc, 1, sd * sa * sb * nl, &mut w.t1);
-    sph_t(&w.t1, ld, ncart(lc), sa * sb * nl, &mut w.t0);
-    sph_t(&w.t0, la, ncart(lc) * ncart(ld), sb * nl, &mut w.t1);
-    sph_t(&w.t1, lb, ncart(lc) * ncart(ld) * ncart(la), nl, &mut w.gamma);
+    sph_t(&w.t0, lc, ket.pure_a, 1, sd * sa * sb * nl, &mut w.t1);
+    sph_t(&w.t1, ld, ket.pure_b, ncart(lc), sa * sb * nl, &mut w.t0);
+    sph_t(&w.t0, la, bra.pure_a, ncart(lc) * ncart(ld), sb * nl, &mut w.t1);
+    sph_t(&w.t1, lb, bra.pure_b, ncart(lc) * ncart(ld) * ncart(la), nl, &mut w.gamma);
 }
 
 /// First derivatives Σ Γ ∂(ab|cd) with respect to the centers of a, b and c, each in x, y, z:
@@ -539,7 +540,8 @@ fn first_from(cl: &Class, comps: &[Vec<TermPlan>], bra: &Pair, ket: &Pair, w: &m
     let (la, lb, lc, ld) = (bra.la, bra.lb, ket.la, ket.lb);
     let (nab, ncd) = (bra.nca * bra.ncb, ket.nca * ket.ncb);
     let nl = nab * ncd;
-    let (sa, sb, sc, sd) = (2 * la + 1, 2 * lb + 1, 2 * lc + 1, 2 * ld + 1);
+    let (sa, sb, sc, sd) =
+        (nfn(la, bra.pure_a), nfn(lb, bra.pure_b), nfn(lc, ket.pure_a), nfn(ld, ket.pure_b));
     let (fa, fb, fc, fd) = (bra.nca * sa, bra.ncb * sb, ket.nca * sc, ket.ncb * sd);
     let nq = fa * fb * fc * fd;
     out.clear();
@@ -581,10 +583,10 @@ fn first_from(cl: &Class, comps: &[Vec<TermPlan>], bra: &Pair, ket: &Pair, w: &m
             }
         }
         // Cartesian → spherical: c, d, a, b; then [mc][md][ma][mb][lane] → out[x][i][j][k][l].
-        sph(&cart, lc, 1, nd * nca * ncb * nl, &mut w.t0);
-        sph(&w.t0, ld, sc, nca * ncb * nl, &mut w.t1);
-        sph(&w.t1, la, sc * sd, ncb * nl, &mut w.t0);
-        sph(&w.t0, lb, sc * sd * sa, nl, &mut w.t1);
+        sph(&cart, lc, ket.pure_a, 1, nd * nca * ncb * nl, &mut w.t0);
+        sph(&w.t0, ld, ket.pure_b, sc, nca * ncb * nl, &mut w.t1);
+        sph(&w.t1, la, bra.pure_a, sc * sd, ncb * nl, &mut w.t0);
+        sph(&w.t0, lb, bra.pure_b, sc * sd * sa, nl, &mut w.t1);
         let g = &w.t1;
         let o = &mut out[x * nq..][..nq];
         for cab in 0..nab {

@@ -22,6 +22,11 @@ pub fn ncart(l: usize) -> usize {
     (l + 1) * (l + 2) / 2
 }
 
+/// Functions of angular momentum `l`: 2l+1 spherical (`pure`) or all Cartesian ones.
+pub fn nfn(l: usize, pure: bool) -> usize {
+    if pure { 2 * l + 1 } else { ncart(l) }
+}
+
 /// Number of Cartesian components with total angular momentum below `l`.
 pub fn ncum(l: usize) -> usize {
     l * (l + 1) * (l + 2) / 6
@@ -174,11 +179,12 @@ pub fn hrr(src: &[f64], la: usize, lb: usize, ab: [f64; 3], ncol: usize, tmp: &m
 }
 
 /// Transform the middle index of `src` laid out as [outer][ncart(l)][inner] to spherical
-/// functions: [outer][2l+1][inner], written to `out` (resized). For l ≤ 1 a plain copy.
-pub fn sph(src: &[f64], l: usize, outer: usize, inner: usize, out: &mut Vec<f64>) {
+/// functions: [outer][2l+1][inner], written to `out` (resized). For l ≤ 1 or Cartesian functions
+/// (not `pure`) a plain copy.
+pub fn sph(src: &[f64], l: usize, pure: bool, outer: usize, inner: usize, out: &mut Vec<f64>) {
     let nc = ncart(l);
     out.clear();
-    if l <= 1 {
+    if l <= 1 || !pure {
         out.extend_from_slice(&src[..outer * nc * inner]);
         return;
     }

@@ -377,7 +377,7 @@ impl Fitting {
         // Orbital functions of each atom, a range (shells are grouped by atom).
         let mut range = vec![(0usize, 0usize); natm];
         for sh in &self.basis.shells {
-            let (lo, hi) = (sh.start, sh.start + sh.nctr * (2 * sh.l + 1));
+            let (lo, hi) = (sh.start, sh.start + sh.nfunc());
             let r = &mut range[sh.atom];
             *r = if r.1 == r.0 { (lo, hi) } else { (r.0.min(lo), r.1.max(hi)) };
         }

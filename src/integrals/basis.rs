@@ -3,9 +3,10 @@
 //!
 //! Every shell is contracted and normalized. A shell may be generally contracted: several
 //! contracted functions (coefficient columns) over the same primitives, whose primitive integrals
-//! are computed once. All functions are spherical (2l+1 per contraction).
+//! are computed once. Functions are spherical (2l+1 per contraction), or Cartesian (all
+//! (l+1)(l+2)/2 components, each normalized like x^l) when the basis name ends in [`CARTESIAN`].
 
-use super::recur::ncart;
+use super::recur::{ncart, nfn};
 use crate::input::Molecule;
 
 /// Embedded basis set files (see tools/export_basis.py).
@@ -38,18 +39,33 @@ pub const JKFIT: &str = "def2-universal-jkfit";
 const ALIASES: &[(&str, &str)] =
     &[("6-31g(d)", "6-31g*"), ("6-31g(d,p)", "6-31g**"), ("6-31+g(d)", "6-31+g*"), ("6-31++g(d,p)", "6-31++g**")];
 
+/// Suffix of a basis name that asks for Cartesian functions (`6-31g*:cart`).
+pub const CARTESIAN: &str = ":cart";
+
+/// The auxiliary basis for density fitting with the orbital basis `name`: [`JKFIT`], with
+/// Cartesian functions if the orbital basis has them (as PySCF's `cart` and Psi4's `puream`
+/// apply to every basis set of a calculation).
+pub fn aux_name(name: &str) -> String {
+    if name.to_ascii_lowercase().ends_with(CARTESIAN) { format!("{JKFIT}{CARTESIAN}") } else { JKFIT.to_string() }
+}
+
 /// Names of the available basis sets.
 pub fn names() -> Vec<&'static str> {
     DATA.iter().map(|(n, _)| *n).collect()
 }
 
-/// The data file of a basis name (an alias resolved).
-fn lookup(name: &str) -> Result<&'static str, String> {
+/// The data file of a basis name (an alias resolved, without the Cartesian suffix), and whether
+/// the functions are spherical (pure).
+fn lookup(name: &str) -> Result<(&'static str, bool), String> {
+    let (name, pure) = match name.strip_suffix(CARTESIAN) {
+        Some(n) => (n, false),
+        None => (name, true),
+    };
     let name = ALIASES.iter().find(|(a, _)| *a == name).map_or(name, |(_, n)| *n);
-    DATA.iter()
-        .find(|(n, _)| *n == name)
-        .map(|(_, t)| *t)
-        .ok_or_else(|| format!("unknown basis set '{name}'; known: {}", names().join(", ")))
+    let text = DATA.iter().find(|(n, _)| *n == name).map(|(_, t)| *t).ok_or_else(|| {
+        format!("unknown basis set '{name}'; known: {} (append '{CARTESIAN}' for Cartesian functions)", names().join(", "))
+    })?;
+    Ok((text, pure))
 }
 
 /// One contracted shell on one center.
@@ -66,8 +82,10 @@ pub struct Shell {
     /// including primitive normalization, normalized such that the x^l Cartesian component of
     /// each contraction has unit norm.
     pub coefs: Vec<f64>,
-    /// Index of the first spherical function of this shell; contraction c occupies
-    /// `start + c (2l+1) ..`.
+    /// Spherical functions (2l+1 per contraction); otherwise Cartesian ((l+1)(l+2)/2).
+    pub pure: bool,
+    /// Index of the first function of this shell; contraction c occupies
+    /// `start + c ncomp() ..`.
     pub start: usize,
 }
 
@@ -76,14 +94,14 @@ impl Shell {
         self.exps.len()
     }
 
-    /// Spherical functions per contraction.
-    pub fn nsph(&self) -> usize {
-        2 * self.l + 1
+    /// Functions per contraction: 2l+1 spherical or (l+1)(l+2)/2 Cartesian ones.
+    pub fn ncomp(&self) -> usize {
+        nfn(self.l, self.pure)
     }
 
     /// All functions of the shell.
     pub fn nfunc(&self) -> usize {
-        self.nctr * self.nsph()
+        self.nctr * self.ncomp()
     }
 
     pub fn coef(&self, c: usize) -> &[f64] {
@@ -107,7 +125,7 @@ impl Basis {
     /// Place the named basis set on the atoms of `mol`.
     pub fn new(mol: &Molecule, name: &str) -> Result<Self, String> {
         let name = name.to_ascii_lowercase();
-        let text = lookup(&name)?;
+        let (text, pure) = lookup(&name)?;
         let mut shells = Vec::new();
         let mut nbf = 0;
         for (atom, (symbol, center)) in mol.symbols.iter().zip(&mol.coords_bohr).enumerate() {
@@ -125,8 +143,8 @@ impl Basis {
                     coefs.extend(normalize(l, &exps, &col));
                 }
                 let nctr = columns.len();
-                shells.push(Shell { l, atom, center: *center, exps, nctr, coefs, start: nbf });
-                nbf += nctr * (2 * l + 1);
+                shells.push(Shell { l, atom, center: *center, exps, nctr, coefs, pure, start: nbf });
+                nbf += nctr * nfn(l, pure);
             }
         }
         Ok(Basis { name, shells, nbf })
@@ -148,6 +166,7 @@ impl Basis {
                 exps: exps.to_vec(),
                 nctr: columns.len(),
                 coefs,
+                pure: true,
                 start: nbf,
             });
             nbf += columns.len() * (2 * l + 1);

@@ -187,3 +187,81 @@ fn eri_with_f_and_g_matches_libcint() {
     close("(gg|dg)", eri_at(&eri, 23, 23, 33, 17), -0.003262138931652521);
     close("(dg|dg)", eri_at(&eri, 9, 17, 6, 20), 0.005024910852243673);
 }
+
+/// `tiny` with Cartesian functions, and the matrix T (spherical × Cartesian functions) that turns
+/// them into the spherical functions of `tiny`.
+fn tiny_cartesian() -> (crate::input::Molecule, Basis, Basis, faer::Mat<f64>) {
+    let (mol, sph) = tiny();
+    let mut cart = sph.clone();
+    let mut start = 0;
+    for sh in &mut cart.shells {
+        sh.pure = false;
+        sh.start = start;
+        start += sh.nfunc();
+    }
+    cart.nbf = start;
+    let mut t = faer::Mat::zeros(sph.nbf, cart.nbf);
+    for (s, c) in sph.shells.iter().zip(&cart.shells) {
+        let rows = cart_to_sph(s.l);
+        for k in 0..s.nctr {
+            for (m, row) in rows.iter().enumerate() {
+                for (x, &w) in row.iter().enumerate() {
+                    t[(s.start + k * s.ncomp() + m, c.start + k * c.ncomp() + x)] = w;
+                }
+            }
+        }
+    }
+    (mol, sph, cart, t)
+}
+
+#[test]
+fn cartesian_functions_are_all_components_of_the_spherical_ones() {
+    let (mol, sph, cart, t) = tiny_cartesian();
+    assert!(cart.nbf > sph.nbf);
+    let close = |a: &faer::Mat<f64>, b: &faer::Mat<f64>| {
+        let mut d = 0.0f64;
+        for i in 0..a.nrows() {
+            for j in 0..a.ncols() {
+                d = d.max((a[(i, j)] - b[(i, j)]).abs());
+            }
+        }
+        d
+    };
+    let s = super::overlap(&sph);
+    assert!(close(&s, &(&t * super::overlap(&cart) * t.transpose())) < 1e-12);
+    let h = super::hcore(&mol, &sph);
+    assert!(close(&h, &(&t * super::hcore(&mol, &cart) * t.transpose())) < 1e-11);
+    // ERIs: (ij|kl) over spherical functions = Σ T T T T (ab|cd) over Cartesian ones, compared on
+    // the norm and on a contraction with a random-looking density.
+    let (n, nc) = (sph.nbf, cart.nbf);
+    let full = |basis: &Basis| {
+        let n = basis.nbf;
+        let packed = eri_s8(basis);
+        let p = |i: usize, j: usize| if i >= j { i * (i + 1) / 2 + j } else { j * (j + 1) / 2 + i };
+        let mut g = vec![0.0; n * n * n * n];
+        for i in 0..n {
+            for j in 0..n {
+                for k in 0..n {
+                    for l in 0..n {
+                        g[((i * n + j) * n + k) * n + l] = packed[p(p(i, j), p(k, l))];
+                    }
+                }
+            }
+        }
+        g
+    };
+    let (gs, gc) = (full(&sph), full(&cart));
+    // J[ij] = Σ_kl (ij|kl) D_kl for D = T^T P T (Cartesian) and P (spherical) must agree after T.
+    let p = faer::Mat::from_fn(n, n, |i, j| ((i * 7 + j * 7) % 11) as f64 / 11.0 - 0.4);
+    let pc = t.transpose() * &p * &t;
+    let js = faer::Mat::from_fn(n, n, |i, j| {
+        (0..n).flat_map(|k| (0..n).map(move |l| (k, l))).map(|(k, l)| gs[((i * n + j) * n + k) * n + l] * p[(k, l)]).sum::<f64>()
+    });
+    let jc = faer::Mat::from_fn(nc, nc, |i, j| {
+        (0..nc)
+            .flat_map(|k| (0..nc).map(move |l| (k, l)))
+            .map(|(k, l)| gc[((i * nc + j) * nc + k) * nc + l] * pc[(k, l)])
+            .sum::<f64>()
+    });
+    assert!(close(&js, &(&t * jc * t.transpose())) < 1e-10);
+}

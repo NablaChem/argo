@@ -11,7 +11,9 @@ All codes see the same input. Geometries are converted from Ångström to bohr w
 Set Exchange), embedded in each input, not the code's library version: libraries differ in digits
 and in how general contractions are written, which changes integrals. PySCF reads argo's format
 directly; for Psi4 each column of a general contraction becomes a shell of its own (same
-functions). Spherical functions, no symmetry, exact integrals, tight convergence.
+functions). Spherical functions, or Cartesian ones where the basis name ends in ':cart' (PySCF
+`cart`, Psi4 `puream false`, for the fitting basis too), no symmetry, exact integrals, tight
+convergence.
 
 Module `scf` is compared with PySCF only. Its cases name the method (`hf`, `rhf`, `uhf`, `rohf`)
 and the properties (`- forces`, `- hessian`) in `argo.inp`; every case is computed twice, with
@@ -79,7 +81,7 @@ from pyscf import gto
 
 BASIS = {pyscf_basis}
 basis = {{symbol: gto.basis.parse(text) for symbol, text in BASIS.items()}}
-mol = gto.M(atom={atom!r}, unit="Bohr", basis=basis, charge={charge}, spin={spin}, cart=False, verbose=0)
+mol = gto.M(atom={atom!r}, unit="Bohr", basis=basis, charge={charge}, spin={spin}, cart={cart}, verbose=0)
 print(f"# PySCF {{pyscf.__version__}}")
 print("nbf", mol.nao)
 print("overlap_norm", repr(float(np.linalg.norm(mol.intor("int1e_ovlp")))))
@@ -92,7 +94,7 @@ from pyscf import gto, scf
 
 BASIS = {pyscf_basis}
 basis = {{symbol: gto.basis.parse(text) for symbol, text in BASIS.items()}}
-mol = gto.M(atom={atom!r}, unit="Bohr", basis=basis, charge={charge}, spin={spin}, cart=False, verbose=0)
+mol = gto.M(atom={atom!r}, unit="Bohr", basis=basis, charge={charge}, spin={spin}, cart={cart}, verbose=0)
 mf = scf.RHF(mol)
 mf.conv_tol = 1e-12
 mf.conv_tol_grad = 1e-8
@@ -121,7 +123,7 @@ STEP = 1e-3
 
 basis = {{symbol: gto.basis.parse(text) for symbol, text in BASIS.items()}}
 aux = {{symbol: gto.basis.parse(text) for symbol, text in AUX.items()}}
-mol = gto.M(atom={atom!r}, unit="Bohr", basis=basis, charge={charge}, spin={spin}, cart=False, verbose=0)
+mol = gto.M(atom={atom!r}, unit="Bohr", basis=basis, charge={charge}, spin={spin}, cart={cart}, verbose=0)
 
 
 def solve(mol, fitted, dm0=None):
@@ -242,7 +244,7 @@ no_com
 {geometry}
 """)
 psi4.basis_helper("""{psi4_basis}""", name="argo")
-psi4.set_options({{"puream": True, "scf_type": "pk", "ints_tolerance": 1e-14,
+psi4.set_options({{"puream": {pure}, "scf_type": "pk", "ints_tolerance": 1e-14,
                   "e_convergence": 1e-12, "d_convergence": 1e-10, "reference": "rhf"}})
 print(f"# Psi4 {{psi4.__version__}}")
 ''',
@@ -323,9 +325,9 @@ def pyscf_basis(shells):
     return "{\n" + "\n".join(items) + "\n}"
 
 
-def psi4_basis(shells):
+def psi4_basis(shells, pure):
     """Psi4 basis block: one shell per contraction column, primitives with zero coefficient left out."""
-    lines = ["spherical", "****"]
+    lines = ["spherical" if pure else "cartesian", "****"]
     for symbol, element in shells.items():
         lines.append(f"{symbol} 0")
         for letter, prims in element:
@@ -340,6 +342,7 @@ def psi4_basis(shells):
 def write_inputs(module, case_dir):
     method, basis, properties, charge, mult, atoms = read_argo(case_dir / "argo.inp")
     method = reference(method, mult)
+    basis, cart = (basis[: -len(":cart")], True) if basis.endswith(":cart") else (basis, False)
     symbols = list(dict.fromkeys(s for s, _ in atoms))
     shells = read_basis(basis, symbols)
     case = case_dir.name
@@ -352,7 +355,9 @@ def write_inputs(module, case_dir):
             atom=atoms,
             pyscf_basis=pyscf_basis(shells),
             aux_basis=pyscf_basis(read_basis(AUX_BASIS, symbols)) if module == "scf" else None,
-            psi4_basis=psi4_basis(shells),
+            psi4_basis=psi4_basis(shells, not cart),
+            cart=cart,
+            pure=not cart,
             charge=charge,
             spin=mult - 1,
             mult=mult,

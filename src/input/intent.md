@@ -16,7 +16,9 @@ H   0.000000  -0.757200  -0.469200
 
 1. **First line: `method/basis accuracy`.** The overall physical model and the global accuracy
    level. Accuracy is `spectroscopic`, `chemical` or `screening`; it may be left out and then is
-   `chemical`.
+   `chemical`. Functions are spherical; a basis name ending in `:cart` (`6-31g*:cart`) asks for
+   Cartesian ones (6d, 10f, …), in the fitting basis too, as other codes use them for some basis
+   sets (Psi4: Pople sets, 3-21G).
 2. **Properties: one per line, starting with `- ` (dash, space).** A property is a name such as
    `energy` or `ir_spectrum`, optionally followed by `.flavor` to fix the treatment
    (`ir_spectrum.harmonic`, `ir_spectrum.anharmonic`). Without a flavor the code chooses. The
