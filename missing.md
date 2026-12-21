@@ -71,10 +71,11 @@ The energies agreed to 2e-10 to 7e-8 while the tolerance was 1e-10 to 5e-10. Two
 - psi4 scf4-h2o-* (nuclear repulsion, 4e-10): `argo.inp` coordinates written from a conversion with too few
   digits; regenerated from Psi4's geometry at full precision, they agree to 1e-12.
 - pyscf h-atom, he and hf in STO-3G, h2o in 6-31G (14 cases, 8e-10 to 7e-8): PySCF's basis library has 8
-  significant digits where the Basis Set Exchange has 10. PySCF with argo's basis data reproduces argo to 1e-12; the
-  tolerances now cover the difference (PySCF's literal values kept). The constants (CODATA 2010 bohr in PySCF, 2018
-  in argo) contribute 2e-11 at most.
-- psi4 aediis-1-cdimidazole-3-21g-rhf (1.0e-5): Psi4's 3-21G for Cd has fewer digits; tolerance 2e-5.
+  significant digits where the Basis Set Exchange has 10. Each case names a `basis.nw` with PySCF's own numbers and
+  passes at its original tolerance (1e-15 to 8e-11). The constants (CODATA 2010 bohr in PySCF, 2018 in argo)
+  contribute 2e-11 at most.
+- psi4 aediis-1-cdimidazole-3-21g-rhf (1.0e-5): Psi4's 3-21G for Cd has fewer digits; with Psi4's own 3-21G in
+  `basis.nw`, 1.3e-7 (tolerance 1e-6).
 
 ## Summary
 
