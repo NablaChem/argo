@@ -1,8 +1,7 @@
-//! Closed-shell restricted Hartree-Fock.
+//! Hartree-Fock: closed shells (RHF), UHF and ROHF.
 //!
 //! Hartree-Fock is a set of edges in the planner graph (see `src/planner/intent.md`). This file
-//! lists them and contains the core algorithm, the SCF iteration. Every other routine is an edge in
-//! its own file:
+//! lists them and holds the edge `hf.scf`. Every other routine is an edge in its own file:
 //!
 //! | edge                 | inputs                                        | output          | file               |
 //! |----------------------|-----------------------------------------------|-----------------|--------------------|
@@ -29,14 +28,22 @@
 //! planner solves with whichever J/K edge is cheapest for the given integral shape, so screening or
 //! a different integral layout upstream changes the J/K choice inside the loop.
 //!
+//! What the edges share, each in its own file: the SCF iteration (`scf.rs`), what it does differently
+//! for each reference (`reference.rs`), density, Fock matrix and energy (`determinant.rs`), orbitals and
+//! their rotations (`orbitals.rs`), stability analysis and second-order steps (`second_order.rs`), and
+//! the response to displaced nuclei, iterative (`cphf.rs`) or dense (`response.rs`). None of them asks for
+//! the reference except `reference.rs`: the others work on channels.
+//!
 //! To add an algorithm from a paper: write a new file with a type that implements `Edge`, declare
 //! the module below and add it to [`edges`].
 
+mod cphf;
 #[cfg(test)]
 mod dependent_tests;
 #[cfg(test)]
 mod deriv_tests;
 mod derivs;
+mod determinant;
 mod df_derivs;
 mod diis;
 mod grad;
@@ -50,12 +57,13 @@ mod jk_s8;
 mod jk_snk;
 mod linalg;
 mod mo_ints;
-mod open_response;
-mod open_shell;
+mod orbitals;
 mod orthogonalize;
+mod reference;
 #[cfg(test)]
 mod reference_tests;
 mod response;
+mod scf;
 mod scf_df_refined;
 mod scf_grid_refined;
 mod second_order;
@@ -66,12 +74,15 @@ mod stability_tests;
 #[cfg(test)]
 mod tests;
 
-use faer::{Mat, Scale};
+use faer::Mat;
 
-use crate::input::{Molecule, Reference};
+use determinant::{Energy, density};
+use orbitals::{Channel, weight};
+use reference::{Occupation, Solved};
+use scf::DIIS_SPACE;
+
+use crate::input::Reference;
 use crate::planner::{Edge, Eri, Estimate, Kind, Model, PlanCtx, RunCtx, Shape, Value};
-use diis::Diis;
-use linalg::{dot, max_abs};
 
 /// Every edge that can take part in Hartree-Fock. The planner decides which are used.
 pub fn edges() -> Vec<Box<dyn Edge>> {
@@ -105,7 +116,7 @@ pub(crate) fn exact_jk(basis: &crate::integrals::Basis, d: &Mat<f64>) -> (Mat<f6
 
 /// The atoms' superposition density, for tests.
 #[cfg(test)]
-pub(crate) fn sad_density(mol: &Molecule, basis: &crate::integrals::Basis) -> Mat<f64> {
+pub(crate) fn sad_density(mol: &crate::input::Molecule, basis: &crate::integrals::Basis) -> Mat<f64> {
     guess_sad::sad(mol, basis).unwrap()
 }
 
@@ -117,7 +128,7 @@ pub struct ScfResult {
     pub e_two: f64,
     pub enuc: f64,
     /// Orbital energies (ascending) and orbitals (columns): of the α electrons for UHF; for ROHF
-    /// the eigenvalues of Roothaan's effective Fock matrix (see `open_shell.rs`).
+    /// the eigenvalues of Roothaan's effective Fock matrix (see `reference.rs`).
     pub mo_energy: Vec<f64>,
     pub mo_coeff: Mat<f64>,
     /// UHF: orbital energies and orbitals of the β electrons.
@@ -142,62 +153,58 @@ pub struct ScfResult {
 }
 
 impl ScfResult {
-    /// Orbitals and occupied count of the electrons of spin `s` (0: α, 1: β). Restricted
-    /// references share their orbitals between the spins.
-    pub fn spin(&self, s: usize) -> (&Mat<f64>, usize) {
-        match (s, &self.beta) {
-            (0, _) => (&self.mo_coeff, self.nalpha),
-            (_, Some((_, c))) => (c, self.nbeta),
-            (_, None) => (&self.mo_coeff, self.nbeta),
+    /// Orbitals and occupied count of every channel (see `orbitals.rs`): one of a closed shell,
+    /// else those of the α and β electrons.
+    pub fn channels(&self) -> Vec<Channel<'_>> {
+        let alpha = (&self.mo_coeff, self.nalpha);
+        match (self.reference, &self.beta) {
+            (Reference::Restricted, _) => vec![alpha],
+            (_, Some((_, c))) => vec![alpha, (c, self.nbeta)],
+            (_, None) => vec![alpha, (&self.mo_coeff, self.nbeta)],
         }
     }
 
-    /// A closed-shell solution: no β orbitals or spin Fock matrices of its own.
-    #[allow(clippy::too_many_arguments)]
-    fn closed(
-        energy: f64,
-        e_one: f64,
-        e_two: f64,
+    /// The density of every channel: the total one of a closed shell or those of both spins.
+    fn densities(&self) -> Vec<Mat<f64>> {
+        let channels = self.channels();
+        channels.iter().map(|&(c, n)| density(c, n, weight(channels.len()))).collect()
+    }
+
+    /// The solution of orbitals `solved` (per set) with the Fock matrices `focks` (per channel).
+    fn new(
+        occupation: &Occupation,
+        energy: Energy,
         enuc: f64,
-        mo_energy: Vec<f64>,
-        mo_coeff: Mat<f64>,
+        solved: Vec<Solved>,
+        focks: Vec<Mat<f64>>,
+        s: &Mat<f64>,
         iterations: usize,
-        nocc: usize,
     ) -> ScfResult {
+        let s2 = occupation.s2(&solved, s);
+        let (nalpha, nbeta) = (occupation.nocc[0], *occupation.nocc.last().expect("a channel"));
+        let mut solved = solved.into_iter();
+        let (mo_energy, mo_coeff) = solved.next().expect("a set of orbitals");
         ScfResult {
-            energy,
-            e_one,
-            e_two,
+            energy: energy.one + energy.two + enuc,
+            e_one: energy.one,
+            e_two: energy.two,
             enuc,
             mo_energy,
             mo_coeff,
-            beta: None,
+            beta: solved.next(),
             iterations,
-            nocc,
-            nalpha: nocc,
-            nbeta: nocc,
-            reference: Reference::Restricted,
-            focks: None,
-            s2: 0.0,
+            nocc: nalpha,
+            nalpha,
+            nbeta,
+            reference: occupation.reference,
+            // (A pair for open shells only.)
+            focks: focks.try_into().ok(),
+            s2,
             soft: false,
             model: Model::Exact,
         }
     }
 }
-
-pub(crate) const MAX_ITER: usize = 128;
-/// Stability analyses of converged solutions at most (each unstable one is left and the SCF goes
-/// on; the last one found is kept). Ozone's cation (ROHF) leaves three saddle points before its
-/// minimum.
-pub(crate) const MAX_STABILITY_CHECKS: usize = 8;
-/// J and K are built from the density change since the previous iteration (they are linear in
-/// the density), which lets integral screening tighten as the SCF converges; every REBUILD
-/// iterations they are rebuilt from the full density to stop screening errors accumulating.
-pub(crate) const REBUILD: usize = 8;
-const DIIS_SPACE: usize = 8;
-
-/// J and K may be built with an error of this share of the previous iteration's commutator.
-const TOLERANCE_SHARE: f64 = 0.01;
 
 /// Dense linear algebra per iteration (Fock, commutator, DIIS, diagonalization): seconds per n³
 /// and per n² (n = 58 to 308, Ryzen 5 3600).
@@ -219,84 +226,6 @@ fn model(layout: crate::planner::EriLayout) -> Model {
         S8Packed | Direct => Model::Exact,
         Df | DfDirect => Model::Fitted,
         DfGrid => Model::Seminumerical,
-    }
-}
-
-/// How the next J/K build of an SCF is made.
-struct Build {
-    /// From the full density, not from the change since the previous build.
-    full: bool,
-    tolerance: f64,
-    /// Accurate enough to accept convergence at the threshold asked about.
-    accurate: bool,
-}
-
-/// Which builds an SCF makes from full densities, and how accurately:
-///
-/// - exact integrals: changes of the density, with a full build every [`REBUILD`] iterations;
-/// - fitted integrals: full builds, less accurate far from convergence (J/K errors well below the
-///   current commutator do not slow convergence; such builds are not accumulated);
-/// - seminumerical K: changes of the density, on the coarse grid as long as what they add up to
-///   since the last full build on the fine grid is within the error budget (`change`). That full
-///   build is made as soon as the density's last step was that small, so the rest of the way is
-///   likely to stay within it, and again if it did not. With a single grid it is the first.
-struct Builds {
-    kind: BuildKind,
-    /// Densities of the last build on the fine grid.
-    fine: Option<Vec<Mat<f64>>>,
-    /// Densities of the previous iteration.
-    previous: Option<Vec<Mat<f64>>>,
-}
-
-#[derive(PartialEq)]
-enum BuildKind {
-    Exact,
-    Fitted,
-    Seminumerical { change: f64 },
-}
-
-impl Builds {
-    fn new(ints: second_order::Integrals) -> Builds {
-        let kind = match ints {
-            second_order::Integrals::Exact => BuildKind::Exact,
-            second_order::Integrals::Seminumerical { change, .. } => BuildKind::Seminumerical { change },
-            _ => BuildKind::Fitted,
-        };
-        let mut builds = Builds { kind, fine: None, previous: None };
-        if let Some(known) = ints.known() {
-            builds.resume(&known.d);
-        }
-        builds
-    }
-
-    /// Goes on from densities `d` whose J and K are known, on the fine grid.
-    fn resume(&mut self, d: &[Mat<f64>]) {
-        (self.fine, self.previous) = (Some(d.to_vec()), Some(d.to_vec()));
-    }
-
-    /// The build of `d` (per spin) in iteration `iter`, after a commutator of `err`.
-    fn next(&mut self, iter: usize, err: f64, conv: f64, d: &[Mat<f64>]) -> Build {
-        match self.kind {
-            BuildKind::Exact => Build { full: (iter - 1) % REBUILD == 0, tolerance: 0.0, accurate: true },
-            BuildKind::Fitted => {
-                let tolerance = (TOLERANCE_SHARE * err).min(1.0);
-                Build { full: true, tolerance, accurate: tolerance < 0.1 * conv }
-            }
-            BuildKind::Seminumerical { change } => {
-                let within = |from: &Option<Vec<Mat<f64>>>| match from {
-                    Some(from) => from.iter().zip(d).all(|(f, d)| max_abs(&(d - f)) <= change),
-                    None => change == f64::INFINITY,
-                };
-                let near = self.fine.is_some() && within(&self.fine);
-                let refine = !near && within(&self.previous);
-                self.previous = Some(d.to_vec());
-                if refine {
-                    self.fine = Some(d.to_vec());
-                }
-                let tolerance = if refine { 0.0 } else { jk_snk::COARSE_TOLERANCE };
-                Build { full: refine, tolerance, accurate: near || refine }
-            }
-        }
     }
 }
 
@@ -402,166 +331,9 @@ impl Edge for Scf {
             _ => unreachable!(),
         };
         let mol = mol.molecule();
-        let mut r = if mol.reference == Reference::Restricted {
-            iterate(ctx, mol, s.mat(), h.mat(), x, d0.mat(), conv, ints, true, jk)?
-        } else {
-            open_shell::iterate(ctx, mol, s.mat(), h.mat(), x, d0.mat(), conv, ints, true, jk)?
-        };
+        let mut r = scf::iterate(ctx, mol, s.mat(), h.mat(), x, d0.mat(), conv, ints, true, jk)?;
         let Shape::Eri(shape) = eri.shape() else { unreachable!() };
         r.model = model(shape.layout);
         Ok(Value::Scf(Box::new(r)))
     }
-}
-
-/// The SCF iteration from density `d0` until the largest commutator element is below `conv`.
-/// `jk` builds J and K for a density or, with exact integrals, for the change of the density since
-/// the previous build. `analyse`: the solution's stability is analysed, which an SCF that starts at an
-/// analysed solution, or whose solution another one goes on from, leaves out.
-#[allow(clippy::too_many_arguments)]
-fn iterate(
-    ctx: &mut RunCtx,
-    mol: &Molecule,
-    s: &Mat<f64>,
-    h: &Mat<f64>,
-    x: &Mat<f64>,
-    d0: &Mat<f64>,
-    mut conv: f64,
-    ints: second_order::Integrals,
-    analyse: bool,
-    mut jk: impl FnMut(&mut RunCtx, &Mat<f64>) -> Result<(Mat<f64>, Mat<f64>), String>,
-) -> Result<ScfResult, String> {
-    let enuc = mol.nuclear_repulsion();
-    let mut builds = Builds::new(ints);
-    let nocc = mol.nelec() / 2;
-    let mut d = ints.known().map_or(d0, |known| &known.d[0]).clone();
-    let n = d.nrows();
-    let mut diis = Diis::new(DIIS_SPACE);
-    let mut e_old = 0.0;
-    // What builds of the whole density start from.
-    let start = || match ints.known() {
-        Some(known) => (known.d[0].clone(), known.jk[0].0.clone(), known.jk[0].1.clone()),
-        None => (Mat::zeros(n, n), Mat::zeros(n, n), Mat::zeros(n, n)),
-    };
-    let (mut d_built, mut j, mut k) = start();
-    let mut err_max = f64::INFINITY;
-    // Stability analyses run, whether the solution converging is a minimum already (only
-    // converged more tightly), a soft one (see `second_order::SOFT`), and converged more tightly.
-    let (mut checks, mut stable, mut soft, mut converged_soft) = (0, false, false, false);
-    let mut errors = Vec::new();
-    // The densities are those second-order steps on grids converged to (by their own measure, see
-    // `second_order::newton`), J and K included.
-    let mut settled = false;
-    // MAX_ITER iterations from the start and from every restart (rotation, second-order steps).
-    for iter in 1..=MAX_ITER * (MAX_STABILITY_CHECKS + 2) {
-        let t_iter = std::time::Instant::now();
-        let build = builds.next(iter, err_max, conv, std::slice::from_ref(&d));
-        if build.full {
-            (d_built, j, k) = start();
-        }
-        ctx.set_tolerance(build.tolerance);
-        let (dj, dk) = jk(ctx, &(&d - &d_built))?;
-        ctx.set_tolerance(0.0);
-        j += dj;
-        k += dk;
-        d_built = d.clone();
-
-        let g = &j - &k * Scale(0.5);
-        let f = h + &g;
-        let e_one = dot(&d, h);
-        let e_two = 0.5 * dot(&d, &g);
-        let e = e_one + e_two + enuc;
-        let fds = &f * &d * s;
-        let err = x.transpose() * (&fds - fds.transpose()) * x;
-        err_max = max_abs(&err);
-        ctx.progress(&format!(
-            "  it {iter:>3}  E={e:.12}  dE={:+.2e}  err={err_max:.2e}  {:.2} s",
-            e - e_old,
-            t_iter.elapsed().as_secs_f64()
-        ));
-        e_old = e;
-
-        if iter > 1 && (err_max < conv || settled) && build.accurate {
-            settled = false;
-            let (mo_energy, mo_coeff) = orthogonalize::solve(x, &f);
-            // A minimum, or the way down from a saddle point (see `second_order.rs`).
-            let gap = match (nocc.checked_sub(1), mo_energy.get(nocc)) {
-                (Some(h), Some(l)) => l - mo_energy[h],
-                _ => f64::INFINITY,
-            };
-            // Once a saddle point was left, the gap says nothing: the next solution (stretched N₂, a
-            // gap of 0.5 and a zero mode) is checked too.
-            let check = analyse && !stable && (gap < second_order::CLOSED_GAP || checks > 0);
-            if check && checks == MAX_STABILITY_CHECKS {
-                ctx.warn(&format!("stability not checked: {MAX_STABILITY_CHECKS} unstable solutions left already"));
-            }
-            let mut lowest = f64::INFINITY;
-            if check && checks < MAX_STABILITY_CHECKS {
-                checks += 1;
-                let focks = [f.clone(), f.clone()];
-                let o = open_response::OpenOrbitals::from_parts(vec![&mo_coeff], nocc, nocc, &focks);
-                let rotation;
-                (lowest, rotation) = second_order::instability(ctx, &o, true, ints, &mut jk)?;
-                if let Some(k) = rotation {
-                    let det = second_order::Determinant { h, enuc, na: nocc, nb: nocc, closed: true, ints };
-                    let c = second_order::descend(ctx, &det, &[&mo_coeff], &k, &mut jk)?.pop().expect("one set");
-                    d = density(&c, nocc);
-                    (diis, errors) = (Diis::new(DIIS_SPACE), Vec::new());
-                    continue;
-                }
-                stable = true;
-            }
-            let tight = second_order::soft_convergence(conv);
-            soft |= lowest < second_order::SOFT;
-            if !soft || converged_soft {
-                let mut r = ScfResult::closed(e, e_one, e_two, enuc, mo_energy, mo_coeff, iter, nocc);
-                r.soft = soft;
-                return Ok(r);
-            }
-            ctx.progress(&format!("  soft minimum: converging to {tight:.0e}"));
-            (conv, converged_soft) = (tight, true);
-        }
-
-        settled = false;
-
-        // DIIS stalled: second-order steps to convergence, then the final DIIS iteration.
-        errors.push((err_max, e));
-        if errors.len() >= MAX_ITER {
-            break;
-        }
-        if second_order::stalled(&errors, enuc) {
-            ctx.progress("  DIIS stalled: second-order steps");
-            let det = second_order::Determinant { h, enuc, na: nocc, nb: nocc, closed: true, ints };
-            let (_, c) = orthogonalize::solve(x, &f);
-            let (mut c, built) = second_order::newton(ctx, &det, vec![c], 0.1 * conv, &mut jk)?;
-            let c = c.pop().expect("one set");
-            if let Some(b) = built {
-                let total = |m: &Mat<f64>| m * Scale(2.0);
-                (d_built, j, k) = (total(&b.d[0]), total(&b.jk[0].0), total(&b.jk[0].1));
-                builds.resume(std::slice::from_ref(&d_built));
-                settled = true;
-            }
-            // The next build is of a converged solution: exact (see `open_shell.rs`).
-            err_max = 0.0;
-            d = density(&c, nocc);
-            (diis, errors) = (Diis::new(DIIS_SPACE), Vec::new());
-            continue;
-        }
-        // ADIIS takes no guess density (see `diis.rs`): it is that of the first iteration only.
-        let f = diis.extrapolate(f, err, (iter > 1).then(|| d.clone()));
-        let (_, c) = orthogonalize::solve(x, &f);
-        d = density(&c, nocc);
-    }
-    Err(format!("SCF did not converge: {MAX_ITER} iterations without convergence"))
-}
-
-/// Closed-shell density D = 2 C_occ C_occᵀ.
-fn density(c: &Mat<f64>, nocc: usize) -> Mat<f64> {
-    let cocc = c.subcols(0, nocc);
-    cocc * cocc.transpose() * Scale(2.0)
-}
-
-/// Density of one spin, C_occ C_occᵀ over the first `nocc` orbitals.
-pub(crate) fn spin_density(c: &Mat<f64>, nocc: usize) -> Mat<f64> {
-    let cocc = c.subcols(0, nocc);
-    cocc * cocc.transpose()
 }

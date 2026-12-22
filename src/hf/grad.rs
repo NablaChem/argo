@@ -273,12 +273,9 @@ impl Edge for GradDf {
         let (d, w, _) = all_densities(r);
         let (s1, h1) = one_deriv::first(mol, basis);
         let fit = Fitting::new(basis, aux, threshold)?;
-        let (fs, cmats) = if r.reference == Reference::Restricted {
-            (vec![fit.fitted(&r.mo_coeff, r.nocc, false, false)], vec![&r.mo_coeff])
-        } else {
-            let cs = [r.spin(0), r.spin(1)];
-            (fit.fitted_open(cs, false), vec![cs[0].0, cs[1].0])
-        };
+        let cs = r.channels();
+        let cmats: Vec<&Mat<f64>> = cs.iter().map(|c| c.0).collect();
+        let fs = fit.fitted(&cs, false, false);
         let two = fit.gradient(&fs, &cmats, &d, natm, DERIV_SCREEN * threshold);
         let nuc = one_deriv::nuclear_repulsion_gradient(mol);
         let gradient = (0..natm)
@@ -326,7 +323,7 @@ impl Edge for HessDf {
         ctx.progress(&format!("  one-electron derivatives {:.2} s", t.elapsed().as_secs_f64()));
         let t = std::time::Instant::now();
         let fit = Fitting::new(basis, aux, threshold)?;
-        let f = fit.fitted(c, nocc, true, true);
+        let f = fit.fitted(&[(c, nocc)], true, true).pop().expect("one channel");
         ctx.progress(&format!("  fitted MO integrals {:.2} s", t.elapsed().as_secs_f64()));
         let t = std::time::Instant::now();
         let (h2, g2) = fit.hessian(&f, c, &d, natm, DERIV_SCREEN * threshold);
@@ -355,10 +352,7 @@ pub(super) fn all_densities(r: &ScfResult) -> (Mat<f64>, Mat<f64>, Option<[Mat<f
         let (d, w) = densities(&r.mo_coeff, &r.mo_energy, r.nocc);
         return (d, w, None);
     };
-    let spins = [0, 1].map(|s| {
-        let (c, n) = r.spin(s);
-        super::spin_density(c, n)
-    });
+    let spins: [Mat<f64>; 2] = r.densities().try_into().expect("two spins");
     let d = &spins[0] + &spins[1];
     let w = &spins[0] * &f[0] * &spins[0] + &spins[1] * &f[1] * &spins[1];
     (d, w, Some(spins))

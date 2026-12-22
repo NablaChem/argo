@@ -27,9 +27,11 @@
 
 use faer::{Mat, Scale};
 
+use super::determinant::Known;
 use super::linalg::max_abs;
-use super::second_order::{Integrals, Known, Start};
-use super::{ScfResult, jk_snk, open_shell, scf_df_refined, second_order};
+use super::orbitals::weight;
+use super::second_order::{Integrals, Start};
+use super::{ScfResult, jk_snk, scf, scf_df_refined, second_order};
 use crate::input::Reference;
 use crate::integrals::coulomb::Coulomb;
 use crate::integrals::eri_grid::{self, ExchangeGrid};
@@ -53,12 +55,6 @@ const FINE_SHARE: f64 = 1e-2;
 /// Largest estimated error of the grid in the commutator, per threshold of the SCF's.
 pub(super) const GRID_SHARE: f64 = 1.0;
 
-/// Largest element of the orthogonalized commutator Xᵀ(FDS − SDF)X.
-pub(super) fn commutator(f: &Mat<f64>, d: &Mat<f64>, s: &Mat<f64>, x: &Mat<f64>) -> f64 {
-    let fds = f * d * s;
-    max_abs(&(x.transpose() * (&fds - fds.transpose()) * x))
-}
-
 /// What the error of K on the fine grid for `change` adds to the commutator with the density `d`,
 /// estimated from the coarse grid; `share` of K is in the Fock matrix. In the commutator, not in K
 /// itself: nearly dependent functions enlarge it a hundredfold and more there.
@@ -76,7 +72,7 @@ pub(super) fn grid_error(
     }
     let [coarse, fine] =
         [true, false].map(|c| jk_snk::exchange(&t.k, t.k.grid(c), change, jk_snk::threshold(GRID) * size));
-    FINE_SHARE * commutator(&((coarse - fine) * Scale(share)), d, s, x)
+    FINE_SHARE * max_abs(&scf::commutator(&((coarse - fine) * Scale(share)), d, s, x))
 }
 /// The draft SCF builds changes up to this on the coarse grid, once it has a build of the whole density
 /// on the fine one.
@@ -271,7 +267,7 @@ impl Edge for GridRefined {
         });
         ctx.use_cores(cores);
         cost.time_s += c.setup + spins as f64 * (builds + stability + c.coarse + c.fine) + dense;
-        cost.memory_bytes += c.memory_bytes + ((2 * super::DIIS_SPACE + 8) * spins * nbf * nbf * 8) as u64;
+        cost.memory_bytes += c.memory_bytes + ((2 * scf::DIIS_SPACE + 8) * spins * nbf * nbf * 8) as u64;
         Some((cost, Shape::Scf { nbf: *nbf, nmo: *nmo, nocc, model, reference: *reference }))
     }
 
@@ -289,7 +285,7 @@ impl Edge for GridRefined {
     }
 }
 
-/// The closed- or the open-shell iteration from molecule, S, h, X and the first density.
+/// The SCF iteration from molecule, S, h, X and the first density.
 fn iterate(
     ctx: &mut RunCtx,
     [mol, s, h, x, d0]: [&Value; 5],
@@ -298,12 +294,7 @@ fn iterate(
     analyse: bool,
     jk: impl FnMut(&mut RunCtx, &Mat<f64>) -> Result<(Mat<f64>, Mat<f64>), String>,
 ) -> Result<ScfResult, String> {
-    let mol = mol.molecule();
-    if mol.reference == Reference::Restricted {
-        super::iterate(ctx, mol, s.mat(), h.mat(), x.mat(), d0.mat(), conv, ints, analyse, jk)
-    } else {
-        open_shell::iterate(ctx, mol, s.mat(), h.mat(), x.mat(), d0.mat(), conv, ints, analyse, jk)
-    }
+    scf::iterate(ctx, mol.molecule(), s.mat(), h.mat(), x.mat(), d0.mat(), conv, ints, analyse, jk)
 }
 
 fn on_grids(inputs: &[&Value], ctx: &mut RunCtx) -> Result<ScfResult, String> {
@@ -322,7 +313,7 @@ fn on_grids(inputs: &[&Value], ctx: &mut RunCtx) -> Result<ScfResult, String> {
     let (mut iterations, mut soft) = (r.iterations, false);
     // From the first refinement on at an analysed solution, unless it is a soft one.
     for refinement in 0..MAX_REFINEMENTS {
-        let d = densities(&r);
+        let d = r.densities();
         ctx.progress("  four-index build");
         let jk = d
             .iter()
@@ -334,8 +325,8 @@ fn on_grids(inputs: &[&Value], ctx: &mut RunCtx) -> Result<ScfResult, String> {
         r = solve(ctx, conv, ints, refinement == 0 || soft)?;
         soft |= r.soft;
         iterations += r.iterations;
-        let last = densities(&r);
-        let share = if last.len() == 1 { 0.5 } else { 1.0 };
+        let last = r.densities();
+        let share = 1.0 / weight(last.len());
         let errors = last.iter().zip(&known.d).map(|(d, from)| grid_error(&t, &(d - from), d, share, s.mat(), x.mat()));
         let error = errors.fold(0.0, f64::max);
         ctx.progress(&format!("  error of the grid {error:.1e}"));
@@ -345,15 +336,6 @@ fn on_grids(inputs: &[&Value], ctx: &mut RunCtx) -> Result<ScfResult, String> {
         }
     }
     Err(format!("still far from the last of {MAX_REFINEMENTS} four-index builds"))
-}
-
-/// The densities an SCF iterates: the total one of a closed shell or those of both spins.
-fn densities(r: &ScfResult) -> Vec<Mat<f64>> {
-    if r.reference == Reference::Restricted {
-        return vec![super::density(&r.mo_coeff, r.nocc)];
-    }
-    let beta = r.beta.as_ref().map_or(&r.mo_coeff, |(_, c)| c);
-    vec![super::spin_density(&r.mo_coeff, r.nalpha), super::spin_density(beta, r.nbeta)]
 }
 
 #[cfg(test)]
@@ -419,7 +401,7 @@ mod tests {
             let shapes: Vec<_> = given.iter().map(|(k, v)| (*k, v.shape())).collect();
             let plan = planner.solve(&shapes, &[Kind::Scf]).unwrap();
             let Value::Scf(r) = planner.execute(&plan, given).unwrap().remove(0).1 else { panic!() };
-            let d = densities(&r).remove(0);
+            let d = r.densities().remove(0);
             for threads in [6, 1] {
                 rayon::ThreadPoolBuilder::new().num_threads(threads).build().unwrap().install(|| {
                     let timed = |f: &mut dyn FnMut()| {
@@ -582,7 +564,7 @@ mod tests {
     ];
 
     fn commutator(r: &ScfResult, basis: &crate::integrals::Basis, s: &Mat<f64>, h: &Mat<f64>, x: &Mat<f64>) -> f64 {
-        let d = densities(r);
+        let d = r.densities();
         let jk: Vec<_> = d.iter().map(|d| crate::hf::exact_jk(basis, d)).collect();
         let (jt, share) = if d.len() == 1 { (jk[0].0.clone(), 0.5) } else { (&jk[0].0 + &jk[1].0, 1.0) };
         d.iter()

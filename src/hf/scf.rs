@@ -1,0 +1,366 @@
+//! The SCF iteration, one for every reference (what they do differently is in `reference.rs`) and
+//! for every J/K build (`Builds` says how each kind of integrals is used).
+//!
+//! An iteration builds J and K, the Fock matrices and the commutator, and then does what
+//! [`Control`] decides from these numbers: extrapolate (DIIS), go on with second-order steps, check
+//! the stability of a converged solution, converge a soft one further, or stop.
+
+use faer::Mat;
+
+use super::determinant::{Determinant, Known, minus};
+use super::diis::Diis;
+use super::linalg::{max_abs, side_by_side, split};
+use super::orbitals::{Orbitals, weight};
+use super::reference::Occupation;
+use super::second_order::{self, Integrals};
+use super::{ScfResult, jk_snk};
+use crate::input::Molecule;
+use crate::planner::RunCtx;
+
+pub(super) const MAX_ITER: usize = 128;
+/// Stability analyses of converged solutions at most (each unstable one is left and the SCF goes
+/// on; the last one found is kept). Ozone's cation (ROHF) leaves three saddle points before its
+/// minimum.
+pub(super) const MAX_STABILITY_CHECKS: usize = 8;
+/// J and K are built from the density change since the previous iteration (they are linear in
+/// the density), which lets integral screening tighten as the SCF converges; every REBUILD
+/// iterations they are rebuilt from the full density to stop screening errors accumulating.
+pub(super) const REBUILD: usize = 8;
+pub(super) const DIIS_SPACE: usize = 8;
+
+/// J and K may be built with an error of this share of the previous iteration's commutator.
+const TOLERANCE_SHARE: f64 = 0.01;
+
+/// How the next J/K build of an SCF is made.
+struct Build {
+    /// From the full density, not from the change since the previous build.
+    full: bool,
+    tolerance: f64,
+    /// Accurate enough to accept convergence at the threshold asked about.
+    accurate: bool,
+}
+
+/// Which builds an SCF makes from full densities, and how accurately:
+///
+/// - exact integrals: changes of the density, with a full build every [`REBUILD`] iterations;
+/// - fitted integrals: full builds, less accurate far from convergence (J/K errors well below the
+///   current commutator do not slow convergence; such builds are not accumulated);
+/// - seminumerical K: changes of the density, on the coarse grid as long as what they add up to
+///   since the last full build on the fine grid is within the error budget (`change`). That full
+///   build is made as soon as the density's last step was that small, so the rest of the way is
+///   likely to stay within it, and again if it did not. With a single grid it is the first.
+struct Builds {
+    kind: BuildKind,
+    /// Densities of the last build on the fine grid.
+    fine: Option<Vec<Mat<f64>>>,
+    /// Densities of the previous iteration.
+    previous: Option<Vec<Mat<f64>>>,
+}
+
+#[derive(PartialEq)]
+enum BuildKind {
+    Exact,
+    Fitted,
+    Seminumerical { change: f64 },
+}
+
+impl Builds {
+    fn new(ints: Integrals) -> Builds {
+        let kind = match ints {
+            Integrals::Exact => BuildKind::Exact,
+            Integrals::Seminumerical { change, .. } => BuildKind::Seminumerical { change },
+            _ => BuildKind::Fitted,
+        };
+        let mut builds = Builds { kind, fine: None, previous: None };
+        if let Some(known) = ints.known() {
+            builds.resume(&known.d);
+        }
+        builds
+    }
+
+    /// Goes on from densities `d` whose J and K are known, on the fine grid.
+    fn resume(&mut self, d: &[Mat<f64>]) {
+        (self.fine, self.previous) = (Some(d.to_vec()), Some(d.to_vec()));
+    }
+
+    /// The build of `d` (per spin) in iteration `iter`, after a commutator of `err`.
+    fn next(&mut self, iter: usize, err: f64, conv: f64, d: &[Mat<f64>]) -> Build {
+        match self.kind {
+            BuildKind::Exact => Build { full: (iter - 1) % REBUILD == 0, tolerance: 0.0, accurate: true },
+            BuildKind::Fitted => {
+                let tolerance = (TOLERANCE_SHARE * err).min(1.0);
+                Build { full: true, tolerance, accurate: tolerance < 0.1 * conv }
+            }
+            BuildKind::Seminumerical { change } => {
+                let within = |from: &Option<Vec<Mat<f64>>>| match from {
+                    Some(from) => from.iter().zip(d).all(|(f, d)| max_abs(&(d - f)) <= change),
+                    None => change == f64::INFINITY,
+                };
+                let near = self.fine.is_some() && within(&self.fine);
+                let refine = !near && within(&self.previous);
+                self.previous = Some(d.to_vec());
+                if refine {
+                    self.fine = Some(d.to_vec());
+                }
+                let tolerance = if refine { 0.0 } else { jk_snk::COARSE_TOLERANCE };
+                Build { full: refine, tolerance, accurate: near || refine }
+            }
+        }
+    }
+}
+
+/// What an SCF does after an iteration whose solution has not converged.
+#[derive(Debug, PartialEq)]
+enum Step {
+    /// DIIS.
+    Extrapolate,
+    /// Second-order steps to convergence: DIIS has stalled.
+    Newton,
+    GiveUp,
+}
+
+/// Decides how the SCF goes on, from the numbers of its iterations alone.
+struct Control {
+    /// Threshold of the commutator.
+    conv: f64,
+    /// Whether the stability of the solution has still to be analysed.
+    analyse: bool,
+    /// Stability analyses run.
+    checks: usize,
+    /// A minimum with a mode almost without curvature (see [`second_order::SOFT`]).
+    soft: bool,
+    /// The threshold is that of soft minima already.
+    tightened: bool,
+    /// Commutator and energy of every iteration since the last restart.
+    history: Vec<(f64, f64)>,
+}
+
+impl Control {
+    fn new(conv: f64, analyse: bool) -> Control {
+        Control { conv, analyse, checks: 0, soft: false, tightened: false, history: Vec::new() }
+    }
+
+    /// Whether a converged solution with this gap ([`Occupation::gap`]) needs a stability analysis.
+    /// Once a saddle point was left, the gap says nothing: the next solution (stretched N₂, a gap of
+    /// 0.5 and a zero mode) is checked too.
+    fn in_doubt(&self, gap: Option<f64>) -> bool {
+        self.analyse && (self.checks > 0 || gap.is_none_or(|gap| gap < second_order::CLOSED_GAP))
+    }
+
+    /// The solution is a minimum whose lowest curvature is this: no further analysis.
+    fn minimum(&mut self, lowest: f64) {
+        self.analyse = false;
+        self.soft |= lowest < second_order::SOFT;
+    }
+
+    /// Whether a converged solution is final. If not, it is a soft minimum, and the threshold is
+    /// now that of one.
+    fn finished(&mut self) -> bool {
+        if !self.soft || self.tightened {
+            return true;
+        }
+        (self.conv, self.tightened) = (second_order::soft_convergence(self.conv), true);
+        false
+    }
+
+    fn next(&mut self, err: f64, energy: f64, enuc: f64) -> Step {
+        self.history.push((err, energy));
+        if self.history.len() >= MAX_ITER {
+            Step::GiveUp
+        } else if second_order::stalled(&self.history, enuc) {
+            Step::Newton
+        } else {
+            Step::Extrapolate
+        }
+    }
+}
+
+/// The SCF iteration from the total density `d0` (shared evenly by the channels) until the largest
+/// commutator element is below `conv`. `jk` builds J and K for the density of a channel (the total
+/// one of a closed shell) or, with exact integrals, for its change since the previous build.
+/// `analyse`: the solution's stability is analysed, which an SCF that starts at an analysed
+/// solution, or whose solution another one goes on from, leaves out.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn iterate(
+    ctx: &mut RunCtx,
+    mol: &Molecule,
+    s: &Mat<f64>,
+    h: &Mat<f64>,
+    x: &Mat<f64>,
+    d0: &Mat<f64>,
+    conv: f64,
+    ints: Integrals,
+    analyse: bool,
+    mut jk: impl FnMut(&mut RunCtx, &Mat<f64>) -> Result<(Mat<f64>, Mat<f64>), String>,
+) -> Result<ScfResult, String> {
+    let occupation = Occupation::of(mol);
+    let nocc = &occupation.nocc;
+    if nocc[0] > x.ncols() {
+        return Err(format!("{} occupied orbitals but only {} functions", nocc[0], x.ncols()));
+    }
+    let det = Determinant { h, enuc: mol.nuclear_repulsion(), nocc };
+    let mut control = Control::new(conv, analyse);
+    let mut builds = Builds::new(ints);
+    let mut diis = Diis::new(DIIS_SPACE);
+    // What builds of the whole density start from.
+    let start = || ints.known().cloned().unwrap_or_else(|| Known::nothing(d0.nrows(), nocc.len()));
+    let mut built = start();
+    let mut d = match ints.known() {
+        Some(known) => known.d.clone(),
+        None => nocc.iter().map(|_| d0 * faer::Scale(0.5 * weight(nocc.len()))).collect(),
+    };
+    // The orbitals of `d` (none of the first density).
+    let mut orbitals: Option<Vec<Mat<f64>>> = None;
+    let (mut e_old, mut err_max) = (0.0, f64::INFINITY);
+    // The densities are those second-order steps on grids converged to (by their own measure, see
+    // `second_order::newton`), J and K included.
+    let mut settled = false;
+    // MAX_ITER iterations from the start and from every restart (rotation, second-order steps).
+    for iter in 1..=MAX_ITER * (MAX_STABILITY_CHECKS + 2) {
+        let t_iter = std::time::Instant::now();
+        let build = builds.next(iter, err_max, control.conv, &d);
+        if build.full {
+            built = start();
+        }
+        ctx.set_tolerance(build.tolerance);
+        let change = det.build(&minus(&d, &built.d), |d| jk(ctx, d))?;
+        ctx.set_tolerance(0.0);
+        built.advance(d.clone(), change);
+
+        let f = det.focks(&built.jk);
+        let e = det.total(&d, &f);
+        // The matrices DIIS extrapolates, side by side, and their commutators.
+        let effective = occupation.effective(orbitals.as_ref().map(|c| &c[0]), &f, s);
+        let commuting = occupation.commuting(&d);
+        let errors: Vec<_> = effective.iter().zip(&commuting).map(|(f, d)| commutator(f, d, s, x)).collect();
+        let err = side_by_side(&errors);
+        err_max = max_abs(&err);
+        ctx.progress(&format!(
+            "  it {iter:>3}  E={e:.12}  dE={:+.2e}  err={err_max:.2e}  {:.2} s",
+            e - e_old,
+            t_iter.elapsed().as_secs_f64()
+        ));
+        e_old = e;
+
+        // Set by a rotation or second-order steps: the orbitals the iteration starts again from.
+        let mut restart = None;
+        if iter > 1 && (err_max < control.conv || settled) && build.accurate {
+            let solved = occupation.orbitals(x, &effective, &f);
+            if control.in_doubt(occupation.gap(&solved)) {
+                if control.checks == MAX_STABILITY_CHECKS {
+                    ctx.warn(&format!("stability not checked: {MAX_STABILITY_CHECKS} unstable solutions left already"));
+                } else {
+                    // A minimum, or the way down from a saddle point (see `second_order.rs`).
+                    control.checks += 1;
+                    let sets: Vec<&Mat<f64>> = solved.iter().map(|(_, c)| c).collect();
+                    let o = Orbitals::new(sets.clone(), nocc, &f);
+                    match second_order::instability(ctx, &o, ints, &mut jk)? {
+                        (_, Some(k)) => restart = Some(second_order::descend(ctx, &det, &sets, &k, &mut jk)?),
+                        (lowest, None) => control.minimum(lowest),
+                    }
+                }
+            }
+            if restart.is_none() {
+                if control.finished() {
+                    let energy = det.energy(&d, &f);
+                    let mut r = ScfResult::new(&occupation, energy, det.enuc, solved, f, s, iter);
+                    r.soft = control.soft;
+                    return Ok(r);
+                }
+                ctx.progress(&format!("  soft minimum: converging to {:.0e}", control.conv));
+            }
+        }
+        settled = false;
+
+        if restart.is_none() {
+            match control.next(err_max, e, det.enuc) {
+                Step::GiveUp => break,
+                Step::Extrapolate => {}
+                Step::Newton => {
+                    ctx.progress("  DIIS stalled: second-order steps");
+                    let cs = occupation.orbitals(x, &effective, &f).into_iter().map(|(_, c)| c).collect();
+                    let (c, known) = second_order::newton(ctx, &det, ints, cs, 0.1 * control.conv, &mut jk)?;
+                    if let Some(known) = known {
+                        builds.resume(&known.d);
+                        (built, settled) = (known, true);
+                    }
+                    // The next build is of a converged solution: exact, not at the precision the
+                    // error before the second-order steps allowed (in single precision the
+                    // commutator of a doublet anion with diffuse functions came out at 2e-2 where
+                    // it was 5e-9, and DIIS left the solution again).
+                    err_max = 0.0;
+                    restart = Some(c);
+                }
+            }
+        }
+        let c = match restart {
+            Some(c) => {
+                diis = Diis::new(DIIS_SPACE);
+                control.history.clear();
+                c
+            }
+            None => {
+                // ADIIS takes no guess density (see `diis.rs`): that of the first iteration only.
+                let dx = (iter > 1 && occupation.variational()).then(|| side_by_side(&d));
+                let extrapolated = diis.extrapolate(side_by_side(&effective), err, dx);
+                let solved = occupation.orbitals(x, &split(&extrapolated, effective.len()), &f);
+                solved.into_iter().map(|(_, c)| c).collect()
+            }
+        };
+        d = det.densities(&c);
+        orbitals = Some(c);
+    }
+    Err(format!("SCF did not converge: {MAX_ITER} iterations without convergence"))
+}
+
+/// The orthogonalized commutator Xᵀ(FDS − SDF)X.
+pub(super) fn commutator(f: &Mat<f64>, d: &Mat<f64>, s: &Mat<f64>, x: &Mat<f64>) -> Mat<f64> {
+    let fds = f * d * s;
+    x.transpose() * (&fds - fds.transpose()) * x
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Open shells (no gap that would tell) and closed shells of small gap are analysed, others
+    /// not; after a saddle point every solution is; and none once a minimum is found.
+    #[test]
+    fn stability_is_analysed_where_it_is_in_doubt() {
+        let (small, large) = (Some(0.5 * second_order::CLOSED_GAP), Some(2.0 * second_order::CLOSED_GAP));
+        let mut control = Control::new(1e-6, true);
+        assert!(control.in_doubt(None) && control.in_doubt(small) && !control.in_doubt(large));
+        control.checks = 1;
+        assert!(control.in_doubt(large));
+        control.minimum(1.0);
+        assert!(!control.in_doubt(None) && !control.in_doubt(small));
+        assert!(!Control::new(1e-6, false).in_doubt(None));
+    }
+
+    /// A soft minimum is converged further, once; any other solution is final.
+    #[test]
+    fn soft_minima_are_converged_further_once() {
+        let mut control = Control::new(1e-6, true);
+        control.minimum(1.0);
+        assert!(control.finished() && control.conv == 1e-6);
+        let mut control = Control::new(1e-6, true);
+        control.minimum(0.1 * second_order::SOFT);
+        assert!(!control.finished() && control.conv == second_order::soft_convergence(1e-6));
+        assert!(control.finished() && control.soft);
+    }
+
+    /// DIIS goes on while the error falls, gives way to second-order steps when it does not, and
+    /// the count of iterations starts again with the history.
+    #[test]
+    fn stalled_diis_gives_way_to_second_order_steps() {
+        let mut control = Control::new(1e-6, true);
+        for i in 0..MAX_ITER - 1 {
+            assert_eq!(control.next(0.5f64.powi(i as i32), -1.0, 0.0), Step::Extrapolate, "{i}");
+        }
+        assert_eq!(control.next(0.0, -1.0, 0.0), Step::GiveUp);
+        control.history.clear();
+        let steps: Vec<Step> = (0..40).map(|_| control.next(1e-3, -1.0, 0.0)).collect();
+        assert_eq!(steps[0], Step::Extrapolate);
+        assert!(steps.contains(&Step::Newton) && !steps.contains(&Step::GiveUp));
+    }
+}

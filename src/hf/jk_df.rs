@@ -11,7 +11,8 @@ use faer::linalg::matmul::triangular::{BlockStructure, matmul};
 use faer::{Accum, Mat, MatMut, MatRef, Par};
 
 use super::linalg::pivoted_cholesky;
-use crate::integrals::eri_df::PIECE_BYTES;
+use super::orbitals::Channel;
+use crate::integrals::eri_df::{PIECE_BYTES, Real};
 use crate::integrals::{DfTensor, SECONDS_PER_FLOP};
 use crate::planner::{Accuracy, Edge, Eri, EriLayout, Estimate, Kind, PlanCtx, RunCtx, Shape, Value};
 
@@ -106,31 +107,6 @@ fn dot(a: &[f64], b: &[f64]) -> f64 {
     acc.iter().sum::<f64>() + tail
 }
 
-/// Floating-point types the fitted K can be built in.
-trait Real: faer::traits::RealField + Copy + Into<f64> + std::ops::Add<Output = Self> {
-    fn of(x: f64) -> Self;
-    /// self · a + b, fused.
-    fn mul_add(self, a: Self, b: Self) -> Self;
-}
-
-impl Real for f32 {
-    fn of(x: f64) -> f32 {
-        x as f32
-    }
-    fn mul_add(self, a: f32, b: f32) -> f32 {
-        f32::mul_add(self, a, b)
-    }
-}
-
-impl Real for f64 {
-    fn of(x: f64) -> f64 {
-        x
-    }
-    fn mul_add(self, a: f64, b: f64) -> f64 {
-        f64::mul_add(self, a, b)
-    }
-}
-
 /// Elements of the half-transformed block of auxiliary functions K works on (32 MB in double
 /// precision).
 const BLOCK: usize = 1 << 22;
@@ -151,12 +127,7 @@ fn jk<T: Real>(t: &DfTensor, d: &Mat<f64>) -> Result<(Mat<f64>, Mat<f64>), Strin
     // Functions in the tensor's band order (`o`): S's nonzero columns for a block of rows are
     // in a band, and X_p = S L is formed a block of rows at a time over that band only.
     let o = &t.order;
-    let mut lp = Mat::<T>::zeros(n, r);
-    for nu in 0..n {
-        for k in 0..r {
-            lp[(o[nu] as usize, k)] = T::of(l[(nu, k)]);
-        }
-    }
+    let lp: Mat<T> = t.in_band_order(&l);
     // Blocks of m auxiliary functions; on several cores at least four blocks per core, so that
     // cores finishing early can take over work.
     let cores = crate::par::cores();
@@ -179,23 +150,10 @@ fn jk<T: Real>(t: &DfTensor, d: &Mat<f64>) -> Result<(Mat<f64>, Mat<f64>), Strin
                     *o = gamma.mul_add(x, *o);
                 }
                 // X_p = S L goes to the rows μ + n p of X.
-                for (&v, &(lower, upper)) in row.iter().zip(&t.slots) {
-                    slice[lower as usize] = T::of(v);
-                    slice[upper as usize] = T::of(v);
-                }
-                let s = MatRef::from_column_major_slice(slice, n, n);
+                t.unpack(row, slice);
                 let len = n * mm * (r.max(1) - 1) + n;
-                let mut xp = MatMut::from_column_major_slice_with_stride_mut(&mut x[n * p..][..len], n, r, n * mm);
-                for &(r0, r1, lo, hi) in &t.blocks {
-                    faer::linalg::matmul::matmul(
-                        xp.as_mut().subrows_mut(r0, r1 - r0),
-                        Accum::Replace,
-                        s.submatrix(r0, lo, r1 - r0, hi - lo),
-                        lp.subrows(lo, hi - lo),
-                        T::of(1.0),
-                        Par::Seq,
-                    );
-                }
+                let xp = MatMut::from_column_major_slice_with_stride_mut(&mut x[n * p..][..len], n, r, n * mm);
+                t.band_product(slice, lp.as_ref(), xp);
             }
             if r == 0 {
                 return;
@@ -234,131 +192,36 @@ fn jk<T: Real>(t: &DfTensor, d: &Mat<f64>) -> Result<(Mat<f64>, Mat<f64>), Strin
     Ok((j, k))
 }
 
-/// The two-electron response v[U] = Cᵀ (2J − K)[D¹] C_o of orbital responses U (nmo × nocc each),
-/// D¹ = X C_oᵀ + C_o Xᵀ with X = C U, from one pass over the fitted integrals (rows on disk are
-/// read once). Per auxiliary function, with Z = B^P X (n × nocc for every U at once),
-/// M = Cᵀ B^P C_o and O = C_oᵀ B^P C_o:
+/// The two-electron responses v_c = C_cᵀ (J[D¹] − K[D¹_c]) C_c,o of the channels `cs`, from one pass
+/// over the fitted integrals (rows on disk are read once). D¹_c = X C_oᵀ + C_o Xᵀ, X = C_c U_c, is
+/// the response of a spin density and D¹ that of both spins: a closed shell's one channel stands
+/// for both. Each response gives U_c, the occupied columns (nmo × n_c), per channel. Per auxiliary
+/// function, with Z_c = B^P X_c, M_c = C_cᵀ B^P C_o and O_c = C_oᵀ B^P C_o:
 ///
-/// v += 2 γ M − (Cᵀ Z) O − M (C_oᵀ Z)ᵀ, γ = 2 tr(C_oᵀ Z),
+/// v_c += γ M_c − (C_cᵀ Z_c) O_c − M_c (C_oᵀ Z_c)ᵀ, γ = Σ 2 tr(C_oᵀ Z_c) over both spins,
 ///
-/// so a core accumulates only nmo × nocc per U, and no n × n matrix besides B^P is formed.
-pub fn response_df(t: &DfTensor, c: &Mat<f64>, nocc: usize, us: &[Mat<f64>]) -> Result<Vec<Mat<f64>>, String> {
-    let (n, np, nmo, nd) = (t.nbf, t.pairs.len(), c.ncols(), us.len());
-    let o = &t.order;
-    // C and X = C U over functions in the tensor's band order; X of all U side by side.
-    let cp = Mat::from_fn(n, nmo, |_, _| 0.0);
-    let mut cp = cp;
-    for mu in 0..n {
-        for p in 0..nmo {
-            cp[(o[mu] as usize, p)] = c[(mu, p)];
-        }
-    }
-    let mut xp = Mat::<f64>::zeros(n, nd * nocc);
-    for (k, u) in us.iter().enumerate() {
-        faer::linalg::matmul::matmul(xp.as_mut().subcols_mut(k * nocc, nocc), Accum::Replace, &cp, u, 1.0, Par::Seq);
-    }
-    let cop = cp.subcols(0, nocc);
-    let w = nd * nocc;
-    // Per core: v of every U, B^P as a dense matrix, Z, Cᵀ Z, B^P C_o, M and O.
-    let zero = || {
-        (Mat::<f64>::zeros(nmo, w), vec![0.0; n * n], Mat::<f64>::zeros(n, w + nocc), Mat::<f64>::zeros(nmo, w + nocc))
-    };
-    let gemm = |dst: MatMut<f64>, acc: Accum, a: MatRef<f64>, b: MatRef<f64>, alpha: f64| {
-        faer::linalg::matmul::matmul(dst, acc, a, b, alpha, Par::Seq)
-    };
-    let (v, _, _, _) = t.for_row_blocks(
-        1,
-        zero,
-        |(v, slice, z, cz), _, rows| {
-            for row in rows.chunks_exact(np) {
-                for (&b, &(lower, upper)) in row.iter().zip(&t.slots) {
-                    slice[lower as usize] = b;
-                    slice[upper as usize] = b;
-                }
-                let s = MatRef::from_column_major_slice(slice, n, n);
-                // [Z | B^P C_o] = B^P [X | C_o], over the band of each block of rows.
-                for &(r0, r1, lo, hi) in &t.blocks {
-                    let sb = s.submatrix(r0, lo, r1 - r0, hi - lo);
-                    gemm(z.as_mut().submatrix_mut(r0, 0, r1 - r0, w), Accum::Replace, sb, xp.subrows(lo, hi - lo), 1.0);
-                    gemm(
-                        z.as_mut().submatrix_mut(r0, w, r1 - r0, nocc),
-                        Accum::Replace,
-                        sb,
-                        cop.subrows(lo, hi - lo),
-                        1.0,
-                    );
-                }
-                // [Cᵀ Z | M].
-                gemm(cz.as_mut(), Accum::Replace, cp.transpose(), z.as_ref(), 1.0);
-                let m = cz.subcols(w, nocc);
-                let oo = m.subrows(0, nocc);
-                for k in 0..nd {
-                    let czk = cz.subcols(k * nocc, nocc);
-                    let gamma = 2.0 * (0..nocc).map(|i| czk[(i, i)]).sum::<f64>();
-                    let mut vk = v.as_mut().subcols_mut(k * nocc, nocc);
-                    for i in 0..nocc {
-                        for p in 0..nmo {
-                            vk[(p, i)] += 2.0 * gamma * m[(p, i)];
-                        }
-                    }
-                    gemm(vk.as_mut(), Accum::Add, czk, oo, -1.0);
-                    gemm(vk.as_mut(), Accum::Add, m, czk.subrows(0, nocc).transpose(), -1.0);
-                }
-            }
-        },
-        |a, b| a.0 += &b.0,
-    )?;
-    Ok((0..nd).map(|k| v.subcols(k * nocc, nocc).to_owned()).collect())
-}
-
-/// Open shells: the two-electron responses v_c = C_sᵀ (J[D¹_α + D¹_β] − K[D¹_c]) C_s,o of both
-/// spins c, as [`response_df`] does for a closed shell. Spin c has the orbitals of its set and
-/// its occupied count in `cs`. Each response gives the occupied columns of U per spin
-/// (nmo × n_c), and D¹_c = X C_oᵀ + C_o Xᵀ with X = C_s U_c. Per auxiliary function, with
-/// Z_c = B^P X_c, M_c = C_sᵀ B^P C_o and O_c = C_oᵀ B^P C_o:
+/// so a core accumulates only nmo × n_c per U, and no n × n matrix besides B^P is formed.
 ///
-/// v_c += γ M_c − (C_sᵀ Z_c) O_c − M_c (C_oᵀ Z_c)ᵀ, γ = Σ_c 2 tr(C_oᵀ Z_c).
-pub fn response_df_open(
+/// `blocks` from [`occupied_blocks`] save the products with C_o. `single`: in single precision
+/// (errors about 10⁻⁶ of the response, twice as fast; for iterative solvers whose residuals are far
+/// larger, as the stability analysis's 10⁻⁴).
+pub fn response_df(
     t: &DfTensor,
-    cs: [(&Mat<f64>, usize); 2],
-    us: &[[Mat<f64>; 2]],
-) -> Result<Vec<[Mat<f64>; 2]>, String> {
-    Ok(open_responses::<f64>(t, &cs, us, None)?.into_iter().map(|v| v.try_into().expect("two spins")).collect())
-}
-
-/// The blocks M_c of every auxiliary function P (see [`response_df_open`]) of each spin in `cs`
-/// (one for a closed shell), each in one vector of naux matrices nmo × n_c, for responses of the
-/// same orbitals again and again ([`response_df_kept`]): a pass then multiplies B^P by the
-/// responses only, not by C_o too.
-pub fn occupied_blocks(t: &DfTensor, cs: &[(&Mat<f64>, usize)]) -> Result<Vec<Vec<f64>>, String> {
-    let out: Vec<_> = cs.iter().map(|&(c, no)| std::sync::Mutex::new(vec![0.0; t.naux * c.ncols() * no])).collect();
-    open_responses::<f64>(t, cs, &[], Some(Blocks::Make(&out)))?;
-    Ok(out.into_iter().map(|m| m.into_inner().expect("no panics")).collect())
-}
-
-/// [`response_df_open`] with the blocks of [`occupied_blocks`]. A closed shell (one spin in `cs`,
-/// its columns of U first in each response) has the response of both spins alike. `single`: in
-/// single precision (errors about 10⁻⁶ of the response, twice as fast; for iterative solvers whose
-/// residuals are far larger, as the stability analysis's 10⁻⁴).
-pub fn response_df_kept(
-    t: &DfTensor,
-    cs: &[(&Mat<f64>, usize)],
-    blocks: &[Vec<f64>],
-    us: &[[Mat<f64>; 2]],
+    cs: &[Channel],
+    blocks: Option<&[Vec<f64>]>,
+    us: &[Vec<Mat<f64>>],
     single: bool,
-) -> Result<Vec<[Mat<f64>; 2]>, String> {
-    let v = if single {
-        open_responses::<f32>(t, cs, us, Some(Blocks::Kept(blocks)))?
-    } else {
-        open_responses::<f64>(t, cs, us, Some(Blocks::Kept(blocks)))?
-    };
-    Ok(v.into_iter()
-        .map(|mut v| {
-            let a = v.remove(0);
-            let b = v.pop().unwrap_or_else(|| a.clone());
-            [a, b]
-        })
-        .collect())
+) -> Result<Vec<Vec<Mat<f64>>>, String> {
+    let blocks = blocks.map(Blocks::Kept);
+    if single { responses::<f32>(t, cs, us, blocks) } else { responses::<f64>(t, cs, us, blocks) }
+}
+
+/// The blocks M_c of every auxiliary function P (see [`response_df`]) of each channel, each in one
+/// vector of naux matrices nmo × n_c, for responses of the same orbitals again and again.
+pub fn occupied_blocks(t: &DfTensor, cs: &[Channel]) -> Result<Vec<Vec<f64>>, String> {
+    let out: Vec<_> = cs.iter().map(|&(c, no)| std::sync::Mutex::new(vec![0.0; t.naux * c.ncols() * no])).collect();
+    responses::<f64>(t, cs, &[], Some(Blocks::Make(&out)))?;
+    Ok(out.into_iter().map(|m| m.into_inner().expect("no panics")).collect())
 }
 
 /// The blocks M_c of a pass: made by it, or kept from an earlier one.
@@ -369,20 +232,18 @@ enum Blocks<'a> {
 }
 
 /// `m` in precision T.
-fn cast<T: Real>(m: MatRef<f64>) -> Mat<T> {
+fn cast<T: Real>(m: &Mat<f64>) -> Mat<T> {
     Mat::from_fn(m.nrows(), m.ncols(), |i, j| T::of(m[(i, j)]))
 }
 
-/// The responses of [`response_df_open`] for the spins in `cs`: both, or one of a closed shell
-/// (whose Coulomb part is that of both spins), computed in precision T.
-fn open_responses<T: Real>(
+/// [`response_df`] in precision T.
+fn responses<T: Real>(
     t: &DfTensor,
-    cs: &[(&Mat<f64>, usize)],
-    us: &[[Mat<f64>; 2]],
+    cs: &[Channel],
+    us: &[Vec<Mat<f64>>],
     blocks: Option<Blocks>,
 ) -> Result<Vec<Vec<Mat<f64>>>, String> {
     let (n, np, nd) = (t.nbf, t.pairs.len(), us.len());
-    let o = &t.order;
     let kept = matches!(blocks, Some(Blocks::Kept(_)));
     // Coulomb: 2 tr(C_oᵀ Z_c) per spin, twice that for one spin standing for both.
     let weight = T::of(4.0 / cs.len() as f64);
@@ -391,13 +252,7 @@ fn open_responses<T: Real>(
     let spins: Vec<(Mat<T>, Mat<T>, usize)> = (0..cs.len())
         .map(|c| {
             let (cmat, no) = cs[c];
-            let nmo = cmat.ncols();
-            let mut cp = Mat::<f64>::zeros(n, nmo);
-            for mu in 0..n {
-                for p in 0..nmo {
-                    cp[(o[mu] as usize, p)] = cmat[(mu, p)];
-                }
-            }
+            let cp: Mat<f64> = t.in_band_order(cmat);
             let mut xp = Mat::<f64>::zeros(n, nd * no + if kept { 0 } else { no });
             for (k, u) in us.iter().enumerate() {
                 faer::linalg::matmul::matmul(
@@ -412,7 +267,7 @@ fn open_responses<T: Real>(
             if !kept {
                 xp.as_mut().subcols_mut(nd * no, no).copy_from(cp.subcols(0, no));
             }
-            (cast(cp.as_ref()), cast(xp.as_ref()), no)
+            (cast(&cp), cast(&xp), no)
         })
         .collect();
     let gemm = |dst: MatMut<T>, acc: Accum, a: MatRef<T>, b: MatRef<T>, alpha: T| {
@@ -438,18 +293,11 @@ fn open_responses<T: Real>(
         |(slice, acc), p0, rows| {
             for (pp, row) in rows.chunks_exact(np).enumerate() {
                 let aux = p0 + pp;
-                for (&b, &(lower, upper)) in row.iter().zip(&t.slots) {
-                    slice[lower as usize] = T::of(b);
-                    slice[upper as usize] = T::of(b);
-                }
-                let s = MatRef::from_column_major_slice(slice, n, n);
+                t.unpack(row, slice);
                 let mut gamma = vec![T::of(0.0); nd];
                 for ((cp, xp, no), (_, z, cz, _)) in spins.iter().zip(acc.iter_mut()) {
                     // [Z | B^P C_o] = B^P [X | C_o] over the band of each block of rows, then Cᵀ.
-                    for &(r0, r1, lo, hi) in &t.blocks {
-                        let sb = s.submatrix(r0, lo, r1 - r0, hi - lo);
-                        gemm(z.as_mut().subrows_mut(r0, r1 - r0), Accum::Replace, sb, xp.subrows(lo, hi - lo), one);
-                    }
+                    t.band_product(slice, xp.as_ref(), z.as_mut());
                     gemm(cz.as_mut(), Accum::Replace, cp.transpose(), z.as_ref(), one);
                     for (k, g) in gamma.iter_mut().enumerate() {
                         let mut tr = T::of(0.0);
@@ -520,7 +368,7 @@ fn open_responses<T: Real>(
 /// The fitted integrals in the orbitals of each spin, C_sᵀ B^P C_s (nmo × nmo per auxiliary
 /// function, single precision), kept for the many orbital Hessian products of a stability
 /// analysis. Where the occupied rows of every U are zero (UHF and closed shells: rotations between
-/// occupied and empty orbitals only), the response of [`response_df_open`] needs per auxiliary
+/// occupied and empty orbitals only), the response of [`response_df`] needs per auxiliary
 /// function only Cᵀ Z = (Cᵀ B^P C_v) U_v, one product of nmo · n_v · n_o per U, in place of
 /// B^P X (n² n_o) and Cᵀ (B^P X) (n · nmo · n_o) in the atomic basis; M is the block of its
 /// occupied columns.
@@ -543,22 +391,10 @@ pub fn mo_pays(nbf: usize, nocc: usize, products: usize) -> bool {
 }
 
 /// The [`MoTensor`] of the spins in `cs` (one for a closed shell), from one pass over B.
-pub fn mo_tensor(t: &DfTensor, cs: &[(&Mat<f64>, usize)]) -> Result<MoTensor, String> {
+pub fn mo_tensor(t: &DfTensor, cs: &[Channel]) -> Result<MoTensor, String> {
     let n = t.nbf;
-    let o = &t.order;
     // C per spin over functions in the tensor's band order.
-    let cps: Vec<Mat<f32>> = cs
-        .iter()
-        .map(|&(c, _)| {
-            let mut cp = Mat::<f32>::zeros(n, c.ncols());
-            for mu in 0..n {
-                for p in 0..c.ncols() {
-                    cp[(o[mu] as usize, p)] = c[(mu, p)] as f32;
-                }
-            }
-            cp
-        })
-        .collect();
+    let cps: Vec<Mat<f32>> = cs.iter().map(|&(c, _)| t.in_band_order(c)).collect();
     let out: Vec<std::sync::Mutex<Vec<f32>>> =
         cs.iter().map(|&(c, _)| std::sync::Mutex::new(vec![0.0f32; t.naux * c.ncols() * c.ncols()])).collect();
     let np = t.pairs.len();
@@ -576,22 +412,9 @@ pub fn mo_tensor(t: &DfTensor, cs: &[(&Mat<f64>, usize)]) -> Result<MoTensor, St
         zero,
         |(slice, work), p0, rows| {
             for (pp, row) in rows.chunks_exact(np).enumerate() {
-                for (&b, &(lower, upper)) in row.iter().zip(&t.slots) {
-                    slice[lower as usize] = b as f32;
-                    slice[upper as usize] = b as f32;
-                }
-                let s = MatRef::from_column_major_slice(slice, n, n);
+                t.unpack(row, slice);
                 for (c, (cp, (bc, mo))) in cps.iter().zip(work.iter_mut()).enumerate() {
-                    for &(r0, r1, lo, hi) in &t.blocks {
-                        faer::linalg::matmul::matmul(
-                            bc.as_mut().subrows_mut(r0, r1 - r0),
-                            Accum::Replace,
-                            s.submatrix(r0, lo, r1 - r0, hi - lo),
-                            cp.subrows(lo, hi - lo),
-                            1.0f32,
-                            Par::Seq,
-                        );
-                    }
+                    t.band_product(slice, cp.as_ref(), bc.as_mut());
                     faer::linalg::matmul::matmul(
                         mo.as_mut(),
                         Accum::Replace,
@@ -621,10 +444,10 @@ pub fn mo_tensor(t: &DfTensor, cs: &[(&Mat<f64>, usize)]) -> Result<MoTensor, St
     })
 }
 
-/// The responses of [`response_df_kept`] (single precision) from a [`MoTensor`], for U whose
+/// The responses of [`response_df`] (single precision) from a [`MoTensor`], for U whose
 /// occupied rows are zero; only the rows of empty orbitals of each response are made (the others
 /// are zero).
-pub fn response_mo(m: &MoTensor, us: &[[Mat<f64>; 2]]) -> Vec<[Mat<f64>; 2]> {
+pub fn response_mo(m: &MoTensor, us: &[Vec<Mat<f64>>]) -> Vec<Vec<Mat<f64>>> {
     let nd = us.len();
     let nspin = m.spins.len();
     let weight = 4.0 / nspin as f32;
@@ -693,16 +516,13 @@ pub fn response_mo(m: &MoTensor, us: &[[Mat<f64>; 2]]) -> Vec<[Mat<f64>; 2]> {
     );
     (0..nd)
         .map(|k| {
-            let v: Vec<Mat<f64>> = m
-                .spins
+            m.spins
                 .iter()
                 .zip(&acc)
                 .map(|(&(_, nmo, no), (v, _))| {
                     Mat::from_fn(nmo, no, |p, i| if p < no { 0.0 } else { v[(p - no, k * no + i)] as f64 })
                 })
-                .collect();
-            let a = v[0].clone();
-            [a, v.last().expect("a spin").clone()]
+                .collect()
         })
         .collect()
 }

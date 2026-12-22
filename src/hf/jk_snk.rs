@@ -499,7 +499,7 @@ mod tests {
                 let shapes: Vec<_> = given.iter().map(|(k, v)| (*k, v.shape())).collect();
                 let plan = planner.solve(&shapes, &[Kind::Scf]).unwrap();
                 let Value::Scf(r) = planner.execute(&plan, given).unwrap().remove(0).1 else { panic!() };
-                super::super::density(&r.mo_coeff, r.nocc)
+                r.densities().remove(0)
             };
             let timed = |f: &mut dyn FnMut()| {
                 let start = std::time::Instant::now();

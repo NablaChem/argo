@@ -10,7 +10,8 @@
 //! the spin densities, and PySCF does the same from the evenly shared density. The superposed
 //! atomic densities find the ground states (and PySCF's default guess is of that kind).
 
-use super::{orthogonalize, spin_density};
+use super::determinant::density;
+use super::orthogonalize;
 use crate::input::Reference;
 use crate::planner::{Edge, Estimate, Kind, PlanCtx, RunCtx, Shape, Value};
 
@@ -65,6 +66,6 @@ impl Edge for CoreGuess {
         let [mol, h, x] = inputs else { unreachable!() };
         let mol = mol.molecule();
         let (_, c) = orthogonalize::solve(x.mat(), h.mat());
-        Ok(Value::Mat(spin_density(&c, mol.nalpha()) + spin_density(&c, mol.nbeta())))
+        Ok(Value::Mat(density(&c, mol.nalpha(), 1.0) + density(&c, mol.nbeta(), 1.0)))
     }
 }

@@ -8,8 +8,6 @@
 
 use std::path::{Path, PathBuf};
 
-use faer::Scale;
-
 use super::ScfResult;
 
 use crate::input::Request;
@@ -53,8 +51,7 @@ fn solve(request: &Request, accuracy: Accuracy, memory: u64) -> Result<ScfResult
 
 /// Energy of the fitted J less that of the exact J, for the solution's density.
 fn fit_error(request: &Request, r: &ScfResult) -> f64 {
-    let spin = |c, n| super::density(c, n) * Scale(0.5);
-    let d = spin(&r.mo_coeff, r.nalpha) + spin(r.beta.as_ref().map_or(&r.mo_coeff, |b| &b.1), r.nbeta);
+    let d = r.densities().into_iter().reduce(|a, b| a + b).unwrap();
     let basis = Basis::new(&request.molecule, &request.basis).unwrap();
     let aux = Basis::new(&request.molecule, JKFIT).unwrap();
     // Parallel loops run inside a pool, as those of a plan do.

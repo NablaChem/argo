@@ -23,6 +23,7 @@
 //! Γ2 = −½ c cᵀ + ½ Σ κ Z Zᵀ, the products of w carry −Σ κ, and each spin has its Fock
 //! derivative G^x_σ = J^x − K^x[D_σ] (the formula above with that spin's quantities).
 
+use super::orbitals::Channel;
 use faer::linalg::matmul::matmul;
 use faer::linalg::triangular_solve::{solve_lower_triangular_in_place, solve_upper_triangular_in_place};
 use faer::{Accum, Mat, MatMut, MatRef, Par};
@@ -94,24 +95,16 @@ fn packed(nocc: usize) -> Vec<(usize, usize, f64)> {
 }
 
 impl Fitting {
-    /// The MO quantities of the fitted energy: (P|pq) for p over all MOs with `all_rows` (else
-    /// the occupied block only, all the gradient needs), the virtual–virtual block only with `vv`.
-    pub fn fitted(&self, cmat: &Mat<f64>, nocc: usize, all_rows: bool, vv: bool) -> Fitted {
-        self.channels(&[(cmat, nocc)], 2.0, all_rows, vv).pop().expect("one channel")
-    }
-
-    /// Open shells: the quantities of the channels of the two spins (orbitals, occupied count).
-    pub fn fitted_open(&self, cs: [(&Mat<f64>, usize); 2], all_rows: bool) -> Vec<Fitted> {
-        self.channels(&cs, 1.0, all_rows, false)
-    }
-
     /// Packed occupied pairs of all channels (the columns of ŵ per coordinate).
     pub fn packed_pairs(fs: &[Fitted]) -> usize {
         fs.iter().map(|f| f.nocc * (f.nocc + 1) / 2).sum()
     }
 
-    /// The quantities of channels (orbitals, occupied count) of exchange weight `weight`.
-    fn channels(&self, cs: &[(&Mat<f64>, usize)], weight: f64, all_rows: bool, vv: bool) -> Vec<Fitted> {
+    /// The MO quantities of the fitted energy for every channel: (P|pq) for p over all MOs with
+    /// `all_rows` (else the occupied block only, all the gradient needs), the virtual–virtual block
+    /// only with `vv`.
+    pub fn fitted(&self, cs: &[Channel], all_rows: bool, vv: bool) -> Vec<Fitted> {
+        let weight = super::orbitals::weight(cs.len());
         let (n, naux) = (self.basis.nbf, self.naux);
         let mut ts: Vec<(Vec<f64>, Vec<f64>)> = cs
             .iter()

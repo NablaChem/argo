@@ -13,15 +13,16 @@
 //! integrals throughout (defect correction; compare the DF guess of Psi4's direct SCF, which
 //! continues with plain exact iterations).
 
-use faer::{Mat, Scale};
+use faer::Mat;
 
+use super::determinant::{Determinant, Known};
 use super::jk_df::{self, jk_df};
-use super::linalg::dot;
+use super::linalg::max_abs;
+use super::reference::Occupation;
+use super::scf::{MAX_ITER, REBUILD, commutator, iterate};
+use super::scf_grid_refined::{self, CoulombGrid, GRID_SHARE};
 use super::second_order::Integrals;
-use super::{
-    MAX_ITER, REBUILD, ScfResult, density, guess_sad, iterate, orthogonalize,
-    scf_grid_refined::{self, CoulombGrid, GRID_SHARE, commutator},
-};
+use super::{ScfResult, density, guess_sad};
 use crate::integrals::eri_df;
 use crate::planner::{Edge, Estimate, Kind, PlanCtx, RunCtx, Shape, Value};
 
@@ -104,7 +105,7 @@ pub(super) fn estimate(inputs: &[&Shape], ctx: &mut PlanCtx, builds: usize) -> O
     // The fitted integrals stay in memory next to the builds and the SCF's matrices.
     let mut cost = fitted(cores).then(exact);
     let tensor = (*screened_pair_functions * *naux as f64 * 8.0) as u64;
-    let matrices = (2 * super::DIIS_SPACE + 8) as u64 * (nbf * nbf * 8) as u64;
+    let matrices = (2 * super::scf::DIIS_SPACE + 8) as u64 * (nbf * nbf * 8) as u64;
     let build = jk_df::cost(*nbf, *naux, nocc, cores).memory_bytes.max(exact.memory_bytes);
     // And the analysis's integrals in the orbitals' basis, by the rule of `second_order::mo_tensor`.
     let mo = jk_df::mo_bytes(*nmo, *naux, 1);
@@ -131,6 +132,8 @@ pub(super) fn refine(inputs: &[&Value], ctx: &mut RunCtx, grid: Option<&CoulombG
     let conv = ctx.accuracy().scf_gradient();
     let t = eri_df::build(basis, aux.basis(), ctx.accuracy().integral_threshold(), 1.0, 0)?;
     ctx.progress(&format!("  fitted SCF ({} auxiliary functions)", t.naux));
+    let occupation = Occupation::of(mol);
+    let det = Determinant { h, enuc: mol.nuclear_repulsion(), nocc: &occupation.nocc };
     let mut d = guess_sad::sad(mol, basis)?;
     let n = d.nrows();
     let zero = || Mat::<f64>::zeros(n, n);
@@ -147,7 +150,7 @@ pub(super) fn refine(inputs: &[&Value], ctx: &mut RunCtx, grid: Option<&CoulombG
             Ok((jf + &dj, kf + &dk))
         })?;
         soft |= r.soft;
-        d = density(&r.mo_coeff, r.nocc);
+        d = density(&r.mo_coeff, r.nocc, 2.0);
 
         // Exact J and K at d, incremental from the previous exact build.
         if build % REBUILD == 0 {
@@ -171,15 +174,20 @@ pub(super) fn refine(inputs: &[&Value], ctx: &mut RunCtx, grid: Option<&CoulombG
         k += ck;
         d_built = d.clone();
 
-        let g = &j - &k * Scale(0.5);
-        let f = h + &g;
-        let (e_one, e_two) = (dot(&d, h), 0.5 * dot(&d, &g));
-        let energy = e_one + e_two + r.enuc;
-        let err = commutator(&f, &d, s, x);
-        ctx.progress(&format!("  exact build {:>2}  E={energy:.12}  err={err:.2e}", build + 1));
+        let whole = Known { d: vec![d], jk: vec![(j, k)] };
+        let f = det.focks(&whole.jk);
+        let energy = det.energy(&whole.d, &f);
+        d = whole.d.into_iter().next().expect("one channel");
+        (j, k) = whole.jk.into_iter().next().expect("one channel");
+        let err = max_abs(&commutator(&f[0], &d, s, x));
+        ctx.progress(&format!(
+            "  exact build {:>2}  E={:.12}  err={err:.2e}",
+            build + 1,
+            energy.one + energy.two + r.enuc
+        ));
         if err < conv {
-            let (mo_energy, mo_coeff) = orthogonalize::solve(x, &f);
-            let mut result = ScfResult::closed(energy, e_one, e_two, r.enuc, mo_energy, mo_coeff, build + 1, r.nocc);
+            let solved = occupation.orbitals(x, &f, &f);
+            let mut result = ScfResult::new(&occupation, energy, r.enuc, solved, f, s, build + 1);
             result.soft = soft;
             return Ok(Value::Scf(Box::new(result)));
         }

@@ -26,6 +26,22 @@ pub fn max_abs(a: &Mat<f64>) -> f64 {
     (0..a.ncols()).flat_map(|j| col(a, j).iter()).fold(0.0, |m, x| m.max(x.abs()))
 }
 
+/// Matrices of equal shape side by side.
+pub fn side_by_side(ms: &[Mat<f64>]) -> Mat<f64> {
+    let n = ms[0].ncols();
+    let mut out = Mat::zeros(ms[0].nrows(), ms.len() * n);
+    for (i, m) in ms.iter().enumerate() {
+        out.as_mut().subcols_mut(i * n, n).copy_from(m);
+    }
+    out
+}
+
+/// The `parts` matrices [`side_by_side`] put together.
+pub fn split(m: &Mat<f64>, parts: usize) -> Vec<Mat<f64>> {
+    let n = m.ncols() / parts;
+    (0..parts).map(|i| m.subcols(i * n, n).to_owned()).collect()
+}
+
 /// buf + bufᵀ from a row-major n×n buffer.
 pub fn sym_from_accumulator(buf: &[f64], n: usize) -> Mat<f64> {
     Mat::from_fn(n, n, |i, j| buf[i * n + j] + buf[j * n + i])

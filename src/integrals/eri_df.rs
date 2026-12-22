@@ -11,7 +11,7 @@
 //! file: the planner picks the share kept in memory among the edge's variants, and the J/K
 //! builders read the rest once per build ([`DfTensor::for_row_blocks`]).
 
-use faer::{Mat, Par, Side};
+use faer::{Accum, Mat, MatMut, MatRef, Par, Side};
 
 use super::basis::Basis;
 use super::eri::{Direct, Pair, Work, quartet};
@@ -62,6 +62,31 @@ pub struct DfTensor {
     pub blocks: Vec<(usize, usize, usize, usize)>,
 }
 
+/// Floating-point types products with the fitted integrals can be made in.
+pub trait Real: faer::traits::RealField + Copy + Into<f64> + std::ops::Add<Output = Self> {
+    fn of(x: f64) -> Self;
+    /// self · a + b, fused.
+    fn mul_add(self, a: Self, b: Self) -> Self;
+}
+
+impl Real for f32 {
+    fn of(x: f64) -> f32 {
+        x as f32
+    }
+    fn mul_add(self, a: f32, b: f32) -> f32 {
+        f32::mul_add(self, a, b)
+    }
+}
+
+impl Real for f64 {
+    fn of(x: f64) -> f64 {
+        x
+    }
+    fn mul_add(self, a: f64, b: f64) -> f64 {
+        f64::mul_add(self, a, b)
+    }
+}
+
 /// Bytes of a piece of the tensor read from disk at a time (two pieces are in memory: the one
 /// worked on and the one being read).
 pub const PIECE_BYTES: usize = 32 << 20;
@@ -104,6 +129,43 @@ impl DfTensor {
             })?;
         }
         Ok(acc.finish(zero, add))
+    }
+
+    /// The rows (functions) of `c` in the order of the tensor's band, in precision T.
+    pub fn in_band_order<T: Real>(&self, c: &Mat<f64>) -> Mat<T> {
+        let mut out = Mat::zeros(c.nrows(), c.ncols());
+        for j in 0..c.ncols() {
+            for (&o, i) in self.order.iter().zip(0..) {
+                out[(o as usize, j)] = T::of(c[(i, j)]);
+            }
+        }
+        out
+    }
+
+    /// Writes a row of B into `dense`, the matrix B^P (n × n, column-major) in band order. Elements
+    /// that are zero in every row are never written.
+    #[inline]
+    pub fn unpack<T: Real>(&self, row: &[f64], dense: &mut [T]) {
+        for (&v, &(lower, upper)) in row.iter().zip(&self.slots) {
+            dense[lower as usize] = T::of(v);
+            dense[upper as usize] = T::of(v);
+        }
+    }
+
+    /// `out` = B^P `x` for an unpacked B^P, over the band only.
+    #[inline]
+    pub fn band_product<T: Real>(&self, dense: &[T], x: MatRef<T>, mut out: MatMut<T>) {
+        let s = MatRef::from_column_major_slice(dense, self.nbf, self.nbf);
+        for &(r0, r1, lo, hi) in &self.blocks {
+            faer::linalg::matmul::matmul(
+                out.as_mut().subrows_mut(r0, r1 - r0),
+                Accum::Replace,
+                s.submatrix(r0, lo, r1 - r0, hi - lo),
+                x.subrows(lo, hi - lo),
+                T::of(1.0),
+                Par::Seq,
+            );
+        }
     }
 }
 

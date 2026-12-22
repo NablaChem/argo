@@ -3,7 +3,7 @@
 //! DIIS finds stationary points of the energy, and some of them are saddle points: stretched N₂
 //! (cc-pVDZ, 2 Å) converges 0.14 Eh above the RHF minimum, and PySCF lands there too; so do C₂,
 //! TiO, triplet O₂ and B₂ ROHF, ScH and stretched water UHF. At a stationary point the orbital
-//! Hessian (half of it, over the rotations that change the energy, as in `open_response.rs`) has a
+//! Hessian (half of it, over the rotations that change the energy, as in `orbitals.rs`) has a
 //! negative eigenvalue exactly when a rotation of the same reference lowers the energy (an
 //! internal instability). Its lowest eigenpairs come from Davidson iterations, each a J/K build
 //! per trial vector and spin. When one is negative the orbitals are rotated along its eigenvector
@@ -26,8 +26,9 @@
 
 use faer::Mat;
 
-use super::linalg::{dot, eigh, max_abs};
-use super::open_response::OpenOrbitals;
+use super::determinant::{Determinant, Known, minus};
+use super::linalg::{eigh, max_abs};
+use super::orbitals::{Channel, Orbitals, axpy, dot, largest, over, scaled, times};
 use crate::planner::RunCtx;
 
 /// Eigenvalues of the half orbital Hessian below this are an instability (hartree). Davidson
@@ -105,7 +106,7 @@ const PROBE_PAIRS: usize = 60;
 pub(super) type Rotation = Vec<Mat<f64>>;
 
 /// The integrals of the SCF: exact (J/K of any density), fitted and kept (responses in one pass
-/// over them, [`super::jk_df::response_df_open`]), or fitted and made again by every J/K build.
+/// over them, [`super::jk_df::response_df`]), or fitted and made again by every J/K build.
 /// Fitted J/K need positive semidefinite densities and are not built incrementally.
 #[derive(Clone, Copy)]
 pub(super) enum Integrals<'a> {
@@ -137,12 +138,6 @@ pub(super) enum Start<'a> {
     Exact(&'a Known),
 }
 
-/// J and K at the densities `d`: the total one of a closed shell or those of both spins.
-pub(super) struct Known {
-    pub d: Vec<Mat<f64>>,
-    pub jk: Vec<(Mat<f64>, Mat<f64>)>,
-}
-
 impl<'a> Integrals<'a> {
     pub(super) fn known(self) -> Option<&'a Known> {
         match self {
@@ -151,11 +146,11 @@ impl<'a> Integrals<'a> {
         }
     }
 
-    /// The occupied blocks of `o`'s orbitals (one channel of a closed shell), with kept fitted
+    /// The occupied blocks of `o`'s orbitals, with kept fitted
     /// integrals: pass them to [`Integrals::with`].
-    fn blocks(self, o: &OpenOrbitals, closed: bool) -> Result<Option<Vec<Vec<f64>>>, String> {
+    fn blocks(self, o: &Orbitals) -> Result<Option<Vec<Vec<f64>>>, String> {
         match self {
-            Integrals::Fitted(t) => Ok(Some(super::jk_df::occupied_blocks(t, &channels(o, closed))?)),
+            Integrals::Fitted(t) => Ok(Some(super::jk_df::occupied_blocks(t, &o.channels())?)),
             _ => Ok(None),
         }
     }
@@ -176,71 +171,53 @@ impl<'a> Integrals<'a> {
     }
 }
 
-/// Orbitals and occupied count of the channels of `o`: both, or one of a closed shell.
-fn channels<'a>(o: &'a OpenOrbitals, closed: bool) -> Vec<(&'a Mat<f64>, usize)> {
-    (0..if closed { 1 } else { 2 }).map(|c| (o.sets[o.chans[c].0], o.chans[c].1)).collect()
-}
-
 /// J and K of a density, as the SCF builds them.
 pub(super) type JkFn<'a> = dyn FnMut(&mut RunCtx, &Mat<f64>) -> Result<(Mat<f64>, Mat<f64>), String> + 'a;
 
-/// The response v_c[U] of both channels for every U (occupied columns per channel): with kept
-/// fitted integrals all in one pass over them, else from J/K builds of `jk`. A closed shell
-/// (`closed`, both channels alike) needs one build per U. Fitted J/K factorize the density: the
-/// response density X C_oᵀ + C_o Xᵀ is built as ½ [(C_o + X)(C_o + X)ᵀ − (C_o − X)(C_o − X)ᵀ],
-/// from two positive semidefinite densities. `single`: kept fitted integrals may work in single
-/// precision (see [`super::jk_df::response_df_kept`]).
+/// The response v_c[U] of every channel for every U (occupied columns per channel): with kept
+/// fitted integrals all in one pass over them, else from J/K builds of `jk`, one per channel. Fitted
+/// J/K factorize the density: the response density X C_oᵀ + C_o Xᵀ is built as
+/// ½ [(C_o + X)(C_o + X)ᵀ − (C_o − X)(C_o − X)ᵀ], from two positive semidefinite densities.
+/// `single`: kept fitted integrals may work in single precision (see [`super::jk_df::response_df`]).
 fn response(
     ctx: &mut RunCtx,
-    o: &OpenOrbitals,
-    us: &[[Mat<f64>; 2]],
-    closed: bool,
+    o: &Orbitals,
+    us: &[Vec<Mat<f64>>],
     ints: Integrals,
     single: bool,
     jk: &mut JkFn,
-) -> Result<Vec<[Mat<f64>; 2]>, String> {
+) -> Result<Vec<Vec<Mat<f64>>>, String> {
     match ints {
         Integrals::Mo(m) => return Ok(super::jk_df::response_mo(m, us)),
         Integrals::Blocks(t, blocks) => {
-            return super::jk_df::response_df_kept(t, &channels(o, closed), blocks, us, single);
+            return super::jk_df::response_df(t, &o.channels(), Some(blocks), us, single);
         }
-        Integrals::Fitted(t) => {
-            let cs = channels(o, closed);
-            return super::jk_df::response_df_kept(t, &cs, &super::jk_df::occupied_blocks(t, &cs)?, us, single);
-        }
+        Integrals::Fitted(t) => return super::jk_df::response_df(t, &o.channels(), None, us, single),
         _ => {}
     }
-    let psd = matches!(ints, Integrals::FittedDirect);
-    let mut out = Vec::with_capacity(us.len());
-    for u in us {
-        let mut pair: [Option<(Mat<f64>, Mat<f64>)>; 2] = [None, None];
-        for c in 0..if closed { 1 } else { 2 } {
-            let (s, n) = o.chans[c];
-            if n == 0 {
-                continue;
-            }
-            let cs = o.sets[s];
-            let (x, co) = (cs * &u[c], cs.subcols(0, n));
-            pair[c] = Some(if psd {
-                let (plus, minus) = (co + &x, co - &x);
-                let (jp, kp) = jk(ctx, &(&plus * plus.transpose()))?;
-                let (jm, km) = jk(ctx, &(&minus * minus.transpose()))?;
-                ((jp - jm) * faer::Scale(0.5), (kp - km) * faer::Scale(0.5))
-            } else {
-                let xc = &x * co.transpose();
-                let d = &xc + xc.transpose();
-                match ints {
-                    Integrals::Seminumerical { fine, .. } => change_on_grid(ctx, &d, fine, jk)?,
-                    _ => jk(ctx, &d)?,
-                }
-            });
+    let mut of_channel = |(c, n): Channel, u: &Mat<f64>| -> Result<(Mat<f64>, Mat<f64>), String> {
+        let (x, co) = (c * u, c.subcols(0, n));
+        if matches!(ints, Integrals::FittedDirect) {
+            let (plus, minus) = (co + &x, co - &x);
+            let (jp, kp) = jk(ctx, &(&plus * plus.transpose()))?;
+            let (jm, km) = jk(ctx, &(&minus * minus.transpose()))?;
+            return Ok(((jp - jm) * faer::Scale(0.5), (kp - km) * faer::Scale(0.5)));
         }
-        if closed {
-            pair[1] = pair[0].clone();
+        let xc = &x * co.transpose();
+        let d = &xc + xc.transpose();
+        match ints {
+            Integrals::Seminumerical { fine, .. } => change_on_grid(ctx, &d, fine, jk),
+            _ => jk(ctx, &d),
         }
-        out.push(o.response(pair));
-    }
-    Ok(out)
+    };
+    us.iter()
+        .map(|u| {
+            let channels = o.channels().into_iter().zip(u);
+            let jks: Result<_, String> =
+                channels.map(|(c, u)| if c.1 == 0 { Ok(None) } else { of_channel(c, u).map(Some) }).collect();
+            Ok(o.response(jks?))
+        })
+        .collect()
 }
 
 /// Seminumerical J and K of a change of the density, on the fine or the coarse grid. The change is
@@ -263,50 +240,37 @@ fn change_on_grid(ctx: &mut RunCtx, d: &Mat<f64>, fine: bool, jk: &mut JkFn) -> 
 /// single precision if `single` (see [`response`]).
 fn hessian(
     ctx: &mut RunCtx,
-    o: &OpenOrbitals,
+    o: &Orbitals,
     b: &[Vec<Mat<f64>>],
-    closed: bool,
     ints: Integrals,
     single: bool,
     jk: &mut JkFn,
 ) -> Result<Vec<Vec<Mat<f64>>>, String> {
-    let us: Vec<[Mat<f64>; 2]> =
-        b.iter().map(|k| o.columns(&k.iter().map(OpenOrbitals::antisym).collect::<Vec<_>>())).collect();
-    let v = response(ctx, o, &us, closed, ints, single, jk)?;
-    Ok(b.iter()
-        .zip(&v)
-        .map(|(k, v)| (0..o.sets.len()).map(|s| o.conditions(s, &OpenOrbitals::antisym(&k[s]), v, None)).collect())
-        .collect())
+    let us: Vec<Vec<Mat<f64>>> = b.iter().map(|k| o.rotation_columns(k)).collect();
+    let v = response(ctx, o, &us, ints, single, jk)?;
+    Ok(b.iter().zip(&v).map(|(k, v)| o.hessian(k, v)).collect())
 }
 
 /// `v` orthogonalized against `b` (twice) and normalized; `None` if nothing is left of it.
-fn orthonormal(o: &OpenOrbitals, b: &[Vec<Mat<f64>>], mut v: Vec<Mat<f64>>) -> Option<Vec<Mat<f64>>> {
+fn orthonormal(b: &[Vec<Mat<f64>>], mut v: Vec<Mat<f64>>) -> Option<Vec<Mat<f64>>> {
     for _ in 0..2 {
         for bk in b {
-            let c = o.dot(bk, &v);
-            for (v, bk) in v.iter_mut().zip(bk) {
-                *v -= bk * faer::Scale(c);
-            }
+            v = axpy(&v, -dot(bk, &v), bk);
         }
     }
-    let n = o.dot(&v, &v).sqrt();
-    (n > 1e-8).then(|| v.into_iter().map(|m| m * faer::Scale(1.0 / n)).collect())
+    let n = dot(&v, &v).sqrt();
+    (n > 1e-8).then(|| scaled(&v, 1.0 / n))
 }
 
 /// The [`super::jk_df::MoTensor`] of `o` for a stability analysis, where it applies (kept fitted
 /// integrals; UHF or a closed shell, whose rotations are between occupied and empty orbitals
 /// only), pays for [`BUILDS`] products and fits, with the kept integrals, in 80% of the memory.
-fn mo_tensor(
-    ctx: &RunCtx,
-    o: &OpenOrbitals,
-    closed: bool,
-    ints: Integrals,
-) -> Result<Option<super::jk_df::MoTensor>, String> {
+fn mo_tensor(ctx: &RunCtx, o: &Orbitals, ints: Integrals) -> Result<Option<super::jk_df::MoTensor>, String> {
     let Integrals::Fitted(t) = ints else { return Ok(None) };
-    if !(closed || o.sets.len() == 2) {
+    if !o.one_channel_per_set() {
         return Ok(None);
     }
-    let cs = channels(o, closed);
+    let cs = o.channels();
     let nocc = cs.iter().map(|c| c.1).min().unwrap_or(0);
     let bytes = super::jk_df::mo_bytes(o.nmo(), t.naux, cs.len()) + (t.b.len() * 8) as u64;
     if !super::jk_df::mo_pays(t.nbf, nocc, BUILDS) || bytes as f64 > 0.8 * ctx.memory_bytes() as f64 {
@@ -319,7 +283,7 @@ fn mo_tensor(
 /// `b` covers least, where an eigenvector it has missed is most likely to be: the largest
 /// eigenvectors of w (1 − b bᵀ) w over these pairs, w the inverse square root of the diagonal.
 /// Orthonormal to `b`; they cost no product to find.
-fn probes(o: &OpenOrbitals, pairs: &[(f64, usize, usize, usize)], b: &[Vec<Mat<f64>>]) -> Vec<Vec<Mat<f64>>> {
+fn probes(o: &Orbitals, pairs: &[(f64, usize, usize, usize)], b: &[Vec<Mat<f64>>]) -> Vec<Vec<Mat<f64>>> {
     let pairs = &pairs[..pairs.len().min(PROBE_PAIRS)];
     let w: Vec<f64> = pairs.iter().map(|p| p.0.max(1e-2).sqrt().recip()).collect();
     let covered = Mat::from_fn(pairs.len(), b.len(), |i, k| b[k][pairs[i].1][(pairs[i].2, pairs[i].3)]);
@@ -329,11 +293,11 @@ fn probes(o: &OpenOrbitals, pairs: &[(f64, usize, usize, usize)], b: &[Vec<Mat<f
     let (_, y) = eigh(&left);
     let mut new: Vec<Vec<Mat<f64>>> = Vec::new();
     for k in (0..pairs.len()).rev().take(PROBES) {
-        let mut v: Vec<Mat<f64>> = o.sets.iter().map(|_| Mat::zeros(o.nmo(), o.nmo())).collect();
+        let mut v = o.rotation(|_, _, _| 0.0);
         for (i, &(_, s, p, q)) in pairs.iter().enumerate() {
             v[s][(p, q)] = w[i] * y[(i, k)];
         }
-        new.extend(orthonormal(o, &[b, new.as_slice()].concat(), v));
+        new.extend(orthonormal(&[b, new.as_slice()].concat(), v));
     }
     new
 }
@@ -342,25 +306,23 @@ fn probes(o: &OpenOrbitals, pairs: &[(f64, usize, usize, usize)], b: &[Vec<Mat<f
 /// instability, the rotation that leads away from it: κ per set on the free pairs, unit norm.
 pub(super) fn instability(
     ctx: &mut RunCtx,
-    o: &OpenOrbitals,
-    closed: bool,
+    o: &Orbitals,
     ints: Integrals,
     jk: &mut JkFn,
 ) -> Result<(f64, Option<Rotation>), String> {
     let t = std::time::Instant::now();
     let nsets = o.sets.len();
-    let nmo = o.nmo();
-    let diag: Vec<Mat<f64>> = (0..nsets).map(|s| o.diagonal_raw(s)).collect();
+    let diag = o.diagonal();
     let mut pairs: Vec<(f64, usize, usize, usize)> = (0..nsets)
-        .flat_map(|s| (0..nmo).flat_map(move |q| (0..nmo).map(move |p| (s, p, q))))
-        .filter(|&(s, p, q)| o.free(s, p, q))
+        .flat_map(|s| o.pairs(s).map(move |(p, q)| (s, p, q)))
         .map(|(s, p, q)| (diag[s][(p, q)], s, p, q))
         .collect();
     if pairs.is_empty() {
         return Ok((f64::INFINITY, None));
     }
     pairs.sort_by(|a, b| a.0.total_cmp(&b.0));
-    let zero = || -> Vec<Mat<f64>> { (0..nsets).map(|_| Mat::zeros(nmo, nmo)).collect() };
+    let zero = || o.rotation(|_, _, _| 0.0);
+    let weighted = |s: usize, p: usize, q: usize| 1.0 / diag[s][(p, q)].abs().max(1e-2);
     // Start: the pairs of the lowest diagonals, and every pair weighted by its inverse diagonal
     // (as PySCF). Without that one, instabilities behind zero eigenvalues (rotations among
     // degenerate orbitals of a linear molecule, say) were missed: N₂ at 2 Å, B₂ triplet ROHF.
@@ -373,12 +335,7 @@ pub(super) fn instability(
             v
         })
         .collect();
-    let dense = (0..nsets)
-        .map(|s| {
-            Mat::from_fn(nmo, nmo, |p, q| if o.free(s, p, q) { 1.0 / diag[s][(p, q)].abs().max(1e-2) } else { 0.0 })
-        })
-        .collect();
-    b.extend(orthonormal(o, &b, dense));
+    b.extend(orthonormal(&b, o.rotation(weighted)));
     // And the same with signs from a fixed hash of the pair: deterministic, and without the
     // symmetry of the molecule, which the dense vector has and Davidson keeps (a mode that breaks
     // it, the difference of two degenerate pairs, was found only by rounding noise: N₂ triplet
@@ -391,37 +348,23 @@ pub(super) fn instability(
         h = h.wrapping_mul(0x9e37_79b9_7f4a_7c15);
         if (h >> 40) & 1 == 0 { 1.0 } else { -1.0 }
     };
-    let mixed =
-        (0..nsets)
-            .map(|s| {
-                Mat::from_fn(nmo, nmo, |p, q| {
-                    if o.free(s, p, q) { sign(s, p, q) / diag[s][(p, q)].abs().max(1e-2) } else { 0.0 }
-                })
-            })
-            .collect();
-    b.extend(orthonormal(o, &b, mixed));
-    let mo = mo_tensor(ctx, o, closed, ints)?;
-    let blocks = if mo.is_some() { None } else { ints.blocks(o, closed)? };
+    b.extend(orthonormal(&b, o.rotation(|s, p, q| sign(s, p, q) * weighted(s, p, q))));
+    let mo = mo_tensor(ctx, o, ints)?;
+    let blocks = if mo.is_some() { None } else { ints.blocks(o)? };
     let ints = match &mo {
         Some(m) => Integrals::Mo(m),
         None => ints.with(&blocks),
     };
     // Single precision: its errors (about 10⁻⁶ of the products) are far below the residual
     // Davidson stops at.
-    let mut ab = hessian(ctx, o, &b, closed, ints, true, jk)?;
+    let mut ab = hessian(ctx, o, &b, ints, true, jk)?;
     let mut limit = RELATIVE;
     for it in 1..=MAX_ITERATIONS {
         let m = b.len();
-        let g = Mat::from_fn(m, m, |i, j| 0.5 * (o.dot(&b[i], &ab[j]) + o.dot(&b[j], &ab[i])));
+        let g = Mat::from_fn(m, m, |i, j| 0.5 * (dot(&b[i], &ab[j]) + dot(&b[j], &ab[i])));
         let (thetas, y) = eigh(&g);
         let combine = |vs: &[Vec<Mat<f64>>], root: usize| -> Vec<Mat<f64>> {
-            let mut out = zero();
-            for (i, v) in vs.iter().enumerate() {
-                for s in 0..nsets {
-                    out[s] += &v[s] * faer::Scale(y[(i, root)]);
-                }
-            }
-            out
+            vs.iter().enumerate().fold(zero(), |sum, (i, v)| axpy(&sum, y[(i, root)], v))
         };
         // The lowest ROOTS Ritz pairs, each corrected until its residual is small against its value:
         // θ₀ bounds the lowest eigenvalue from above, and below the threshold it is an
@@ -431,22 +374,15 @@ pub(super) fn instability(
         for root in 0..ROOTS.min(m) {
             let theta = thetas[root];
             let (x, ax) = (combine(&b, root), combine(&ab, root));
-            let r: Vec<Mat<f64>> = (0..nsets).map(|s| &ax[s] - &x[s] * faer::Scale(theta)).collect();
-            let rn = o.dot(&r, &r).sqrt();
+            let r = axpy(&ax, -theta, &x);
+            let rn = dot(&r, &r).sqrt();
             if rn >= RESIDUAL.max(limit * theta.abs()) {
                 // Davidson: r / (diag − θ), orthogonalized against the space.
-                let t = (0..nsets)
-                    .map(|s| {
-                        Mat::from_fn(nmo, nmo, |p, q| {
-                            if !o.free(s, p, q) {
-                                return 0.0;
-                            }
-                            let den = diag[s][(p, q)] - theta;
-                            r[s][(p, q)] / if den.abs() < 1e-2 { 1e-2_f64.copysign(den) } else { den }
-                        })
-                    })
-                    .collect();
-                new.extend(orthonormal(o, &[b.as_slice(), new.as_slice()].concat(), t));
+                let t = o.rotation(|s, p, q| {
+                    let den = diag[s][(p, q)] - theta;
+                    r[s][(p, q)] / if den.abs() < 1e-2 { 1e-2_f64.copysign(den) } else { den }
+                });
+                new.extend(orthonormal(&[b.as_slice(), new.as_slice()].concat(), t));
             }
             lowest.get_or_insert((theta, x, rn));
         }
@@ -470,10 +406,10 @@ pub(super) fn instability(
             if theta >= UNSTABLE {
                 return Ok((theta, None));
             }
-            let norm = o.dot(&x, &x).sqrt();
-            return Ok((theta, Some(x.iter().map(|k| k * faer::Scale(1.0 / norm)).collect())));
+            let norm = dot(&x, &x).sqrt();
+            return Ok((theta, Some(scaled(&x, 1.0 / norm))));
         }
-        ab.extend(hessian(ctx, o, &new, closed, ints, true, jk)?);
+        ab.extend(hessian(ctx, o, &new, ints, true, jk)?);
         b.extend(new);
     }
     unreachable!("Davidson returns by its last iteration")
@@ -493,14 +429,15 @@ pub(super) fn descend(
     k: &[Mat<f64>],
     jk: &mut JkFn,
 ) -> Result<Vec<Mat<f64>>, String> {
+    let cs: Vec<Mat<f64>> = sets.iter().map(|&c| c.clone()).collect();
     let mut best: Option<(f64, f64, Vec<Mat<f64>>)> = None;
     for side in [1.0, -1.0] {
         let mut t = FIRST_STEP;
         let mut previous = f64::INFINITY;
         while t <= MAX_STEP {
-            let kt: Vec<Mat<f64>> = k.iter().map(|k| k * faer::Scale(side * t)).collect();
-            let c = rotate(sets, &kt);
-            let (e, _) = det.evaluate(ctx, &c, jk)?;
+            let (c, _) = det.step(&cs, &scaled(k, side * t));
+            let d = det.densities(&c);
+            let e = det.total(&d, &det.focks(&det.build(&d, |d| jk(ctx, d))?));
             if best.as_ref().is_none_or(|b| e < b.0) {
                 best = Some((e, side * t, c));
             }
@@ -519,30 +456,6 @@ pub(super) fn descend(
 /// First and largest step of [`descend`], in units of the unit-norm rotation.
 const FIRST_STEP: f64 = 0.25;
 const MAX_STEP: f64 = 2.0;
-
-/// The orbitals of each set rotated by exp(κ − κᵀ).
-pub(super) fn rotate(sets: &[&Mat<f64>], k: &[Mat<f64>]) -> Vec<Mat<f64>> {
-    sets.iter().zip(k).map(|(c, k)| *c + *c * expm1(&OpenOrbitals::antisym(k))).collect()
-}
-
-/// exp(A) − 1 by scaling and squaring with a Taylor series (A small, antisymmetric: exp(A) is
-/// orthogonal to machine precision). Without the 1, small rotations keep all their digits.
-fn expm1(a: &Mat<f64>) -> Mat<f64> {
-    let n = a.nrows();
-    let norm = (0..n).map(|i| (0..n).map(|j| a[(i, j)].abs()).sum::<f64>()).fold(0.0, f64::max);
-    let squarings = if norm > 0.5 { (norm / 0.5).log2().ceil() as i32 } else { 0 };
-    let a = a * faer::Scale(0.5f64.powi(squarings));
-    let mut e = Mat::<f64>::zeros(n, n);
-    let mut term = Mat::<f64>::identity(n, n);
-    for k in 1..=12 {
-        term = &term * &a * faer::Scale(1.0 / k as f64);
-        e += &term;
-    }
-    for _ in 0..squarings {
-        e = &e * &e + &e * faer::Scale(2.0);
-    }
-    e
-}
 
 /// DIIS has stalled, given (error, energy) of every iteration since the last restart, when
 ///
@@ -582,99 +495,18 @@ const OSCILLATION_WINDOW: usize = 10;
 const TURNS: usize = 4;
 const ENERGY_NOISE: f64 = 1e-6;
 
-/// The determinant of the orbitals of every set (two for UHF, one for ROHF and closed shells),
-/// `na` and `nb` occupied orbitals of the spins.
-pub(super) struct Determinant<'a> {
-    pub h: &'a Mat<f64>,
-    pub enuc: f64,
-    pub na: usize,
-    pub nb: usize,
-    /// A closed shell (one set, na = nb): one J/K build per density.
-    pub closed: bool,
-    pub ints: Integrals<'a>,
-}
-
-/// J and K of both spins.
-type SpinJk = [(Mat<f64>, Mat<f64>); 2];
-
-impl Determinant<'_> {
-    /// Energy and Fock matrices of both spins of the orbitals `cs`.
-    fn evaluate(&self, ctx: &mut RunCtx, cs: &[Mat<f64>], jk: &mut JkFn) -> Result<(f64, [Mat<f64>; 2]), String> {
-        let d = self.densities(cs);
-        let f = self.focks(&self.build(&d, |d| jk(ctx, d))?);
-        Ok((self.energy(&d, &f), f))
-    }
-
-    fn densities(&self, cs: &[Mat<f64>]) -> [Mat<f64>; 2] {
-        let cb = cs.last().expect("a set");
-        [super::spin_density(&cs[0], self.na), super::spin_density(cb, self.nb)]
-    }
-
-    /// J and K of the densities (or their changes) `d` of the spins.
-    fn build(
-        &self,
-        d: &[Mat<f64>; 2],
-        mut jk: impl FnMut(&Mat<f64>) -> Result<(Mat<f64>, Mat<f64>), String>,
-    ) -> Result<SpinJk, String> {
-        let n = self.h.nrows();
-        let mut jks = [(Mat::zeros(n, n), Mat::zeros(n, n)), (Mat::zeros(n, n), Mat::zeros(n, n))];
-        for c in 0..if self.closed { 1 } else { 2 } {
-            if [self.na, self.nb][c] > 0 {
-                jks[c] = jk(&d[c])?;
-            }
-        }
-        if self.closed {
-            jks[1] = jks[0].clone();
-        }
-        Ok(jks)
-    }
-
-    /// The same for whole densities: on grids from known ones on, if there are any.
-    fn build_all(
-        &self,
-        d: &[Mat<f64>; 2],
-        jk: impl FnMut(&Mat<f64>) -> Result<(Mat<f64>, Mat<f64>), String>,
-    ) -> Result<SpinJk, String> {
-        let Some(known) = self.ints.known() else { return self.build(d, jk) };
-        // A closed shell's are of both spins together.
-        let (last, share) = if self.closed { (0, faer::Scale(0.5)) } else { (1, faer::Scale(1.0)) };
-        let changes = [0, 1].map(|c: usize| &d[c] - &known.d[c.min(last)] * share);
-        let built = self.build(&changes, jk)?;
-        Ok([0, 1].map(|c: usize| {
-            let (j, k) = &known.jk[c.min(last)];
-            (&built[c].0 + j * share, &built[c].1 + k * share)
-        }))
-    }
-
-    fn focks(&self, jks: &SpinJk) -> [Mat<f64>; 2] {
-        let jt = &jks[0].0 + &jks[1].0;
-        [0, 1].map(|c| self.h + &jt - &jks[c].1)
-    }
-
-    fn energy(&self, d: &[Mat<f64>; 2], f: &[Mat<f64>; 2]) -> f64 {
-        (0..2).map(|c| 0.5 * dot(&d[c], &(self.h + &f[c]))).sum::<f64>() + self.enuc
-    }
-
-    /// The orbitals `cs` rotated by exp(κ − κᵀ), and the change of both spin densities. With
-    /// W = exp(κ − κᵀ) − 1 the latter is C (W_o 1_oᵀ + 1_o W_oᵀ + W_o W_oᵀ) Cᵀ: no difference of
-    /// two densities, so it keeps its digits however small the rotation.
-    fn step(&self, cs: &[Mat<f64>], k: &[Mat<f64>]) -> (Vec<Mat<f64>>, [Mat<f64>; 2]) {
-        let cw: Vec<Mat<f64>> = cs.iter().zip(k).map(|(c, k)| c * expm1(&OpenOrbitals::antisym(k))).collect();
-        let change = [0, 1].map(|spin| {
-            let (s, n) = (if spin == 0 { 0 } else { cs.len() - 1 }, [self.na, self.nb][spin]);
-            let (co, wo) = (cs[s].subcols(0, n), cw[s].subcols(0, n));
-            let x = wo * co.transpose();
-            &x + x.transpose() + wo * wo.transpose()
-        });
-        (cs.iter().zip(&cw).map(|(c, w)| c + w).collect(), change)
-    }
-}
-
-/// The spin densities and their J and K (on the fine grid) at the end of Newton steps with
-/// seminumerical integrals, for the SCF to go on from the same ones.
-pub(super) struct Built {
-    pub d: [Mat<f64>; 2],
-    pub jk: SpinJk,
+/// J and K of the whole densities `d`: on grids from known ones on, if there are any.
+fn build_all(
+    ctx: &mut RunCtx,
+    det: &Determinant,
+    ints: Integrals,
+    d: Vec<Mat<f64>>,
+    jk: &mut JkFn,
+) -> Result<Known, String> {
+    let mut built = ints.known().cloned().unwrap_or_else(|| Known::nothing(d[0].nrows(), d.len()));
+    let change = det.build(&minus(&d, &built.d), |d| jk(ctx, d))?;
+    built.advance(d, change);
+    Ok(built)
 }
 
 /// Gradient norm from which the Newton steps' Hessian products are in single precision: the
@@ -720,56 +552,56 @@ const RADIUS: f64 = 0.5;
 pub(super) fn newton(
     ctx: &mut RunCtx,
     det: &Determinant,
+    ints: Integrals,
     mut cs: Vec<Mat<f64>>,
     conv: f64,
     jk: &mut JkFn,
-) -> Result<(Vec<Mat<f64>>, Option<Built>), String> {
+) -> Result<(Vec<Mat<f64>>, Option<Known>), String> {
     #[cfg(test)]
     tests::NEWTON_RUNS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let det = &Determinant { ints: det.ints.on_fine_grid(), ..*det };
-    let by_changes = matches!(det.ints, Integrals::Seminumerical { .. });
+    let ints = ints.on_fine_grid();
+    let by_changes = matches!(ints, Integrals::Seminumerical { .. });
     let mut shift = if by_changes { -UNSTABLE } else { 0.0 };
-    let mut d = det.densities(&cs);
-    let mut jks = det.build_all(&d, |d| jk(ctx, d))?;
-    let mut f = det.focks(&jks);
-    let mut e = det.energy(&d, &f);
+    let mut built = build_all(ctx, det, ints, det.densities(&cs), jk)?;
+    let mut f = det.focks(&built.jk);
+    let mut e = det.total(&built.d, &f);
     let mut radius = RADIUS;
     for step in 1..=NEWTON_STEPS {
         let t_step = std::time::Instant::now();
-        let o = OpenOrbitals::from_parts(cs.iter().collect(), det.na, det.nb, &f);
+        let o = Orbitals::new(cs.iter().collect(), det.nocc, &f);
         let g = o.gradient();
-        let largest = |g: &[Mat<f64>]| g.iter().map(max_abs).fold(0.0, f64::max);
         let gmax = largest(&g);
         if gmax < conv {
-            return Ok((cs, by_changes.then_some(Built { d, jk: jks })));
+            return Ok((cs, by_changes.then_some(built)));
         }
-        let precond: Vec<Mat<f64>> = (0..cs.len()).map(|s| o.diagonal(s)).collect();
+        let precond = o.preconditioner();
         let last = by_changes && gmax < ctx.accuracy().scf_gradient();
         let mu = if last { -UNSTABLE } else { shift };
-        let mut solution = steihaug(ctx, &o, &g, &precond, radius, mu, det, jk)?;
+        let mut solution = steihaug(ctx, &o, &g, &precond, radius, mu, ints, jk)?;
         let mut iterations = solution.iterations;
         // Whether the step is one to the stationary point of the determined modes.
         let filtered = last && solution.inside;
         if filtered {
-            let rhs: Vec<Mat<f64>> = solution.a_kappa.iter().map(|x| x * faer::Scale(-1.0)).collect();
-            solution = steihaug(ctx, &o, &rhs, &precond, radius, mu, det, jk)?;
+            let rhs = scaled(&solution.a_kappa, -1.0);
+            solution = steihaug(ctx, &o, &rhs, &precond, radius, mu, ints, jk)?;
             iterations += solution.iterations;
             if solution.inside && largest(&solution.a_kappa) < conv {
-                return Ok((cs, Some(Built { d, jk: jks })));
+                return Ok((cs, Some(built)));
             }
         }
         let Step { kappa, a_kappa, inside, .. } = solution;
-        let model = o.dot(&g, &kappa) + 0.5 * o.dot(&kappa, &a_kappa);
+        let model = dot(&g, &kappa) + 0.5 * dot(&kappa, &a_kappa);
         let (trial, dd) = det.step(&cs, &kappa);
-        let d_new = [0, 1].map(|s| &d[s] + &dd[s]);
-        let jks_new = if by_changes {
-            let djk = det.build(&dd, |d| change_on_grid(ctx, d, true, jk))?;
-            [0, 1].map(|s| (&jks[s].0 + &djk[s].0, &jks[s].1 + &djk[s].1))
+        let new = if by_changes {
+            let change = det.build(&dd, |d| change_on_grid(ctx, d, true, jk))?;
+            let mut new = built.clone();
+            new.advance(axpy(&built.d, 1.0, &dd), change);
+            new
         } else {
-            det.build(&det.densities(&trial), |d| jk(ctx, d))?
+            build_all(ctx, det, ints, det.densities(&trial), jk)?
         };
-        let f_new = det.focks(&jks_new);
-        let de: f64 = (0..2).map(|s| 0.5 * dot(&dd[s], &(&f[s] + &f_new[s]))).sum();
+        let f_new = det.focks(&new.jk);
+        let de = 0.5 * dot(&dd, &axpy(&f, 1.0, &f_new));
         // The quadratic model predicts ΔE = 2 (g·κ + ½ κ·Aκ).
         let ratio = de / (2.0 * model);
         ctx.progress(&format!(
@@ -777,8 +609,8 @@ pub(super) fn newton(
             e + de,
             t_step.elapsed().as_secs_f64()
         ));
-        let length = norm(&o, &kappa, &precond);
-        let scale = o.dot(&kappa, &a_kappa) + mu * o.dot(&kappa, &kappa);
+        let length = norm(&kappa, &precond);
+        let scale = dot(&kappa, &a_kappa) + mu * dot(&kappa, &kappa);
         let holds = (de - 2.0 * model).abs() < 0.75 * scale;
         if if filtered { !holds } else { ratio < 0.25 } {
             radius = 0.25 * length;
@@ -793,34 +625,15 @@ pub(super) fn newton(
             }
         }
         if if filtered { holds } else { de < 0.0 } {
-            (cs, d, jks, f, e) = (trial, d_new, jks_new, f_new, e + de);
+            (cs, built, f, e) = (trial, new, f_new, e + de);
         }
     }
     Err(format!("second-order SCF did not converge in {NEWTON_STEPS} steps"))
 }
 
 /// ‖κ‖ in the metric of the preconditioner M.
-fn norm(o: &OpenOrbitals, k: &[Mat<f64>], m: &[Mat<f64>]) -> f64 {
-    o.dot(k, &scale(k, m, false)).sqrt()
-}
-
-/// κ ∘ M, or κ ∘ M⁻¹.
-fn scale(k: &[Mat<f64>], m: &[Mat<f64>], inverse: bool) -> Vec<Mat<f64>> {
-    k.iter()
-        .zip(m)
-        .map(|(k, m)| {
-            Mat::from_fn(
-                k.nrows(),
-                k.ncols(),
-                |p, q| if inverse { k[(p, q)] / m[(p, q)] } else { k[(p, q)] * m[(p, q)] },
-            )
-        })
-        .collect()
-}
-
-/// a + t b.
-fn axpy(a: &[Mat<f64>], t: f64, b: &[Mat<f64>]) -> Vec<Mat<f64>> {
-    a.iter().zip(b).map(|(a, b)| a + b * faer::Scale(t)).collect()
+fn norm(k: &[Mat<f64>], m: &[Mat<f64>]) -> f64 {
+    dot(k, &times(k, m)).sqrt()
 }
 
 /// A step κ of [`steihaug`].
@@ -837,51 +650,50 @@ struct Step {
 #[allow(clippy::too_many_arguments)]
 fn steihaug(
     ctx: &mut RunCtx,
-    o: &OpenOrbitals,
+    o: &Orbitals,
     g: &[Mat<f64>],
     m: &[Mat<f64>],
     radius: f64,
     shift: f64,
-    det: &Determinant,
+    ints: Integrals,
     jk: &mut JkFn,
 ) -> Result<Step, String> {
     // The τ ≥ 0 with ‖z + τ d‖_M = radius.
     let to_boundary = |z: &[Mat<f64>], d: &[Mat<f64>]| {
-        let (zz, zd, dd) =
-            (o.dot(z, &scale(z, m, false)), o.dot(z, &scale(d, m, false)), o.dot(d, &scale(d, m, false)));
+        let (zz, zd, dd) = (dot(z, &times(z, m)), dot(z, &times(d, m)), dot(d, &times(d, m)));
         (-zd + (zd * zd + dd * (radius * radius - zz)).max(0.0).sqrt()) / dd
     };
-    let gn = o.dot(g, g).sqrt();
+    let gn = dot(g, g).sqrt();
     let tol = gn * gn.sqrt().min(0.5);
-    let mut z: Vec<Mat<f64>> = g.iter().map(|x| x * faer::Scale(0.0)).collect();
+    let mut z = scaled(g, 0.0);
     let mut az = z.clone();
     let mut r = g.to_vec();
-    let mut y = scale(&r, m, true);
-    let mut d: Vec<Mat<f64>> = y.iter().map(|x| x * faer::Scale(-1.0)).collect();
-    let mut ry = o.dot(&r, &y);
-    let blocks = det.ints.blocks(o, det.closed)?;
-    let ints = det.ints.with(&blocks);
+    let mut y = over(&r, m);
+    let mut d = scaled(&y, -1.0);
+    let mut ry = dot(&r, &y);
+    let blocks = ints.blocks(o)?;
+    let ints = ints.with(&blocks);
     // Single precision while the conjugate gradients stop at a residual of 1% of g or more, far
     // above its errors; the last steps, at small gradients, in double.
     let single = gn >= SINGLE_GRADIENT;
     for it in 1..=CG_STEPS {
-        let ad = hessian(ctx, o, std::slice::from_ref(&d), det.closed, ints, single, jk)?.pop().expect("one");
-        let dad = o.dot(&d, &ad) + shift * o.dot(&d, &d);
+        let ad = hessian(ctx, o, std::slice::from_ref(&d), ints, single, jk)?.pop().expect("one");
+        let dad = dot(&d, &ad) + shift * dot(&d, &d);
         let alpha = ry / dad;
         let z1 = axpy(&z, alpha, &d);
-        if dad <= 0.0 || norm(o, &z1, m) >= radius {
+        if dad <= 0.0 || norm(&z1, m) >= radius {
             let tau = to_boundary(&z, &d);
             return Ok(Step { kappa: axpy(&z, tau, &d), a_kappa: axpy(&az, tau, &ad), inside: false, iterations: it });
         }
         (z, az) = (z1, axpy(&az, alpha, &ad));
         r = axpy(&r, alpha, &axpy(&ad, shift, &d));
-        let solved = o.dot(&r, &r).sqrt() < tol;
+        let solved = dot(&r, &r).sqrt() < tol;
         if solved || it == CG_STEPS {
             return Ok(Step { kappa: z, a_kappa: az, inside: solved, iterations: it });
         }
-        y = scale(&r, m, true);
-        let ry1 = o.dot(&r, &y);
-        d = axpy(&y.iter().map(|x| x * faer::Scale(-1.0)).collect::<Vec<_>>(), ry1 / ry, &d);
+        y = over(&r, m);
+        let ry1 = dot(&r, &y);
+        d = axpy(&scaled(&y, -1.0), ry1 / ry, &d);
         ry = ry1;
     }
     unreachable!("the conjugate gradients return by their last step")
