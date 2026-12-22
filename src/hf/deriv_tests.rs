@@ -112,7 +112,15 @@ fn check(
 /// what it gives in ample memory.
 #[test]
 fn exact_hessian_in_little_memory_equals_the_direct_one() {
-    let hessian = |head, force: &[&str], memory| match compute_within(head, Kind::Hessian, Accuracy::Spectroscopic, force, None, memory, 0) {
+    let hessian = |head, force: &[&str], memory| match compute_within(
+        head,
+        Kind::Hessian,
+        Accuracy::Spectroscopic,
+        force,
+        None,
+        memory,
+        0,
+    ) {
         Value::Hessian { hessian, .. } => hessian,
         _ => unreachable!(),
     };
@@ -137,7 +145,15 @@ fn exact_hessian_in_little_memory_equals_the_direct_one() {
 /// read from a scratch file.
 #[test]
 fn fitted_hessian_in_little_memory_equals_the_direct_one() {
-    let hessian = |head, force: &[&str], memory, disk| match compute_within(head, Kind::Hessian, Accuracy::Chemical, force, None, memory, disk) {
+    let hessian = |head, force: &[&str], memory, disk| match compute_within(
+        head,
+        Kind::Hessian,
+        Accuracy::Chemical,
+        force,
+        None,
+        memory,
+        disk,
+    ) {
         Value::Hessian { hessian, .. } => hessian,
         _ => unreachable!(),
     };

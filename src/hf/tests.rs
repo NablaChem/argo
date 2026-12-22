@@ -322,7 +322,12 @@ fn seminumerical_exchange_gives_energies_of_chemical_accuracy_only() {
         let (e, model) = energy(Accuracy::Chemical, &steering);
         assert_eq!(model, crate::planner::Model::Seminumerical);
         assert!((e - exact).abs() < 6e-5, "{water}: {}", e - exact);
-        assert!(Planner::new(&edges, Accuracy::Spectroscopic, u64::MAX, &steering).unwrap().solve(&shapes, &[Kind::Scf]).is_err());
+        assert!(
+            Planner::new(&edges, Accuracy::Spectroscopic, u64::MAX, &steering)
+                .unwrap()
+                .solve(&shapes, &[Kind::Scf])
+                .is_err()
+        );
         let planner = Planner::new(&edges, Accuracy::Chemical, u64::MAX, &steering).unwrap();
         for derivative in [Kind::Gradient, Kind::Hessian] {
             assert!(planner.solve(&shapes, &[derivative]).is_err(), "{water}: {derivative:?}");
@@ -467,8 +472,10 @@ fn fitted_responses_from_kept_blocks_equal_those_made_in_the_pass() {
     // From the integrals in the orbitals' basis, for U on the empty rows only (UHF rotations), on
     // the empty rows (the others are not made), also on several cores; and of a closed shell.
     let nocc = [5, 4];
-    let us: Vec<[faer::Mat<f64>; 2]> =
-        us.iter().map(|u| [0, 1].map(|c| faer::Mat::from_fn(n, nocc[c], |p, i| if p < nocc[c] { 0.0 } else { u[c][(p, i)] }))).collect();
+    let us: Vec<[faer::Mat<f64>; 2]> = us
+        .iter()
+        .map(|u| [0, 1].map(|c| faer::Mat::from_fn(n, nocc[c], |p, i| if p < nocc[c] { 0.0 } else { u[c][(p, i)] })))
+        .collect();
     let reference = super::jk_df::response_df_open(&t, cs, &us).unwrap();
     let closed: Vec<_> = us.iter().map(|u| u[0].clone()).collect();
     let closed = super::jk_df::response_df(&t, &ca, 5, &closed).unwrap();
@@ -484,8 +491,14 @@ fn fitted_responses_from_kept_blocks_equal_those_made_in_the_pass() {
             (a - b).norm_max() < 1e-5 * b.norm_max()
         };
         for ((a, b), (ac, bc)) in mo.iter().zip(&reference).zip(mo_closed.iter().zip(&closed)) {
-            assert!(close(&a[0], &b[0], 5) && close(&a[1], &b[1], 4), "{cores} cores: open shell from the orbitals' basis");
-            assert!(close(&ac[0], bc, 5) && close(&ac[1], bc, 5), "{cores} cores: closed shell from the orbitals' basis");
+            assert!(
+                close(&a[0], &b[0], 5) && close(&a[1], &b[1], 4),
+                "{cores} cores: open shell from the orbitals' basis"
+            );
+            assert!(
+                close(&ac[0], bc, 5) && close(&ac[1], bc, 5),
+                "{cores} cores: closed shell from the orbitals' basis"
+            );
         }
     }
 }
@@ -506,7 +519,12 @@ fn fitted_jk_computed_again_equals_jk_from_the_tensor() {
         let pool = rayon::ThreadPoolBuilder::new().num_threads(cores).build().unwrap();
         let (j, k) = pool.install(|| super::jk_df_direct::jk_df_direct(&direct, &d, memory));
         let diff = |a: &faer::Mat<f64>, b: &faer::Mat<f64>| (a - b).norm_max();
-        assert!(diff(&j, &j0) < 1e-11 && diff(&k, &k0) < 1e-11, "memory {memory}, {cores} cores: {} {}", diff(&j, &j0), diff(&k, &k0));
+        assert!(
+            diff(&j, &j0) < 1e-11 && diff(&k, &k0) < 1e-11,
+            "memory {memory}, {cores} cores: {} {}",
+            diff(&j, &j0),
+            diff(&k, &k0)
+        );
     }
 }
 

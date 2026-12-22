@@ -50,7 +50,8 @@ fn fast_cores() -> Option<usize> {
             // One line per hardware thread: the threads of its core.
             let siblings: Vec<String> = (0..)
                 .map_while(|i| {
-                    std::fs::read_to_string(format!("/sys/devices/system/cpu/cpu{i}/topology/thread_siblings_list")).ok()
+                    std::fs::read_to_string(format!("/sys/devices/system/cpu/cpu{i}/topology/thread_siblings_list"))
+                        .ok()
                 })
                 .collect();
             let physical = siblings.iter().collect::<std::collections::HashSet<_>>().len();

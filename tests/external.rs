@@ -33,8 +33,7 @@ fn cases() -> Vec<Case> {
 }
 
 fn sorted_dirs(path: &Path) -> Vec<std::path::PathBuf> {
-    let mut dirs: Vec<_> =
-        std::fs::read_dir(path).unwrap().map(|e| e.unwrap().path()).filter(|p| p.is_dir()).collect();
+    let mut dirs: Vec<_> = std::fs::read_dir(path).unwrap().map(|e| e.unwrap().path()).filter(|p| p.is_dir()).collect();
     dirs.sort();
     dirs
 }

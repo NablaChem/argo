@@ -70,12 +70,27 @@ impl<'a> OpenOrbitals<'a> {
         let (chans, level): (_, Vec<Vec<u8>>) = if sets.len() == 2 {
             (
                 [(0, na), (1, nb)],
-                vec![(0..nmo).map(|p| if p < na { 0 } else { 2 }).collect(), (0..nmo).map(|p| if p < nb { 0 } else { 2 }).collect()],
+                vec![
+                    (0..nmo).map(|p| if p < na { 0 } else { 2 }).collect(),
+                    (0..nmo).map(|p| if p < nb { 0 } else { 2 }).collect(),
+                ],
             )
         } else {
             (
                 [(0, na), (0, nb)],
-                vec![(0..nmo).map(|p| if p < nb { 0 } else if p < na { 1 } else { 2 }).collect()],
+                vec![
+                    (0..nmo)
+                        .map(|p| {
+                            if p < nb {
+                                0
+                            } else if p < na {
+                                1
+                            } else {
+                                2
+                            }
+                        })
+                        .collect(),
+                ],
             )
         };
         let fmo = [0, 1].map(|c| {
@@ -269,9 +284,8 @@ pub fn hessian_response_open(
     let ubar: Vec<Vec<Mat<f64>>> = (0..nx).map(|x| (0..nsets).map(|s| o.ubar(s, &s1[x][s])).collect()).collect();
     let v0 = vresp(&ubar.iter().map(|u| o.columns(u)).collect::<Vec<_>>())?;
     calls += 1;
-    let rhs: Vec<Vec<Mat<f64>>> = (0..nx)
-        .map(|x| (0..nsets).map(|s| -o.conditions(s, &ubar[x][s], &v0[x], Some(&f1[x]))).collect())
-        .collect();
+    let rhs: Vec<Vec<Mat<f64>>> =
+        (0..nx).map(|x| (0..nsets).map(|s| -o.conditions(s, &ubar[x][s], &v0[x], Some(&f1[x]))).collect()).collect();
     let diag: Vec<Mat<f64>> = (0..nsets).map(|s| o.diagonal(s)).collect();
     let precondition = |r: &[Mat<f64>]| -> Vec<Mat<f64>> {
         (0..nsets).map(|s| Mat::from_fn(r[s].nrows(), r[s].ncols(), |p, q| r[s][(p, q)] / diag[s][(p, q)])).collect()
@@ -284,7 +298,9 @@ pub fn hessian_response_open(
             ks.iter().map(|k| o.columns(&k.iter().map(OpenOrbitals::antisym).collect::<Vec<_>>())).collect();
         vresp(&cols)
     };
-    let sub = |a: &[Mat<f64>], b: &[Mat<f64>], f: f64| -> Vec<Mat<f64>> { a.iter().zip(b).map(|(a, b)| a - b * faer::Scale(f)).collect() };
+    let sub = |a: &[Mat<f64>], b: &[Mat<f64>], f: f64| -> Vec<Mat<f64>> {
+        a.iter().zip(b).map(|(a, b)| a - b * faer::Scale(f)).collect()
+    };
     // Start from the uncoupled solution.
     let mut k: Vec<Vec<Mat<f64>>> = rhs.iter().map(|r| precondition(r)).collect();
     let mut vk = response(&k.iter().collect::<Vec<_>>(), &mut vresp)?;

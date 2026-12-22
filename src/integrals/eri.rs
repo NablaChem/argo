@@ -63,8 +63,16 @@ impl Pair {
     /// pair that turns the quartet code into two- and three-centre integrals over `a`.
     pub fn with_unit(basis: &Basis, a: usize) -> Pair {
         let sa = &basis.shells[a];
-        let unit =
-            Shell { l: 0, atom: sa.atom, center: sa.center, exps: vec![0.0], nctr: 1, coefs: vec![1.0], pure: true, start: 0 };
+        let unit = Shell {
+            l: 0,
+            atom: sa.atom,
+            center: sa.center,
+            exps: vec![0.0],
+            nctr: 1,
+            coefs: vec![1.0],
+            pure: true,
+            start: 0,
+        };
         Pair::of(sa, &unit, a, usize::MAX)
     }
 
@@ -317,8 +325,7 @@ fn finish(bra: &Pair, ket: &Pair, w: &mut Work, out: &mut [f64]) {
     let ne = ncum(la + lb + 1) - ncum(la);
     let nf = ncum(lc + ld + 1) - ncum(lc);
     let nef = ne * nf;
-    let (sa, sb, sc, sd) =
-        (nfn(la, bra.pure_a), nfn(lb, bra.pure_b), nfn(lc, ket.pure_a), nfn(ld, ket.pure_b));
+    let (sa, sb, sc, sd) = (nfn(la, bra.pure_a), nfn(lb, bra.pure_b), nfn(lc, ket.pure_a), nfn(ld, ket.pure_b));
     let nsab = sa * sb;
     // [lane][e][f] → [e][f][lane].
     if nl == 1 {

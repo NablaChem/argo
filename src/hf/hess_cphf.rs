@@ -53,7 +53,15 @@ struct Layout {
 
 /// The largest batches that fit in `memory` next to the integrals the SCF kept and the work space
 /// of the derivative integrals (together `kept_bytes`).
-fn layout(natm: usize, n: usize, nmo: usize, nocc: usize, kept_bytes: u64, memory: u64, cores: usize) -> Option<Layout> {
+fn layout(
+    natm: usize,
+    n: usize,
+    nmo: usize,
+    nocc: usize,
+    kept_bytes: u64,
+    memory: u64,
+    cores: usize,
+) -> Option<Layout> {
     let (n2, nx) = ((n * n * 8) as u64, 3 * natm as u64);
     // Per coordinate: h1, s1, U_oo, its response, the right-hand side, U, v[U], r, z and p.
     let resident = kept_bytes + 10 * nx * (nmo * nocc * 8) as u64 + 4 * n2;
@@ -146,8 +154,9 @@ impl Edge for HessExactCphf {
         let open = r.reference != Reference::Restricted;
         let lmax = basis.shells.iter().map(|s| s.l).max().unwrap_or(0);
         let kept = eri_value.shape().bytes() + super::grad::work_bytes(lmax, 2, ctx.cores());
-        let l = layout(natm, n, c.ncols(), if open { 2 * c.ncols() } else { nocc }, kept, ctx.memory_bytes(), ctx.cores())
-            .ok_or("planner bug: the Hessian does not fit in memory")?;
+        let l =
+            layout(natm, n, c.ncols(), if open { 2 * c.ncols() } else { nocc }, kept, ctx.memory_bytes(), ctx.cores())
+                .ok_or("planner bug: the Hessian does not fit in memory")?;
         if open {
             let hessian = exact_open(mol, basis, r, eri, &l, ctx)?;
             return Ok(Value::Hessian { energy: r.energy, hessian, model: Model::Exact });
@@ -358,12 +367,19 @@ impl FittedSizes {
 
 /// The largest batches that fit in `memory` next to the fitted integrals (`kept_bytes`), for
 /// ŵ kept on disk (`disk`) or made again.
-fn fitted_layout(z: FittedSizes, kept_bytes: u64, rows_on_disk: bool, memory: u64, disk: Option<u64>) -> Option<FittedLayout> {
+fn fitted_layout(
+    z: FittedSizes,
+    kept_bytes: u64,
+    rows_on_disk: bool,
+    memory: u64,
+    disk: Option<u64>,
+) -> Option<FittedLayout> {
     let FittedSizes { n, naux, nmo, nocc, natm, cores } = z;
     let (nx, n2, po) = (3 * natm, n * n * 8, nmo * nocc * 8);
     // B over (all, occupied) and Z over (occupied, occupied), the metric's factor and derivatives, the per-coordinate
     // vectors of the response, the one-electron derivatives of all coordinates, û of all.
-    let resident = kept_bytes + naux * (po + nocc * nocc * 8) + 4 * naux * naux * 8 + 10 * nx * po + 2 * nx * n2 + nx * naux * 8;
+    let resident =
+        kept_bytes + naux * (po + nocc * nocc * 8) + 4 * naux * naux * 8 + 10 * nx * po + 2 * nx * n2 + nx * naux * 8;
     let free = (memory - memory / 10).checked_sub(resident)?;
     // Per core in the derivative pass: R of an auxiliary shell (up to 11 functions, 3
     // directions), the Hessian, the occupied blocks of all atoms.
@@ -464,7 +480,9 @@ impl Edge for HessDfCphf {
             let read = e.disk_values as f64 * 8.0 * ctx.disk_speed()?.read_s_per_byte;
             build = build.max(rpasses * read);
         }
-        let mut serial = ints + crate::integrals::SECONDS_PER_FLOP * skeleton + response_builds(ctx.accuracy()) * if open { OPEN_FACTOR * build } else { build };
+        let mut serial = ints
+            + crate::integrals::SECONDS_PER_FLOP * skeleton
+            + response_builds(ctx.accuracy()) * if open { OPEN_FACTOR * build } else { build };
         if l.disk {
             let speed = ctx.disk_speed()?;
             let bytes = l.disk_bytes as f64;
@@ -590,7 +608,8 @@ impl Edge for HessDfCphf {
         if open {
             let focks = r.focks.as_ref().ok_or("planner bug: open shell without spin Fock matrices")?;
             let o = OpenOrbitals::new(r, focks);
-            let s1mo: Vec<Vec<Mat<f64>>> = s1.iter().map(|s| o.sets.iter().map(|&c| c.transpose() * s * c).collect()).collect();
+            let s1mo: Vec<Vec<Mat<f64>>> =
+                s1.iter().map(|s| o.sets.iter().map(|&c| c.transpose() * s * c).collect()).collect();
             drop(s1);
             let f1: Vec<[Mat<f64>; 2]> = (0..m).map(|x| [h1mo[0][x].clone(), h1mo[1][x].clone()]).collect();
             drop(h1mo);

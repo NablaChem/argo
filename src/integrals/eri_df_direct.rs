@@ -59,7 +59,17 @@ impl DfDirect {
             .map_err(|_| "fitted derivatives need a positive definite auxiliary metric".to_string())?
             .L()
             .to_owned();
-        Ok(DfDirect { basis: basis.clone(), orbital: Direct::new(basis), ap, astart, aatom, qaux, naux: na, l, threshold })
+        Ok(DfDirect {
+            basis: basis.clone(),
+            orbital: Direct::new(basis),
+            ap,
+            astart,
+            aatom,
+            qaux,
+            naux: na,
+            l,
+            threshold,
+        })
     }
 
     /// Orbital shell pairs kept with auxiliary shell p.

@@ -139,7 +139,13 @@ impl DfGrid {
 
     /// (μν|P) for auxiliary shell p, over its kept orbital pairs one after the other, each
     /// [function of a][function of b][function of p]; from memory, else computed into `out`.
-    pub fn three_index<'a>(&'a self, p: usize, w: &mut EriWork, block: &mut Vec<f64>, out: &'a mut Vec<f64>) -> &'a [f64] {
+    pub fn three_index<'a>(
+        &'a self,
+        p: usize,
+        w: &mut EriWork,
+        block: &mut Vec<f64>,
+        out: &'a mut Vec<f64>,
+    ) -> &'a [f64] {
         if let Some(t) = self.stored.get(p) {
             return t;
         }

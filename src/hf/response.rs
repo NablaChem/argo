@@ -49,7 +49,11 @@ pub fn matrices_from_ints(ints: &MoInts, eps: &[f64], nocc: usize) -> ResponseMa
     let nvir = nmo - nocc;
     let (nov, noo) = (nvir * nocc, nocc * nocc);
     let aprime = |p: usize, k: usize, b: usize, j: usize| {
-        let pb_kj = if p >= nocc { ints.v[((p - nocc) * nvir + (b - nocc), k * nocc + j)] } else { w[(b * nocc + p, k * nocc + j)] };
+        let pb_kj = if p >= nocc {
+            ints.v[((p - nocc) * nvir + (b - nocc), k * nocc + j)]
+        } else {
+            w[(b * nocc + p, k * nocc + j)]
+        };
         4.0 * w[(p * nocc + k, b * nocc + j)] - pb_kj - w[(p * nocc + j, b * nocc + k)]
     };
     let a = Mat::from_fn(nov, nov, |r, s| {
@@ -167,8 +171,14 @@ pub fn hessian_response(
         use faer::linalg::cholesky::llt::factor::{cholesky_in_place, cholesky_in_place_scratch};
         let req = cholesky_in_place_scratch::<f64>(a.nrows(), par, Default::default());
         let mut buf = faer::dyn_stack::MemBuffer::new(req);
-        cholesky_in_place(a.as_mut(), Default::default(), par, faer::dyn_stack::MemStack::new(&mut buf), Default::default())
-            .map_err(|_| "orbital Hessian not positive definite: the RHF solution is unstable".to_string())?;
+        cholesky_in_place(
+            a.as_mut(),
+            Default::default(),
+            par,
+            faer::dyn_stack::MemStack::new(&mut buf),
+            Default::default(),
+        )
+        .map_err(|_| "orbital Hessian not positive definite: the RHF solution is unstable".to_string())?;
         solve_lower_triangular_in_place(a.as_ref(), rhs.as_mut(), par);
         solve_upper_triangular_in_place(a.transpose(), rhs.as_mut(), par);
         drop(a);
@@ -229,17 +239,27 @@ pub fn hessian_response_iterative(
         }
         s
     };
-    let precondition = |r: &Mat<f64>| Mat::from_fn(nmo, nocc, |p, i| if p >= nocc { r[(p, i)] / de(p, i) } else { 0.0 });
-    let max_vo = |m: &Mat<f64>| (nocc..nmo).flat_map(|p| (0..nocc).map(move |i| (p, i))).map(|(p, i)| m[(p, i)].abs()).fold(0.0, f64::max);
+    let precondition =
+        |r: &Mat<f64>| Mat::from_fn(nmo, nocc, |p, i| if p >= nocc { r[(p, i)] / de(p, i) } else { 0.0 });
+    let max_vo = |m: &Mat<f64>| {
+        (nocc..nmo).flat_map(|p| (0..nocc).map(move |i| (p, i))).map(|(p, i)| m[(p, i)].abs()).fold(0.0, f64::max)
+    };
     let mut calls = 0;
     // U_oo = −½ S_oo, and its response.
-    let u0: Vec<Mat<f64>> = s1mo.iter().map(|s| Mat::from_fn(nmo, nocc, |p, i| if p < nocc { -0.5 * s[(p, i)] } else { 0.0 })).collect();
+    let u0: Vec<Mat<f64>> =
+        s1mo.iter().map(|s| Mat::from_fn(nmo, nocc, |p, i| if p < nocc { -0.5 * s[(p, i)] } else { 0.0 })).collect();
     let v0 = vresp(&u0)?;
     calls += 1;
     let rhs: Vec<Mat<f64>> = (0..nx)
-        .map(|x| Mat::from_fn(nmo, nocc, |p, i| if p >= nocc { -(h1mo[x][(p, i)] - s1mo[x][(p, i)] * eps[i] + v0[x][(p, i)]) } else { 0.0 }))
+        .map(|x| {
+            Mat::from_fn(nmo, nocc, |p, i| {
+                if p >= nocc { -(h1mo[x][(p, i)] - s1mo[x][(p, i)] * eps[i] + v0[x][(p, i)]) } else { 0.0 }
+            })
+        })
         .collect();
-    let apply = |v: &Mat<f64>, u: &Mat<f64>| Mat::from_fn(nmo, nocc, |p, i| if p >= nocc { de(p, i) * u[(p, i)] + v[(p, i)] } else { 0.0 });
+    let apply = |v: &Mat<f64>, u: &Mat<f64>| {
+        Mat::from_fn(nmo, nocc, |p, i| if p >= nocc { de(p, i) * u[(p, i)] + v[(p, i)] } else { 0.0 })
+    };
     // Start from the uncoupled solution.
     let mut u: Vec<Mat<f64>> = rhs.iter().map(&precondition).collect();
     let mut vu = vresp(&u)?; // v[u], all rows
@@ -276,9 +296,12 @@ pub fn hessian_response_iterative(
     let full_u: Vec<Mat<f64>> = (0..nx).map(|x| &u0[x] + vo(&u[x])).collect();
     let v: Vec<Mat<f64>> = (0..nx).map(|x| &v0[x] + &vu[x]).collect();
     // H_xy = 4 Σ (h1mo^x − s1mo^x ε_i) U^y − 2 Σ s1oo^x e1^y.
-    let hm: Vec<Mat<f64>> = (0..nx).map(|x| Mat::from_fn(nmo, nocc, |p, i| 4.0 * (h1mo[x][(p, i)] - s1mo[x][(p, i)] * eps[i]))).collect();
+    let hm: Vec<Mat<f64>> =
+        (0..nx).map(|x| Mat::from_fn(nmo, nocc, |p, i| 4.0 * (h1mo[x][(p, i)] - s1mo[x][(p, i)] * eps[i]))).collect();
     let e1: Vec<Mat<f64>> = (0..nx)
-        .map(|y| Mat::from_fn(nocc, nocc, |k, i| h1mo[y][(k, i)] + v[y][(k, i)] - 0.5 * s1mo[y][(k, i)] * (eps[k] + eps[i])))
+        .map(|y| {
+            Mat::from_fn(nocc, nocc, |k, i| h1mo[y][(k, i)] + v[y][(k, i)] - 0.5 * s1mo[y][(k, i)] * (eps[k] + eps[i]))
+        })
         .collect();
     for x in 0..nx {
         for y in 0..nx {

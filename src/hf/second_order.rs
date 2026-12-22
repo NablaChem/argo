@@ -179,7 +179,9 @@ fn response(
 ) -> Result<Vec<[Mat<f64>; 2]>, String> {
     match ints {
         Integrals::Mo(m) => return Ok(super::jk_df::response_mo(m, us)),
-        Integrals::Blocks(t, blocks) => return super::jk_df::response_df_kept(t, &channels(o, closed), blocks, us, single),
+        Integrals::Blocks(t, blocks) => {
+            return super::jk_df::response_df_kept(t, &channels(o, closed), blocks, us, single);
+        }
         Integrals::Fitted(t) => {
             let cs = channels(o, closed);
             return super::jk_df::response_df_kept(t, &cs, &super::jk_df::occupied_blocks(t, &cs)?, us, single);
@@ -300,9 +302,8 @@ fn probes(o: &OpenOrbitals, pairs: &[(f64, usize, usize, usize)], b: &[Vec<Mat<f
     let w: Vec<f64> = pairs.iter().map(|p| p.0.max(1e-2).sqrt().recip()).collect();
     let covered = Mat::from_fn(pairs.len(), b.len(), |i, k| b[k][pairs[i].1][(pairs[i].2, pairs[i].3)]);
     let covered = &covered * covered.transpose();
-    let left = Mat::from_fn(pairs.len(), pairs.len(), |i, j| {
-        w[i] * (if i == j { 1.0 } else { 0.0 } - covered[(i, j)]) * w[j]
-    });
+    let left =
+        Mat::from_fn(pairs.len(), pairs.len(), |i, j| w[i] * (if i == j { 1.0 } else { 0.0 } - covered[(i, j)]) * w[j]);
     let (_, y) = eigh(&left);
     let mut new: Vec<Vec<Mat<f64>>> = Vec::new();
     for k in (0..pairs.len()).rev().take(PROBES) {
@@ -368,9 +369,14 @@ pub(super) fn instability(
         h = h.wrapping_mul(0x9e37_79b9_7f4a_7c15);
         if (h >> 40) & 1 == 0 { 1.0 } else { -1.0 }
     };
-    let mixed = (0..nsets)
-        .map(|s| Mat::from_fn(nmo, nmo, |p, q| if o.free(s, p, q) { sign(s, p, q) / diag[s][(p, q)].abs().max(1e-2) } else { 0.0 }))
-        .collect();
+    let mixed =
+        (0..nsets)
+            .map(|s| {
+                Mat::from_fn(nmo, nmo, |p, q| {
+                    if o.free(s, p, q) { sign(s, p, q) / diag[s][(p, q)].abs().max(1e-2) } else { 0.0 }
+                })
+            })
+            .collect();
     b.extend(orthonormal(o, &b, mixed));
     let mo = mo_tensor(ctx, o, closed, ints)?;
     let blocks = if mo.is_some() { None } else { ints.blocks(o, closed)? };
@@ -545,7 +551,8 @@ pub(super) fn stalled(history: &[(f64, f64)], enuc: f64) -> bool {
     }
     let window = &history[n - OSCILLATION_WINDOW..];
     let de: Vec<f64> = window.windows(2).map(|w| w[1].1 - w[0].1).collect();
-    let turns = de.windows(2).filter(|d| d[0].abs() > ENERGY_NOISE && d[1].abs() > ENERGY_NOISE && d[0] * d[1] < 0.0).count();
+    let turns =
+        de.windows(2).filter(|d| d[0].abs() > ENERGY_NOISE && d[1].abs() > ENERGY_NOISE && d[0] * d[1] < 0.0).count();
     turns >= TURNS && min(window) > 0.1 * window[0].0
 }
 const STALL_WINDOW: usize = 12;
@@ -888,7 +895,8 @@ mod tests {
         let planner = Planner::new(&edges, accuracy, u64::MAX, &steering).unwrap();
         let shapes: Vec<_> = given.iter().map(|(k, v)| (*k, v.shape())).collect();
         let plan = planner.solve(&shapes, &[Kind::Scf]).unwrap();
-        let enuc = given.iter().find_map(|(_, v)| if let Value::Molecule(m) = v { Some(m.nuclear_repulsion()) } else { None });
+        let enuc =
+            given.iter().find_map(|(_, v)| if let Value::Molecule(m) = v { Some(m.nuclear_repulsion()) } else { None });
         // Only a declared stall takes the slot: tests run in parallel, and one that declares none
         // must not clear another's.
         if stall > 0 {

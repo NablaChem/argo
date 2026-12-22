@@ -158,14 +158,16 @@ mod tests {
     /// `uhf` asks otherwise.
     #[test]
     fn methods_choose_the_reference_by_multiplicity() {
-        let o2 = Molecule::new(vec!["O".into(), "O".into()], vec![[0.0; 3], [0.0, 0.0, 2.28]], 0, 3, "x".into()).unwrap();
+        let o2 =
+            Molecule::new(vec!["O".into(), "O".into()], vec![[0.0; 3], [0.0, 0.0, 2.28]], 0, 3, "x".into()).unwrap();
         assert_eq!((o2.nalpha(), o2.nbeta()), (9, 7));
         let r = |method: &str, m: &Molecule| m.clone().with_method(method).unwrap().reference;
         assert_eq!(r("hf", &o2), Reference::Unrestricted);
         assert_eq!(r("uhf", &o2), Reference::Unrestricted);
         assert_eq!(r("rhf", &o2), Reference::RestrictedOpen);
         assert_eq!(r("rohf", &o2), Reference::RestrictedOpen);
-        let h2 = Molecule::new(vec!["H".into(), "H".into()], vec![[0.0; 3], [0.0, 0.0, 1.4]], 0, 1, "x".into()).unwrap();
+        let h2 =
+            Molecule::new(vec!["H".into(), "H".into()], vec![[0.0; 3], [0.0, 0.0, 1.4]], 0, 1, "x".into()).unwrap();
         assert_eq!(r("hf", &h2), Reference::Restricted);
         assert_eq!(r("rohf", &h2), Reference::Restricted);
         assert_eq!(r("uhf", &h2), Reference::Unrestricted);

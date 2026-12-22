@@ -112,7 +112,9 @@ pub fn tolerance(property: &str, reference: f64) -> f64 {
         // Quadratic in the density error.
         "energy" | "nuclear_repulsion" => 1e-9,
         // Linear in the density error.
-        "one_electron_energy" | "homo" | "lumo" | "homo_alpha" | "lumo_alpha" | "homo_beta" | "lumo_beta" | "s2" => 1e-7,
+        "one_electron_energy" | "homo" | "lumo" | "homo_alpha" | "lumo_alpha" | "homo_beta" | "lumo_beta" | "s2" => {
+            1e-7
+        }
         "gradient" => 1e-7,
         "hessian" => 1e-6,
         // Density fitting is used at chemical accuracy only, where the SCF is converged less

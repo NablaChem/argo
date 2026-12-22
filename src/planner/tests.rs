@@ -87,7 +87,10 @@ fn graph() -> Vec<Box<dyn Edge>> {
 }
 
 fn molecule() -> Vec<(Kind, Shape)> {
-    vec![(Kind::Molecule, Shape::Molecule { natm: 1, nelec: 2, multiplicity: 1, reference: crate::input::Reference::Restricted })]
+    vec![(
+        Kind::Molecule,
+        Shape::Molecule { natm: 1, nelec: 2, multiplicity: 1, reference: crate::input::Reference::Restricted },
+    )]
 }
 
 fn steer(force: &[&str], forbid: &[&str]) -> Steering {
@@ -321,7 +324,8 @@ fn plans_that_exceed_the_disk_space_are_rejected() {
     let mut edges = graph();
     edges.push(Box::new(Spill));
     // The disk only when no plan does without it, though spilling is faster here.
-    let p = |disk, forbid| Planner::new(&edges, Accuracy::Chemical, u64::MAX, &steer(&[], forbid)).unwrap().with_disk(disk);
+    let p =
+        |disk, forbid| Planner::new(&edges, Accuracy::Chemical, u64::MAX, &steer(&[], forbid)).unwrap().with_disk(disk);
     assert_eq!(p(1000, &[]).solve(&molecule(), &[Kind::Overlap]).unwrap().ids(), ["s"]);
     let plan = p(1000, &["s"]).solve(&molecule(), &[Kind::Overlap]).unwrap();
     assert_eq!(plan.ids(), ["spill"]);

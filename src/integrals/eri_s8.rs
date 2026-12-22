@@ -28,7 +28,11 @@ impl Edge for EriS8 {
         let values = np * (np + 1) / 2;
         let cost = Estimate {
             disk_bytes: 0,
-            time_s: wall_time(super::SECONDS_PER_WORK2 * screened_pair_work * screened_pair_work / 2.0, ctx.cores(), EFFICIENCY),
+            time_s: wall_time(
+                super::SECONDS_PER_WORK2 * screened_pair_work * screened_pair_work / 2.0,
+                ctx.cores(),
+                EFFICIENCY,
+            ),
             memory_bytes: (values * 8) as u64,
         };
         Some((

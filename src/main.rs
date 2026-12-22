@@ -136,7 +136,8 @@ fn estimate(path: &str, limits: Limits) -> Result<(), String> {
     let shapes: Vec<_> = given.iter().map(|(k, v)| (*k, v.shape())).collect();
     let plan = planner.solve(&shapes, &request.targets()?).map_err(|e| e.to_string())?;
     let cost = plan.cost();
-    let disk = if cost.disk_bytes > 0 { format!(", disk {}", planner::graph::memory(cost.disk_bytes)) } else { String::new() };
+    let disk =
+        if cost.disk_bytes > 0 { format!(", disk {}", planner::graph::memory(cost.disk_bytes)) } else { String::new() };
     println!(
         "estimate: {}, memory {}{disk}, on {}",
         planner::graph::time(cost.time_s),
@@ -159,7 +160,12 @@ fn print_steps(plan: &planner::Plan) {
         for (_, sub, n) in &step.sub {
             for inner in &sub.steps {
                 let time = planner::graph::time(inner.estimate.time_s);
-                println!("    {:<12} {:<20} {time:<9} ×{} {n} times", format!("{:?}", inner.kind), inner.id, inner.cores);
+                println!(
+                    "    {:<12} {:<20} {time:<9} ×{} {n} times",
+                    format!("{:?}", inner.kind),
+                    inner.id,
+                    inner.cores
+                );
             }
         }
     }

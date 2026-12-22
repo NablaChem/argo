@@ -18,7 +18,10 @@ use faer::{Mat, Scale};
 use super::jk_df::{self, jk_df};
 use super::linalg::dot;
 use super::second_order::Integrals;
-use super::{MAX_ITER, REBUILD, ScfResult, density, guess_sad, iterate, orthogonalize, scf_grid_refined::{self, CoulombGrid, GRID_SHARE, commutator}};
+use super::{
+    MAX_ITER, REBUILD, ScfResult, density, guess_sad, iterate, orthogonalize,
+    scf_grid_refined::{self, CoulombGrid, GRID_SHARE, commutator},
+};
 use crate::integrals::eri_df;
 use crate::planner::{Edge, Estimate, Kind, PlanCtx, RunCtx, Shape, Value};
 
@@ -86,8 +89,7 @@ pub(super) fn estimate(inputs: &[&Shape], ctx: &mut PlanCtx, builds: usize) -> O
     }
     let nocc = nelec / 2;
     let density = Shape::Density { nbf: *nbf, nocc, scf_iterations: builds };
-    let exact =
-        ctx.subplan(Kind::Jk, &[(Kind::Eri, Shape::Eri(eri.clone())), (Kind::Density, density)], builds)?;
+    let exact = ctx.subplan(Kind::Jk, &[(Kind::Eri, Shape::Eri(eri.clone())), (Kind::Density, density)], builds)?;
     // The fitted part runs on this step's cores: as many as make it fastest.
     let fitted = |c: usize| {
         let dense = Estimate { disk_bytes: 0, time_s: super::dense_time(*nbf, c), memory_bytes: 0 };
@@ -102,13 +104,16 @@ pub(super) fn estimate(inputs: &[&Shape], ctx: &mut PlanCtx, builds: usize) -> O
     let matrices = (2 * super::DIIS_SPACE + 8) as u64 * (nbf * nbf * 8) as u64;
     let build = jk_df::cost(*nbf, *naux, nocc, cores).memory_bytes.max(exact.memory_bytes);
     cost.memory_bytes = cost.memory_bytes.max(tensor + matrices + build);
-    Some((cost, Shape::Scf {
+    Some((
+        cost,
+        Shape::Scf {
             nbf: *nbf,
             nmo: *nmo,
             nocc,
             model: crate::planner::Model::Exact,
             reference: crate::input::Reference::Restricted,
-        }))
+        },
+    ))
 }
 
 /// The refinement. With `grid`, builds of small changes of the density are made there.

@@ -282,7 +282,9 @@ pub fn eri_fock_derivatives(
                 return;
             }
             deriv::first(eri.pair(ib), eri.pair(ik), w, d1);
-            let deg = (if p.a == p.b { 1.0 } else { 2.0 }) * (if q.a == q.b { 1.0 } else { 2.0 }) * (if ib == ik { 1.0 } else { 2.0 });
+            let deg = (if p.a == p.b { 1.0 } else { 2.0 })
+                * (if q.a == q.b { 1.0 } else { 2.0 })
+                * (if ib == ik { 1.0 } else { 2.0 });
             digest_first(&lp, p, q, &at, &atoms, deg, d1, jt, kt);
         },
         |a, b| {

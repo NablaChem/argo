@@ -223,7 +223,15 @@ pub fn exchange(t: &ExchangeGrid, grid: &Fitted, d: &Mat<f64>, threshold: f64) -
 }
 
 /// Adds the batch's share of K before the correction and symmetrization.
-fn batch(t: &ExchangeGrid, b: &crate::grid::Batch, dq: &Mat<f64>, dmax: &Mat<f64>, threshold: f64, w: &mut Local, k: &mut Mat<f64>) {
+fn batch(
+    t: &ExchangeGrid,
+    b: &crate::grid::Batch,
+    dq: &Mat<f64>,
+    dmax: &Mat<f64>,
+    threshold: f64,
+    w: &mut Local,
+    k: &mut Mat<f64>,
+) {
     let basis = &t.basis;
     let (m, ns) = (b.len(), basis.shells.len());
     w.v.fill(basis, &t.extents, b);
@@ -236,17 +244,16 @@ fn batch(t: &ExchangeGrid, b: &crate::grid::Batch, dq: &Mat<f64>, dmax: &Mat<f64
     let reach = w.xw.chunks_exact(m).map(|x| x.iter().map(|v| v.abs()).sum::<f64>()).fold(0.0, f64::max);
     // Largest value of each shell on the batch, for the bound of F.
     let mut at = 0;
-    let xmax: Vec<f64> = w
-        .v
-        .shells
-        .iter()
-        .map(|&s| {
-            let len = basis.shells[s].nfunc() * m;
-            let x = w.v.x[at..at + len].iter().fold(0.0f64, |a, v| a.max(v.abs()));
-            at += len;
-            x
-        })
-        .collect();
+    let xmax: Vec<f64> =
+        w.v.shells
+            .iter()
+            .map(|&s| {
+                let len = basis.shells[s].nfunc() * m;
+                let x = w.v.x[at..at + len].iter().fold(0.0f64, |a, v| a.max(v.abs()));
+                at += len;
+                x
+            })
+            .collect();
     // Shells λ whose F may matter with their strongest partner.
     let mut place = vec![NOWHERE; ns];
     let (mut lambdas, mut nl) = (Vec::new(), 0);
@@ -436,7 +443,8 @@ mod tests {
     fn coulomb_equals_the_fitted_route() {
         let (mol, basis, d, _) = case(WATER, "cc-pvdz");
         let aux = Basis::new(&mol, JKFIT).unwrap();
-        let (exact, _) = super::super::jk_df_direct::jk_df_direct(&DfDirect::new(&basis, &aux, 1e-11).unwrap(), &d, 1 << 30);
+        let (exact, _) =
+            super::super::jk_df_direct::jk_df_direct(&DfDirect::new(&basis, &aux, 1e-11).unwrap(), &d, 1 << 30);
         for store in [0, 20_000, usize::MAX] {
             let t = DfGrid::new(&mol, &basis, &aux, Accuracy::Chemical, store, false).unwrap();
             assert!(super::super::linalg::max_abs(&(coulomb(&t, &d) - &exact)) < 1e-8, "{store}");
@@ -452,7 +460,8 @@ mod tests {
         for case in std::env::var("ARGO_SNK_CASES").unwrap().split(',') {
             let (name, file) = case.split_once(':').unwrap();
             let text = std::fs::read_to_string(file).unwrap();
-            let mol = crate::input::parse(&format!("hf/{name}\n{}", text.split_once('\n').unwrap().1)).unwrap().molecule;
+            let mol =
+                crate::input::parse(&format!("hf/{name}\n{}", text.split_once('\n').unwrap().1)).unwrap().molecule;
             let basis = Basis::new(&mol, name).unwrap();
             let aux = Basis::new(&mol, JKFIT).unwrap();
             // The density of a fitted SCF.
@@ -460,7 +469,8 @@ mod tests {
                 use crate::planner::{Planner, Steering};
                 let edges = crate::edges();
                 let steering = Steering { force: vec!["hf.jk.df".into()], ..Steering::default() };
-                let planner = Planner::new(&edges, Accuracy::Screening, 40_000_000_000, &steering).unwrap().with_cores(6);
+                let planner =
+                    Planner::new(&edges, Accuracy::Screening, 40_000_000_000, &steering).unwrap().with_cores(6);
                 let request = crate::input::parse(&format!("hf/{name}\n{}", text.split_once('\n').unwrap().1)).unwrap();
                 let given = request.given().unwrap();
                 let shapes: Vec<_> = given.iter().map(|(k, v)| (*k, v.shape())).collect();
@@ -484,20 +494,44 @@ mod tests {
                 })
             });
             if std::env::var("ARGO_SNK_K").is_ok() {
-                println!("K {name} {} atoms {} n {} work {:.4e} points {} {} | setup {setup:.3} K {:.3} {:.3} energies {:.9} {:.9}",
-                    file.split('/').rev().nth(1).unwrap(), mol.natm(), basis.nbf, basis.screened_pair_work(),
-                    t.k.points()[0], t.k.points()[1], k[0], k[1], e[0], e[1]);
+                println!(
+                    "K {name} {} atoms {} n {} work {:.4e} points {} {} | setup {setup:.3} K {:.3} {:.3} energies {:.9} {:.9}",
+                    file.split('/').rev().nth(1).unwrap(),
+                    mol.natm(),
+                    basis.nbf,
+                    basis.screened_pair_work(),
+                    t.k.points()[0],
+                    t.k.points()[1],
+                    k[0],
+                    k[1],
+                    e[0],
+                    e[1]
+                );
                 continue;
             }
             let j = timed(&mut || drop(coulomb(&t, &d)));
             drop(t);
             let mut t = None;
-            let kept = timed(&mut || t = Some(DfGrid::new(&mol, &basis, &aux, Accuracy::Chemical, 2_500_000_000, true).unwrap())) - setup;
+            let kept = timed(&mut || {
+                t = Some(DfGrid::new(&mol, &basis, &aux, Accuracy::Chemical, 2_500_000_000, true).unwrap())
+            }) - setup;
             let t = t.unwrap();
             let j2 = timed(&mut || drop(coulomb(&t, &d)));
-            println!("BUILD {name} {} atoms {} n {} naux {} work {:.3e} auxwork {:.3e} pairs {:.3e} points {} {} | setup {setup:.3} K {:.3} {:.3} J direct {j:.3} | keep {:.3e} in {kept:.3} J {j2:.3}",
-                file.split('/').rev().nth(1).unwrap(), mol.natm(), basis.nbf, aux.nbf, basis.screened_pair_work(), aux.work(),
-                basis.screened_pair_functions(), t.k.grids[0].grid.points, t.k.grids[1].grid.points, k[0], k[1], t.stored_values() as f64);
+            println!(
+                "BUILD {name} {} atoms {} n {} naux {} work {:.3e} auxwork {:.3e} pairs {:.3e} points {} {} | setup {setup:.3} K {:.3} {:.3} J direct {j:.3} | keep {:.3e} in {kept:.3} J {j2:.3}",
+                file.split('/').rev().nth(1).unwrap(),
+                mol.natm(),
+                basis.nbf,
+                aux.nbf,
+                basis.screened_pair_work(),
+                aux.work(),
+                basis.screened_pair_functions(),
+                t.k.grids[0].grid.points,
+                t.k.grids[1].grid.points,
+                k[0],
+                k[1],
+                t.stored_values() as f64
+            );
         }
     }
 
@@ -536,11 +570,15 @@ mod tests {
             let start = std::time::Instant::now();
             let out = planner.execute(&plan, given).unwrap();
             let Value::Scf(r) = &out[0].1 else { panic!() };
-            println!("RESULT {route} {basis}: E {:.8}, {} iterations, {:.2} s, expected {expected:.2} s ({})",
-                r.energy, r.iterations, start.elapsed().as_secs_f64(), steps.join(", "));
+            println!(
+                "RESULT {route} {basis}: E {:.8}, {} iterations, {:.2} s, expected {expected:.2} s ({})",
+                r.energy,
+                r.iterations,
+                start.elapsed().as_secs_f64(),
+                steps.join(", ")
+            );
         }
     }
-
 
     /// Measurements, not a test: errors and times over grids and thresholds. ARGO_SNK_CASE is an
     /// input file; `cargo test --release snk_measure -- --ignored --nocapture`.
@@ -568,10 +606,18 @@ mod tests {
                 let t = on_grids(&mol, &basis, pair, 1e-10);
                 for (g, spec) in t.grids.iter().zip(pair) {
                     let k = exchange(&t, g, &d, 1e-11);
-                    println!("  {:>3} {:?}: {:>6.0} points/atom, {:+.2e} per atom, max {:.1e}", spec.radial, spec.angular,
-                        g.grid.points as f64 / na, error(&k, &exact, &d) / na, super::super::linalg::max_abs(&(&k - &exact)));
+                    println!(
+                        "  {:>3} {:?}: {:>6.0} points/atom, {:+.2e} per atom, max {:.1e}",
+                        spec.radial,
+                        spec.angular,
+                        g.grid.points as f64 / na,
+                        error(&k, &exact, &d) / na,
+                        super::super::linalg::max_abs(&(&k - &exact))
+                    );
                 }
-                if pair[0].radial != 25 { continue; }
+                if pair[0].radial != 25 {
+                    continue;
+                }
                 let g = &t.grids[1];
                 let tight = exchange(&t, g, &d, 1e-11);
                 for cutoff in [1e-5, 1e-6, 1e-7, 1e-8] {
@@ -579,8 +625,12 @@ mod tests {
                     for thr in [1e-4, 1e-5, 1e-6, 1e-7] {
                         let start = std::time::Instant::now();
                         let k = exchange(&c, &c.grids[1], &d, thr);
-                        println!("    cutoff {cutoff:.0e} threshold {thr:.0e}: {:+.1e} per atom, max {:.1e}, {:.3} s",
-                            error(&k, &tight, &d) / na, super::super::linalg::max_abs(&(&k - &tight)), start.elapsed().as_secs_f64());
+                        println!(
+                            "    cutoff {cutoff:.0e} threshold {thr:.0e}: {:+.1e} per atom, max {:.1e}, {:.3} s",
+                            error(&k, &tight, &d) / na,
+                            super::super::linalg::max_abs(&(&k - &tight)),
+                            start.elapsed().as_secs_f64()
+                        );
                     }
                 }
             }

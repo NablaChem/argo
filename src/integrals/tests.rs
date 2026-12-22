@@ -255,7 +255,10 @@ fn cartesian_functions_are_all_components_of_the_spherical_ones() {
     let p = faer::Mat::from_fn(n, n, |i, j| ((i * 7 + j * 7) % 11) as f64 / 11.0 - 0.4);
     let pc = t.transpose() * &p * &t;
     let js = faer::Mat::from_fn(n, n, |i, j| {
-        (0..n).flat_map(|k| (0..n).map(move |l| (k, l))).map(|(k, l)| gs[((i * n + j) * n + k) * n + l] * p[(k, l)]).sum::<f64>()
+        (0..n)
+            .flat_map(|k| (0..n).map(move |l| (k, l)))
+            .map(|(k, l)| gs[((i * n + j) * n + k) * n + l] * p[(k, l)])
+            .sum::<f64>()
     });
     let jc = faer::Mat::from_fn(nc, nc, |i, j| {
         (0..nc)

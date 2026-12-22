@@ -54,11 +54,8 @@ impl Diis {
         self.densities.push(d);
         // ADIIS from two pairs with densities on, the newest among them.
         let with = self.densities.iter().filter(|d| d.is_some()).count();
-        let w = if adiis_ok && with >= 2 {
-            ((e - CDIIS_BELOW) / (ADIIS_ABOVE - CDIIS_BELOW)).clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
+        let w =
+            if adiis_ok && with >= 2 { ((e - CDIIS_BELOW) / (ADIIS_ABOVE - CDIIS_BELOW)).clamp(0.0, 1.0) } else { 0.0 };
         let cdiis = if w < 1.0 { Some(self.cdiis()) } else { None };
         let adiis = if w > 0.0 { Some(self.adiis()) } else { None };
         match (cdiis, adiis) {
@@ -100,7 +97,8 @@ impl Diis {
             0.5 * (x(i, j) + x(j, i))
         });
         // Step 1/L with L ≥ the largest eigenvalue of the Hessian 2M (Frobenius bound).
-        let lip = 2.0 * (0..m).flat_map(|i| (0..m).map(move |j| (i, j))).map(|(i, j)| mm[(i, j)].powi(2)).sum::<f64>().sqrt();
+        let lip =
+            2.0 * (0..m).flat_map(|i| (0..m).map(move |j| (i, j))).map(|(i, j)| mm[(i, j)].powi(2)).sum::<f64>().sqrt();
         let cost = |c: &[f64]| {
             2.0 * c.iter().zip(&a).map(|(c, a)| c * a).sum::<f64>()
                 + (0..m).map(|i| (0..m).map(|j| c[i] * mm[(i, j)] * c[j]).sum::<f64>()).sum::<f64>()
@@ -108,7 +106,8 @@ impl Diis {
         let mut c = vec![1.0 / m as f64; m];
         if lip > 0.0 {
             for _ in 0..500 {
-                let g: Vec<f64> = (0..m).map(|i| 2.0 * a[i] + 2.0 * (0..m).map(|j| mm[(i, j)] * c[j]).sum::<f64>()).collect();
+                let g: Vec<f64> =
+                    (0..m).map(|i| 2.0 * a[i] + 2.0 * (0..m).map(|j| mm[(i, j)] * c[j]).sum::<f64>()).collect();
                 let next = simplex(&c.iter().zip(&g).map(|(c, g)| c - g / lip).collect::<Vec<_>>());
                 let moved = next.iter().zip(&c).map(|(x, y)| (x - y).abs()).fold(0.0, f64::max);
                 c = next;

@@ -310,22 +310,22 @@ impl Value {
                 points: t.k.points(),
                 ..crate::integrals::eri_df_direct_shape(t.df.basis.nbf, t.df.naux, 0.0, 0.0)
             }),
-            Value::Eri(Eri::DfDirect(t)) => Shape::Eri(crate::integrals::eri_df_direct_shape(t.basis.nbf, t.naux, 0.0, 0.0)),
+            Value::Eri(Eri::DfDirect(t)) => {
+                Shape::Eri(crate::integrals::eri_df_direct_shape(t.basis.nbf, t.naux, 0.0, 0.0))
+            }
             Value::Eri(Eri::Df(t)) => Shape::Eri(EriShape {
                 values: t.b.len(),
                 disk_values: t.disk.as_ref().map_or(0, |d| d.len()),
                 ..crate::integrals::eri_df_shape(t.nbf, t.naux, t.pairs.len(), 0.0, 0.0)
             }),
             Value::Jk { j, .. } => Shape::Jk { nbf: j.nrows() },
-            Value::Scf(r) => {
-                Shape::Scf {
-                    nbf: r.mo_coeff.nrows(),
-                    nmo: r.mo_coeff.ncols(),
-                    nocc: r.nocc,
-                    model: r.model,
-                    reference: r.reference,
-                }
-            }
+            Value::Scf(r) => Shape::Scf {
+                nbf: r.mo_coeff.nrows(),
+                nmo: r.mo_coeff.ncols(),
+                nocc: r.nocc,
+                model: r.model,
+                reference: r.reference,
+            },
             Value::Gradient { gradient, model, .. } => Shape::Gradient { natm: gradient.len(), model: *model },
             Value::Hessian { hessian, model, .. } => Shape::Hessian { natm: hessian.nrows() / 3, model: *model },
         }

@@ -27,10 +27,7 @@ use faer::{Mat, Scale};
 use super::diis::Diis;
 use super::linalg::{dot, max_abs};
 use super::open_response::OpenOrbitals;
-use super::{Builds, 
-    DIIS_SPACE, MAX_ITER, MAX_STABILITY_CHECKS, ScfResult, orthogonalize, second_order,
-    spin_density,
-};
+use super::{Builds, DIIS_SPACE, MAX_ITER, MAX_STABILITY_CHECKS, ScfResult, orthogonalize, second_order, spin_density};
 use crate::input::{Molecule, Reference};
 use crate::planner::{Model, RunCtx};
 
@@ -63,7 +60,8 @@ fn rohf_occupation(eps: Vec<f64>, c: Mat<f64>, fa: &Mat<f64>, na: usize, nb: usi
     rest.sort_by(|a, b| a.0.total_cmp(&b.0));
     let mut open: Vec<usize> = rest[..na - nb].iter().map(|&(_, p)| p).collect();
     open.sort_unstable();
-    let order: Vec<usize> = (0..nb).chain(open.iter().copied()).chain((nb..nmo).filter(|p| !open.contains(p))).collect();
+    let order: Vec<usize> =
+        (0..nb).chain(open.iter().copied()).chain((nb..nmo).filter(|p| !open.contains(p))).collect();
     (order.iter().map(|&p| eps[p]).collect(), Mat::from_fn(c.nrows(), nmo, |mu, k| c[(mu, order[k])]))
 }
 

@@ -176,7 +176,8 @@ impl Coulomb {
         });
         for (i, e) in pairs.iter().enumerate() {
             let bounds = direct.pair(i).prim_bounds_kept();
-            lists[e.l[0] + e.l[1]].extend(bounds.iter().enumerate().filter(|(_, b)| **b > 0.0).map(|(x, &b)| (b, i, x)));
+            lists[e.l[0] + e.l[1]]
+                .extend(bounds.iter().enumerate().filter(|(_, b)| **b > 0.0).map(|(x, &b)| (b, i, x)));
             // Primitive pairs without a class slot do not matter.
         }
         let (mut classes, mut size) = (Vec::new(), 0);
@@ -213,7 +214,8 @@ impl Coulomb {
 
     /// Values held.
     pub fn values(&self) -> usize {
-        let e: usize = self.pairs.iter().flat_map(|p| &p.prims).map(|p| p.e.iter().map(Vec::len).sum::<usize>() + 16).sum();
+        let e: usize =
+            self.pairs.iter().flat_map(|p| &p.prims).map(|p| p.e.iter().map(Vec::len).sum::<usize>() + 16).sum();
         e + 5 * LANES * self.classes.iter().map(|c| c.p.len()).sum::<usize>()
     }
 
@@ -630,7 +632,8 @@ mod tests {
         for case in std::env::var("ARGO_J_CASES").unwrap().split(',') {
             let (name, file) = case.rsplit_once(':').unwrap();
             let text = std::fs::read_to_string(file).unwrap();
-            let mol = crate::input::parse(&format!("hf/{name}\n{}", text.split_once('\n').unwrap().1)).unwrap().molecule;
+            let mol =
+                crate::input::parse(&format!("hf/{name}\n{}", text.split_once('\n').unwrap().1)).unwrap().molecule;
             let basis = Basis::new(&mol, name).unwrap();
             let d = crate::hf::sad_density(&mol, &basis);
             for threads in [6, 1] {

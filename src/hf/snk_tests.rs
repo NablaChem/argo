@@ -76,7 +76,13 @@ struct Errors(Vec<String>);
 impl Errors {
     /// The whole error against the `exact` energy.
     fn check(&mut self, name: &str, request: &Request, exact: f64, accuracy: Accuracy, memory: u64) {
-        self.judge(name, request, accuracy, tolerance(accuracy), solve(request, accuracy, memory).map(|r| r.energy - exact));
+        self.judge(
+            name,
+            request,
+            accuracy,
+            tolerance(accuracy),
+            solve(request, accuracy, memory).map(|r| r.energy - exact),
+        );
     }
 
     /// The error against the `exact` energy without the part of the fit of J.
@@ -252,7 +258,9 @@ fn distant_molecules_have_the_sum_of_their_exact_energies() {
     let mut many = request.clone();
     for shift in [[400.0, 0.0, 0.0], [0.0, 400.0, 0.0], [0.0, 0.0, 400.0]] {
         many.molecule.symbols.extend(one.symbols.iter().cloned());
-        many.molecule.coords_bohr.extend(one.coords_bohr.iter().map(|r| [r[0] + shift[0], r[1] + shift[1], r[2] + shift[2]]));
+        many.molecule
+            .coords_bohr
+            .extend(one.coords_bohr.iter().map(|r| [r[0] + shift[0], r[1] + shift[1], r[2] + shift[2]]));
     }
     for accuracy in LEVELS {
         errors.check("4 distant waters", &many, 4.0 * exact, accuracy, u64::MAX);

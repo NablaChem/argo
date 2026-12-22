@@ -28,9 +28,9 @@ use faer::linalg::triangular_solve::{solve_lower_triangular_in_place, solve_uppe
 use faer::{Accum, Mat, MatMut, MatRef, Par};
 
 use super::derivs::add_hessian;
-use crate::integrals::deriv::{self, Work};
 pub use crate::integrals::DfDirect as Fitting;
 use crate::integrals::EriWork;
+use crate::integrals::deriv::{self, Work};
 
 /// Per channel: R C_o, (R + Rᵀ) C_o, an occupied block, t of every atom.
 type ChannelBufs = (Mat<f64>, Mat<f64>, Mat<f64>, Vec<Mat<f64>>);
@@ -179,7 +179,9 @@ impl Fitting {
             .map(|p| {
                 cs.iter()
                     .zip(&ts)
-                    .map(|(&(_, nocc), (tpo, _))| weight * (0..nocc).map(|i| tpo[(i * nocc + i) * naux + p]).sum::<f64>())
+                    .map(|(&(_, nocc), (tpo, _))| {
+                        weight * (0..nocc).map(|i| tpo[(i * nocc + i) * naux + p]).sum::<f64>()
+                    })
                     .sum()
             })
             .collect();
@@ -365,11 +367,14 @@ impl Fitting {
         let a0 = atoms.start;
         let pks: Vec<Vec<(usize, usize, f64)>> = fs.iter().map(|f| packed(f.nocc)).collect();
         // ŵ of channel h starts at column off[h] of each coordinate's np.
-        let off: Vec<usize> = pks.iter().scan(0, |s, pk| {
-            let o = *s;
-            *s += pk.len();
-            Some(o)
-        }).collect();
+        let off: Vec<usize> = pks
+            .iter()
+            .scan(0, |s, pk| {
+                let o = *s;
+                *s += pk.len();
+                Some(o)
+            })
+            .collect();
         let np = Self::packed_pairs(fs);
         let par = faer::get_global_parallelism();
         let cos: Vec<MatRef<f64>> = fs.iter().zip(cmats).map(|(f, c)| c.subcols(0, f.nocc)).collect();
@@ -391,7 +396,8 @@ impl Fitting {
         let mut tx = vec![0.0; naux * mb * np];
         let (h3c, ga) = {
             let (odx, otx) = (crate::par::Disjoint::new(&mut dx), crate::par::Disjoint::new(&mut tx));
-            let zero_ga = || -> Vec<Vec<Mat<f64>>> { fs.iter().map(|f| vec![Mat::<f64>::zeros(n, f.nocc); mb]).collect() };
+            let zero_ga =
+                || -> Vec<Vec<Mat<f64>>> { fs.iter().map(|f| vec![Mat::<f64>::zeros(n, f.nocc); mb]).collect() };
             let (h, ga, _, _, _) = crate::par::accumulate(
                 self.ap.len(),
                 || (vec![0.0; m * m], zero_ga(), Work::default(), Vec::new(), Vec::new()),
@@ -409,7 +415,8 @@ impl Fitting {
                         }
                         if second {
                             self.gamma_block(ib, p, &g3, gamma);
-                            let h9 = deriv::second_contracted_and_first(self.orbital.pair(ib), &self.ap[p], gamma, w, d1);
+                            let h9 =
+                                deriv::second_contracted_and_first(self.orbital.pair(ib), &self.ap[p], gamma, w, d1);
                             add_hessian(h, m, &h9, &self.atoms(ib, p));
                         } else {
                             deriv::first(self.orbital.pair(ib), &self.ap[p], w, d1);
@@ -447,7 +454,11 @@ impl Fitting {
                             .iter()
                             .map(|f| {
                                 let nocc = f.nocc;
-                                Mat::from_fn(nocc, nocc, |i, j| if i == j { c[pg] } else { 0.0 } - f.zpo[(i * nocc + j) * naux + pg])
+                                Mat::from_fn(
+                                    nocc,
+                                    nocc,
+                                    |i, j| if i == j { c[pg] } else { 0.0 } - f.zpo[(i * nocc + j) * naux + pg],
+                                )
                             })
                             .collect();
                         for k in 0..3 {
@@ -493,7 +504,14 @@ impl Fitting {
                                             tp[(i, j)] -= mm[(i, j)] + mm[(j, i)];
                                         }
                                     }
-                                    matmul(ga[hc][3 * (ap_atom - a0) + k].as_mut(), Accum::Add, &*y2, wm, -1.0, Par::Seq);
+                                    matmul(
+                                        ga[hc][3 * (ap_atom - a0) + k].as_mut(),
+                                        Accum::Add,
+                                        &*y2,
+                                        wm,
+                                        -1.0,
+                                        Par::Seq,
+                                    );
                                 }
                             }
                             for a in atoms.clone() {

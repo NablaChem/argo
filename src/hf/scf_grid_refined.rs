@@ -62,12 +62,20 @@ pub(super) fn commutator(f: &Mat<f64>, d: &Mat<f64>, s: &Mat<f64>, x: &Mat<f64>)
 /// What the error of K on the fine grid for `change` adds to the commutator with the density `d`,
 /// estimated from the coarse grid; `share` of K is in the Fock matrix. In the commutator, not in K
 /// itself: nearly dependent functions enlarge it a hundredfold and more there.
-pub(super) fn grid_error(t: &CoulombGrid, change: &Mat<f64>, d: &Mat<f64>, share: f64, s: &Mat<f64>, x: &Mat<f64>) -> f64 {
+pub(super) fn grid_error(
+    t: &CoulombGrid,
+    change: &Mat<f64>,
+    d: &Mat<f64>,
+    share: f64,
+    s: &Mat<f64>,
+    x: &Mat<f64>,
+) -> f64 {
     let size = max_abs(change);
     if size == 0.0 {
         return 0.0;
     }
-    let [coarse, fine] = [true, false].map(|c| jk_snk::exchange(&t.k, t.k.grid(c), change, jk_snk::threshold(GRID) * size));
+    let [coarse, fine] =
+        [true, false].map(|c| jk_snk::exchange(&t.k, t.k.grid(c), change, jk_snk::threshold(GRID) * size));
     FINE_SHARE * commutator(&((coarse - fine) * Scale(share)), d, s, x)
 }
 /// The draft SCF builds changes up to this on the coarse grid, once it has a build of the whole density
@@ -156,8 +164,8 @@ fn costs(molecule: &Shape, basis: &Shape, cores: usize) -> Option<Costs> {
         coarse,
         fine,
         // J adds up in Hermite functions, at most twice as many as the pair work, per core.
-        memory_bytes: 8 * ((cores as f64 + 8.0) * n * n
-            + (2.0 * cores as f64 + VALUES_PER_PAIR_WORK) * screened_pair_work) as u64,
+        memory_bytes: 8
+            * ((cores as f64 + 8.0) * n * n + (2.0 * cores as f64 + VALUES_PER_PAIR_WORK) * screened_pair_work) as u64,
     })
 }
 
@@ -246,7 +254,8 @@ impl Edge for GridRefined {
         let mut cost = ctx.subplan(Kind::Jk, &[(Kind::Eri, Shape::Eri(eri.clone())), (Kind::Density, shape)], spins)?;
         let c = costs(inputs[0], inputs[1], ctx.cores())?;
         let more = if open { 1.5 } else { 1.0 };
-        let builds = CHANGE_SHARE * more * (COARSE_BUILDS as f64 * (c.j + c.coarse) + FINE_BUILDS as f64 * (c.j + c.fine));
+        let builds =
+            CHANGE_SHARE * more * (COARSE_BUILDS as f64 * (c.j + c.coarse) + FINE_BUILDS as f64 * (c.j + c.fine));
         let stability = if open { second_order::BUILDS as f64 * (c.j + c.coarse) } else { 0.0 };
         let (cores, dense) = crate::par::best_cores(ctx.cores(), |cores| {
             more * (COARSE_BUILDS + FINE_BUILDS) as f64 * super::dense_time(*nbf, cores)
@@ -318,8 +327,7 @@ fn on_grids(inputs: &[&Value], ctx: &mut RunCtx) -> Result<ScfResult, String> {
         iterations += r.iterations;
         let last = densities(&r);
         let share = if last.len() == 1 { 0.5 } else { 1.0 };
-        let errors =
-            last.iter().zip(&known.d).map(|(d, from)| grid_error(&t, &(d - from), d, share, s.mat(), x.mat()));
+        let errors = last.iter().zip(&known.d).map(|(d, from)| grid_error(&t, &(d - from), d, share, s.mat(), x.mat()));
         let error = errors.fold(0.0, f64::max);
         ctx.progress(&format!("  error of the grid {error:.1e}"));
         if error <= conv * GRID_SHARE {
@@ -358,14 +366,23 @@ mod tests {
                 let given = request.given().unwrap();
                 let basis = given.iter().find(|(k, _)| *k == Kind::Basis).unwrap().1.basis().clone();
                 let shapes: Vec<_> = given.iter().map(|(k, v)| (*k, v.shape())).collect();
-                let Ok(plan) = planner.solve(&shapes, &[Kind::Scf, Kind::Overlap, Kind::Hcore, Kind::Orthogonalizer]) else { continue };
+                let Ok(plan) = planner.solve(&shapes, &[Kind::Scf, Kind::Overlap, Kind::Hcore, Kind::Orthogonalizer])
+                else {
+                    continue;
+                };
                 let out = planner.execute(&plan, given).unwrap();
                 let get = |k: Kind| &out.iter().find(|(kind, _)| *kind == k).unwrap().1;
                 let Value::Scf(r) = get(Kind::Scf) else { panic!() };
                 if r.model != Model::Exact {
                     continue;
                 }
-                let err = commutator(r, &basis, get(Kind::Overlap).mat(), get(Kind::Hcore).mat(), get(Kind::Orthogonalizer).mat());
+                let err = commutator(
+                    r,
+                    &basis,
+                    get(Kind::Overlap).mat(),
+                    get(Kind::Hcore).mat(),
+                    get(Kind::Orthogonalizer).mat(),
+                );
                 println!("{title} {}: commutator {err:.1e}, E {:.10}", edge.id(), r.energy);
                 if err > 1.5e-8 {
                     wrong.push(format!("{title} {}: {err:.1e}", edge.id()));
@@ -491,7 +508,8 @@ mod tests {
         let edges = crate::edges();
         let scf = |force: Vec<String>| {
             let steering = Steering { force, ..Steering::default() };
-            let planner = Planner::new(&edges, Accuracy::Spectroscopic, 40_000_000_000, &steering).unwrap().with_cores(6);
+            let planner =
+                Planner::new(&edges, Accuracy::Spectroscopic, 40_000_000_000, &steering).unwrap().with_cores(6);
             let plan = planner.solve(&shapes, &[Kind::Scf]).ok()?;
             Some((plan.steps.last().unwrap().id.to_string(), plan.cost().time_s))
         };
@@ -523,7 +541,10 @@ mod tests {
 
     const CASES: [(&str, &str); 3] = [
         ("water", "hf/def2-svp\n0 1\nO 0 0 0.117\nH 0 0.757 -0.469\nH 0 -0.757 -0.469\n"),
-        ("methanol", "hf/cc-pvdz\n0 1\nC -0.047 0.664 0\nO -0.047 -0.758 0\nH -1.093 0.969 0\nH 0.878 -1.046 0\nH 0.438 1.071 0.889\nH 0.438 1.071 -0.889\n"),
+        (
+            "methanol",
+            "hf/cc-pvdz\n0 1\nC -0.047 0.664 0\nO -0.047 -0.758 0\nH -1.093 0.969 0\nH 0.878 -1.046 0\nH 0.438 1.071 0.889\nH 0.438 1.071 -0.889\n",
+        ),
         ("methyl", "hf/def2-svp\n0 2\nC 0 0 0\nH 0 1.079 0\nH 0.934 -0.539 0\nH -0.934 -0.539 0\n"),
     ];
 

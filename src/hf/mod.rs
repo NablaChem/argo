@@ -378,7 +378,11 @@ impl Edge for Scf {
         let ints = match eri {
             Value::Eri(Eri::Df(t)) => second_order::Integrals::Fitted(t),
             Value::Eri(Eri::DfDirect(_)) => second_order::Integrals::FittedDirect,
-            Value::Eri(Eri::DfGrid(t)) => second_order::Integrals::Seminumerical { change: t.k.change, fine: false, start: second_order::Start::Nothing },
+            Value::Eri(Eri::DfGrid(t)) => second_order::Integrals::Seminumerical {
+                change: t.k.change,
+                fine: false,
+                start: second_order::Start::Nothing,
+            },
             _ => second_order::Integrals::Exact,
         };
         let conv = ctx.accuracy().scf_gradient();

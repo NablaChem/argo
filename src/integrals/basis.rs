@@ -68,7 +68,10 @@ fn lookup(name: &str) -> Result<(&'static str, bool), String> {
     let name = name.to_ascii_lowercase();
     let name = ALIASES.iter().find(|(a, _)| *a == name).map_or(name.as_str(), |(_, n)| *n);
     let text = DATA.iter().find(|(n, _)| *n == name).map(|(_, t)| *t).ok_or_else(|| {
-        format!("unknown basis set '{name}'; known: {} (append '{CARTESIAN}' for Cartesian functions)", names().join(", "))
+        format!(
+            "unknown basis set '{name}'; known: {} (append '{CARTESIAN}' for Cartesian functions)",
+            names().join(", ")
+        )
     })?;
     Ok((text, pure))
 }

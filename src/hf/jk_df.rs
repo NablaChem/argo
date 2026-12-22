@@ -77,8 +77,11 @@ pub fn cost(nbf: usize, naux: usize, nocc: usize, cores: usize) -> Estimate {
     let block = (BLOCK as f64).max(n * no).min(n * no * share);
     Estimate {
         disk_bytes: 0,
-        time_s: crate::par::wall_time(SECONDS_PER_FLOP * n * n * na * (OPERATIONS_PER_ELEMENT + 0.75 * 3.0 * no), cores, EFFICIENCY)
-            + (cores - 1) as f64 * crate::par::SECONDS_PER_ACCUMULATED * 3.0 * n * n,
+        time_s: crate::par::wall_time(
+            SECONDS_PER_FLOP * n * n * na * (OPERATIONS_PER_ELEMENT + 0.75 * 3.0 * no),
+            cores,
+            EFFICIENCY,
+        ) + (cores - 1) as f64 * crate::par::SECONDS_PER_ACCUMULATED * 3.0 * n * n,
         memory_bytes: ((cores as f64 * (block + 2.0 * n * n) + 3.0 * n * n) * 8.0) as u64,
     }
 }
@@ -252,25 +255,13 @@ pub fn response_df(t: &DfTensor, c: &Mat<f64>, nocc: usize, us: &[Mat<f64>]) -> 
     }
     let mut xp = Mat::<f64>::zeros(n, nd * nocc);
     for (k, u) in us.iter().enumerate() {
-        faer::linalg::matmul::matmul(
-            xp.as_mut().subcols_mut(k * nocc, nocc),
-            Accum::Replace,
-            &cp,
-            u,
-            1.0,
-            Par::Seq,
-        );
+        faer::linalg::matmul::matmul(xp.as_mut().subcols_mut(k * nocc, nocc), Accum::Replace, &cp, u, 1.0, Par::Seq);
     }
     let cop = cp.subcols(0, nocc);
     let w = nd * nocc;
     // Per core: v of every U, B^P as a dense matrix, Z, Cᵀ Z, B^P C_o, M and O.
     let zero = || {
-        (
-            Mat::<f64>::zeros(nmo, w),
-            vec![0.0; n * n],
-            Mat::<f64>::zeros(n, w + nocc),
-            Mat::<f64>::zeros(nmo, w + nocc),
-        )
+        (Mat::<f64>::zeros(nmo, w), vec![0.0; n * n], Mat::<f64>::zeros(n, w + nocc), Mat::<f64>::zeros(nmo, w + nocc))
     };
     let gemm = |dst: MatMut<f64>, acc: Accum, a: MatRef<f64>, b: MatRef<f64>, alpha: f64| {
         faer::linalg::matmul::matmul(dst, acc, a, b, alpha, Par::Seq)
@@ -289,7 +280,13 @@ pub fn response_df(t: &DfTensor, c: &Mat<f64>, nocc: usize, us: &[Mat<f64>]) -> 
                 for &(r0, r1, lo, hi) in &t.blocks {
                     let sb = s.submatrix(r0, lo, r1 - r0, hi - lo);
                     gemm(z.as_mut().submatrix_mut(r0, 0, r1 - r0, w), Accum::Replace, sb, xp.subrows(lo, hi - lo), 1.0);
-                    gemm(z.as_mut().submatrix_mut(r0, w, r1 - r0, nocc), Accum::Replace, sb, cop.subrows(lo, hi - lo), 1.0);
+                    gemm(
+                        z.as_mut().submatrix_mut(r0, w, r1 - r0, nocc),
+                        Accum::Replace,
+                        sb,
+                        cop.subrows(lo, hi - lo),
+                        1.0,
+                    );
                 }
                 // [Cᵀ Z | M].
                 gemm(cz.as_mut(), Accum::Replace, cp.transpose(), z.as_ref(), 1.0);
@@ -403,7 +400,14 @@ fn open_responses<T: Real>(
             }
             let mut xp = Mat::<f64>::zeros(n, nd * no + if kept { 0 } else { no });
             for (k, u) in us.iter().enumerate() {
-                faer::linalg::matmul::matmul(xp.as_mut().subcols_mut(k * no, no), Accum::Replace, &cp, &u[c], 1.0, Par::Seq);
+                faer::linalg::matmul::matmul(
+                    xp.as_mut().subcols_mut(k * no, no),
+                    Accum::Replace,
+                    &cp,
+                    &u[c],
+                    1.0,
+                    Par::Seq,
+                );
             }
             if !kept {
                 xp.as_mut().subcols_mut(nd * no, no).copy_from(cp.subcols(0, no));
@@ -471,7 +475,8 @@ fn open_responses<T: Real>(
                     };
                     if let Some(Blocks::Make(b)) = blocks {
                         let mut b = b[c].lock().expect("no panics");
-                        let mut dst = MatMut::from_column_major_slice_mut(&mut b[aux * nmo * no..][..nmo * no], nmo, no);
+                        let mut dst =
+                            MatMut::from_column_major_slice_mut(&mut b[aux * nmo * no..][..nmo * no], nmo, no);
                         for i in 0..no {
                             for p in 0..nmo {
                                 dst[(p, i)] = m[(p, i)].into();
@@ -561,7 +566,9 @@ pub fn mo_tensor(t: &DfTensor, cs: &[(&Mat<f64>, usize)]) -> Result<MoTensor, St
     let zero = || {
         (
             vec![0.0f32; n * n],
-            cps.iter().map(|cp| (Mat::<f32>::zeros(n, cp.ncols()), Mat::<f32>::zeros(cp.ncols(), cp.ncols()))).collect::<Vec<_>>(),
+            cps.iter()
+                .map(|cp| (Mat::<f32>::zeros(n, cp.ncols()), Mat::<f32>::zeros(cp.ncols(), cp.ncols())))
+                .collect::<Vec<_>>(),
         )
     };
     t.for_row_blocks(
@@ -585,7 +592,14 @@ pub fn mo_tensor(t: &DfTensor, cs: &[(&Mat<f64>, usize)]) -> Result<MoTensor, St
                             Par::Seq,
                         );
                     }
-                    faer::linalg::matmul::matmul(mo.as_mut(), Accum::Replace, cp.transpose(), bc.as_ref(), 1.0f32, Par::Seq);
+                    faer::linalg::matmul::matmul(
+                        mo.as_mut(),
+                        Accum::Replace,
+                        cp.transpose(),
+                        bc.as_ref(),
+                        1.0f32,
+                        Par::Seq,
+                    );
                     let nmo = cp.ncols();
                     let mut dst = out[c].lock().expect("no panics");
                     let dst = &mut dst[(p0 + pp) * nmo * nmo..][..nmo * nmo];
@@ -599,7 +613,11 @@ pub fn mo_tensor(t: &DfTensor, cs: &[(&Mat<f64>, usize)]) -> Result<MoTensor, St
     )?;
     Ok(MoTensor {
         naux: t.naux,
-        spins: out.into_iter().zip(cs).map(|(m, &(c, no))| (m.into_inner().expect("no panics"), c.ncols(), no)).collect(),
+        spins: out
+            .into_iter()
+            .zip(cs)
+            .map(|(m, &(c, no))| (m.into_inner().expect("no panics"), c.ncols(), no))
+            .collect(),
     })
 }
 
@@ -679,7 +697,9 @@ pub fn response_mo(m: &MoTensor, us: &[[Mat<f64>; 2]]) -> Vec<[Mat<f64>; 2]> {
                 .spins
                 .iter()
                 .zip(&acc)
-                .map(|(&(_, nmo, no), (v, _))| Mat::from_fn(nmo, no, |p, i| if p < no { 0.0 } else { v[(p - no, k * no + i)] as f64 }))
+                .map(|(&(_, nmo, no), (v, _))| {
+                    Mat::from_fn(nmo, no, |p, i| if p < no { 0.0 } else { v[(p - no, k * no + i)] as f64 })
+                })
                 .collect();
             let a = v[0].clone();
             [a, v.last().expect("a spin").clone()]

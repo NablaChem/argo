@@ -95,9 +95,11 @@ pub fn jk_direct_many(eri: &Direct, ds: &[&Mat<f64>], threshold: f64) -> Vec<(Ma
         }
     }
     let dglobal = dmax.iter().fold(0.0f64, |a, &b| a.max(b));
-    let dense: Vec<Vec<f64>> = if nd == 1 { vec![(0..n * n).map(|x| ds[0][(x / n, x % n)]).collect()] } else { Vec::new() };
+    let dense: Vec<Vec<f64>> =
+        if nd == 1 { vec![(0..n * n).map(|x| ds[0][(x / n, x % n)]).collect()] } else { Vec::new() };
     // Several densities: interleaved, [μ][ν][density], so every integral meets them contiguously.
-    let dense_t: Vec<f64> = if nd > 1 { (0..n * n * nd).map(|x| ds[x % nd][((x / nd) / n, (x / nd) % n)]).collect() } else { Vec::new() };
+    let dense_t: Vec<f64> =
+        if nd > 1 { (0..n * n * nd).map(|x| ds[x % nd][((x / nd) / n, (x / nd) % n)]).collect() } else { Vec::new() };
     let pairs = eri.pairs();
     let qmax = pairs.first().map_or(0.0, |p| p.bound);
     // Bra pairs on all cores, those with the most ket pairs first, each core adding into J and K of
@@ -220,7 +222,11 @@ fn digest_interleaved(
                 for (l, &v0) in row.iter().enumerate() {
                     let f4 = q.start_b + l;
                     let v = v0 * deg;
-                    let (d34, d24, d14) = (&dense[row_of(f3, f4)..][..nd], &dense[row_of(f2, f4)..][..nd], &dense[row_of(f1, f4)..][..nd]);
+                    let (d34, d24, d14) = (
+                        &dense[row_of(f3, f4)..][..nd],
+                        &dense[row_of(f2, f4)..][..nd],
+                        &dense[row_of(f1, f4)..][..nd],
+                    );
                     let j34 = &mut jt[row_of(f3, f4)..][..nd];
                     for x in 0..nd {
                         j12[x] += d34[x] * v;

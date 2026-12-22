@@ -17,7 +17,12 @@ const CASES: [(&str, &str, &str, f64); 4] = [
 ];
 
 /// `target` of a case with `force`; `None` if the route does not apply to it.
-fn run(case: (&str, &str, &str, f64), accuracy: Accuracy, force: &[&str], target: Kind) -> Option<Result<Value, String>> {
+fn run(
+    case: (&str, &str, &str, f64),
+    accuracy: Accuracy,
+    force: &[&str],
+    target: Kind,
+) -> Option<Result<Value, String>> {
     let (method, state, x, r) = case;
     let request = crate::input::parse(&format!("{method}\n- energy\n{state}\n{x} 0 0 0\n{x} 0 0 {r}\n")).unwrap();
     let edges = crate::edges();
@@ -70,7 +75,9 @@ fn hessians_with_a_zero_mode_agree_on_every_route() {
         for accuracy in [Accuracy::Spectroscopic, Accuracy::Chemical] {
             match run(CASES[0], accuracy, &[edge.id()], Kind::Hessian) {
                 None => {}
-                Some(Ok(Value::Hessian { hessian, .. })) => found.push((format!("{} {accuracy:?}", edge.id()), hessian)),
+                Some(Ok(Value::Hessian { hessian, .. })) => {
+                    found.push((format!("{} {accuracy:?}", edge.id()), hessian))
+                }
                 Some(Ok(_)) => unreachable!(),
                 Some(Err(e)) => failures.push(format!("{} {accuracy:?}: {e}", edge.id())),
             }

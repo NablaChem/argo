@@ -55,11 +55,15 @@ fn manifest() -> &'static Path {
 }
 
 fn list(var: &str) -> Option<Vec<String>> {
-    std::env::var(var).ok().filter(|s| !s.trim().is_empty()).map(|s| s.split(',').map(|x| x.trim().to_string()).collect())
+    std::env::var(var)
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .map(|s| s.split(',').map(|x| x.trim().to_string()).collect())
 }
 
 fn subdirs(dir: &Path) -> Vec<PathBuf> {
-    let mut d: Vec<PathBuf> = std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().path()).filter(|p| p.is_dir()).collect();
+    let mut d: Vec<PathBuf> =
+        std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().path()).filter(|p| p.is_dir()).collect();
     d.sort();
     d
 }
@@ -78,7 +82,8 @@ fn cases() -> Vec<Case> {
             if !name.contains(&only) {
                 continue;
             }
-            let text = std::fs::read_to_string(dir.join("argo.inp")).unwrap_or_else(|_| panic!("{}: no argo.inp", dir.display()));
+            let text = std::fs::read_to_string(dir.join("argo.inp"))
+                .unwrap_or_else(|_| panic!("{}: no argo.inp", dir.display()));
             let props: Vec<&str> = text.lines().filter_map(|l| l.strip_prefix("- ")).map(str::trim).collect();
             assert!(props.len() == 1, "{topic}/{name}: a case computes exactly one property, not {props:?}");
             assert!(
@@ -93,7 +98,10 @@ fn cases() -> Vec<Case> {
 }
 
 fn parse_lines(text: &str) -> Vec<Value> {
-    text.lines().filter(|l| !l.trim().is_empty()).map(|l| serde_json::from_str(l).unwrap_or_else(|e| panic!("{e}: {l}"))).collect()
+    text.lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| serde_json::from_str(l).unwrap_or_else(|e| panic!("{e}: {l}")))
+        .collect()
 }
 
 fn git(args: &[&str]) -> Option<String> {
@@ -103,7 +111,8 @@ fn git(args: &[&str]) -> Option<String> {
 
 /// argo's lines of a case as committed at HEAD.
 fn committed(case: &Case) -> Vec<Value> {
-    git(&["show", &format!("HEAD:tests/perf/{}/{}/timings.jsonl", case.topic, case.name)]).map_or_else(Vec::new, |t| parse_lines(&t))
+    git(&["show", &format!("HEAD:tests/perf/{}/{}/timings.jsonl", case.topic, case.name)])
+        .map_or_else(Vec::new, |t| parse_lines(&t))
 }
 
 fn is(line: &Value, code: &str, accuracy: &str, cores: usize) -> bool {
@@ -144,7 +153,10 @@ fn deviation(expected: &Value, value: &Value) -> f64 {
         return f64::INFINITY;
     }
     let above = expected["check"] == "not_above";
-    e.iter().zip(&a).map(|(e, a)| if above { (a - e).max(0.0) } else { (a - e).abs() }).fold(0.0, |m, d| if d.is_nan() { f64::INFINITY } else { m.max(d) })
+    e.iter()
+        .zip(&a)
+        .map(|(e, a)| if above { (a - e).max(0.0) } else { (a - e).abs() })
+        .fold(0.0, |m, d| if d.is_nan() { f64::INFINITY } else { m.max(d) })
 }
 
 /// The top-level plan step whose estimate is furthest off, among those taking 5 % of the time.
@@ -174,7 +186,15 @@ fn run_once(case: &Case, accuracy: &str, cores: usize, memory_gb: usize, scratch
     std::fs::write(scratch.join("argo.inp"), lines.join("\n") + "\n").unwrap();
     let start = Instant::now();
     let out = Command::new(env!("CARGO_BIN_EXE_argo"))
-        .args(["run", "argo.inp", "result.json", "--max-cores", &cores.to_string(), "--max-memory", &format!("{memory_gb}GB")])
+        .args([
+            "run",
+            "argo.inp",
+            "result.json",
+            "--max-cores",
+            &cores.to_string(),
+            "--max-memory",
+            &format!("{memory_gb}GB"),
+        ])
         .current_dir(scratch)
         .output()
         .unwrap();
@@ -197,7 +217,14 @@ fn estimate(case: &Case, accuracy: &str, cores: usize, memory_gb: usize, scratch
     std::fs::create_dir_all(scratch).unwrap();
     std::fs::write(scratch.join("estimate.inp"), lines.join("\n") + "\n").unwrap();
     let out = Command::new(env!("CARGO_BIN_EXE_argo"))
-        .args(["estimate", "estimate.inp", "--max-cores", &cores.to_string(), "--max-memory", &format!("{memory_gb}GB")])
+        .args([
+            "estimate",
+            "estimate.inp",
+            "--max-cores",
+            &cores.to_string(),
+            "--max-memory",
+            &format!("{memory_gb}GB"),
+        ])
         .current_dir(scratch)
         .output()
         .ok()?;
@@ -205,17 +232,28 @@ fn estimate(case: &Case, accuracy: &str, cores: usize, memory_gb: usize, scratch
     let first = String::from_utf8_lossy(&out.stdout).lines().next()?.to_string();
     let mut words = first.strip_prefix("estimate:")?.split(',').next()?.split_whitespace();
     let (value, unit): (f64, &str) = (words.next()?.parse().ok()?, words.next()?);
-    Some(value * match unit {
-        "µs" => 1e-6,
-        "ms" => 1e-3,
-        "s" => 1.0,
-        _ => return None,
-    })
+    Some(
+        value
+            * match unit {
+                "µs" => 1e-6,
+                "ms" => 1e-3,
+                "s" => 1.0,
+                _ => return None,
+            },
+    )
 }
 
 /// Runs one case at one accuracy and core count and writes argo's line to its `timings.jsonl`;
 /// returns false, running nothing, when argo estimates more than `max_s`.
-fn measure(case: &Case, accuracy: &str, requested: usize, machine_cores: usize, cap_gb: usize, max_s: f64, version: &(String, bool)) -> bool {
+fn measure(
+    case: &Case,
+    accuracy: &str,
+    requested: usize,
+    machine_cores: usize,
+    cap_gb: usize,
+    max_s: f64,
+    version: &(String, bool),
+) -> bool {
     let cores = requested.min(machine_cores);
     let memory_gb = (GB_PER_CORE * requested).min(cap_gb);
     let scratch = manifest().join("target/perf/scratch");
@@ -241,7 +279,8 @@ fn measure(case: &Case, accuracy: &str, requested: usize, machine_cores: usize, 
     let _ = std::fs::remove_dir_all(&scratch);
 
     let (sha, temporary) = version;
-    let mut line = json!({ "code": "argo", "version": sha, "accuracy": accuracy, "cores": cores, "memory_gb": memory_gb });
+    let mut line =
+        json!({ "code": "argo", "version": sha, "accuracy": accuracy, "cores": cores, "memory_gb": memory_gb });
     if *temporary {
         line["temporary"] = true.into();
     }
@@ -251,7 +290,8 @@ fn measure(case: &Case, accuracy: &str, requested: usize, machine_cores: usize, 
     match &result {
         Ok(run) => {
             line["wall_s"] = ((run.wall_s * 1e4).round() / 1e4).into();
-            line["estimated_s"] = run.record["plan"]["estimated_time_s"].as_f64().map(|t| (t * 1e4).round() / 1e4).into();
+            line["estimated_s"] =
+                run.record["plan"]["estimated_time_s"].as_f64().map(|t| (t * 1e4).round() / 1e4).into();
             if let Some(step) = worst_step(&run.record["plan"]) {
                 line["worst_step"] = step;
             }
@@ -259,7 +299,8 @@ fn measure(case: &Case, accuracy: &str, requested: usize, machine_cores: usize, 
             match std::fs::read_to_string(case.dir.join("expected.json")) {
                 Ok(text) => {
                     let expected: Value = serde_json::from_str(&text).unwrap();
-                    let tol = expected["tolerance"][accuracy].as_f64().unwrap_or_else(|| tolerance(&case.property, accuracy));
+                    let tol =
+                        expected["tolerance"][accuracy].as_f64().unwrap_or_else(|| tolerance(&case.property, accuracy));
                     let d = deviation(&expected, value);
                     line["deviation"] = if d.is_finite() { d.into() } else { Value::Null };
                     line["correct"] = (d <= tol).into();
@@ -268,7 +309,11 @@ fn measure(case: &Case, accuracy: &str, requested: usize, machine_cores: usize, 
             }
             let detail = manifest().join("target/perf/runs").join(&case.topic);
             std::fs::create_dir_all(&detail).unwrap();
-            std::fs::write(detail.join(format!("{}-{accuracy}-{cores}.json", case.name)), format!("{:#}\n", run.record)).unwrap();
+            std::fs::write(
+                detail.join(format!("{}-{accuracy}-{cores}.json", case.name)),
+                format!("{:#}\n", run.record),
+            )
+            .unwrap();
         }
         Err(e) => line["error"] = e.clone().into(),
     }
@@ -299,8 +344,16 @@ fn measure(case: &Case, accuracy: &str, requested: usize, machine_cores: usize, 
                 Some(false) => "WRONG",
                 None => "unchecked",
             },
-            slower(&line, last(&committed(case).into_iter().filter(|l| l["temporary"] != true).collect::<Vec<_>>(), "argo", accuracy, cores))
-                .map_or(String::new(), |p| format!("  SLOWER {p:+.0}% than git")),
+            slower(
+                &line,
+                last(
+                    &committed(case).into_iter().filter(|l| l["temporary"] != true).collect::<Vec<_>>(),
+                    "argo",
+                    accuracy,
+                    cores
+                )
+            )
+            .map_or(String::new(), |p| format!("  SLOWER {p:+.0}% than git")),
         ),
     };
     println!("{:<52} {accuracy:<13} {label:<7} {shown}", case.label());
@@ -320,7 +373,13 @@ fn median(mut v: Vec<f64>) -> f64 {
 }
 
 fn fmt_s(t: f64) -> String {
-    if t >= 100.0 { format!("{t:.0} s") } else if t >= 1.0 { format!("{t:.1} s") } else { format!("{:.0} ms", 1e3 * t) }
+    if t >= 100.0 {
+        format!("{t:.0} s")
+    } else if t >= 1.0 {
+        format!("{t:.1} s")
+    } else {
+        format!("{:.0} ms", 1e3 * t)
+    }
 }
 
 /// The report of one topic, from the `timings.jsonl` files; returns how many runs are wrong, failed
@@ -365,21 +424,30 @@ fn report(topic: &str, cases: &[&Case], accuracies: &[String], cores: &[usize]) 
             if let Some(p) = slower(&argo, last(&base, "argo", &accuracy, c as usize)) {
                 slow.push(format!("{at}: {p:+.0}% ({})", fmt_s(argo["wall_s"].as_f64().unwrap())));
             }
-            let mut codes: Vec<&str> = lines.iter().filter_map(|l| l["code"].as_str()).filter(|c| *c != "argo").collect();
+            let mut codes: Vec<&str> =
+                lines.iter().filter_map(|l| l["code"].as_str()).filter(|c| *c != "argo").collect();
             codes.sort();
             codes.dedup();
             let others = codes
                 .iter()
-                .filter_map(|code| Some((code.to_string(), last(&lines, code, &accuracy, c as usize)?["wall_s"].as_f64()?)))
+                .filter_map(|code| {
+                    Some((code.to_string(), last(&lines, code, &accuracy, c as usize)?["wall_s"].as_f64()?))
+                })
                 .collect();
             entries.push(Entry { case, accuracy, cores: c, argo, others });
         }
     }
     problems += wrong.len() + failed.len() + slow.len();
 
-    let readme = std::fs::read_to_string(manifest().join("tests/perf").join(topic).join("README.md")).unwrap_or_default();
+    let readme =
+        std::fs::read_to_string(manifest().join("tests/perf").join(topic).join("README.md")).unwrap_or_default();
     let about = readme.lines().find(|l| !l.starts_with('#') && !l.trim().is_empty()).unwrap_or("");
-    println!("\n== {topic}: {} cases, {} runs timed{}", cases.len(), entries.len(), if about.is_empty() { String::new() } else { format!("\n   {about}") });
+    println!(
+        "\n== {topic}: {} cases, {} runs timed{}",
+        cases.len(),
+        entries.len(),
+        if about.is_empty() { String::new() } else { format!("\n   {about}") }
+    );
     if unchecked > 0 {
         println!("   unchecked        {unchecked} runs have no expected.json");
     }
@@ -394,7 +462,10 @@ fn report(topic: &str, cases: &[&Case], accuracies: &[String], cores: &[usize]) 
         let per_code: Vec<String> = codes
             .iter()
             .map(|code| {
-                let s: Vec<f64> = entries.iter().filter_map(|e| e.others.iter().find(|(c, _)| c == code).map(|(_, t)| t / wall(e))).collect();
+                let s: Vec<f64> = entries
+                    .iter()
+                    .filter_map(|e| e.others.iter().find(|(c, _)| c == code).map(|(_, t)| t / wall(e)))
+                    .collect();
                 format!("{code} {:.2}× (n {})", median(s.clone()), s.len())
             })
             .collect();
@@ -418,8 +489,7 @@ fn report(topic: &str, cases: &[&Case], accuracies: &[String], cores: &[usize]) 
         }
     }
 
-    let ratios: Vec<(f64, &Entry)> =
-        entries
+    let ratios: Vec<(f64, &Entry)> = entries
         .iter()
         .filter(|e| wall(e) >= ESTIMATE_FROM_S)
         .filter_map(|e| Some((e.argo["estimated_s"].as_f64()? / wall(e), e)))
@@ -430,7 +500,11 @@ fn report(topic: &str, cases: &[&Case], accuracies: &[String], cores: &[usize]) 
         let (r, e) = ratios.iter().max_by(|a, b| a.0.ln().abs().total_cmp(&b.0.ln().abs())).unwrap();
         let step = &e.argo["worst_step"];
         let step = step["edge"].as_str().map_or(String::new(), |edge| {
-            format!("; {edge} est {} ran {}", fmt_s(step["estimated_s"].as_f64().unwrap()), fmt_s(step["wall_s"].as_f64().unwrap()))
+            format!(
+                "; {edge} est {} ran {}",
+                fmt_s(step["estimated_s"].as_f64().unwrap()),
+                fmt_s(step["wall_s"].as_f64().unwrap())
+            )
         });
         println!(
             "   estimate/actual  median {:.2} over {} runs of {ESTIMATE_FROM_S} s or more, {off} off by more than {ESTIMATE_OFF}×; worst {} {} ×{}: {r:.2} (est {}, ran {}{step})",
@@ -463,13 +537,15 @@ fn main() {
     }
     let cores: Vec<usize> = list("ARGO_PERF_CORES")
         .map_or_else(|| CORES.to_vec(), |l| l.iter().map(|c| c.parse().expect("ARGO_PERF_CORES: numbers")).collect());
-    let cap_gb: usize = std::env::var("ARGO_PERF_MEMORY")
-        .ok()
-        .map_or(32, |m| m.trim().trim_end_matches(['B', 'b']).trim_end_matches(['G', 'g']).parse().expect("ARGO_PERF_MEMORY: e.g. 32GB"));
+    let cap_gb: usize = std::env::var("ARGO_PERF_MEMORY").ok().map_or(32, |m| {
+        m.trim().trim_end_matches(['B', 'b']).trim_end_matches(['G', 'g']).parse().expect("ARGO_PERF_MEMORY: e.g. 32GB")
+    });
 
     if std::env::var("ARGO_PERF_REPORT").map_or(true, |v| v.is_empty() || v == "0") {
         let sha = git(&["rev-parse", "--short", "HEAD"]).unwrap_or_else(|| "unknown".into());
-        let temporary = !git(&["status", "--porcelain", "--", "src", "data", "Cargo.toml", "Cargo.lock"]).unwrap_or_default().is_empty();
+        let temporary = !git(&["status", "--porcelain", "--", "src", "data", "Cargo.toml", "Cargo.lock"])
+            .unwrap_or_default()
+            .is_empty();
         println!(
             "argo {sha}{}: {} cases × {} accuracies × cores {cores:?} (this machine: {}), 4 GB per core up to {cap_gb} GB",
             if temporary { " (temporary: working tree differs)" } else { "" },
@@ -477,7 +553,10 @@ fn main() {
             accuracies.len(),
             machine_cores()
         );
-        let max_s: f64 = std::env::var("ARGO_PERF_MAX_S").ok().filter(|s| !s.is_empty()).map_or(900.0, |s| s.parse().expect("ARGO_PERF_MAX_S: seconds"));
+        let max_s: f64 = std::env::var("ARGO_PERF_MAX_S")
+            .ok()
+            .filter(|s| !s.is_empty())
+            .map_or(900.0, |s| s.parse().expect("ARGO_PERF_MAX_S: seconds"));
         let version = (sha, temporary);
         let mut skipped = 0;
         for case in &cases {

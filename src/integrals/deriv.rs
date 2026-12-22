@@ -452,8 +452,7 @@ fn sph_t(src: &[f64], l: usize, pure: bool, outer: usize, inner: usize, out: &mu
 /// integrals, to Cartesian functions in w.gamma, layout [c][d][a][b][lane].
 fn gamma_to_cart(bra: &Pair, ket: &Pair, gamma: &[f64], w: &mut Work) {
     let (la, lb, lc, ld) = (bra.la, bra.lb, ket.la, ket.lb);
-    let (sa, sb, sc, sd) =
-        (nfn(la, bra.pure_a), nfn(lb, bra.pure_b), nfn(lc, ket.pure_a), nfn(ld, ket.pure_b));
+    let (sa, sb, sc, sd) = (nfn(la, bra.pure_a), nfn(lb, bra.pure_b), nfn(lc, ket.pure_a), nfn(ld, ket.pure_b));
     let (nab, ncd) = (bra.nca * bra.ncb, ket.nca * ket.ncb);
     let nl = nab * ncd;
     let (fb, fc, fd) = (bra.ncb * sb, ket.nca * sc, ket.ncb * sd);
@@ -540,8 +539,7 @@ fn first_from(cl: &Class, comps: &[Vec<TermPlan>], bra: &Pair, ket: &Pair, w: &m
     let (la, lb, lc, ld) = (bra.la, bra.lb, ket.la, ket.lb);
     let (nab, ncd) = (bra.nca * bra.ncb, ket.nca * ket.ncb);
     let nl = nab * ncd;
-    let (sa, sb, sc, sd) =
-        (nfn(la, bra.pure_a), nfn(lb, bra.pure_b), nfn(lc, ket.pure_a), nfn(ld, ket.pure_b));
+    let (sa, sb, sc, sd) = (nfn(la, bra.pure_a), nfn(lb, bra.pure_b), nfn(lc, ket.pure_a), nfn(ld, ket.pure_b));
     let (fa, fb, fc, fd) = (bra.nca * sa, bra.ncb * sb, ket.nca * sc, ket.ncb * sd);
     let nq = fa * fb * fc * fd;
     out.clear();

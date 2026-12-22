@@ -95,8 +95,10 @@ mod tests {
             let mut s = faer::Mat::<f64>::zeros(basis.nbf, basis.nbf);
             for b in &grid.batches {
                 let shells = extents.shells(&basis, b);
-                let functions: Vec<usize> =
-                    shells.iter().flat_map(|&s| basis.shells[s].start..basis.shells[s].start + basis.shells[s].nfunc()).collect();
+                let functions: Vec<usize> = shells
+                    .iter()
+                    .flat_map(|&s| basis.shells[s].start..basis.shells[s].start + basis.shells[s].nfunc())
+                    .collect();
                 let mut x = Vec::new();
                 values(&basis, &shells, b, &mut Work::default(), &mut x);
                 let m = b.len();

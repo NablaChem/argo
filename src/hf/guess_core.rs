@@ -36,7 +36,8 @@ impl Edge for CoreGuess {
     }
 
     fn estimate(&self, inputs: &[&Shape], ctx: &mut PlanCtx) -> Option<(Estimate, Shape)> {
-        let [Shape::Molecule { nelec, multiplicity, reference, .. }, _, Shape::Orthogonalizer { nbf, nmo }] = inputs else {
+        let [Shape::Molecule { nelec, multiplicity, reference, .. }, _, Shape::Orthogonalizer { nbf, nmo }] = inputs
+        else {
             return None;
         };
         if *reference != Reference::Restricted {
@@ -50,7 +51,14 @@ impl Edge for CoreGuess {
         let n = *nbf as f64;
         let cost =
             Estimate { disk_bytes: 0, time_s: SECONDS_PER_N3 * n.powi(3), memory_bytes: (4.0 * n * n * 8.0) as u64 };
-        Some((cost, Shape::Density { nbf: *nbf, nocc: nalpha, scf_iterations: super::guess_sad::scf_iterations(ctx.accuracy()) + MORE_ITERATIONS }))
+        Some((
+            cost,
+            Shape::Density {
+                nbf: *nbf,
+                nocc: nalpha,
+                scf_iterations: super::guess_sad::scf_iterations(ctx.accuracy()) + MORE_ITERATIONS,
+            },
+        ))
     }
 
     fn run(&self, inputs: &[&Value], _: &mut RunCtx) -> Result<Value, String> {
