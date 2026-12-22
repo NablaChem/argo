@@ -113,6 +113,9 @@ pub(super) fn iterate(
     // As in the closed-shell iteration.
     let (mut checks, mut stable, mut soft, mut converged_soft) = (0, false, false, false);
     let mut errors = Vec::new();
+    // The densities are those second-order steps on grids converged to (by their own measure, see
+    // `second_order::newton`), J and K included.
+    let mut settled = false;
     // MAX_ITER iterations from the start and from every restart (rotation, second-order steps).
     for iter in 1..=MAX_ITER * (MAX_STABILITY_CHECKS + 2) {
         let t_iter = std::time::Instant::now();
@@ -167,7 +170,8 @@ pub(super) fn iterate(
         ));
         e_old = e;
 
-        if iter > 1 && err_max < conv && build.accurate {
+        if iter > 1 && (err_max < conv || settled) && build.accurate {
+            settled = false;
             let (mo_energy, mo_coeff, beta, s2) = if rohf {
                 let (eps, c) = orthogonalize::solve(x, &fx);
                 let (eps, c) = rohf_occupation(eps, c, &f[0], na, nb);
@@ -232,6 +236,8 @@ pub(super) fn iterate(
             (conv, converged_soft) = (tight, true);
         }
 
+        settled = false;
+
         // DIIS stalled: second-order steps to convergence, then the final DIIS iteration.
         errors.push((err_max, e));
         if errors.len() >= MAX_ITER {
@@ -246,7 +252,13 @@ pub(super) fn iterate(
             } else {
                 vec![orthogonalize::solve(x, &f[0]).1, orthogonalize::solve(x, &f[1]).1]
             };
-            let c = second_order::newton(ctx, &det, cs, 0.1 * conv, &mut jk)?;
+            let (c, resumed) = second_order::newton(ctx, &det, cs, 0.1 * conv, &mut jk)?;
+            if let Some(b) = resumed {
+                let [(ja, ka), (jb, kb)] = b.jk;
+                (built, j, k) = (b.d, [ja, jb], [ka, kb]);
+                builds.resume(&built);
+                settled = true;
+            }
             // The next build is of a converged solution: exact, not at the precision the error
             // before the second-order steps allowed (in single precision the commutator of a
             // doublet anion with diffuse functions came out at 2e-2 where it was 5e-9, and DIIS

@@ -238,10 +238,15 @@ impl Builds {
     fn new(ints: second_order::Integrals) -> Builds {
         let kind = match ints {
             second_order::Integrals::Exact => BuildKind::Exact,
-            second_order::Integrals::Seminumerical { change } => BuildKind::Seminumerical { change },
+            second_order::Integrals::Seminumerical { change, .. } => BuildKind::Seminumerical { change },
             _ => BuildKind::Fitted,
         };
         Builds { kind, fine: None, previous: None }
+    }
+
+    /// Goes on from densities `d` whose J and K are known, on the fine grid.
+    fn resume(&mut self, d: &[Mat<f64>]) {
+        (self.fine, self.previous) = (Some(d.to_vec()), Some(d.to_vec()));
     }
 
     /// The build of `d` (per spin) in iteration `iter`, after a commutator of `err`.
@@ -348,7 +353,7 @@ impl Edge for Scf {
         let ints = match eri {
             Value::Eri(Eri::Df(t)) => second_order::Integrals::Fitted(t),
             Value::Eri(Eri::DfDirect(_)) => second_order::Integrals::FittedDirect,
-            Value::Eri(Eri::DfGrid(t)) => second_order::Integrals::Seminumerical { change: t.change },
+            Value::Eri(Eri::DfGrid(t)) => second_order::Integrals::Seminumerical { change: t.change, fine: false },
             _ => second_order::Integrals::Exact,
         };
         let conv = ctx.accuracy().scf_gradient();
@@ -401,6 +406,9 @@ fn iterate(
     // converged more tightly), a soft one (see `second_order::SOFT`), and converged more tightly.
     let (mut checks, mut stable, mut soft, mut converged_soft) = (0, false, false, false);
     let mut errors = Vec::new();
+    // The densities are those second-order steps on grids converged to (by their own measure, see
+    // `second_order::newton`), J and K included.
+    let mut settled = false;
     // MAX_ITER iterations from the start and from every restart (rotation, second-order steps).
     for iter in 1..=MAX_ITER * (MAX_STABILITY_CHECKS + 2) {
         let t_iter = std::time::Instant::now();
@@ -430,7 +438,8 @@ fn iterate(
         ));
         e_old = e;
 
-        if iter > 1 && err_max < conv && build.accurate {
+        if iter > 1 && (err_max < conv || settled) && build.accurate {
+            settled = false;
             let (mo_energy, mo_coeff) = orthogonalize::solve(x, &f);
             // A minimum, or the way down from a saddle point (see `second_order.rs`).
             let gap = match (nocc.checked_sub(1), mo_energy.get(nocc)) {
@@ -470,6 +479,8 @@ fn iterate(
             (conv, converged_soft) = (tight, true);
         }
 
+        settled = false;
+
         // DIIS stalled: second-order steps to convergence, then the final DIIS iteration.
         errors.push((err_max, e));
         if errors.len() >= MAX_ITER {
@@ -479,7 +490,14 @@ fn iterate(
             ctx.progress("  DIIS stalled: second-order steps");
             let det = second_order::Determinant { h, enuc, na: nocc, nb: nocc, closed: true, ints };
             let (_, c) = orthogonalize::solve(x, &f);
-            let c = second_order::newton(ctx, &det, vec![c], 0.1 * conv, &mut jk)?.pop().expect("one set");
+            let (mut c, built) = second_order::newton(ctx, &det, vec![c], 0.1 * conv, &mut jk)?;
+            let c = c.pop().expect("one set");
+            if let Some(b) = built {
+                let total = |m: &Mat<f64>| m * Scale(2.0);
+                (d_built, j, k) = (total(&b.d[0]), total(&b.jk[0].0), total(&b.jk[0].1));
+                builds.resume(std::slice::from_ref(&d_built));
+                settled = true;
+            }
             // The next build is of a converged solution: exact (see `open_shell.rs`).
             err_max = 0.0;
             d = density(&c, nocc);

@@ -16,28 +16,12 @@ use crate::input::Request;
 use crate::integrals::{Basis, DfDirect, Direct, JKFIT};
 use crate::planner::{Accuracy, Kind, Model, Planner, Steering, Value};
 
-/// Solutions on which the second-order SCF does not converge (issue #13), the last two depending on
-/// harmless details such as the exact cutoff of primitive pairs.
-const SOFT: [(&str, &str); 8] = [
-    ("scf", "boron-dimer-triplet-cc-pvdz-rohf"),
-    ("scf", "dicarbon-cc-pvdz-rhf"),
-    ("scf", "nitrogen-stretched-cc-pvdz-rhf"),
-    ("external/psi4", "scf5-o2-singlet-uhf-cc-pvtz-pk"),
-    ("external/psi4", "soscf-ref-o2-triplet-rohf-cc-pvdz-pk"),
-    ("external/pyscf", "h4-chain-sto-3g-diffuse-s-rhf"),
-    ("scf", "mercapto-cc-pvdz-uhf"),
-    ("scf", SCANDIUM),
-];
-
 /// Wrong at screening accuracy only (issue #14).
 const SCANDIUM: &str = "scandium-hydride-def2-svp-uhf";
 
-/// Nearly dependent diffuse functions: the grid's error is above the tolerance (issue #15).
-const DEPENDENT: &str = "lih-custom-basis-rhf";
-
-fn is_soft(name: &str) -> bool {
-    SOFT.iter().any(|s| s.1 == name)
-}
+/// Nearly dependent diffuse functions: the grid's error is above the tolerance, and exchange on it
+/// lets H₄ collapse far below its energy (issue #15).
+const DEPENDENT: [&str; 2] = ["lih-custom-basis-rhf", "h4-chain-sto-3g-diffuse-s-rhf"];
 
 const LEVELS: [Accuracy; 2] = [Accuracy::Chemical, Accuracy::Screening];
 
@@ -134,12 +118,13 @@ fn expected(dir: &Path) -> Option<f64> {
 }
 
 /// Closed and open shells (UHF, ROHF), H to Sc, minimal to quadruple-zeta basis sets, Cartesian
-/// and diffuse functions.
+/// and diffuse functions. Among them are solutions with modes the energy hardly depends on (B₂, C₂,
+/// stretched N₂, SH, ScH), where DIIS stalls and second-order steps finish.
 #[test]
 fn small_molecules_match_exact_integrals() {
     let mut errors = Errors::default();
     for module in ["scf", "hf"] {
-        for case in crate::reference::load(module).iter().filter(|c| !is_soft(&c.name)) {
+        for case in crate::reference::load(module).iter() {
             for accuracy in LEVELS {
                 if (case.name.as_str(), accuracy) != (SCANDIUM, Accuracy::Screening) {
                     errors.check_grid(&case.name, &case.request(), case.value("energy", "pyscf"), accuracy);
@@ -169,7 +154,7 @@ fn external_references_are_matched() {
         dirs.sort();
         for dir in dirs {
             let name = dir.file_name().unwrap().to_string_lossy().into_owned();
-            if LEFT_OUT.contains(&name.as_str()) || is_soft(&name) || name == DEPENDENT {
+            if LEFT_OUT.contains(&name.as_str()) || DEPENDENT.contains(&name.as_str()) {
                 continue;
             }
             if let Some(exact) = expected(&dir) {
@@ -214,23 +199,13 @@ fn more_large_molecules_match_exact_integrals() {
 }
 
 #[test]
-#[ignore = "fails: issue #13"]
-fn soft_solutions_converge_to_the_exact_energy() {
-    let mut errors = Errors::default();
-    for (module, name) in SOFT {
-        let dir = directory(module).join(name);
-        let exact = if module == "scf" { case(module, name).1 } else { expected(&dir).unwrap() };
-        errors.check_grid(name, &read(&dir), exact, Accuracy::Chemical);
-    }
-    errors.finish();
-}
-
-#[test]
 #[ignore = "fails: issue #15"]
 fn nearly_dependent_functions_keep_the_tolerance() {
     let mut errors = Errors::default();
-    let dir = directory("external/pyscf").join(DEPENDENT);
-    errors.check_grid(DEPENDENT, &read(&dir), expected(&dir).unwrap(), Accuracy::Chemical);
+    for name in DEPENDENT {
+        let dir = directory("external/pyscf").join(name);
+        errors.check_grid(name, &read(&dir), expected(&dir).unwrap(), Accuracy::Chemical);
+    }
     errors.finish();
 }
 

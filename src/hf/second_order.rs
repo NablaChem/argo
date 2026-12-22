@@ -77,6 +77,8 @@ pub(super) enum Integrals<'a> {
     Seminumerical {
         /// Largest change of the density allowed on the coarse grid.
         change: f64,
+        /// Responses on the fine grid (Newton steps), not on the coarse one (stability analysis).
+        fine: bool,
     },
     /// Fitted and kept, with the occupied blocks of the orbitals
     /// ([`super::jk_df::occupied_blocks`]): made once for the many responses of the same orbitals.
@@ -99,6 +101,14 @@ impl<'a> Integrals<'a> {
     fn with(self, blocks: &'a Option<Vec<Vec<f64>>>) -> Self {
         match (self, blocks) {
             (Integrals::Fitted(t), Some(b)) => Integrals::Blocks(t, b),
+            _ => self,
+        }
+    }
+
+    /// With responses on the fine grid, if on grids.
+    fn on_fine_grid(self) -> Self {
+        match self {
+            Integrals::Seminumerical { change, .. } => Integrals::Seminumerical { change, fine: true },
             _ => self,
         }
     }
@@ -137,12 +147,6 @@ fn response(
         _ => {}
     }
     let psd = matches!(ints, Integrals::FittedDirect);
-    // Responses to small changes: the coarse grid does.
-    let coarse = matches!(ints, Integrals::Seminumerical { .. });
-    let tolerance = ctx.tolerance();
-    if coarse {
-        ctx.set_tolerance(super::jk_snk::COARSE_TOLERANCE);
-    }
     let mut out = Vec::with_capacity(us.len());
     for u in us {
         let mut pair: [Option<(Mat<f64>, Mat<f64>)>; 2] = [None, None];
@@ -160,7 +164,11 @@ fn response(
                 ((jp - jm) * faer::Scale(0.5), (kp - km) * faer::Scale(0.5))
             } else {
                 let xc = &x * co.transpose();
-                jk(ctx, &(&xc + xc.transpose()))?
+                let d = &xc + xc.transpose();
+                match ints {
+                    Integrals::Seminumerical { fine, .. } => change_on_grid(ctx, &d, fine, jk)?,
+                    _ => jk(ctx, &d)?,
+                }
             });
         }
         if closed {
@@ -168,8 +176,23 @@ fn response(
         }
         out.push(o.response(pair));
     }
-    ctx.set_tolerance(tolerance);
     Ok(out)
+}
+
+/// Seminumerical J and K of a change of the density, on the fine or the coarse grid. The change is
+/// scaled to a largest element of one for the build, so that what screening leaves out is relative
+/// to it however small it is: the build is as linear as the Newton steps take it to be.
+fn change_on_grid(ctx: &mut RunCtx, d: &Mat<f64>, fine: bool, jk: &mut JkFn) -> Result<(Mat<f64>, Mat<f64>), String> {
+    let size = max_abs(d);
+    if size == 0.0 {
+        return Ok((d.clone(), d.clone()));
+    }
+    let tolerance = ctx.tolerance();
+    ctx.set_tolerance(if fine { 0.0 } else { super::jk_snk::COARSE_TOLERANCE });
+    let built = jk(ctx, &(d * faer::Scale(1.0 / size)));
+    ctx.set_tolerance(tolerance);
+    let (j, k) = built?;
+    Ok((j * faer::Scale(size), k * faer::Scale(size)))
 }
 
 /// The half orbital Hessian A of `o` applied to rotations κ (per set, on the free pairs), in
@@ -401,24 +424,24 @@ const MAX_STEP: f64 = 2.0;
 
 /// The orbitals of each set rotated by exp(κ − κᵀ).
 pub(super) fn rotate(sets: &[&Mat<f64>], k: &[Mat<f64>]) -> Vec<Mat<f64>> {
-    sets.iter().zip(k).map(|(c, k)| *c * expm(&OpenOrbitals::antisym(k))).collect()
+    sets.iter().zip(k).map(|(c, k)| *c + *c * expm1(&OpenOrbitals::antisym(k))).collect()
 }
 
-/// exp(A) by scaling and squaring with a Taylor series (A small, antisymmetric: the result is
-/// orthogonal to machine precision).
-fn expm(a: &Mat<f64>) -> Mat<f64> {
+/// exp(A) − 1 by scaling and squaring with a Taylor series (A small, antisymmetric: exp(A) is
+/// orthogonal to machine precision). Without the 1, small rotations keep all their digits.
+fn expm1(a: &Mat<f64>) -> Mat<f64> {
     let n = a.nrows();
     let norm = (0..n).map(|i| (0..n).map(|j| a[(i, j)].abs()).sum::<f64>()).fold(0.0, f64::max);
     let squarings = if norm > 0.5 { (norm / 0.5).log2().ceil() as i32 } else { 0 };
     let a = a * faer::Scale(0.5f64.powi(squarings));
-    let mut e = Mat::<f64>::identity(n, n);
+    let mut e = Mat::<f64>::zeros(n, n);
     let mut term = Mat::<f64>::identity(n, n);
     for k in 1..=12 {
         term = &term * &a * faer::Scale(1.0 / k as f64);
         e += &term;
     }
     for _ in 0..squarings {
-        e = &e * &e;
+        e = &e * &e + &e * faer::Scale(2.0);
     }
     e
 }
@@ -472,26 +495,70 @@ pub(super) struct Determinant<'a> {
     pub ints: Integrals<'a>,
 }
 
+/// J and K of both spins.
+type SpinJk = [(Mat<f64>, Mat<f64>); 2];
+
 impl Determinant<'_> {
     /// Energy and Fock matrices of both spins of the orbitals `cs`.
     fn evaluate(&self, ctx: &mut RunCtx, cs: &[Mat<f64>], jk: &mut JkFn) -> Result<(f64, [Mat<f64>; 2]), String> {
+        let d = self.densities(cs);
+        let f = self.focks(&self.build(&d, |d| jk(ctx, d))?);
+        Ok((self.energy(&d, &f), f))
+    }
+
+    fn densities(&self, cs: &[Mat<f64>]) -> [Mat<f64>; 2] {
         let cb = cs.last().expect("a set");
-        let d = [super::spin_density(&cs[0], self.na), super::spin_density(cb, self.nb)];
+        [super::spin_density(&cs[0], self.na), super::spin_density(cb, self.nb)]
+    }
+
+    /// J and K of the densities (or their changes) `d` of the spins.
+    fn build(
+        &self,
+        d: &[Mat<f64>; 2],
+        mut jk: impl FnMut(&Mat<f64>) -> Result<(Mat<f64>, Mat<f64>), String>,
+    ) -> Result<SpinJk, String> {
         let n = self.h.nrows();
         let mut jks = [(Mat::zeros(n, n), Mat::zeros(n, n)), (Mat::zeros(n, n), Mat::zeros(n, n))];
         for c in 0..if self.closed { 1 } else { 2 } {
             if [self.na, self.nb][c] > 0 {
-                jks[c] = jk(ctx, &d[c])?;
+                jks[c] = jk(&d[c])?;
             }
         }
         if self.closed {
             jks[1] = jks[0].clone();
         }
-        let jt = &jks[0].0 + &jks[1].0;
-        let f = [0, 1].map(|c| self.h + &jt - &jks[c].1);
-        let e: f64 = (0..2).map(|c| 0.5 * dot(&d[c], &(self.h + &f[c]))).sum::<f64>() + self.enuc;
-        Ok((e, f))
+        Ok(jks)
     }
+
+    fn focks(&self, jks: &SpinJk) -> [Mat<f64>; 2] {
+        let jt = &jks[0].0 + &jks[1].0;
+        [0, 1].map(|c| self.h + &jt - &jks[c].1)
+    }
+
+    fn energy(&self, d: &[Mat<f64>; 2], f: &[Mat<f64>; 2]) -> f64 {
+        (0..2).map(|c| 0.5 * dot(&d[c], &(self.h + &f[c]))).sum::<f64>() + self.enuc
+    }
+
+    /// The orbitals `cs` rotated by exp(κ − κᵀ), and the change of both spin densities. With
+    /// W = exp(κ − κᵀ) − 1 the latter is C (W_o 1_oᵀ + 1_o W_oᵀ + W_o W_oᵀ) Cᵀ: no difference of
+    /// two densities, so it keeps its digits however small the rotation.
+    fn step(&self, cs: &[Mat<f64>], k: &[Mat<f64>]) -> (Vec<Mat<f64>>, [Mat<f64>; 2]) {
+        let cw: Vec<Mat<f64>> = cs.iter().zip(k).map(|(c, k)| c * expm1(&OpenOrbitals::antisym(k))).collect();
+        let change = [0, 1].map(|spin| {
+            let (s, n) = (if spin == 0 { 0 } else { cs.len() - 1 }, [self.na, self.nb][spin]);
+            let (co, wo) = (cs[s].subcols(0, n), cw[s].subcols(0, n));
+            let x = wo * co.transpose();
+            &x + x.transpose() + wo * wo.transpose()
+        });
+        (cs.iter().zip(&cw).map(|(c, w)| c + w).collect(), change)
+    }
+}
+
+/// The spin densities and their J and K (on the fine grid) at the end of Newton steps with
+/// seminumerical integrals, for the SCF to go on from the same ones.
+pub(super) struct Built {
+    pub d: [Mat<f64>; 2],
+    pub jk: SpinJk,
 }
 
 /// Gradient norm from which the Newton steps' Hessian products are in single precision: the
@@ -506,45 +573,111 @@ const RADIUS: f64 = 0.5;
 /// Second-order SCF from the orbitals `cs` (sets as in [`Determinant`]), until the largest
 /// element of the energy gradient is below `conv`: trust-region Newton steps, each solved by
 /// truncated conjugate gradients (Steihaug) on the orbital Hessian, preconditioned by its
-/// diagonal; a step is kept only if it lowers the energy. Returns the orbitals.
+/// diagonal; a step is kept only if it lowers the energy. Returns the orbitals, and with
+/// seminumerical integrals J and K.
+///
+/// The steps need energies, gradients and Hessians of one smooth function:
+///
+/// - The energy is quadratic in the density, so a step ΔD changes it by exactly
+///   ½ Σ_σ tr[(F_σ + F'_σ) ΔD_σ]. The difference of two total energies has lost these digits
+///   near convergence.
+/// - Seminumerical J and K follow the density by its changes. Built from the full density at every
+///   step, which pairs were screened out changed from step to step: energies scattered by 1e-9
+///   hartree, and steps were rejected until the trust radius vanished.
+/// - Changes and Hessian are on the fine grid, that of the first build. The coarse grid does not
+///   do: soft modes have curvatures as small as the grids' errors. Where the exact energy does not
+///   change (the open shell of triplet B₂ or O₂, ROHF, turned about the bond) the grids disagree
+///   even on the sign, and steps on the coarse one leave the minimum of the fine one.
+///
+/// Even so grid, cutoffs and screening do not have the symmetry of the molecule: along such a zero
+/// mode the energy varies by some 1e-8 hartree, and plain Newton steps creep down that slope
+/// without end. (Finer grids do not help; all sources would have to be tightened together.) So:
+///
+/// - The steps solve (A + μ) κ = −g. μ starts at the curvature below which the stability analysis
+///   tells a mode from an instability (−[`UNSTABLE`]), and falls while the model holds.
+/// - Once the whole gradient is below the threshold of the accuracy level, only modes with a
+///   curvature of their own are converged on to `conv`. With μ = −[`UNSTABLE`] again, the step is
+///   that of a second solution, (A + μ) κ' = A κ, which is λ/(λ + μ) times κ along a mode of
+///   curvature λ and so leaves undetermined ones where they are. What it takes off the gradient,
+///   A κ', is their share of it still to go, and is what is tested. It leads to the stationary point, uphill along
+///   modes of slightly negative curvature, so it is kept if the model holds, not if the energy falls.
 pub(super) fn newton(
     ctx: &mut RunCtx,
     det: &Determinant,
     mut cs: Vec<Mat<f64>>,
     conv: f64,
     jk: &mut JkFn,
-) -> Result<Vec<Mat<f64>>, String> {
+) -> Result<(Vec<Mat<f64>>, Option<Built>), String> {
     #[cfg(test)]
     tests::NEWTON_RUNS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let (mut e, mut f) = det.evaluate(ctx, &cs, jk)?;
+    let det = &Determinant { ints: det.ints.on_fine_grid(), ..*det };
+    let by_changes = matches!(det.ints, Integrals::Seminumerical { .. });
+    let mut shift = if by_changes { -UNSTABLE } else { 0.0 };
+    let mut d = det.densities(&cs);
+    let mut jks = det.build(&d, |d| jk(ctx, d))?;
+    let mut f = det.focks(&jks);
+    let mut e = det.energy(&d, &f);
     let mut radius = RADIUS;
     for step in 1..=NEWTON_STEPS {
         let t_step = std::time::Instant::now();
         let o = OpenOrbitals::from_parts(cs.iter().collect(), det.na, det.nb, &f);
         let g = o.gradient();
-        let gmax = g.iter().map(max_abs).fold(0.0, f64::max);
+        let largest = |g: &[Mat<f64>]| g.iter().map(max_abs).fold(0.0, f64::max);
+        let gmax = largest(&g);
         if gmax < conv {
-            return Ok(cs);
+            return Ok((cs, by_changes.then_some(Built { d, jk: jks })));
         }
         let precond: Vec<Mat<f64>> = (0..cs.len()).map(|s| o.diagonal(s)).collect();
-        let (kappa, model, iterations) = steihaug(ctx, &o, &g, &precond, radius, det, jk)?;
-        let trial = rotate(&cs.iter().collect::<Vec<_>>(), &kappa);
-        let (e_new, f_new) = det.evaluate(ctx, &trial, jk)?;
+        let last = by_changes && gmax < ctx.accuracy().scf_gradient();
+        let mu = if last { -UNSTABLE } else { shift };
+        let mut solution = steihaug(ctx, &o, &g, &precond, radius, mu, det, jk)?;
+        let mut iterations = solution.iterations;
+        // Whether the step is one to the stationary point of the determined modes.
+        let filtered = last && solution.inside;
+        if filtered {
+            let rhs: Vec<Mat<f64>> = solution.a_kappa.iter().map(|x| x * faer::Scale(-1.0)).collect();
+            solution = steihaug(ctx, &o, &rhs, &precond, radius, mu, det, jk)?;
+            iterations += solution.iterations;
+            if solution.inside && largest(&solution.a_kappa) < conv {
+                return Ok((cs, Some(Built { d, jk: jks })));
+            }
+        }
+        let Step { kappa, a_kappa, inside, .. } = solution;
+        let model = o.dot(&g, &kappa) + 0.5 * o.dot(&kappa, &a_kappa);
+        let (trial, dd) = det.step(&cs, &kappa);
+        let d_new = [0, 1].map(|s| &d[s] + &dd[s]);
+        let jks_new = if by_changes {
+            let djk = det.build(&dd, |d| change_on_grid(ctx, d, true, jk))?;
+            [0, 1].map(|s| (&jks[s].0 + &djk[s].0, &jks[s].1 + &djk[s].1))
+        } else {
+            det.build(&det.densities(&trial), |d| jk(ctx, d))?
+        };
+        let f_new = det.focks(&jks_new);
+        let de: f64 = (0..2).map(|s| 0.5 * dot(&dd[s], &(&f[s] + &f_new[s]))).sum();
         // The quadratic model predicts ΔE = 2 (g·κ + ½ κ·Aκ).
-        let ratio = (e_new - e) / (2.0 * model);
+        let ratio = de / (2.0 * model);
         ctx.progress(&format!(
-            "  newton {step:>3}  E={e_new:.12}  dE={:+.2e}  grad={gmax:.2e}  ratio={ratio:.2}  radius={radius:.2e}  cg={iterations}  {:.2} s",
-            e_new - e,
+            "  newton {step:>3}  E={:.12}  dE={de:+.2e}  grad={gmax:.2e}  ratio={ratio:.2}  radius={radius:.2e}  cg={iterations}  {:.2} s",
+            e + de,
             t_step.elapsed().as_secs_f64()
         ));
         let length = norm(&o, &kappa, &precond);
-        if ratio < 0.25 {
+        let scale = o.dot(&kappa, &a_kappa) + mu * o.dot(&kappa, &kappa);
+        let holds = (de - 2.0 * model).abs() < 0.75 * scale;
+        if if filtered { !holds } else { ratio < 0.25 } {
             radius = 0.25 * length;
         } else if ratio > 0.75 && length > 0.9 * radius {
             radius = (2.0 * radius).min(1.0);
         }
-        if e_new < e || (e_new - e).abs() < 1e-12 * e.abs() {
-            (cs, e, f) = (trial, e_new, f_new);
+        if by_changes && !last {
+            if ratio < 0.25 {
+                shift = (4.0 * shift).min(-UNSTABLE);
+            } else if ratio > 0.75 && inside {
+                shift *= 0.25;
+            }
+        }
+        if if filtered { holds } else { de < 0.0 } {
+            (cs, d, jks, f, e) = (trial, d_new, jks_new, f_new, e + de);
         }
     }
     Err(format!("second-order SCF did not converge in {NEWTON_STEPS} steps"))
@@ -574,19 +707,28 @@ fn axpy(a: &[Mat<f64>], t: f64, b: &[Mat<f64>]) -> Vec<Mat<f64>> {
     a.iter().zip(b).map(|(a, b)| a + b * faer::Scale(t)).collect()
 }
 
-/// Minimizes q(κ) = g·κ + ½ κ·Aκ within ‖κ‖_M ≤ radius by preconditioned conjugate gradients,
+/// A step κ of [`steihaug`].
+struct Step {
+    kappa: Vec<Mat<f64>>,
+    a_kappa: Vec<Mat<f64>>,
+    /// The equations are solved: not stopped at the boundary or by the count of iterations.
+    inside: bool,
+    iterations: usize,
+}
+
+/// Minimizes g·κ + ½ κ·(A + shift)κ within ‖κ‖_M ≤ radius by preconditioned conjugate gradients,
 /// stopping at the boundary, on negative curvature, or once the residual is small relative to g.
-/// Returns κ, q(κ) and the iterations.
+#[allow(clippy::too_many_arguments)]
 fn steihaug(
     ctx: &mut RunCtx,
     o: &OpenOrbitals,
     g: &[Mat<f64>],
     m: &[Mat<f64>],
     radius: f64,
+    shift: f64,
     det: &Determinant,
     jk: &mut JkFn,
-) -> Result<(Vec<Mat<f64>>, f64, usize), String> {
-    let model = |z: &[Mat<f64>], az: &[Mat<f64>]| o.dot(g, z) + 0.5 * o.dot(z, az);
+) -> Result<Step, String> {
     // The τ ≥ 0 with ‖z + τ d‖_M = radius.
     let to_boundary = |z: &[Mat<f64>], d: &[Mat<f64>]| {
         let (zz, zd, dd) =
@@ -608,20 +750,18 @@ fn steihaug(
     let single = gn >= SINGLE_GRADIENT;
     for it in 1..=CG_STEPS {
         let ad = hessian(ctx, o, std::slice::from_ref(&d), det.closed, ints, single, jk)?.pop().expect("one");
-        let dad = o.dot(&d, &ad);
+        let dad = o.dot(&d, &ad) + shift * o.dot(&d, &d);
         let alpha = ry / dad;
         let z1 = axpy(&z, alpha, &d);
         if dad <= 0.0 || norm(o, &z1, m) >= radius {
             let tau = to_boundary(&z, &d);
-            let (z, az) = (axpy(&z, tau, &d), axpy(&az, tau, &ad));
-            let q = model(&z, &az);
-            return Ok((z, q, it));
+            return Ok(Step { kappa: axpy(&z, tau, &d), a_kappa: axpy(&az, tau, &ad), inside: false, iterations: it });
         }
         (z, az) = (z1, axpy(&az, alpha, &ad));
-        r = axpy(&r, alpha, &ad);
-        if o.dot(&r, &r).sqrt() < tol || it == CG_STEPS {
-            let q = model(&z, &az);
-            return Ok((z, q, it));
+        r = axpy(&r, alpha, &axpy(&ad, shift, &d));
+        let solved = o.dot(&r, &r).sqrt() < tol;
+        if solved || it == CG_STEPS {
+            return Ok(Step { kappa: z, a_kappa: az, inside: solved, iterations: it });
         }
         y = scale(&r, m, true);
         let ry1 = o.dot(&r, &y);
