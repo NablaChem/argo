@@ -9,10 +9,11 @@
 use std::path::{Path, PathBuf};
 
 use super::ScfResult;
+use super::routes::Route;
 
 use crate::input::Request;
 use crate::integrals::{Basis, DfDirect, Direct, JKFIT};
-use crate::planner::{Accuracy, Kind, Model, Planner, Steering, Value};
+use crate::planner::{Accuracy, Kind, Model, Value};
 
 /// Nearly dependent, very diffuse functions: on a grid that ends too early, or with an overlap fit
 /// that keeps the dependent functions, H₄ collapses far below its energy (issue #15).
@@ -38,13 +39,10 @@ fn tolerance(accuracy: Accuracy) -> f64 {
 
 /// The solution by seminumerical J/K, whatever the planner would choose.
 fn solve(request: &Request, accuracy: Accuracy, memory: u64) -> Result<ScfResult, String> {
-    let edges = crate::edges();
-    let steering = Steering { force: vec!["hf.jk.snk".into()], ..Steering::default() };
-    let planner = Planner::new(&edges, accuracy, memory, &steering)?;
-    let given = request.given()?;
-    let shapes: Vec<_> = given.iter().map(|(k, v)| (*k, v.shape())).collect();
-    let plan = planner.solve(&shapes, &[Kind::Scf]).map_err(|e| e.to_string())?;
-    let Value::Scf(r) = planner.execute(&plan, given)?.remove(0).1 else { panic!("not an SCF result") };
+    let route = Route { force: &["hf.jk.snk"], memory, ..Route::at(accuracy) };
+    let Value::Scf(r) = route.solve(request, Kind::Scf).ok_or("no such plan")??.value else {
+        panic!("not an SCF result")
+    };
     assert_eq!(r.model, Model::Seminumerical);
     Ok(*r)
 }
@@ -208,16 +206,8 @@ fn nearly_dependent_functions_keep_the_tolerance() {
 
 /// The solution by the forced `route`, or `None` if it does not apply.
 fn by_route(request: &Request, route: &str, accuracy: Accuracy) -> Option<Result<ScfResult, String>> {
-    let edges = crate::edges();
-    let steering = Steering { force: vec![route.into()], ..Steering::default() };
-    let planner = Planner::new(&edges, accuracy, 16 << 30, &steering).unwrap();
-    let mut given = request.given().unwrap();
-    if !given.iter().any(|(k, _)| *k == Kind::AuxBasis) {
-        given.push((Kind::AuxBasis, Value::Basis(Basis::new(&request.molecule, JKFIT).unwrap())));
-    }
-    let shapes: Vec<_> = given.iter().map(|(k, v)| (*k, v.shape())).collect();
-    let plan = planner.solve(&shapes, &[Kind::Scf]).ok()?;
-    Some(planner.execute(&plan, given).map(|mut out| match out.remove(0).1 {
+    let route = Route { force: &[route], memory: 16 << 30, fitting: true, ..Route::at(accuracy) };
+    Some(route.solve(request, Kind::Scf)?.map(|solution| match solution.value {
         Value::Scf(r) => *r,
         _ => panic!("not an SCF result"),
     }))

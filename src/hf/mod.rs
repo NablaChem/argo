@@ -63,6 +63,8 @@ mod reference;
 #[cfg(test)]
 mod reference_tests;
 mod response;
+#[cfg(test)]
+mod routes;
 mod scf;
 mod scf_df_refined;
 mod scf_grid_refined;

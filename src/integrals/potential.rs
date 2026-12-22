@@ -20,7 +20,7 @@ use std::sync::OnceLock;
 pub use super::lanes::{LANES, Lanes};
 use super::lanes::{Real, Row, V, boys};
 use super::potential_gen::{self, classes};
-use super::recur::{NONE, PAIR_CUTOFF, index, ncart, ncum, sph_rows, tables};
+use super::recur::{PAIR_CUTOFF, index, ncart, ncum, recurrence, sph_rows, tables};
 use super::{Basis, Shell};
 
 struct Prim {
@@ -157,57 +157,8 @@ fn shift(l: usize, ab: [f64; 3]) -> Vec<(usize, usize, f64)> {
     out
 }
 
-/// A step of the vertical recurrence: [e+1_i]^(n) from [e]^(n), [e]^(n+1) at `from` and
-/// `count`/(2p) times [e−1_i] at `low`, for n < `orders`.
-struct Step {
-    to: usize,
-    from: usize,
-    low: usize,
-    count: f64,
-    axis: usize,
-    orders: usize,
-}
-
-/// The recurrence up to level L: its steps, and where [e]^(0) is. [e]^(n) for n ≤ L − |e| are next
-/// to each other.
-struct Recurrence {
-    steps: Vec<Step>,
-    at: Vec<usize>,
-    size: usize,
-}
-
 /// Highest la + lb.
 const L_PAIR: usize = 12;
-
-fn recurrence(l: usize) -> &'static Recurrence {
-    static R: OnceLock<Vec<Recurrence>> = OnceLock::new();
-    &R.get_or_init(|| {
-        let t = tables();
-        (0..=L_PAIR)
-            .map(|l| {
-                let (mut at, mut size) = (Vec::new(), 0);
-                for e in 0..ncum(l + 1) {
-                    at.push(size);
-                    size += l + 1 - t.level[e] as usize;
-                }
-                let steps = (1..ncum(l + 1))
-                    .map(|e| {
-                        let axis = t.dir[e] as usize;
-                        Step {
-                            to: at[e],
-                            from: at[t.m1[e] as usize],
-                            low: if t.m2[e] == NONE { 0 } else { at[t.m2[e] as usize] },
-                            count: (t.comp[e][axis] - 1) as f64,
-                            axis,
-                            orders: l + 1 - t.level[e] as usize,
-                        }
-                    })
-                    .collect();
-                Recurrence { steps, at, size }
-            })
-            .collect()
-    })[l]
-}
 
 /// Primitive pairs bounded by the cutoff times this go in single precision. Measured (benzene and
 /// decane, cc-pVDZ and cc-pVTZ): 1e6 changes the exchange energy by at most 3e-8 hartree per atom;

@@ -5,8 +5,9 @@
 
 use std::path::Path;
 
+use super::routes::Route;
 use crate::input::Request;
-use crate::planner::{Accuracy, Kind, Planner, Steering, Value};
+use crate::planner::{Accuracy, Kind, Value};
 
 /// STO-3G of H and O with a diffuse s and p function each.
 const PLAIN: &str = "\
@@ -62,17 +63,8 @@ fn request(method: &str, state: &str, copies: bool) -> Request {
 
 /// The numbers of `target` by the forced route; `None` if it does not apply to the case.
 fn numbers(r: &Request, route: &str, target: Kind) -> Option<Result<Vec<f64>, String>> {
-    let edges = crate::edges();
-    let steering = Steering { force: vec![route.into()], ..Steering::default() };
-    let planner = Planner::new(&edges, Accuracy::Chemical, 4 << 30, &steering).unwrap();
-    let mut given = r.given().unwrap();
-    if !given.iter().any(|(k, _)| *k == Kind::AuxBasis) {
-        let aux = crate::integrals::Basis::new(&r.molecule, crate::integrals::JKFIT).unwrap();
-        given.push((Kind::AuxBasis, Value::Basis(aux)));
-    }
-    let shapes: Vec<_> = given.iter().map(|(k, v)| (*k, v.shape())).collect();
-    let plan = planner.solve(&shapes, &[target]).ok()?;
-    Some(planner.execute(&plan, given).map(|mut out| match out.remove(0).1 {
+    let route = Route { force: &[route], memory: 4 << 30, fitting: true, ..Route::at(Accuracy::Chemical) };
+    Some(route.solve(r, target)?.map(|solution| match solution.value {
         Value::Scf(s) => vec![s.energy],
         Value::Gradient { gradient, .. } => gradient.concat(),
         Value::Hessian { hessian, .. } => (0..hessian.ncols()).flat_map(|j| hessian.col_as_slice(j).to_vec()).collect(),

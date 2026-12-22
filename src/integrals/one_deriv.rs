@@ -14,8 +14,8 @@ use faer::Mat;
 
 use super::basis::{Basis, Shell};
 use super::boys::boys;
-use super::overlap::{L1, Table1d, overlap_1d};
-use super::recur::{PAIR_CUTOFF, hrr, ncart, ncum, sph, tables};
+use super::overlap::{Comp, PrimPair, for_prims};
+use super::recur::{attraction, hrr, ncart, ncum, sph, tables};
 use crate::input::Molecule;
 use crate::par::DisjointMat;
 
@@ -25,9 +25,6 @@ struct Op {
     center: usize,
     dir: usize,
 }
-
-/// Cartesian components (x, y, z exponents).
-type Comp = [usize; 3];
 
 /// Σ over the terms of ops applied to the integral `get(a, b)` of a primitive pair with
 /// exponents (α, β). Ops on the nucleus are rewritten as −(on a) − (on b).
@@ -85,53 +82,6 @@ impl NuclearTable {
     }
 }
 
-/// Per primitive pair: 1D overlaps and the parameters of the pair.
-struct PrimPair {
-    alpha: f64,
-    beta: f64,
-    /// (π/p)^{3/2} exp(−μ R²).
-    pref: f64,
-    s: [Table1d; 3],
-}
-
-impl PrimPair {
-    fn overlap(&self, a: Comp, b: Comp) -> f64 {
-        self.pref * self.s[0][a[0]][b[0]] * self.s[1][a[1]][b[1]] * self.s[2][a[2]][b[2]]
-    }
-
-    fn kinetic(&self, a: Comp, b: Comp) -> f64 {
-        let s = &self.s;
-        let eb = self.beta;
-        let t = |k: usize, i: usize, j: usize| {
-            let lower = if j >= 2 { (j * (j - 1)) as f64 * s[k][i][j - 2] } else { 0.0 };
-            -0.5 * (lower - 2.0 * eb * (2 * j + 1) as f64 * s[k][i][j] + 4.0 * eb * eb * s[k][i][j + 2])
-        };
-        let (sx, sy, sz) = (s[0][a[0]][b[0]], s[1][a[1]][b[1]], s[2][a[2]][b[2]]);
-        self.pref * (t(0, a[0], b[0]) * sy * sz + sx * t(1, a[1], b[1]) * sz + sx * sy * t(2, a[2], b[2]))
-    }
-}
-
-/// Visit every kept primitive pair of the shells a, b: f(i, j, prim pair).
-fn for_prims(a: &Shell, b: &Shell, order: usize, mut f: impl FnMut(usize, usize, &PrimPair)) {
-    let r2: f64 = (0..3).map(|k| (a.center[k] - b.center[k]).powi(2)).sum();
-    for (i, &ea) in a.exps.iter().enumerate() {
-        for (j, &eb) in b.exps.iter().enumerate() {
-            let p = ea + eb;
-            let mur2 = ea * eb / p * r2;
-            if mur2 - (a.cmax(i) * b.cmax(j)).ln() > PAIR_CUTOFF {
-                continue;
-            }
-            let mut s: [Table1d; 3] = [[[0.0; L1 + 2]; L1]; 3];
-            for k in 0..3 {
-                let pk = (ea * a.center[k] + eb * b.center[k]) / p;
-                overlap_1d(a.l + order, b.l + order + 2, pk - a.center[k], pk - b.center[k], 0.5 / p, &mut s[k]);
-            }
-            let pp = PrimPair { alpha: ea, beta: eb, pref: (PI / p).powf(1.5) * (-mur2).exp(), s };
-            f(i, j, &pp);
-        }
-    }
-}
-
 /// Shell pairs (a ≥ b) in an order that balances work over cores: larger shells first.
 fn shell_pairs(basis: &Basis) -> Vec<(usize, usize)> {
     let mut v: Vec<(usize, usize)> = (0..basis.shells.len()).flat_map(|a| (0..=a).map(move |b| (a, b))).collect();
@@ -154,7 +104,6 @@ fn nuclear(
     order: usize,
     tmp: &mut [Vec<f64>; 3],
 ) -> NuclearTable {
-    let t = tables();
     let (alpha, beta) = (pp.alpha, pp.beta);
     let p = alpha + beta;
     let lmax = a.l.max(b.l) + order;
@@ -174,24 +123,7 @@ fn nuclear(
     for m in 0..=l {
         v[m] = pref * f[m];
     }
-    for le in 1..=l {
-        for e in ncum(le)..ncum(le + 1) {
-            let i = t.dir[e] as usize;
-            let s = t.m1[e] as usize * ms;
-            let o = e * ms;
-            let n = t.comp[e][i] as usize - 1;
-            for m in 0..=l - le {
-                v[o + m] = pa[i] * v[s + m] - d[i] * v[s + m + 1];
-            }
-            if n > 0 {
-                let s2 = t.m2[e] as usize * ms;
-                let cc = n as f64 * i2p;
-                for m in 0..=l - le {
-                    v[o + m] += cc * (v[s2 + m] - v[s2 + m + 1]);
-                }
-            }
-        }
-    }
+    attraction(l, pa, d, i2p, v);
     let e0: Vec<f64> = (0..ncum(l + 1)).map(|e| v[e * ms]).collect();
     let ab: [f64; 3] = std::array::from_fn(|k| a.center[k] - b.center[k]);
     let mut blocks = vec![Vec::new(); (lmax + 1) * (lmax + 1)];

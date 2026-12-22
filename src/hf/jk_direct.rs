@@ -132,9 +132,7 @@ pub fn jk_direct_many(eri: &Direct, ds: &[&Mat<f64>], threshold: f64) -> Vec<(Ma
                         computed
                     }
                 };
-                let deg = (if p.a == p.b { 1.0 } else { 2.0 })
-                    * (if q.a == q.b { 1.0 } else { 2.0 })
-                    * (if ib == ik { 1.0 } else { 2.0 });
+                let deg = p.degeneracy(q, ib == ik);
                 let (nb, nc, nd4) = (p.nfb, q.nfa, q.nfb);
                 if nd > 1 {
                     digest_interleaved(p, q, block, deg, n, nd, &dense_t, jt, kt, scratch);

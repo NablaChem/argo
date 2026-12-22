@@ -293,34 +293,37 @@ pub fn shape(nbf: usize, naux: usize, pairs: usize, screened_pair_work: f64, aux
     }
 }
 
-/// The fitted integrals of `basis` with auxiliary basis `aux`. Three-centre integrals whose
-/// Schwarz bound is below `threshold` are left out.
-///
-/// The first `share` of the rows (auxiliary functions) is kept in memory, the others are written
-/// to a scratch file, collected `stage_bytes` at a time.
-pub fn build(basis: &Basis, aux: &Basis, threshold: f64, share: f64, stage_bytes: usize) -> Result<DfTensor, String> {
-    let n = basis.nbf;
-    let ap: Vec<Pair> = (0..aux.shells.len()).map(|p| Pair::with_unit(aux, p)).collect();
-    let start: Vec<usize> = aux.shells.iter().map(|s| s.start).collect();
+/// The shells of an auxiliary basis, each paired with the constant function 1, and their metric.
+pub(super) struct AuxMetric {
+    pub pairs: Vec<Pair>,
+    /// First function of each shell.
+    pub start: Vec<usize>,
+    /// (P|Q).
+    pub v: Mat<f64>,
+    /// Schwarz bound of each shell, √max (P|P).
+    pub bounds: Vec<f64>,
+}
 
-    // Metric (P|Q) and the auxiliary Schwarz bounds √max (P|P); a row of shell blocks per item.
-    let na = aux.nbf;
-    let rows = crate::par::map(ap.len(), |p| {
+pub(super) fn metric(aux: &Basis) -> AuxMetric {
+    let pairs: Vec<Pair> = (0..aux.shells.len()).map(|p| Pair::with_unit(aux, p)).collect();
+    let start: Vec<usize> = aux.shells.iter().map(|s| s.start).collect();
+    // A row of shell blocks per item.
+    let rows = crate::par::map(pairs.len(), |p| {
         let (mut w, mut block) = (Work::default(), Vec::new());
         let mut row = Vec::new();
         for q in 0..=p {
-            quartet(&ap[p], &ap[q], &mut w, &mut block);
+            quartet(&pairs[p], &pairs[q], &mut w, &mut block);
             row.extend_from_slice(&block);
         }
         row
     });
-    let mut v = Mat::<f64>::zeros(na, na);
+    let nf = |p: usize| pairs[p].nfunc().0;
+    let mut v = Mat::<f64>::zeros(aux.nbf, aux.nbf);
     for (p, row) in rows.iter().enumerate() {
         let mut x = row.iter();
         for q in 0..=p {
-            let (fp, fq) = (ap[p].nfunc().0, ap[q].nfunc().0);
-            for i in 0..fp {
-                for j in 0..fq {
+            for i in 0..nf(p) {
+                for j in 0..nf(q) {
                     let x = *x.next().unwrap();
                     v[(start[p] + i, start[q] + j)] = x;
                     v[(start[q] + j, start[p] + i)] = x;
@@ -328,9 +331,20 @@ pub fn build(basis: &Basis, aux: &Basis, threshold: f64, share: f64, stage_bytes
             }
         }
     }
-    let qaux: Vec<f64> = (0..ap.len())
-        .map(|p| (0..ap[p].nfunc().0).map(|i| v[(start[p] + i, start[p] + i)]).fold(0.0, f64::max).sqrt())
-        .collect();
+    let largest = |p: usize| (start[p]..start[p] + nf(p)).map(|i| v[(i, i)]).fold(0.0, f64::max);
+    let bounds = (0..pairs.len()).map(|p| largest(p).sqrt()).collect();
+    AuxMetric { pairs, start, v, bounds }
+}
+
+/// The fitted integrals of `basis` with auxiliary basis `aux`. Three-centre integrals whose
+/// Schwarz bound is below `threshold` are left out.
+///
+/// The first `share` of the rows (auxiliary functions) is kept in memory, the others are written
+/// to a scratch file, collected `stage_bytes` at a time.
+pub fn build(basis: &Basis, aux: &Basis, threshold: f64, share: f64, stage_bytes: usize) -> Result<DfTensor, String> {
+    let n = basis.nbf;
+    let AuxMetric { pairs: ap, start, v, bounds: qaux } = metric(aux);
+    let na = aux.nbf;
 
     // The fitting operator: L⁻¹ with (P|Q) = L Lᵀ or, if the metric is numerically singular,
     // s^-½ Uᵀ over its eigenvectors above a cutoff.

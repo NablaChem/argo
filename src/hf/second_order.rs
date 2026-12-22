@@ -704,8 +704,9 @@ mod tests {
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
+    use crate::hf::routes::Route;
     use crate::input::Reference;
-    use crate::planner::{Accuracy, Kind, Planner, Steering, Value};
+    use crate::planner::{Accuracy, Kind, Value};
 
     /// Tests declare DIIS stalled at an iteration, for the molecule of a nuclear repulsion (its
     /// bits). Plans run on a thread pool, so this is process-wide: the test molecule is used by no
@@ -718,29 +719,17 @@ mod tests {
     /// `stall` (0: never).
     fn energy(text: &str, reference: Reference, accuracy: Accuracy, force: &[&str], stall: usize) -> f64 {
         let request = crate::input::parse(text).unwrap();
-        let mut given = request.given().unwrap();
-        for (_, v) in given.iter_mut() {
-            if let Value::Molecule(m) = v {
-                m.reference = reference;
-            }
-        }
-        let edges = crate::edges();
-        let steering = Steering { force: force.iter().map(|s| s.to_string()).collect(), ..Steering::default() };
-        let planner = Planner::new(&edges, accuracy, u64::MAX, &steering).unwrap();
-        let shapes: Vec<_> = given.iter().map(|(k, v)| (*k, v.shape())).collect();
-        let plan = planner.solve(&shapes, &[Kind::Scf]).unwrap();
-        let enuc =
-            given.iter().find_map(|(_, v)| if let Value::Molecule(m) = v { Some(m.nuclear_repulsion()) } else { None });
         // Only a declared stall takes the slot: tests run in parallel, and one that declares none
         // must not clear another's.
         if stall > 0 {
-            *STALL.lock().unwrap() = Some((enuc.unwrap().to_bits(), stall));
+            *STALL.lock().unwrap() = Some((request.molecule.nuclear_repulsion().to_bits(), stall));
         }
-        let result = planner.execute(&plan, given);
+        let route = Route { reference: Some(reference), force, ..Route::at(accuracy) };
+        let result = route.solve(&request, Kind::Scf).unwrap();
         if stall > 0 {
             *STALL.lock().unwrap() = None;
         }
-        let Value::Scf(r) = result.unwrap().pop().unwrap().1 else { panic!() };
+        let Value::Scf(r) = result.unwrap().value else { panic!() };
         r.energy
     }
 

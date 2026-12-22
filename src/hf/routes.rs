@@ -1,0 +1,59 @@
+//! Solves requests by chosen routes, for the tests.
+
+use crate::input::{Reference, Request};
+use crate::planner::{Accuracy, Kind, Planner, Steering, Value};
+
+/// How a request is solved. `Route { force: &["hf.jk.df"], ..Route::at(accuracy) }`
+#[derive(Clone, Copy)]
+pub struct Route<'a> {
+    pub accuracy: Accuracy,
+    pub force: &'a [&'a str],
+    pub forbid: &'a [&'a str],
+    pub memory: u64,
+    /// Solve the molecule as this reference, not as the request says.
+    pub reference: Option<Reference>,
+    /// Offer a fitting basis also where the request has none.
+    pub fitting: bool,
+}
+
+/// The value asked for and the edges that made it.
+pub struct Solution {
+    pub ids: Vec<&'static str>,
+    pub value: Value,
+}
+
+impl Route<'_> {
+    /// The planner's choice at this accuracy.
+    pub fn at(accuracy: Accuracy) -> Route<'static> {
+        Route { accuracy, force: &[], forbid: &[], memory: u64::MAX, reference: None, fitting: false }
+    }
+
+    /// `target` of `request`; `None` if there is no such plan.
+    pub fn solve(&self, request: &Request, target: Kind) -> Option<Result<Solution, String>> {
+        let edges = crate::edges();
+        let names = |ids: &[&str]| ids.iter().map(|s| s.to_string()).collect();
+        let steering = Steering { force: names(self.force), forbid: names(self.forbid) };
+        let planner = Planner::new(&edges, self.accuracy, self.memory, &steering).unwrap();
+        let mut given = request.given().unwrap();
+        if self.fitting && !given.iter().any(|(k, _)| *k == Kind::AuxBasis) {
+            let aux = crate::integrals::Basis::new(&request.molecule, crate::integrals::JKFIT).unwrap();
+            given.push((Kind::AuxBasis, Value::Basis(aux)));
+        }
+        for (_, v) in given.iter_mut() {
+            if let (Value::Molecule(m), Some(reference)) = (v, self.reference) {
+                m.reference = reference;
+            }
+        }
+        let shapes: Vec<_> = given.iter().map(|(k, v)| (*k, v.shape())).collect();
+        let plan = planner.solve(&shapes, &[target]).ok()?;
+        let ids = plan.ids();
+        Some(planner.execute(&plan, given).map(|mut out| Solution { ids, value: out.remove(0).1 }))
+    }
+
+    /// The SCF solution of `request`, which there must be, and the edges that made it.
+    pub fn scf(&self, request: &Request) -> (super::ScfResult, Vec<&'static str>) {
+        let Solution { ids, value } = self.solve(request, Kind::Scf).expect("no such plan").unwrap();
+        let Value::Scf(r) = value else { panic!("not an SCF result") };
+        (*r, ids)
+    }
+}

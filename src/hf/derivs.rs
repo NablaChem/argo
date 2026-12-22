@@ -84,9 +84,7 @@ impl<'a> Loop<'a> {
     /// Γ of quartet (p|q) times ½ · degeneracy, laid out like its integrals.
     fn gamma(&self, ib: usize, ik: usize, out: &mut Vec<f64>) {
         let (p, q) = (&self.eri.pairs()[ib], &self.eri.pairs()[ik]);
-        let deg = (if p.a == p.b { 1.0 } else { 2.0 })
-            * (if q.a == q.b { 1.0 } else { 2.0 })
-            * (if ib == ik { 1.0 } else { 2.0 });
+        let deg = p.degeneracy(q, ib == ik);
         let s = 0.5 * deg;
         let (n, d) = (self.n, &self.d);
         out.clear();
@@ -221,9 +219,7 @@ pub fn eri_hessian_and_fock(
             let h3 = deriv::second_contracted_and_first(eri.pair(ib), eri.pair(ik), gamma, w, d1);
             let atoms = lp.atoms(p, q);
             add_hessian(h, m, &h3, &atoms);
-            let deg = (if p.a == p.b { 1.0 } else { 2.0 })
-                * (if q.a == q.b { 1.0 } else { 2.0 })
-                * (if ib == ik { 1.0 } else { 2.0 });
+            let deg = p.degeneracy(q, ib == ik);
             digest_first(&lp, p, q, &atoms, &(0..natm), deg, d1, jt, kt);
         },
         |a, b| {
@@ -282,9 +278,7 @@ pub fn eri_fock_derivatives(
                 return;
             }
             deriv::first(eri.pair(ib), eri.pair(ik), w, d1);
-            let deg = (if p.a == p.b { 1.0 } else { 2.0 })
-                * (if q.a == q.b { 1.0 } else { 2.0 })
-                * (if ib == ik { 1.0 } else { 2.0 });
+            let deg = p.degeneracy(q, ib == ik);
             digest_first(&lp, p, q, &at, &atoms, deg, d1, jt, kt);
         },
         |a, b| {

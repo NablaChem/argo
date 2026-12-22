@@ -222,7 +222,7 @@ fn one_electron(
     d: &Mat<f64>,
     w: &Mat<f64>,
 ) -> (Mat<f64>, Vec<Vec<Mat<f64>>>, Vec<Vec<Mat<f64>>>) {
-    let hess = one_deriv::second_contracted(mol, basis, d, w) + one_deriv::nuclear_repulsion_hessian(mol);
+    let hess = super::grad::one_electron_hessian(mol, basis, d, w);
     let (s1, h1) = one_deriv::first(mol, basis);
     let s1 = s1.iter().map(|s| o.overlap(s)).collect();
     let channels = o.channels().len();

@@ -2,9 +2,11 @@
 //! three-index integrals (P|μν), computed again whenever they are needed, with the screening of
 //! `ints.eri.df` (so the fitted energy is the same).
 
-use faer::{Mat, Side};
+use faer::linalg::triangular_solve::{solve_lower_triangular_in_place, solve_upper_triangular_in_place};
+use faer::{Mat, MatMut, Side};
 
 use super::eri::{Pair, quartet};
+use super::eri_df::{AuxMetric, metric};
 use super::{Basis, Direct, EriWork, SECONDS_PER_FLOP};
 use crate::planner::{Edge, Eri, EriLayout, EriShape, Estimate, Kind, PlanCtx, RunCtx, Shape, Value};
 
@@ -25,35 +27,8 @@ pub struct DfDirect {
 
 impl DfDirect {
     pub fn new(basis: &Basis, aux: &Basis, threshold: f64) -> Result<DfDirect, String> {
-        let ap: Vec<Pair> = (0..aux.shells.len()).map(|p| Pair::with_unit(aux, p)).collect();
-        let astart: Vec<usize> = aux.shells.iter().map(|s| s.start).collect();
-        let aatom: Vec<usize> = aux.shells.iter().map(|s| s.atom).collect();
-        let na = aux.nbf;
-        let rows = crate::par::map(ap.len(), |p| {
-            let (mut w, mut block) = (EriWork::default(), Vec::new());
-            let mut row = Vec::new();
-            for q in 0..=p {
-                quartet(&ap[p], &ap[q], &mut w, &mut block);
-                row.extend_from_slice(&block);
-            }
-            row
-        });
-        let mut v = Mat::<f64>::zeros(na, na);
-        for (p, row) in rows.iter().enumerate() {
-            let mut x = row.iter();
-            for q in 0..=p {
-                for i in 0..ap[p].nfunc().0 {
-                    for j in 0..ap[q].nfunc().0 {
-                        let x = *x.next().unwrap();
-                        v[(astart[p] + i, astart[q] + j)] = x;
-                        v[(astart[q] + j, astart[p] + i)] = x;
-                    }
-                }
-            }
-        }
-        let qaux = (0..ap.len())
-            .map(|p| (0..ap[p].nfunc().0).map(|i| v[(astart[p] + i, astart[p] + i)]).fold(0.0, f64::max).sqrt())
-            .collect();
+        let AuxMetric { pairs: ap, start: astart, v, bounds: qaux } = metric(aux);
+        let aatom = aux.shells.iter().map(|s| s.atom).collect();
         let l = v
             .llt(Side::Lower)
             .map_err(|_| "fitted derivatives need a positive definite auxiliary metric".to_string())?
@@ -66,10 +41,17 @@ impl DfDirect {
             astart,
             aatom,
             qaux,
-            naux: na,
+            naux: aux.nbf,
             l,
             threshold,
         })
+    }
+
+    /// x ← V⁻¹ x over the auxiliary index (rows).
+    pub(crate) fn solve_metric(&self, mut x: MatMut<f64>) {
+        let par = faer::get_global_parallelism();
+        solve_lower_triangular_in_place(self.l.as_ref(), x.as_mut(), par);
+        solve_upper_triangular_in_place(self.l.transpose(), x, par);
     }
 
     /// Orbital shell pairs kept with auxiliary shell p.

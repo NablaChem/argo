@@ -340,6 +340,7 @@ fn on_grids(inputs: &[&Value], ctx: &mut RunCtx) -> Result<ScfResult, String> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::routes::Route;
     use super::*;
     use crate::planner::{Model, Planner, Steering};
 
@@ -503,14 +504,11 @@ mod tests {
     /// The target by a route, whatever the planner would choose; `None` if there is no such plan.
     fn run(request: &crate::input::Request, route: &str, target: Kind) -> Option<Value> {
         let edges = crate::edges();
-        let forbid = edges.iter().filter(|e| e.output() == Kind::Scf && e.id() != "hf.scf" && e.id() != route);
-        let forbid = forbid.map(|e| e.id().into()).collect();
-        let steering = Steering { force: vec![route.into()], forbid };
-        let planner = Planner::new(&edges, Accuracy::Spectroscopic, 4_000_000_000, &steering).unwrap();
-        let given = request.given().unwrap();
-        let shapes: Vec<_> = given.iter().map(|(k, v)| (*k, v.shape())).collect();
-        let plan = planner.solve(&shapes, &[target]).ok()?;
-        Some(planner.execute(&plan, given).unwrap().remove(0).1)
+        let other = edges.iter().filter(|e| e.output() == Kind::Scf && e.id() != "hf.scf" && e.id() != route);
+        let forbid: Vec<_> = other.map(|e| e.id()).collect();
+        let accuracy = Accuracy::Spectroscopic;
+        let route = Route { force: &[route], forbid: &forbid, memory: 4_000_000_000, ..Route::at(accuracy) };
+        Some(route.solve(request, target)?.unwrap().value)
     }
 
     /// Estimated seconds of every SCF route (`hf.jk.direct` inside `hf.scf`) and the planner's choice,

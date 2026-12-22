@@ -5,6 +5,7 @@
 //! the dense Hessian routes fail (issue #2). The routes differ in the signs and rounding of the
 //! orbitals, on which it depends whether the mode is found.
 
+use super::routes::Route;
 use crate::planner::{Accuracy, Kind, Planner, Shape, Steering, Value};
 
 /// Method and basis, charge and multiplicity, element, bond length (Å). Chosen because the analysis
@@ -25,17 +26,8 @@ fn run(
 ) -> Option<Result<Value, String>> {
     let (method, state, x, r) = case;
     let request = crate::input::parse(&format!("{method}\n- energy\n{state}\n{x} 0 0 0\n{x} 0 0 {r}\n")).unwrap();
-    let edges = crate::edges();
-    let steering = Steering { force: force.iter().map(|s| s.to_string()).collect(), ..Steering::default() };
-    let planner = Planner::new(&edges, accuracy, 4 << 30, &steering).unwrap();
-    let mut given = request.given().unwrap();
-    if !given.iter().any(|(k, _)| *k == Kind::AuxBasis) {
-        let aux = crate::integrals::Basis::new(&request.molecule, crate::integrals::JKFIT).unwrap();
-        given.push((Kind::AuxBasis, Value::Basis(aux)));
-    }
-    let shapes: Vec<_> = given.iter().map(|(k, v)| (*k, v.shape())).collect();
-    let plan = planner.solve(&shapes, &[target]).ok()?;
-    Some(planner.execute(&plan, given).map(|mut out| out.remove(0).1))
+    let route = Route { force, memory: 4 << 30, fitting: true, ..Route::at(accuracy) };
+    Some(route.solve(&request, target)?.map(|solution| solution.value))
 }
 
 #[test]

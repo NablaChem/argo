@@ -4,6 +4,7 @@ use faer::Mat;
 
 use super::jk_s8::jk_s8;
 use super::linalg::{pair, sym_from_accumulator};
+use super::routes::Route;
 use crate::input::{Molecule, Reference};
 use crate::planner::{Accuracy, Eri, Kind, Planner, Steering, Value};
 
@@ -132,21 +133,13 @@ fn direct_jk_matches_stored_integrals() {
 #[test]
 fn integrals_are_computed_on_demand_when_storing_them_does_not_fit() {
     let request = crate::input::parse(WATER).unwrap();
-    let edges = crate::edges();
     let mut energies = Vec::new();
     for (memory, eri_edge, jk_edge) in
         [(u64::MAX, "ints.eri.s8.hgp", "hf.jk.s8"), (4_000_000, "ints.eri.direct", "hf.jk.direct")]
     {
-        let steering =
-            Steering { forbid: vec!["ints.eri.df".into(), "ints.eri.df.direct".into()], ..Steering::default() };
-        let planner = Planner::new(&edges, Accuracy::Chemical, memory, &steering).unwrap();
-        let given = request.given().unwrap();
-        let shapes: Vec<_> = given.iter().map(|(k, v)| (*k, v.shape())).collect();
-        let plan = planner.solve(&shapes, &[Kind::Scf]).unwrap();
-        let ids = plan.ids();
+        let forbid = &["ints.eri.df", "ints.eri.df.direct"];
+        let (r, ids) = Route { forbid, memory, ..Route::at(Accuracy::Chemical) }.scf(&request);
         assert!(ids.contains(&eri_edge) && ids.contains(&jk_edge), "memory {memory}: {ids:?}");
-        let out = planner.execute(&plan, given).unwrap();
-        let Value::Scf(r) = &out[0].1 else { panic!() };
         energies.push(r.energy);
     }
     let reference = crate::reference::load("hf").into_iter().find(|c| c.name == "water-cc-pvtz").unwrap();
@@ -199,17 +192,10 @@ fn atomic_density_guess_is_chosen_and_converges_faster_than_the_core_guess() {
 
 fn atomic_density_guess_converges_faster(water: &str) {
     let request = crate::input::parse(water).unwrap();
-    let edges = crate::edges();
     let mut runs = Vec::new();
-    for force in [vec![], vec!["hf.guess.core".to_string()]] {
-        let steering = Steering { force, forbid: vec!["ints.eri.df".into()] };
-        let planner = Planner::new(&edges, Accuracy::Chemical, u64::MAX, &steering).unwrap();
-        let given = request.given().unwrap();
-        let shapes: Vec<_> = given.iter().map(|(k, v)| (*k, v.shape())).collect();
-        let plan = planner.solve(&shapes, &[Kind::Scf]).unwrap();
-        let sad = plan.ids().contains(&"hf.guess.sad");
-        let out = planner.execute(&plan, given).unwrap();
-        let Value::Scf(r) = &out[0].1 else { panic!() };
+    for force in [&[][..], &["hf.guess.core"]] {
+        let (r, ids) = Route { force, forbid: &["ints.eri.df"], ..Route::at(Accuracy::Chemical) }.scf(&request);
+        let sad = ids.contains(&"hf.guess.sad");
         runs.push((sad, r.iterations, r.energy));
     }
     assert!(runs[0].0 && !runs[1].0, "{water}: {runs:?}");
@@ -260,14 +246,8 @@ fn plan_graph_shows_how_often_the_scf_repeats_its_inner_step() {
 fn rhf_matches_the_reference_codes() {
     let cases = crate::reference::load("hf");
     let mut report = crate::reference::Report::new("hf", &cases);
-    let edges = crate::edges();
-    let planner = Planner::new(&edges, Accuracy::Spectroscopic, u64::MAX, &Steering::default()).unwrap();
     for case in &cases {
-        let given = case.request().given().unwrap();
-        let shapes: Vec<_> = given.iter().map(|(k, v)| (*k, v.shape())).collect();
-        let plan = planner.solve(&shapes, &[Kind::Scf]).unwrap();
-        let out = planner.execute(&plan, given).unwrap();
-        let Value::Scf(r) = &out[0].1 else { panic!() };
+        let (r, _) = Route::at(Accuracy::Spectroscopic).scf(&case.request());
         report.compare(case, "energy", r.energy);
         report.compare(case, "nuclear_repulsion", r.enuc);
         report.compare(case, "one_electron_energy", r.e_one);
@@ -282,17 +262,11 @@ fn rhf_matches_the_reference_codes() {
 /// used. For every reference: the error is against the exact energy of the spectroscopic plan.
 #[test]
 fn fitted_integrals_are_used_for_chemical_but_not_for_spectroscopic_accuracy() {
-    let edges = crate::edges();
     for water in every_reference(&WATER.replace("cc-pvtz", "cc-pvqz")) {
         let request = crate::input::parse(&water).unwrap();
-        let shapes: Vec<_> = request.given().unwrap().iter().map(|(k, v)| (*k, v.shape())).collect();
         let energy = |accuracy| {
-            let planner = Planner::new(&edges, accuracy, u64::MAX, &Steering::default()).unwrap();
-            let plan = planner.solve(&shapes, &[Kind::Scf]).unwrap();
-            let fitted = plan.ids().contains(&"hf.jk.df");
-            let out = planner.execute(&plan, request.given().unwrap()).unwrap();
-            let Value::Scf(r) = &out[0].1 else { panic!() };
-            (fitted, r.energy)
+            let (r, ids) = Route::at(accuracy).scf(&request);
+            (ids.contains(&"hf.jk.df"), r.energy)
         };
         let (fitted, exact) = energy(Accuracy::Spectroscopic);
         assert!(!fitted, "{water}");
@@ -356,15 +330,8 @@ fn pivoted_cholesky_reproduces_a_low_rank_density() {
 #[test]
 fn refined_fitted_scf_reaches_the_exact_energy_in_few_exact_builds() {
     let request = crate::input::parse(&WATER.replace("cc-pvtz", "cc-pvqz")).unwrap();
-    let edges = crate::edges();
     for route in ["hf.scf.df_refined", "hf.scf.df_refined.grid"] {
-        let steering = Steering { force: vec![route.into()], ..Steering::default() };
-        let planner = Planner::new(&edges, Accuracy::Spectroscopic, u64::MAX, &steering).unwrap();
-        let given = request.given().unwrap();
-        let shapes: Vec<_> = given.iter().map(|(k, v)| (*k, v.shape())).collect();
-        let plan = planner.solve(&shapes, &[Kind::Scf]).unwrap();
-        let out = planner.execute(&plan, given).unwrap();
-        let Value::Scf(r) = &out[0].1 else { panic!() };
+        let (r, _) = Route { force: &[route], ..Route::at(Accuracy::Spectroscopic) }.scf(&request);
         let reference = crate::reference::load("hf").into_iter().find(|c| c.name == "water-cc-pvqz").unwrap();
         assert!((r.energy - reference.value("energy", "pyscf")).abs() < 1e-9, "{}", r.energy);
         assert!(r.iterations <= 4, "{} exact builds", r.iterations);

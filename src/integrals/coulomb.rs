@@ -17,7 +17,7 @@ use std::sync::OnceLock;
 use super::boys::boys as boys_one;
 use super::eri::Direct;
 use super::lanes::{LANES, Lanes, NMAX, Real, V, boys};
-use super::recur::{NONE, index, ncart, ncum, sph_rows, tables};
+use super::recur::{Recurrence, index, ncart, ncum, recurrence, sph_rows, tables};
 use super::{Basis, PairInfo};
 
 /// Highest angular momentum of a basis function: [p|q] then needs R up to 4 times this, which the
@@ -523,54 +523,6 @@ impl<T: Real> Part<T> {
             *v = V::default();
         }
     }
-}
-
-/// A step of the recurrence: R^(n)_e for n < `orders` from orders n + 1 at `from` and `low`.
-struct Step {
-    to: usize,
-    from: usize,
-    low: usize,
-    count: f64,
-    axis: usize,
-    orders: usize,
-}
-
-/// R up to |e| = l; the orders n ≤ l − |e| of an e are next to each other.
-struct Recurrence {
-    l: usize,
-    steps: Vec<Step>,
-    at: Vec<usize>,
-    size: usize,
-}
-
-fn recurrence(l: usize) -> &'static Recurrence {
-    static R: OnceLock<Vec<Recurrence>> = OnceLock::new();
-    &R.get_or_init(|| {
-        let t = tables();
-        (0..=4 * LMAX)
-            .map(|l| {
-                let (mut at, mut size) = (Vec::new(), 0);
-                for e in 0..ncum(l + 1) {
-                    at.push(size);
-                    size += l + 1 - t.level[e] as usize;
-                }
-                let steps = (1..ncum(l + 1))
-                    .map(|e| {
-                        let axis = t.dir[e] as usize;
-                        Step {
-                            to: at[e],
-                            from: at[t.m1[e] as usize],
-                            low: if t.m2[e] == NONE { 0 } else { at[t.m2[e] as usize] },
-                            count: (t.comp[e][axis] - 1) as f64,
-                            axis,
-                            orders: l + 1 - t.level[e] as usize,
-                        }
-                    })
-                    .collect();
-                Recurrence { l, steps, at, size }
-            })
-            .collect()
-    })[l]
 }
 
 /// Where R_{p+q} is, for [q up to level lq][p up to level lp].

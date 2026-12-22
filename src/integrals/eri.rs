@@ -413,6 +413,14 @@ pub struct PairInfo {
     pub bound: f64,
 }
 
+impl PairInfo {
+    /// Quartets equal to (self|q) by permutation of its shells, with it; `same`: both are one pair.
+    pub fn degeneracy(&self, q: &PairInfo, same: bool) -> f64 {
+        let two = |equal: bool| if equal { 1.0 } else { 2.0 };
+        two(self.a == self.b) * two(q.a == q.b) * two(same)
+    }
+}
+
 /// Two-electron integrals computed on demand: all shell pairs with significant primitive pairs,
 /// sorted by decreasing Schwarz bound, so a loop over pairs can stop at the first negligible one.
 ///

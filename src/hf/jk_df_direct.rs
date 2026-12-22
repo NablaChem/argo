@@ -9,7 +9,7 @@
 //! columns at a time, a pass each (K is a sum over the columns of C).
 
 use faer::linalg::matmul::matmul;
-use faer::linalg::triangular_solve::{solve_lower_triangular_in_place, solve_upper_triangular_in_place};
+use faer::linalg::triangular_solve::solve_lower_triangular_in_place;
 use faer::{Accum, Mat, MatMut, MatRef, Par};
 
 use super::linalg::pivoted_cholesky;
@@ -123,8 +123,7 @@ pub fn jk_df_direct(t: &DfDirect, d: &Mat<f64>, memory: u64) -> (Mat<f64>, Mat<f
     }
     // c = V⁻¹ d; J = Σ_P c_P T_P.
     let mut cv = Mat::from_fn(na, 1, |p, _| dvec[p]);
-    solve_lower_triangular_in_place(t.l.as_ref(), cv.as_mut(), par);
-    solve_upper_triangular_in_place(t.l.transpose(), cv.as_mut(), par);
+    t.solve_metric(cv.as_mut());
     let (j, _, _) = crate::par::accumulate(
         nshell,
         || (Mat::<f64>::zeros(n, n), EriWork::default(), Vec::new()),

@@ -19,8 +19,8 @@ use super::derivs::{densities, eri_gradient, eri_hessian_and_fock};
 use super::df_derivs::Fitting;
 use super::linalg::dot;
 use super::{ScfResult, mo_ints, response};
-use crate::input::Reference;
-use crate::integrals::one_deriv;
+use crate::input::{Molecule, Reference};
+use crate::integrals::{Basis, one_deriv};
 use crate::planner::{Edge, Estimate, Kind, Model, PlanCtx, RunCtx, Shape, Value};
 
 /// Derivative contributions below this share of the integral threshold are skipped.
@@ -101,15 +101,7 @@ impl Edge for GradExact {
         let (s1, h1) = one_deriv::first(mol, basis);
         let spins = spins.as_ref().map(|[a, b]| [a, b]);
         let two = eri_gradient(basis, &d, spins, natm, DERIV_SCREEN * ctx.accuracy().integral_threshold());
-        let nuc = one_deriv::nuclear_repulsion_gradient(mol);
-        let gradient = (0..natm)
-            .map(|a| {
-                std::array::from_fn(|k| {
-                    let x = 3 * a + k;
-                    dot(&d, &h1[x]) - dot(&w, &s1[x]) + two[x] + nuc[a][k]
-                })
-            })
-            .collect();
+        let gradient = with_one_electron(mol, &d, &w, &s1, &h1, &two);
         Ok(Value::Gradient { energy: r.energy, gradient, model: Model::Exact })
     }
 }
@@ -165,7 +157,7 @@ impl Edge for HessExact {
         let threshold = DERIV_SCREEN * ctx.accuracy().integral_threshold();
         let t = std::time::Instant::now();
         let (d, w) = densities(&r.mo_coeff, &r.mo_energy, r.nocc);
-        let mut hess = one_deriv::second_contracted(mol, basis, &d, &w) + one_deriv::nuclear_repulsion_hessian(mol);
+        let mut hess = one_electron_hessian(mol, basis, &d, &w);
         let (s1, h1) = one_deriv::first(mol, basis);
         ctx.progress(&format!("  one-electron derivatives {:.2} s", t.elapsed().as_secs_f64()));
         let t = std::time::Instant::now();
@@ -277,15 +269,7 @@ impl Edge for GradDf {
         let cmats: Vec<&Mat<f64>> = cs.iter().map(|c| c.0).collect();
         let fs = fit.fitted(&cs, false, false);
         let two = fit.gradient(&fs, &cmats, &d, natm, DERIV_SCREEN * threshold);
-        let nuc = one_deriv::nuclear_repulsion_gradient(mol);
-        let gradient = (0..natm)
-            .map(|a| {
-                std::array::from_fn(|k| {
-                    let x = 3 * a + k;
-                    dot(&d, &h1[x]) - dot(&w, &s1[x]) + two[x] + nuc[a][k]
-                })
-            })
-            .collect();
+        let gradient = with_one_electron(mol, &d, &w, &s1, &h1, &two);
         Ok(Value::Gradient { energy: r.energy, gradient, model: Model::Fitted })
     }
 }
@@ -318,7 +302,7 @@ impl Edge for HessDf {
         let (c, nocc) = (&r.mo_coeff, r.nocc);
         let t = std::time::Instant::now();
         let (d, w) = densities(c, &r.mo_energy, nocc);
-        let mut hess = one_deriv::second_contracted(mol, basis, &d, &w) + one_deriv::nuclear_repulsion_hessian(mol);
+        let mut hess = one_electron_hessian(mol, basis, &d, &w);
         let (s1, h1) = one_deriv::first(mol, basis);
         ctx.progress(&format!("  one-electron derivatives {:.2} s", t.elapsed().as_secs_f64()));
         let t = std::time::Instant::now();
@@ -343,6 +327,29 @@ impl Edge for HessDf {
         ctx.progress(&format!("  response {:.2} s", t.elapsed().as_secs_f64()));
         Ok(Value::Hessian { energy: r.energy, hessian: hess, model: Model::Fitted })
     }
+}
+
+/// The energy gradient from its two-electron part `two` (x = 3·atom + direction) and the derivatives
+/// of overlap and core Hamiltonian.
+fn with_one_electron(
+    mol: &Molecule,
+    d: &Mat<f64>,
+    w: &Mat<f64>,
+    s1: &[Mat<f64>],
+    h1: &[Mat<f64>],
+    two: &[f64],
+) -> Vec<[f64; 3]> {
+    let nuclear = one_deriv::nuclear_repulsion_gradient(mol);
+    let of = |a: usize, k: usize| {
+        let x = 3 * a + k;
+        dot(d, &h1[x]) - dot(w, &s1[x]) + two[x] + nuclear[a][k]
+    };
+    (0..mol.natm()).map(|a| std::array::from_fn(|k| of(a, k))).collect()
+}
+
+/// The part of the Hessian at fixed orbitals that has no two-electron integrals.
+pub(super) fn one_electron_hessian(mol: &Molecule, basis: &Basis, d: &Mat<f64>, w: &Mat<f64>) -> Mat<f64> {
+    one_deriv::second_contracted(mol, basis, d, w) + one_deriv::nuclear_repulsion_hessian(mol)
 }
 
 /// The total density D, the energy-weighted density W and, for open shells, the densities of the

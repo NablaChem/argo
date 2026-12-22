@@ -12,7 +12,6 @@
 //! the fit: not for spectroscopic.
 
 use faer::linalg::matmul::matmul;
-use faer::linalg::triangular_solve::{solve_lower_triangular_in_place, solve_upper_triangular_in_place};
 use faer::{Accum, Mat, MatMut, MatRef, Par, Scale};
 
 use crate::integrals::eri_grid::{DfGrid, ExchangeGrid, Fitted, Values, near, weighted};
@@ -143,10 +142,8 @@ pub fn coulomb(t: &DfGrid, d: &Mat<f64>) -> Mat<f64> {
         dv
     });
     let dv = parts.concat();
-    let par = faer::get_global_parallelism();
     let mut c = Mat::from_fn(df.naux, 1, |p, _| dv[p]);
-    solve_lower_triangular_in_place(df.l.as_ref(), c.as_mut(), par);
-    solve_upper_triangular_in_place(df.l.transpose(), c.as_mut(), par);
+    df.solve_metric(c.as_mut());
     let (jp, ..) = crate::par::accumulate(
         nshell,
         || (vec![0.0; dp.len()], EriWork::default(), Vec::new(), Vec::new()),

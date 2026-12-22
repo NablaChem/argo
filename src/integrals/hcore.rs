@@ -6,8 +6,8 @@
 use std::f64::consts::PI;
 
 use super::boys::boys;
-use super::overlap::one_electron;
-use super::recur::{hrr, ncum, tables};
+use super::overlap::{PrimPair, one_electron};
+use super::recur::{attraction, hrr, ncum};
 use crate::planner::{Edge, Estimate, Kind, PlanCtx, RunCtx, Shape, Value};
 
 /// Seconds per unit of pair work and atom, single core.
@@ -48,10 +48,10 @@ impl Edge for Hcore {
 pub fn hcore(mol: &crate::input::Molecule, basis: &super::Basis) -> faer::Mat<f64> {
     let nuclei: Vec<(f64, [f64; 3])> =
         mol.charges().iter().zip(&mol.coords_bohr).map(|(&z, c)| (z as f64, *c)).collect();
-    let t = tables();
     let (mut v, mut acc, mut h0, mut h1) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     let mut f = [0.0; 33];
-    let nuclear = |a: &super::Shell, b: &super::Shell, ea: f64, eb: f64, ex: f64, block: &mut [f64]| {
+    let nuclear = |a: &super::Shell, b: &super::Shell, pp: &PrimPair, block: &mut [f64]| {
+        let (ea, eb, ex) = (pp.alpha, pp.beta, pp.ex);
         let p = ea + eb;
         let l = a.l + b.l;
         let ms = l + 1;
@@ -69,25 +69,7 @@ pub fn hcore(mol: &crate::input::Molecule, basis: &super::Basis) -> faer::Mat<f6
             for m in 0..=l {
                 v[m] = pref * f[m];
             }
-            // [e+1_i]^(m) = PA_i [e]^(m) − PC_i [e]^(m+1) + e_i/(2p) ([e−1_i]^(m) − [e−1_i]^(m+1)).
-            for le in 1..=l {
-                for e in ncum(le)..ncum(le + 1) {
-                    let i = t.dir[e] as usize;
-                    let s = t.m1[e] as usize * ms;
-                    let o = e * ms;
-                    let n = t.comp[e][i] as usize - 1;
-                    for m in 0..=l - le {
-                        v[o + m] = pa[i] * v[s + m] - d[i] * v[s + m + 1];
-                    }
-                    if n > 0 {
-                        let s2 = t.m2[e] as usize * ms;
-                        let c = n as f64 * i2p;
-                        for m in 0..=l - le {
-                            v[o + m] += c * (v[s2 + m] - v[s2 + m + 1]);
-                        }
-                    }
-                }
-            }
+            attraction(l, pa, d, i2p, &mut v);
             for e in e0..e1 {
                 acc[e - e0] += v[e * ms];
             }
@@ -104,5 +86,5 @@ pub fn hcore(mol: &crate::input::Molecule, basis: &super::Basis) -> faer::Mat<f6
 /// The kinetic energy matrix on its own.
 #[cfg(test)]
 pub fn kinetic(basis: &super::Basis) -> faer::Mat<f64> {
-    one_electron(basis, |_, _, _, _, _, _| {}, true)
+    one_electron(basis, |_, _, _, _| {}, true)
 }

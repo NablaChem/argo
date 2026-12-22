@@ -123,25 +123,17 @@ pub fn hessian_response(
 
 #[cfg(test)]
 mod tests {
+    use crate::hf::routes::Route;
     use crate::input::Reference;
-    use crate::planner::{Accuracy, Kind, Planner, Steering, Value};
+    use crate::planner::{Accuracy, Kind, Value};
 
     /// The Hessian of water (no symmetry, cc-pVDZ) with its molecule solved as `reference`.
     fn hessian(reference: Reference, accuracy: Accuracy, force: &[&str]) -> faer::Mat<f64> {
         let text = "hf/cc-pvdz\n0 1\nO 0 0 0.1173\nH 0 0.7572 -0.4692\nH 0.1 -0.7572 -0.4692\n";
         let request = crate::input::parse(text).unwrap();
-        let mut given = request.given().unwrap();
-        for (_, v) in given.iter_mut() {
-            if let Value::Molecule(m) = v {
-                m.reference = reference;
-            }
-        }
-        let edges = crate::edges();
-        let steering = Steering { force: force.iter().map(|s| s.to_string()).collect(), ..Steering::default() };
-        let planner = Planner::new(&edges, accuracy, u64::MAX, &steering).unwrap();
-        let shapes: Vec<_> = given.iter().map(|(k, v)| (*k, v.shape())).collect();
-        let plan = planner.solve(&shapes, &[Kind::Hessian]).unwrap();
-        let Value::Hessian { hessian, .. } = planner.execute(&plan, given).unwrap().pop().unwrap().1 else { panic!() };
+        let route = Route { reference: Some(reference), force, ..Route::at(accuracy) };
+        let solution = route.solve(&request, Kind::Hessian).unwrap().unwrap();
+        let Value::Hessian { hessian, .. } = solution.value else { panic!() };
         hessian
     }
 

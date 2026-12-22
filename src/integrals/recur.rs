@@ -203,3 +203,79 @@ pub fn sph(src: &[f64], l: usize, pure: bool, outer: usize, inner: usize, out: &
         }
     }
 }
+
+/// A step of a vertical recurrence over components e and orders n: element e at `to`, for
+/// n < `orders`, from orders n and n + 1 of e − 1_axis at `from` and `count` times those of
+/// e − 2_axis at `low`.
+pub struct Step {
+    pub to: usize,
+    pub from: usize,
+    pub low: usize,
+    pub count: f64,
+    pub axis: usize,
+    pub orders: usize,
+}
+
+/// A vertical recurrence up to |e| = l: its steps, and where order 0 of each e is; the orders
+/// n ≤ l − |e| of an e are next to each other.
+pub struct Recurrence {
+    pub l: usize,
+    pub steps: Vec<Step>,
+    pub at: Vec<usize>,
+    pub size: usize,
+}
+
+pub fn recurrence(l: usize) -> &'static Recurrence {
+    static R: OnceLock<Vec<Recurrence>> = OnceLock::new();
+    &R.get_or_init(|| {
+        let t = tables();
+        (0..=LMAX)
+            .map(|l| {
+                let (mut at, mut size) = (Vec::new(), 0);
+                for e in 0..ncum(l + 1) {
+                    at.push(size);
+                    size += l + 1 - t.level[e] as usize;
+                }
+                let steps = (1..ncum(l + 1))
+                    .map(|e| {
+                        let axis = t.dir[e] as usize;
+                        Step {
+                            to: at[e],
+                            from: at[t.m1[e] as usize],
+                            low: if t.m2[e] == NONE { 0 } else { at[t.m2[e] as usize] },
+                            count: (t.comp[e][axis] - 1) as f64,
+                            axis,
+                            orders: l + 1 - t.level[e] as usize,
+                        }
+                    })
+                    .collect();
+                Recurrence { l, steps, at, size }
+            })
+            .collect()
+    })[l]
+}
+
+/// The vertical recurrence of the nuclear attraction [e|V_C|0]^(m) up to |e| = l: from [0]^(m) in
+/// `v[m]` to `v[e·(l + 1) + m]` for m ≤ l − |e|, with `pa` = P − A, `pc` = P − C, `i2p` = 1/(2p):
+/// [e+1_i]^(m) = PA_i [e]^(m) − PC_i [e]^(m+1) + e_i/(2p) ([e−1_i]^(m) − [e−1_i]^(m+1)).
+pub fn attraction(l: usize, pa: [f64; 3], pc: [f64; 3], i2p: f64, v: &mut [f64]) {
+    let (t, ms) = (tables(), l + 1);
+    for le in 1..=l {
+        for e in ncum(le)..ncum(le + 1) {
+            let i = t.dir[e] as usize;
+            let s = t.m1[e] as usize * ms;
+            let o = e * ms;
+            let n = t.comp[e][i] as usize - 1;
+            for m in 0..=l - le {
+                v[o + m] = pa[i] * v[s + m] - pc[i] * v[s + m + 1];
+            }
+            if n > 0 {
+                let s2 = t.m2[e] as usize * ms;
+                let c = n as f64 * i2p;
+                for m in 0..=l - le {
+                    v[o + m] += c * (v[s2 + m] - v[s2 + m + 1]);
+                }
+            }
+        }
+    }
+}

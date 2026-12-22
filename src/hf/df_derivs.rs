@@ -178,8 +178,7 @@ impl Fitting {
                     .sum()
             })
             .collect();
-        solve_lower_triangular_in_place(self.l.as_ref(), view_mut(&mut c, naux, 1), par);
-        solve_upper_triangular_in_place(self.l.transpose(), view_mut(&mut c, naux, 1), par);
+        self.solve_metric(view_mut(&mut c, naux, 1));
         cs.iter()
             .zip(ts)
             .map(|(&(cmat, nocc), (tpo, tvv))| {
@@ -353,211 +352,272 @@ impl Fitting {
         second: bool,
         threshold: f64,
     ) -> HessianPart {
-        let (n, naux) = (self.basis.nbf, self.naux);
-        let c = &fs[0].c;
-        let m = 3 * natm;
-        let mb = 3 * atoms.len();
-        let a0 = atoms.start;
         let pks: Vec<Vec<(usize, usize, f64)>> = fs.iter().map(|f| packed(f.nocc)).collect();
-        // ŵ of channel h starts at column off[h] of each coordinate's np.
-        let off: Vec<usize> = pks
-            .iter()
-            .scan(0, |s, pk| {
-                let o = *s;
-                *s += pk.len();
-                Some(o)
-            })
-            .collect();
-        let np = Self::packed_pairs(fs);
-        let par = faer::get_global_parallelism();
-        let cos: Vec<MatRef<f64>> = fs.iter().zip(cmats).map(|(f, c)| c.subcols(0, f.nocc)).collect();
+        let off = pks.iter().scan(0, |at, pk| Some(std::mem::replace(at, *at + pk.len()))).collect();
+        let batch = HessianBatch { fit: self, fs, cmats, d, natm, atoms, threshold, pks, off };
+        batch.part(second)
+    }
+}
 
-        // Orbital functions of each atom, a range (shells are grouped by atom).
-        let mut range = vec![(0usize, 0usize); natm];
-        for sh in &self.basis.shells {
+/// A batch of atoms of [`Fitting::hessian_part`]: each step of it a function.
+struct HessianBatch<'a> {
+    fit: &'a Fitting,
+    fs: &'a [Fitted],
+    cmats: &'a [&'a Mat<f64>],
+    d: &'a Mat<f64>,
+    natm: usize,
+    atoms: std::ops::Range<usize>,
+    threshold: f64,
+    /// Packed occupied pairs of every channel.
+    pks: Vec<Vec<(usize, usize, f64)>>,
+    /// ŵ of channel h starts at column off[h] of each coordinate's np.
+    off: Vec<usize>,
+}
+
+impl HessianBatch<'_> {
+    fn part(&self, second: bool) -> HessianPart {
+        let (fit, fs) = (self.fit, self.fs);
+        let (naux, mb, np) = (fit.naux, 3 * self.atoms.len(), Fitting::packed_pairs(fs));
+        let par = faer::get_global_parallelism();
+        let (mut hess, ga, mut dx, mut tx) = self.three_index(second);
+        let mut g: Vec<Mat<f64>> = ga.iter().zip(self.cmats).flat_map(|(ga, cm)| response_to_mo(cm, ga)).collect();
+        let (metric, dv) = self.metric(second);
+        hess += metric;
+        self.subtract_metric(&dv, view_mut(&mut dx, naux, mb), view_mut(&mut tx, naux, mb * np));
+        // û = L⁻¹ u, ŵ = L⁻¹ w.
+        solve_lower_triangular_in_place(fit.l.as_ref(), view_mut(&mut dx, naux, mb), par);
+        solve_lower_triangular_in_place(fit.l.as_ref(), view_mut(&mut tx, naux, mb * np), par);
+        self.add_fock(&mut g, view(&dx, naux, mb), &tx);
+        // The Hessian takes −Σ κ ŵᵀŵ: ŵ times √(κ/2) for the caller's −2 ŵᵀŵ.
+        for (hc, f) in fs.iter().enumerate() {
+            if f.weight != 2.0 {
+                let s = (0.5 * f.weight).sqrt();
+                for x in 0..mb {
+                    for v in
+                        &mut tx[(x * np + self.off[hc]) * naux..(x * np + self.off[hc] + self.pks[hc].len()) * naux]
+                    {
+                        *v *= s;
+                    }
+                }
+            }
+        }
+        HessianPart { hess, g, u: dx, w: tx }
+    }
+
+    /// Orbital functions of each atom, a range (shells are grouped by atom).
+    fn functions(&self) -> Vec<(usize, usize)> {
+        let mut range = vec![(0usize, 0usize); self.natm];
+        for sh in &self.fit.basis.shells {
             let (lo, hi) = (sh.start, sh.start + sh.nfunc());
             let r = &mut range[sh.atom];
             *r = if r.1 == r.0 { (lo, hi) } else { (r.0.min(lo), r.1.max(hi)) };
         }
         let total: usize = range.iter().map(|r| r.1 - r.0).sum();
-        assert_eq!(total, n, "orbital functions of an atom must be contiguous");
+        assert_eq!(total, self.fit.basis.nbf, "orbital functions of an atom must be contiguous");
+        range
+    }
 
-        // d^x (naux × m) and t^x (naux × m·np, packed and weighted), column-major; the Fock
-        // derivatives are gathered in the AO basis as GA^x = Σ_P X^x_P (c_P − Z_P), X^x_P =
-        // (P|μν)^x C_o, and G^x = Cᵀ GA^x at the end (per channel).
+    /// The terms of the three-index derivatives: the second ones of the Hessian (with `second`),
+    /// d^x (naux × m) and t^x (naux × m·np, packed and weighted), column-major, and the Fock
+    /// derivatives in the AO basis, GA^x = Σ_P X^x_P (c_P − Z_P) with X^x_P = (P|μν)^x C_o, per
+    /// channel (G^x = Cᵀ GA^x).
+    #[allow(clippy::type_complexity)]
+    fn three_index(&self, second: bool) -> (Mat<f64>, Vec<Vec<Mat<f64>>>, Vec<f64>, Vec<f64>) {
+        let (fit, fs) = (self.fit, self.fs);
+        let (n, naux, m, mb) = (fit.basis.nbf, fit.naux, 3 * self.natm, 3 * self.atoms.len());
+        let range = self.functions();
         let mut dx = vec![0.0; naux * mb];
-        let mut tx = vec![0.0; naux * mb * np];
-        let (h3c, ga) = {
-            let (odx, otx) = (crate::par::Disjoint::new(&mut dx), crate::par::Disjoint::new(&mut tx));
-            let zero_ga =
-                || -> Vec<Vec<Mat<f64>>> { fs.iter().map(|f| vec![Mat::<f64>::zeros(n, f.nocc); mb]).collect() };
-            let (h, ga, _, _, _) = crate::par::accumulate(
-                self.ap.len(),
-                || (vec![0.0; m * m], zero_ga(), Work::default(), Vec::new(), Vec::new()),
-                |(h, ga, w, gamma, d1), p| {
-                    let fp = self.nf(p);
-                    let g3 = if second { self.gamma3(p, fs, cmats, d) } else { Vec::new() };
-                    // R_k (one per function and direction): ∂(P|μν)/∂(center of μ)_k. The
-                    // derivative for an atom is R + Rᵀ over the rows of its functions, and for
-                    // the auxiliary center −(R + Rᵀ) (translational invariance).
-                    let mut r = vec![Mat::<f64>::zeros(n, n); 3 * fp];
-                    for ib in self.kept(p) {
-                        let pi = &self.orbital.pairs()[ib];
-                        if pi.bound * self.qaux[p] < threshold {
+        let mut tx = vec![0.0; naux * mb * Fitting::packed_pairs(fs)];
+        let (odx, otx) = (crate::par::Disjoint::new(&mut dx), crate::par::Disjoint::new(&mut tx));
+        let zero_ga = || -> Vec<Vec<Mat<f64>>> { fs.iter().map(|f| vec![Mat::zeros(n, f.nocc); mb]).collect() };
+        let (h, ga, ..) = crate::par::accumulate(
+            fit.ap.len(),
+            || (vec![0.0; m * m], zero_ga(), Work::default(), Vec::new(), Vec::new()),
+            |(h, ga, w, gamma, d1), p| {
+                let r = self.derivative_matrices(p, second.then_some(h), w, gamma, d1);
+                self.contract(p, &r, &range, ga, &odx, &otx);
+            },
+            |a, b| {
+                crate::par::add_into(&mut a.0, &b.0);
+                for (x, y) in a.1.iter_mut().flatten().zip(b.1.iter().flatten()) {
+                    *x += y;
+                }
+            },
+        );
+        drop((odx, otx));
+        (Mat::from_fn(m, m, |i, j| h[i * m + j]), ga, dx, tx)
+    }
+
+    /// R_k = ∂(P|μν)/∂(center of μ)_k of auxiliary shell p, one per direction and function. The
+    /// derivative for an atom is R + Rᵀ over the rows of its functions, and for the auxiliary
+    /// center −(R + Rᵀ) (translational invariance). With `h`, the second derivatives of the same
+    /// integrals are added there.
+    fn derivative_matrices(
+        &self,
+        p: usize,
+        mut h: Option<&mut Vec<f64>>,
+        w: &mut Work,
+        gamma: &mut Vec<f64>,
+        d1: &mut Vec<f64>,
+    ) -> Vec<Mat<f64>> {
+        let fit = self.fit;
+        let (n, fp, m) = (fit.basis.nbf, fit.nf(p), 3 * self.natm);
+        let g3 = if h.is_some() { fit.gamma3(p, self.fs, self.cmats, self.d) } else { Vec::new() };
+        let mut r = vec![Mat::<f64>::zeros(n, n); 3 * fp];
+        for ib in fit.kept(p) {
+            let pi = &fit.orbital.pairs()[ib];
+            if pi.bound * fit.qaux[p] < self.threshold {
+                continue;
+            }
+            if let Some(h) = h.as_deref_mut() {
+                fit.gamma_block(ib, p, &g3, gamma);
+                let h9 = deriv::second_contracted_and_first(fit.orbital.pair(ib), &fit.ap[p], gamma, w, d1);
+                add_hessian(h, m, &h9, &fit.atoms(ib, p));
+            } else {
+                deriv::first(fit.orbital.pair(ib), &fit.ap[p], w, d1);
+            }
+            let nq = pi.nfa * pi.nfb * fp;
+            for k in 0..3 {
+                let (da, db) = (&d1[k * nq..][..nq], &d1[(3 + k) * nq..][..nq]);
+                for i in 0..pi.nfa {
+                    for j in 0..pi.nfb {
+                        let (mu, nu) = (pi.start_a + i, pi.start_b + j);
+                        for pf in 0..fp {
+                            let idx = (i * pi.nfb + j) * fp + pf;
+                            let rk = &mut r[k * fp + pf];
+                            rk[(mu, nu)] += da[idx];
+                            // Within one shell the block holds both orders already.
+                            if pi.a != pi.b {
+                                rk[(nu, mu)] += db[idx];
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        r
+    }
+
+    /// Contracts the derivatives `r` of auxiliary shell p with the occupied orbitals: its rows of d^x
+    /// and t^x, and its share of GA^x (`ga`).
+    fn contract(
+        &self,
+        p: usize,
+        r: &[Mat<f64>],
+        range: &[(usize, usize)],
+        ga: &mut [Vec<Mat<f64>>],
+        odx: &crate::par::Disjoint<f64>,
+        otx: &crate::par::Disjoint<f64>,
+    ) {
+        let HessianBatch { fit, fs, natm, atoms, .. } = self;
+        let (natm, a0, c) = (*natm, atoms.start, &fs[0].c);
+        let (n, naux, fp, np) = (fit.basis.nbf, fit.naux, fit.nf(p), Fitting::packed_pairs(fs));
+        let cos: Vec<MatRef<f64>> = fs.iter().zip(self.cmats).map(|(f, c)| c.subcols(0, f.nocc)).collect();
+        let ap_atom = fit.aatom[p];
+        let mut bufs: Vec<ChannelBufs> = fs
+            .iter()
+            .map(|f| {
+                let no = f.nocc;
+                (Mat::zeros(n, no), Mat::zeros(n, no), Mat::zeros(no, no), vec![Mat::zeros(no, no); natm])
+            })
+            .collect();
+        for pf in 0..fp {
+            let pg = fit.astart[p] + pf;
+            let wms: Vec<Mat<f64>> = fs
+                .iter()
+                .map(|f| {
+                    let nocc = f.nocc;
+                    Mat::from_fn(
+                        nocc,
+                        nocc,
+                        |i, j| if i == j { c[pg] } else { 0.0 } - f.zpo[(i * nocc + j) * naux + pg],
+                    )
+                })
+                .collect();
+            for k in 0..3 {
+                let rk = &r[k * fp + pf];
+                for (hc, (y1, y2, mm, tt)) in bufs.iter_mut().enumerate() {
+                    let (co, wm, nocc) = (cos[hc], &wms[hc], fs[hc].nocc);
+                    matmul(y1.as_mut(), Accum::Replace, rk, co, 1.0, Par::Seq);
+                    for (a, &(lo, hi)) in range.iter().enumerate() {
+                        if !atoms.contains(&a) {
                             continue;
                         }
-                        if second {
-                            self.gamma_block(ib, p, &g3, gamma);
-                            let h9 =
-                                deriv::second_contracted_and_first(self.orbital.pair(ib), &self.ap[p], gamma, w, d1);
-                            add_hessian(h, m, &h9, &self.atoms(ib, p));
-                        } else {
-                            deriv::first(self.orbital.pair(ib), &self.ap[p], w, d1);
+                        let x = 3 * (a - a0) + k;
+                        if hi == lo {
+                            tt[a].fill(0.0);
+                            continue;
                         }
-                        let nq = pi.nfa * pi.nfb * fp;
-                        for k in 0..3 {
-                            let (da, db) = (&d1[k * nq..][..nq], &d1[(3 + k) * nq..][..nq]);
-                            for i in 0..pi.nfa {
-                                for j in 0..pi.nfb {
-                                    let (mu, nu) = (pi.start_a + i, pi.start_b + j);
-                                    for pf in 0..fp {
-                                        let idx = (i * pi.nfb + j) * fp + pf;
-                                        let rk = &mut r[k * fp + pf];
-                                        rk[(mu, nu)] += da[idx];
-                                        // Within one shell the block holds both orders already.
-                                        if pi.a != pi.b {
-                                            rk[(nu, mu)] += db[idx];
-                                        }
-                                    }
-                                }
+                        let (ca, ya) = (co.subrows(lo, hi - lo), y1.subrows(lo, hi - lo));
+                        // t^x = M + Mᵀ with M = C_o[a]ᵀ (R C_o)[a].
+                        matmul(mm.as_mut(), Accum::Replace, ca.transpose(), ya, 1.0, Par::Seq);
+                        tt[a] = Mat::from_fn(nocc, nocc, |i, j| mm[(i, j)] + mm[(j, i)]);
+                        // GA^x += (R C_o)[a] W on the rows of a, and R[a]ᵀ (C_o[a] W).
+                        let mut cw = Mat::<f64>::zeros(hi - lo, nocc);
+                        matmul(cw.as_mut(), Accum::Replace, ca, wm, 1.0, Par::Seq);
+                        let gx = &mut ga[hc][x];
+                        matmul(gx.as_mut().subrows_mut(lo, hi - lo), Accum::Add, ya, wm, 1.0, Par::Seq);
+                        matmul(gx.as_mut(), Accum::Add, rk.subrows(lo, hi - lo).transpose(), &cw, 1.0, Par::Seq);
+                    }
+                    // The auxiliary center: −(R + Rᵀ) C_o.
+                    if atoms.contains(&ap_atom) {
+                        matmul(y2.as_mut(), Accum::Replace, rk.transpose(), co, 1.0, Par::Seq);
+                        *y2 += &*y1;
+                        matmul(mm.as_mut(), Accum::Replace, co.transpose(), &*y1, 1.0, Par::Seq);
+                        let tp = &mut tt[ap_atom];
+                        for i in 0..nocc {
+                            for j in 0..nocc {
+                                tp[(i, j)] -= mm[(i, j)] + mm[(j, i)];
                             }
                         }
+                        matmul(ga[hc][3 * (ap_atom - a0) + k].as_mut(), Accum::Add, &*y2, wm, -1.0, Par::Seq);
                     }
-                    let ap_atom = self.aatom[p];
-                    let mut bufs: Vec<ChannelBufs> = fs
+                }
+                for a in atoms.clone() {
+                    let x = 3 * (a - a0) + k;
+                    let dsum: f64 = bufs
                         .iter()
-                        .map(|f| {
-                            let no = f.nocc;
-                            (Mat::zeros(n, no), Mat::zeros(n, no), Mat::zeros(no, no), vec![Mat::zeros(no, no); natm])
-                        })
-                        .collect();
-                    for pf in 0..fp {
-                        let pg = self.astart[p] + pf;
-                        let wms: Vec<Mat<f64>> = fs
-                            .iter()
-                            .map(|f| {
-                                let nocc = f.nocc;
-                                Mat::from_fn(
-                                    nocc,
-                                    nocc,
-                                    |i, j| if i == j { c[pg] } else { 0.0 } - f.zpo[(i * nocc + j) * naux + pg],
-                                )
-                            })
-                            .collect();
-                        for k in 0..3 {
-                            let rk = &r[k * fp + pf];
-                            for (hc, (y1, y2, mm, tt)) in bufs.iter_mut().enumerate() {
-                                let (co, wm, nocc) = (cos[hc], &wms[hc], fs[hc].nocc);
-                                matmul(y1.as_mut(), Accum::Replace, rk, co, 1.0, Par::Seq);
-                                for (a, &(lo, hi)) in range.iter().enumerate() {
-                                    if !atoms.contains(&a) {
-                                        continue;
-                                    }
-                                    let x = 3 * (a - a0) + k;
-                                    if hi == lo {
-                                        tt[a].fill(0.0);
-                                        continue;
-                                    }
-                                    let (ca, ya) = (co.subrows(lo, hi - lo), y1.subrows(lo, hi - lo));
-                                    // t^x = M + Mᵀ with M = C_o[a]ᵀ (R C_o)[a].
-                                    matmul(mm.as_mut(), Accum::Replace, ca.transpose(), ya, 1.0, Par::Seq);
-                                    tt[a] = Mat::from_fn(nocc, nocc, |i, j| mm[(i, j)] + mm[(j, i)]);
-                                    // GA^x += (R C_o)[a] W on the rows of a, and R[a]ᵀ (C_o[a] W).
-                                    let mut cw = Mat::<f64>::zeros(hi - lo, nocc);
-                                    matmul(cw.as_mut(), Accum::Replace, ca, wm, 1.0, Par::Seq);
-                                    let gx = &mut ga[hc][x];
-                                    matmul(gx.as_mut().subrows_mut(lo, hi - lo), Accum::Add, ya, wm, 1.0, Par::Seq);
-                                    matmul(
-                                        gx.as_mut(),
-                                        Accum::Add,
-                                        rk.subrows(lo, hi - lo).transpose(),
-                                        &cw,
-                                        1.0,
-                                        Par::Seq,
-                                    );
-                                }
-                                // The auxiliary center: −(R + Rᵀ) C_o.
-                                if atoms.contains(&ap_atom) {
-                                    matmul(y2.as_mut(), Accum::Replace, rk.transpose(), co, 1.0, Par::Seq);
-                                    *y2 += &*y1;
-                                    matmul(mm.as_mut(), Accum::Replace, co.transpose(), &*y1, 1.0, Par::Seq);
-                                    let tp = &mut tt[ap_atom];
-                                    for i in 0..nocc {
-                                        for j in 0..nocc {
-                                            tp[(i, j)] -= mm[(i, j)] + mm[(j, i)];
-                                        }
-                                    }
-                                    matmul(
-                                        ga[hc][3 * (ap_atom - a0) + k].as_mut(),
-                                        Accum::Add,
-                                        &*y2,
-                                        wm,
-                                        -1.0,
-                                        Par::Seq,
-                                    );
-                                }
-                            }
-                            for a in atoms.clone() {
-                                let x = 3 * (a - a0) + k;
-                                let dsum: f64 = bufs
-                                    .iter()
-                                    .zip(fs)
-                                    .map(|(b, f)| f.weight * (0..f.nocc).map(|i| b.3[a][(i, i)]).sum::<f64>())
-                                    .sum();
-                                // SAFETY: row pg of the column-major arrays is this item's alone.
-                                unsafe {
-                                    odx.write(x * naux + pg, dsum);
-                                    for (hc, b) in bufs.iter().enumerate() {
-                                        let t = &b.3[a];
-                                        for (ij, &(i, j, s)) in pks[hc].iter().enumerate() {
-                                            otx.write((x * np + off[hc] + ij) * naux + pg, s * t[(i, j)]);
-                                        }
-                                    }
-                                }
+                        .zip(*fs)
+                        .map(|(b, f)| f.weight * (0..f.nocc).map(|i| b.3[a][(i, i)]).sum::<f64>())
+                        .sum();
+                    // SAFETY: row pg of the column-major arrays is this item's alone.
+                    unsafe {
+                        odx.write(x * naux + pg, dsum);
+                        for (hc, b) in bufs.iter().enumerate() {
+                            let t = &b.3[a];
+                            for (ij, &(i, j, s)) in self.pks[hc].iter().enumerate() {
+                                otx.write((x * np + self.off[hc] + ij) * naux + pg, s * t[(i, j)]);
                             }
                         }
                     }
-                },
-                |a, b| {
-                    crate::par::add_into(&mut a.0, &b.0);
-                    for (x, y) in a.1.iter_mut().flatten().zip(b.1.iter().flatten()) {
-                        *x += y;
-                    }
-                },
-            );
-            (h, ga)
-        };
-        let mut g: Vec<Mat<f64>> = ga.iter().zip(cmats).flat_map(|(ga, cm)| response_to_mo(cm, ga)).collect();
-        let mut hess = Mat::from_fn(m, m, |i, j| h3c[i * m + j]);
+                }
+            }
+        }
+    }
 
-        // Metric: second derivatives with Γ2, and first derivatives ∂(P|Q)/∂P_k as dv[k] (P, Q).
-        let g2 = self.gamma2(fs);
-        let rows = crate::par::map(self.ap.len(), |p| {
+    /// Second derivatives of the metric with Γ2 (with `second`), and its first ones ∂(P|Q)/∂P_k as
+    /// dv[k] (P, Q).
+    fn metric(&self, second: bool) -> (Mat<f64>, Vec<Mat<f64>>) {
+        let fit = self.fit;
+        let (naux, m) = (fit.naux, 3 * self.natm);
+        let g2 = fit.gamma2(self.fs);
+        let mut hess = Mat::<f64>::zeros(m, m);
+        let rows = crate::par::map(fit.ap.len(), |p| {
             let (mut w, mut gamma, mut d1) = (Work::default(), Vec::new(), Vec::new());
             let mut h = vec![0.0; m * m];
-            let mut dvp = vec![0.0; 3 * self.nf(p) * naux];
-            for q in 0..self.ap.len() {
-                let (fp, fq) = (self.nf(p), self.nf(q));
+            let mut dvp = vec![0.0; 3 * fit.nf(p) * naux];
+            for q in 0..fit.ap.len() {
+                let (fp, fq) = (fit.nf(p), fit.nf(q));
                 if second && q <= p {
-                    self.gamma2_block(&g2, p, q, &mut gamma);
-                    let h9 = deriv::second_contracted(&self.ap[p], &self.ap[q], &gamma, &mut w);
-                    add_hessian(&mut h, m, &h9, &[self.aatom[p], self.aatom[p], self.aatom[q], self.aatom[q]]);
+                    fit.gamma2_block(&g2, p, q, &mut gamma);
+                    let h9 = deriv::second_contracted(&fit.ap[p], &fit.ap[q], &gamma, &mut w);
+                    add_hessian(&mut h, m, &h9, &[fit.aatom[p], fit.aatom[p], fit.aatom[q], fit.aatom[q]]);
                 }
-                deriv::first(&self.ap[p], &self.ap[q], &mut w, &mut d1);
+                deriv::first(&fit.ap[p], &fit.ap[q], &mut w, &mut d1);
                 for k in 0..3 {
                     for i in 0..fp {
                         for j in 0..fq {
-                            dvp[(k * fp + i) * naux + self.astart[q] + j] = d1[k * fp * fq + i * fq + j];
+                            dvp[(k * fp + i) * naux + fit.astart[q] + j] = d1[k * fp * fq + i * fq + j];
                         }
                     }
                 }
@@ -569,21 +629,27 @@ impl Fitting {
             for (x, v) in h.iter().enumerate() {
                 hess[(x / m, x % m)] += v;
             }
-            let fp = self.nf(p);
+            let fp = fit.nf(p);
             for k in 0..3 {
                 for i in 0..fp {
                     for q in 0..naux {
-                        dv[k][(self.astart[p] + i, q)] = dvp[(k * fp + i) * naux + q];
+                        dv[k][(fit.astart[p] + i, q)] = dvp[(k * fp + i) * naux + q];
                     }
                 }
             }
         }
+        (hess, dv)
+    }
 
-        // u^x = d^x − V^x c and w^x = t^x − V^x Z (packed, every channel), with V^x = R + Rᵀ, R
-        // the rows of the auxiliary functions on the atom of x.
+    /// u^x = d^x − V^x c and w^x = t^x − V^x Z (packed, every channel) from d^x and t^x in place,
+    /// with V^x = R + Rᵀ, R the rows of the auxiliary functions on the atom of x.
+    fn subtract_metric(&self, dv: &[Mat<f64>], mut uview: MatMut<f64>, mut wview: MatMut<f64>) {
+        let HessianBatch { fit, fs, natm, atoms, .. } = self;
+        let (naux, np, a0, c) = (fit.naux, Fitting::packed_pairs(fs), atoms.start, &fs[0].c);
+        let par = faer::get_global_parallelism();
         let zps: Vec<Mat<f64>> = fs
             .iter()
-            .zip(&pks)
+            .zip(&self.pks)
             .map(|(f, pk)| {
                 Mat::from_fn(naux, pk.len(), |pg, ij| {
                     let (i, j, s) = pk[ij];
@@ -591,57 +657,53 @@ impl Fitting {
                 })
             })
             .collect();
-        let on_atom: Vec<Vec<usize>> = (0..natm)
+        let on_atom: Vec<Vec<usize>> = (0..*natm)
             .map(|a| {
-                (0..self.ap.len())
-                    .filter(|&p| self.aatom[p] == a)
-                    .flat_map(|p| self.astart[p]..self.astart[p] + self.nf(p))
+                (0..fit.ap.len())
+                    .filter(|&p| fit.aatom[p] == a)
+                    .flat_map(|p| fit.astart[p]..fit.astart[p] + fit.nf(p))
                     .collect()
             })
             .collect();
-        {
-            let mut uview = view_mut(&mut dx, naux, mb);
-            let mut wview = view_mut(&mut tx, naux, mb * np);
-            for a in atoms.clone() {
-                let rows = &on_atom[a];
-                if rows.is_empty() {
-                    continue;
+        for a in atoms.clone() {
+            let rows = &on_atom[a];
+            if rows.is_empty() {
+                continue;
+            }
+            for k in 0..3 {
+                let x = 3 * (a - a0) + k;
+                let r = Mat::from_fn(rows.len(), naux, |i, q| dv[k][(rows[i], q)]);
+                for (i, &pg) in rows.iter().enumerate() {
+                    let s: f64 = (0..naux).map(|q| r[(i, q)] * c[q]).sum();
+                    uview[(pg, x)] -= s;
                 }
-                for k in 0..3 {
-                    let x = 3 * (a - a0) + k;
-                    let r = Mat::from_fn(rows.len(), naux, |i, q| dv[k][(rows[i], q)]);
+                for q in 0..naux {
+                    let s: f64 = (0..rows.len()).map(|i| r[(i, q)] * c[rows[i]]).sum();
+                    uview[(q, x)] -= s;
+                }
+                for (hc, zp) in zps.iter().enumerate() {
+                    let nph = zp.ncols();
+                    let za = Mat::from_fn(rows.len(), nph, |r, ij| zp[(rows[r], ij)]);
+                    let mut wx = wview.as_mut().subcols_mut(x * np + self.off[hc], nph);
+                    matmul(wx.as_mut(), Accum::Add, r.transpose(), &za, -1.0, par);
+                    let mut rz = Mat::<f64>::zeros(rows.len(), nph);
+                    matmul(rz.as_mut(), Accum::Replace, &r, zp, 1.0, par);
                     for (i, &pg) in rows.iter().enumerate() {
-                        let s: f64 = (0..naux).map(|q| r[(i, q)] * c[q]).sum();
-                        uview[(pg, x)] -= s;
-                    }
-                    for q in 0..naux {
-                        let s: f64 = (0..rows.len()).map(|i| r[(i, q)] * c[rows[i]]).sum();
-                        uview[(q, x)] -= s;
-                    }
-                    for (hc, zp) in zps.iter().enumerate() {
-                        let nph = zp.ncols();
-                        let za = Mat::from_fn(rows.len(), nph, |r, ij| zp[(rows[r], ij)]);
-                        let mut wx = wview.as_mut().subcols_mut(x * np + off[hc], nph);
-                        matmul(wx.as_mut(), Accum::Add, r.transpose(), &za, -1.0, par);
-                        let mut rz = Mat::<f64>::zeros(rows.len(), nph);
-                        matmul(rz.as_mut(), Accum::Replace, &r, zp, 1.0, par);
-                        for (i, &pg) in rows.iter().enumerate() {
-                            for ij in 0..nph {
-                                wx[(pg, ij)] -= rz[(i, ij)];
-                            }
+                        for ij in 0..nph {
+                            wx[(pg, ij)] -= rz[(i, ij)];
                         }
                     }
                 }
             }
         }
-        // û = L⁻¹ u, ŵ = L⁻¹ w.
-        solve_lower_triangular_in_place(self.l.as_ref(), view_mut(&mut dx, naux, mb), par);
-        solve_lower_triangular_in_place(self.l.as_ref(), view_mut(&mut tx, naux, mb * np), par);
-        let u = view(&dx, naux, mb);
+    }
 
-        // G^x += Σ_P B_P,pi û^x_P − Σ_P,j B_P,pj ŵ^x_P,ij, per channel.
+    /// G^x += Σ_P B_P,pi û^x_P − Σ_P,j B_P,pj ŵ^x_P,ij, per channel.
+    fn add_fock(&self, g: &mut [Mat<f64>], u: MatRef<f64>, tx: &[f64]) {
+        let (fs, naux, mb, np) = (self.fs, self.fit.naux, u.ncols(), Fitting::packed_pairs(self.fs));
+        let par = faer::get_global_parallelism();
         for (hc, f) in fs.iter().enumerate() {
-            let (nocc, nmo, pk) = (f.nocc, f.nmo, &pks[hc]);
+            let (nocc, nmo, pk) = (f.nocc, f.nmo, &self.pks[hc]);
             let b = view(&f.bpo, naux, nmo * nocc);
             let mut bu = Mat::<f64>::zeros(nmo * nocc, mb);
             matmul(bu.as_mut(), Accum::Replace, b.transpose(), u, 1.0, par);
@@ -664,23 +726,11 @@ impl Fitting {
                     let (j, pg) = (col / naux, col % naux);
                     for i in 0..nocc {
                         let (_, _, s) = pk[pos[i][j]];
-                        wfull[(i, col)] = tx[(x * np + off[hc] + pos[i][j]) * naux + pg] / s;
+                        wfull[(i, col)] = tx[(x * np + self.off[hc] + pos[i][j]) * naux + pg] / s;
                     }
                 }
                 matmul(gx.as_mut(), Accum::Add, brows, wfull.transpose(), -1.0, par);
             }
         }
-        // The Hessian takes −Σ κ ŵᵀŵ: ŵ times √(κ/2) for the caller's −2 ŵᵀŵ.
-        for (hc, f) in fs.iter().enumerate() {
-            if f.weight != 2.0 {
-                let s = (0.5 * f.weight).sqrt();
-                for x in 0..mb {
-                    for v in &mut tx[(x * np + off[hc]) * naux..(x * np + off[hc] + pks[hc].len()) * naux] {
-                        *v *= s;
-                    }
-                }
-            }
-        }
-        HessianPart { hess, g, u: dx, w: tx }
     }
 }
