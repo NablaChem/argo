@@ -2,3 +2,5 @@
 # Piledriver 2012+); aarch64 always has it.
 [target.'cfg(target_arch = "x86_64")']
 rustflags = ["-C", "target-cpu=x86-64-v3"]
+# rustdoc builds the doctests and does not read rustflags.
+rustdocflags = ["-C", "target-cpu=x86-64-v3"]
