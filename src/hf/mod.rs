@@ -59,6 +59,8 @@ mod second_order;
 #[cfg(test)]
 mod snk_tests;
 #[cfg(test)]
+mod stability_tests;
+#[cfg(test)]
 mod tests;
 
 use faer::{Mat, Scale};

@@ -113,11 +113,15 @@ impl Edge for DfRefined {
         let (mut dj, mut dk) = (zero(), zero());
         let (mut d_built, mut j, mut k) = (zero(), zero(), zero());
         let mut inner = CONV_FIRST;
+        // Found by any of the fitted SCFs: those after the first start at the solution, and check its
+        // stability only if its gap is small.
+        let mut soft = false;
         for build in 0..MAX_ITER {
             let r = iterate(ctx, mol, s, h, x, &d, inner, Integrals::Fitted(&t), |ctx, dd| {
                 let (jf, kf) = jk_df(&t, dd, ctx.tolerance() >= jk_df::SINGLE_TOLERANCE)?;
                 Ok((jf + &dj, kf + &dk))
             })?;
+            soft |= r.soft;
             d = density(&r.mo_coeff, r.nocc);
 
             // Exact J and K at d, incremental from the previous exact build.
@@ -143,7 +147,7 @@ impl Edge for DfRefined {
             if err < conv {
                 let (mo_energy, mo_coeff) = orthogonalize::solve(x, &f);
                 let mut result = ScfResult::closed(energy, e_one, e_two, r.enuc, mo_energy, mo_coeff, build + 1, r.nocc);
-                result.soft = r.soft;
+                result.soft = soft;
                 return Ok(Value::Scf(Box::new(result)));
             }
             let (jf, kf) = jk_df(&t, &d, false)?;

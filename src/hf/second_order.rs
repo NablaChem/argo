@@ -61,6 +61,23 @@ const START: usize = 3;
 /// at the end points of 101 SCFs (39 closed shells, 31 open ones as UHF and as ROHF; 1 and 4
 /// cores), three with the mixed start vector missed no saddle point.
 const ROOTS: usize = 3;
+/// Davidson stops once the residuals of its Ritz pairs are below this part of their values. A
+/// lower eigenvector can hide behind it: a part c of it in the Ritz vector of θ adds only c·|θ − λ|
+/// to the residual, so 0.1 lets up to a tenth of it pass unnoticed.
+const RELATIVE: f64 = 0.1;
+/// That is enough to call a solution unstable: the Ritz value bounds the lowest eigenvalue from
+/// above. To call it stable, the search goes on once more from [`PROBES`] directions it has hardly
+/// looked at (see [`probes`]) and with this limit. In a simulation on the dense orbital Hessians of
+/// 390 SCF solutions (diatomics, small molecules and atoms, RHF, UHF and ROHF, three basis sets)
+/// with random signs of the orbitals, the first limit alone missed 534 of 22,950 zero modes and 2
+/// of 26,400 saddle points, this none, for about four products more (21 to 25) and none more where
+/// the solution is unstable. (More where a mode was missed: 34 for 16 for the benzyl radical, UHF,
+/// cc-pVTZ, whose lowest eigenvalue is 0.11, not 0.18.) Either measure alone still missed some. Stretched N₂ (issue #2) and O₂
+/// are tested in `stability_tests.rs`.
+const CONFIRMED: f64 = 0.03;
+const PROBES: usize = 2;
+/// Pairs of the lowest diagonals the probes are made of.
+const PROBE_PAIRS: usize = 60;
 
 /// An orbital rotation: κ per set, on the free pairs.
 pub(super) type Rotation = Vec<Mat<f64>>;
@@ -251,6 +268,30 @@ fn mo_tensor(
     super::jk_df::mo_tensor(t, &cs).map(Some)
 }
 
+/// [`PROBES`] directions among the pairs of the lowest diagonals (`pairs`, sorted) that the space
+/// `b` covers least, where an eigenvector it has missed is most likely to be: the largest
+/// eigenvectors of w (1 − b bᵀ) w over these pairs, w the inverse square root of the diagonal.
+/// Orthonormal to `b`; they cost no product to find.
+fn probes(o: &OpenOrbitals, pairs: &[(f64, usize, usize, usize)], b: &[Vec<Mat<f64>>]) -> Vec<Vec<Mat<f64>>> {
+    let pairs = &pairs[..pairs.len().min(PROBE_PAIRS)];
+    let w: Vec<f64> = pairs.iter().map(|p| p.0.max(1e-2).sqrt().recip()).collect();
+    let covered = Mat::from_fn(pairs.len(), b.len(), |i, k| b[k][pairs[i].1][(pairs[i].2, pairs[i].3)]);
+    let covered = &covered * covered.transpose();
+    let left = Mat::from_fn(pairs.len(), pairs.len(), |i, j| {
+        w[i] * (if i == j { 1.0 } else { 0.0 } - covered[(i, j)]) * w[j]
+    });
+    let (_, y) = eigh(&left);
+    let mut new: Vec<Vec<Mat<f64>>> = Vec::new();
+    for k in (0..pairs.len()).rev().take(PROBES) {
+        let mut v: Vec<Mat<f64>> = o.sets.iter().map(|_| Mat::zeros(o.nmo(), o.nmo())).collect();
+        for (i, &(_, s, p, q)) in pairs.iter().enumerate() {
+            v[s][(p, q)] = w[i] * y[(i, k)];
+        }
+        new.extend(orthonormal(o, &[b, new.as_slice()].concat(), v));
+    }
+    new
+}
+
 /// The lowest eigenvalue of the half orbital Hessian of `o` (an upper bound) and, if it is an
 /// instability, the rotation that leads away from it: κ per set on the free pairs, unit norm.
 pub(super) fn instability(
@@ -317,6 +358,7 @@ pub(super) fn instability(
     // Single precision: its errors (about 10⁻⁶ of the products) are far below the residual
     // Davidson stops at.
     let mut ab = hessian(ctx, o, &b, closed, ints, true, jk)?;
+    let mut limit = RELATIVE;
     for it in 1..=MAX_ITERATIONS {
         let m = b.len();
         let g = Mat::from_fn(m, m, |i, j| 0.5 * (o.dot(&b[i], &ab[j]) + o.dot(&b[j], &ab[i])));
@@ -330,7 +372,7 @@ pub(super) fn instability(
             }
             out
         };
-        // The lowest ROOTS Ritz pairs, each corrected until its residual is a tenth of its value:
+        // The lowest ROOTS Ritz pairs, each corrected until its residual is small against its value:
         // θ₀ bounds the lowest eigenvalue from above, and below the threshold it is an
         // instability; above it only the sign matters, but a single root can settle on a higher
         // eigenvector that the start vectors favour while the lowest has hardly entered the space.
@@ -340,7 +382,7 @@ pub(super) fn instability(
             let (x, ax) = (combine(&b, root), combine(&ab, root));
             let r: Vec<Mat<f64>> = (0..nsets).map(|s| &ax[s] - &x[s] * faer::Scale(theta)).collect();
             let rn = o.dot(&r, &r).sqrt();
-            if rn >= RESIDUAL.max(0.1 * theta.abs()) {
+            if rn >= RESIDUAL.max(limit * theta.abs()) {
                 // Davidson: r / (diag − θ), orthogonalized against the space.
                 let t = (0..nsets)
                     .map(|s| {
@@ -362,7 +404,12 @@ pub(super) fn instability(
         // Ritz vector at the first θ below the threshold (residual 2e-1 for stretched water,
         // 6-31G) points somewhere different on every run, and a rotation along it ends in either
         // of two minima 1e-2 apart.
-        let leave = theta < UNSTABLE && rn < RESIDUAL.max(0.1 * theta.abs());
+        let leave = theta < UNSTABLE && rn < RESIDUAL.max(RELATIVE * theta.abs());
+        // Stable so far: look for a lower eigenvector once more before saying so.
+        if new.is_empty() && !leave && limit == RELATIVE {
+            limit = CONFIRMED;
+            new = probes(o, &pairs, &b);
+        }
         if leave || new.is_empty() || it == MAX_ITERATIONS {
             ctx.progress(&format!(
                 "  stability: lowest orbital Hessian eigenvalue {theta:.2e} (residual {rn:.0e}, {} vectors) {:.2} s",
