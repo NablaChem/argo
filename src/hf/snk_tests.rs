@@ -19,8 +19,8 @@ use crate::planner::{Accuracy, Kind, Model, Planner, Steering, Value};
 /// Wrong at screening accuracy only (issue #14).
 const SCANDIUM: &str = "scandium-hydride-def2-svp-uhf";
 
-/// Nearly dependent diffuse functions: the grid's error is above the tolerance, and exchange on it
-/// lets H₄ collapse far below its energy (issue #15).
+/// Nearly dependent, very diffuse functions: on a grid that ends too early, or with an overlap fit
+/// that keeps the dependent functions, H₄ collapses far below its energy (issue #15).
 const DEPENDENT: [&str; 2] = ["lih-custom-basis-rhf", "h4-chain-sto-3g-diffuse-s-rhf"];
 
 const LEVELS: [Accuracy; 2] = [Accuracy::Chemical, Accuracy::Screening];
@@ -199,7 +199,6 @@ fn more_large_molecules_match_exact_integrals() {
 }
 
 #[test]
-#[ignore = "fails: issue #15"]
 fn nearly_dependent_functions_keep_the_tolerance() {
     let mut errors = Errors::default();
     for name in DEPENDENT {

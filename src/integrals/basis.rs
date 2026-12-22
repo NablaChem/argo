@@ -210,6 +210,24 @@ impl Basis {
         Ok(Basis { name, shells, nbf })
     }
 
+    /// How far from each atom its integration grid must extend (bohr), from the exponents: to where
+    /// the widest function on it or on an atom near it has decayed. The partition of space gives
+    /// every atom within a function's range a share of the points there, hence the atoms near it.
+    pub fn reach(&self) -> Vec<f64> {
+        /// α r² at the end of the grid. 4 leaves grid errors of 1e-7 hartree per atom for exponents
+        /// of 0.002 and 0.01, 2.4 leaves 5e-6 (H₄ and LiH, issue #15).
+        const DECAY: f64 = 4.0;
+        let natm = self.shells.iter().map(|s| s.atom + 1).max().unwrap_or(0);
+        let mut own = vec![([0.0; 3], 0.0f64); natm];
+        for s in &self.shells {
+            let widest = s.exps.iter().copied().fold(f64::INFINITY, f64::min);
+            own[s.atom] = (s.center, own[s.atom].1.max((DECAY / widest).sqrt()));
+        }
+        let near =
+            |a: &[f64; 3], b: &[f64; 3], r: f64| (0..3).map(|k| (a[k] - b[k]).powi(2)).sum::<f64>() < 4.0 * r * r;
+        own.iter().map(|(c, r)| own.iter().filter(|(o, q)| near(c, o, *q)).fold(*r, |m, (_, q)| m.max(*q))).collect()
+    }
+
     /// A hand-made basis: per shell (atom, l, exponents, coefficient columns), coefficients
     /// referring to normalized primitives.
     #[cfg(test)]

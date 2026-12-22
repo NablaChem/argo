@@ -31,6 +31,8 @@
 //! the module below and add it to [`edges`].
 
 #[cfg(test)]
+mod dependent_tests;
+#[cfg(test)]
 mod deriv_tests;
 mod derivs;
 mod df_derivs;

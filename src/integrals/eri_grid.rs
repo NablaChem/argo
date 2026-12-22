@@ -41,7 +41,8 @@ pub(crate) fn value_cutoff(accuracy: Accuracy) -> f64 {
 /// A grid with the correction of its overlap error.
 pub struct Fitted {
     pub grid: Grid,
-    /// Q = ½ (1 + S S_g⁻¹) with the overlap S_g on the grid: Q S_g Qᵀ = S up to second order.
+    /// Q = ½ (1 + S S_g⁻¹) with the overlap S_g on the grid, inverted without the linearly
+    /// dependent functions (`independent`): Q S_g Qᵀ = S up to second order.
     /// Applied to both functions evaluated on the grid it removes most of the grid's error and
     /// keeps K the derivative of the energy (as PySCF's symmetric fit; the one-sided S S_g⁻¹ of
     /// Izsák, Neese, JCP 135, 144105 (2011) does not).
@@ -146,7 +147,11 @@ impl DfGrid {
             l.sort_by(|x, y| y.0.total_cmp(&x.0));
         }
         let s = super::overlap(basis);
-        let grids = specs.iter().map(|&spec| fit(Grid::new(mol, spec), basis, &extents, &s)).collect::<Result<_, _>>()?;
+        let x = super::independent(&s);
+        let grids = specs
+            .iter()
+            .map(|&spec| fit(Grid::reaching(mol, spec, &basis.reach()), basis, &extents, &s, &x))
+            .collect::<Result<_, _>>()?;
         Ok(DfGrid { df, stored: Vec::new(), extents, pairs, partners, grids, change: f64::INFINITY })
     }
 
@@ -189,8 +194,13 @@ impl DfGrid {
     }
 }
 
+/// Largest error of the grid's overlap, in the orthonormal functions, that Q can correct: a grid
+/// beyond it is refused, as its energies are wrong without any other sign (0.95: 0.2 hartree per atom
+/// for H₄, issue #15). The coarse grids of all test cases stay below 0.09.
+const MAX_OVERLAP_ERROR: f64 = 0.25;
+
 /// The grid with its overlap correction.
-fn fit(grid: Grid, basis: &Basis, extents: &Extents, s: &Mat<f64>) -> Result<Fitted, String> {
+fn fit(grid: Grid, basis: &Basis, extents: &Extents, s: &Mat<f64>, x: &Mat<f64>) -> Result<Fitted, String> {
     let n = basis.nbf;
     let (sg, ..) = crate::par::accumulate(
         grid.batches.len(),
@@ -219,9 +229,20 @@ fn fit(grid: Grid, basis: &Basis, extents: &Extents, s: &Mat<f64>) -> Result<Fit
         },
         |a, b| a.0 += &b.0,
     );
-    // S_g Pᵀ = S, P = S S_g⁻¹.
-    let llt = sg.llt(Side::Lower).map_err(|_| "the exchange grid is too coarse for this basis set".to_string())?;
-    let pt = llt.solve(s);
+    // P = S X (Xᵀ S_g X)⁻¹ Xᵀ, which is S S_g⁻¹ without the linearly dependent functions.
+    let m = x.transpose() * &sg * x;
+    let off = Mat::from_fn(m.nrows(), m.ncols(), |i, j| (m[(i, j)] - if i == j { 1.0 } else { 0.0 }).abs());
+    let off = (0..m.ncols()).flat_map(|j| off.col_as_slice(j)).fold(0.0f64, |a, &v| a.max(v));
+    let refused = || {
+        format!(
+            "hf.jk.snk: the exchange grid does not fit this basis set (its overlap is off by {off:.2}); forbid hf.jk.snk"
+        )
+    };
+    if off.is_nan() || off > MAX_OVERLAP_ERROR {
+        return Err(refused());
+    }
+    let llt = m.llt(Side::Lower).map_err(|_| refused())?;
+    let pt = x * llt.solve((s * x).transpose());
     let q = (pt.transpose() + Mat::<f64>::identity(n, n)) * Scale(0.5);
     Ok(Fitted { grid, q })
 }
@@ -246,8 +267,8 @@ const SECONDS_PER_VALUE: f64 = 2.5e-8;
 /// averaged over organic molecules with their hydrogens.
 const POINTS_LEFT: f64 = 0.85;
 
-fn points(spec: &Spec, natm: usize) -> usize {
-    (POINTS_LEFT * (spec.atom_points(6) * natm) as f64) as usize
+fn points(spec: &Spec, reach: &[f64]) -> usize {
+    (POINTS_LEFT * reach.iter().map(|&r| spec.atom_points(6, r)).sum::<usize>() as f64) as usize
 }
 
 /// Atoms that exchange reaches from a point, in a molecule of `natm`: all of a small one, at most
@@ -278,7 +299,7 @@ impl Edge for EriDfGrid {
     fn variants(&self, inputs: &[&Shape], ctx: &mut PlanCtx) -> Vec<(Estimate, Shape)> {
         let [
             Shape::Molecule { natm, .. },
-            Shape::Basis { nbf, screened_pair_work, screened_pair_functions, .. },
+            Shape::Basis { nbf, screened_pair_work, screened_pair_functions, reach, .. },
             Shape::Basis { nbf: naux, work: aux_work, .. },
         ] = inputs
         else {
@@ -288,7 +309,7 @@ impl Edge for EriDfGrid {
             return Vec::new();
         }
         let (n, na) = (*nbf as f64, *naux as f64);
-        let grids = specs(ctx.accuracy()).map(|s| points(&s, *natm));
+        let grids = specs(ctx.accuracy()).map(|s| points(&s, reach));
         let total = (screened_pair_functions * na) as usize;
         let local = n * near(*natm as f64) / *natm as f64;
         let mut out: Vec<(Estimate, Shape)> = Vec::new();

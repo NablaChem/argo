@@ -14,7 +14,7 @@ use faer::{Mat, Scale};
 
 use super::diis::Diis;
 use super::jk_s8::jk_s8;
-use super::linalg::{eigh, max_abs, sym_from_accumulator};
+use super::linalg::{max_abs, sym_from_accumulator};
 use super::orthogonalize;
 use crate::input::Molecule;
 use crate::integrals::{Basis, eri_s8, hcore, overlap};
@@ -130,9 +130,7 @@ pub(super) fn atomic_density_up_to(symbol: &str, basis_name: &str, lmax: usize) 
     let basis = Basis { name: full.name.clone(), shells, nbf: map.len() };
     let n = basis.nbf;
     let (s, h, eri) = (overlap(&basis), hcore(&atom, &basis), eri_s8(&basis));
-    let (sv, su) = eigh(&s);
-    let keep: Vec<usize> = (0..n).filter(|&i| sv[i] > 1e-8).collect();
-    let x = Mat::from_fn(n, keep.len(), |i, k| su[(i, keep[k])] / sv[keep[k]].sqrt());
+    let x = crate::integrals::independent(&s);
     let occupy = |e: &[f64], c: &Mat<f64>| {
         let mut d = Mat::zeros(n, n);
         let mut left = z;

@@ -1,14 +1,11 @@
 //! `hf.orth.canonical`: canonical orthogonalization, X with Xᵀ S X = 1.
 //!
-//! Eigenvectors of S with eigenvalue below `LINDEP` are dropped, which removes near-linear
-//! dependencies of the basis.
+//! Near-linear dependencies of the basis are removed (`integrals::independent`).
 
 use faer::Mat;
 
 use super::linalg::eigh;
 use crate::planner::{Edge, Estimate, Kind, PlanCtx, RunCtx, Shape, Value};
-
-const LINDEP: f64 = 1e-8;
 
 /// Symmetric eigendecomposition: seconds per n³, and at least this long. Measured on a Ryzen 5 3600.
 const SECONDS_PER_N3: f64 = 3.0e-10;
@@ -39,11 +36,7 @@ impl Edge for Canonical {
     }
 
     fn run(&self, inputs: &[&Value], _: &mut RunCtx) -> Result<Value, String> {
-        let s = inputs[0].mat();
-        let (w, u) = eigh(s);
-        let keep: Vec<usize> = (0..w.len()).filter(|&i| w[i] > LINDEP).collect();
-        let x = Mat::from_fn(s.nrows(), keep.len(), |i, k| u[(i, keep[k])] / w[keep[k]].sqrt());
-        Ok(Value::Mat(x))
+        Ok(Value::Mat(crate::integrals::independent(inputs[0].mat())))
     }
 }
 

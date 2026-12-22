@@ -384,6 +384,20 @@ mod tests {
         0.25 * super::super::linalg::dot(&(k - exact), d)
     }
 
+    /// A grid too coarse for the functions is an error, not a wrong energy.
+    #[test]
+    fn grid_that_misses_the_overlap_is_refused() {
+        // Parallel loops run inside a pool, as those of a plan do.
+        let e = rayon::ThreadPoolBuilder::new().build().unwrap().install(|| {
+            let (mol, basis, ..) = case(WATER, "sto-3g");
+            let aux = Basis::new(&mol, JKFIT).unwrap();
+            let df = DfDirect::new(&basis, &aux, 1e-11).unwrap();
+            let spec = Spec { radial: 1, angular: [14; 5] };
+            DfGrid::exchange_only(&mol, &basis, df, &[spec], 1e-10).err().expect("refused")
+        });
+        assert!(e.contains("does not fit this basis set"), "{e}");
+    }
+
     /// K approaches the exact one with the grid, for f functions too, and any symmetric matrix.
     #[test]
     fn exchange_on_a_large_grid_is_the_exact_one() {

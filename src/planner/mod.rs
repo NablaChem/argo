@@ -118,6 +118,8 @@ pub enum Shape {
         pair_work: f64,
         screened_pair_work: f64,
         screened_pair_functions: f64,
+        /// Per atom: how far its integration grid must extend (bohr, `Basis::reach`).
+        reach: Vec<f64>,
     },
     Mat {
         n: usize,
@@ -261,6 +263,7 @@ impl Value {
                 reference: m.reference,
             },
             Value::Basis(b) => Shape::Basis {
+                reach: b.reach(),
                 nbf: b.nbf,
                 nshell: b.shells.len(),
                 lmax: b.lmax(),

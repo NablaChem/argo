@@ -265,3 +265,17 @@ fn cartesian_functions_are_all_components_of_the_spherical_ones() {
     });
     assert!(close(&js, &(&t * jc * t.transpose())) < 1e-10);
 }
+
+/// The grids follow the basis: the widest function on an atom, or on one within its range, sets how
+/// far the atom's grid extends; atoms far away are not affected.
+#[test]
+fn grid_reach_follows_the_exponents_of_the_basis() {
+    let xyz = vec![[0.0; 3], [0.0, 0.0, 2.0], [0.0, 0.0, 200.0]];
+    let mol = crate::input::Molecule::new(vec!["H".into(); 3], xyz, 1, 1, "sto-3g".into()).unwrap();
+    let one: &[&[f64]] = &[&[1.0]];
+    let reach =
+        Basis::custom(&mol, &[(0, 0, &[0.01], one), (0, 0, &[1.0], one), (1, 0, &[1.0], one), (2, 0, &[1.0], one)])
+            .reach();
+    assert!((reach[0] - 20.0).abs() < 1e-12 && reach[1] == reach[0], "{reach:?}");
+    assert!((reach[2] - 2.0).abs() < 1e-12, "{reach:?}");
+}

@@ -46,9 +46,9 @@ impl Spec {
         self.angular[bounds.iter().filter(|&&b| r > b * bragg(z)).count()]
     }
 
-    /// Points of the grid of an atom before the partition drops those deep in other atoms' cells.
-    pub fn atom_points(&self, z: usize) -> usize {
-        radial(self.radial_points(z), scale(z)).iter().map(|&(r, _)| self.directions(r, z)).sum()
+    /// Points of the grid of an atom that extends to `reach`, before the partition drops those deep in other atoms' cells.
+    pub fn atom_points(&self, z: usize, reach: f64) -> usize {
+        stretched(self.radial_points(z), scale(z), reach).iter().map(|&(r, _)| self.directions(r, z)).sum()
     }
 }
 
@@ -95,11 +95,16 @@ const WEIGHT_CUTOFF: f64 = 1e-14;
 
 impl Grid {
     pub fn new(mol: &Molecule, spec: Spec) -> Grid {
+        Grid::reaching(mol, spec, &vec![0.0; mol.coords_bohr.len()])
+    }
+
+    /// The grid whose atoms' radial points extend at least to the distances `reach` (bohr).
+    pub fn reaching(mol: &Molecule, spec: Spec, reach: &[f64]) -> Grid {
         let atoms = &mol.coords_bohr;
         let near = Neighbours::new(atoms);
         let mut points: Vec<[f64; 4]> = crate::par::map(atoms.len(), |a| {
             let z = mol.charges()[a] as usize;
-            let radial = radial(spec.radial_points(z), scale(z));
+            let radial = stretched(spec.radial_points(z), scale(z), reach[a]);
             let mut out = Vec::new();
             for &(r, wr) in &radial {
                 for &(u, wu) in lebedev::rule(spec.directions(r, z)) {
@@ -161,6 +166,14 @@ fn radial(n: usize, xi: f64) -> Vec<(f64, f64)> {
             (r, PI / (n + 1) as f64 * theta.sin() * dr * r * r)
         })
         .collect()
+}
+
+/// [`radial`], or if that ends before `reach`, stretched to it with more points: spacings near the
+/// nucleus grow as the square root of the stretch at most.
+fn stretched(n: usize, xi: f64, reach: f64) -> Vec<(f64, f64)> {
+    let plain = radial(n, xi);
+    let stretch = reach / plain.last().map_or(f64::INFINITY, |p| p.0);
+    if stretch <= 1.0 { plain } else { radial((n as f64 * stretch.sqrt()).ceil() as usize, xi * stretch) }
 }
 
 /// The radial scale ξ of an element: Treutler and Ahlrichs' values for H to Kr, 1 beyond.
@@ -270,6 +283,30 @@ mod tests {
                 assert!((sum / exact - 1.0).abs() < 2e-5, "exponent {a}: {}", sum / exact - 1.0);
             }
         }
+    }
+
+    /// A grid told to reach further integrates diffuse functions, which the plain one cuts off, and
+    /// tight ones as well as before.
+    #[test]
+    fn grids_reach_diffuse_functions_and_keep_tight_ones() {
+        let mol = water();
+        let spec = Spec { radial: 60, angular: [50, 110, 302, 434, 302] };
+        let error = |g: &Grid, a: f64| {
+            let c = mol.coords_bohr[1];
+            let sum: f64 = (g.batches.iter())
+                .flat_map(|b| {
+                    (0..b.len()).map(move |i| (b.w[i], (0..3).map(|k| (b.x[k][i] - c[k]).powi(2)).sum::<f64>()))
+                })
+                .map(|(w, r2)| w * (-a * r2).exp())
+                .sum();
+            (sum / (PI / a).powf(1.5) - 1.0).abs()
+        };
+        let (plain, wide) = (Grid::new(&mol, spec), Grid::reaching(&mol, spec, &[60.0; 3]));
+        assert!(error(&plain, 0.004) > 0.1);
+        for a in [0.004, 0.2, 30.0, 1000.0] {
+            assert!(error(&wide, a) < 2e-5, "exponent {a}: {}", error(&wide, a));
+        }
+        assert_eq!(Grid::reaching(&mol, spec, &[5.0; 3]).points, plain.points);
     }
 
     /// The shares of all atoms add up to one at any point, and the shortcuts (which atoms are

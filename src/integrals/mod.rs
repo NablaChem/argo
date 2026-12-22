@@ -52,7 +52,7 @@ pub use eri_s8::eri_s8;
 pub use hcore::hcore;
 #[cfg(test)]
 pub use hcore::kinetic;
-pub use overlap::overlap;
+pub use overlap::{independent, overlap};
 
 use crate::planner::Edge;
 

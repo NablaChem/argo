@@ -2,7 +2,7 @@
 
 use std::f64::consts::PI;
 
-use faer::Mat;
+use faer::{Mat, Side};
 
 use super::basis::{Basis, Shell};
 use super::recur::{PAIR_CUTOFF, ncart, ncum, sph, tables};
@@ -41,6 +41,19 @@ impl Edge for Overlap {
 /// The overlap matrix.
 pub fn overlap(basis: &Basis) -> Mat<f64> {
     one_electron(basis, |_, _, _, _, _, _| {}, false)
+}
+
+/// Eigenvectors of S with a smaller eigenvalue are left out of every calculation (as in PySCF).
+const LINDEP: f64 = 1e-8;
+
+/// The space every route works in: X with Xᵀ S X = 1, from the eigenvectors of `s` without those of
+/// eigenvalue below `LINDEP` (nearly linearly dependent functions). A route that inverts an overlap
+/// must do so in this space.
+pub fn independent(s: &Mat<f64>) -> Mat<f64> {
+    let evd = s.self_adjoint_eigen(Side::Lower).expect("symmetric eigensolver failed");
+    let (w, u) = (evd.S().column_vector(), evd.U());
+    let keep: Vec<usize> = (0..s.nrows()).filter(|&i| w[i] > LINDEP).collect();
+    Mat::from_fn(s.nrows(), keep.len(), |i, k| u[(i, keep[k])] / w[keep[k]].sqrt())
 }
 
 /// Highest l per shell for the fixed-size 1D tables (+2 on the right for the kinetic energy).
