@@ -154,6 +154,11 @@ impl Pair {
         self.prims.is_empty()
     }
 
+    /// Schwarz bound of each primitive pair, coefficients included.
+    pub(super) fn prim_bounds_kept(&self) -> &[f64] {
+        &self.bound
+    }
+
     /// Functions on a and b.
     pub fn nfunc(&self) -> (usize, usize) {
         (self.nca * nfn(self.la, self.pure_a), self.ncb * nfn(self.lb, self.pure_b))

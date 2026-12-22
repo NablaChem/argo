@@ -75,6 +75,11 @@ pub struct DfGrid {
     pub df: DfDirect,
     /// Three-index integrals of the first auxiliary shells, as [`DfGrid::three_index`] gives them.
     stored: Vec<Vec<f64>>,
+    pub k: ExchangeGrid,
+}
+
+pub struct ExchangeGrid {
+    pub basis: Basis,
     pub extents: Extents,
     pub pairs: Vec<Pair>,
     /// Per shell: its pairs as (bound, other shell, pair), largest bound first.
@@ -99,10 +104,7 @@ impl DfGrid {
         two_grids: bool,
     ) -> Result<DfGrid, String> {
         let df = DfDirect::new(basis, aux, accuracy.integral_threshold())?;
-        let mut t = DfGrid::exchange_only(mol, basis, df, &specs(accuracy)[if two_grids { 0 } else { 1 }..], value_cutoff(accuracy))?;
-        if two_grids {
-            t.change = error_budget(accuracy) / COARSE_ERROR;
-        }
+        let mut t = DfGrid { df, stored: Vec::new(), k: ExchangeGrid::new(mol, basis, accuracy, two_grids)? };
         // The shells that fit, from the first on.
         let mut left = store_values;
         let kept = (0..t.df.ap.len())
@@ -119,40 +121,6 @@ impl DfGrid {
             out
         });
         Ok(t)
-    }
-
-    pub(crate) fn exchange_only(
-        mol: &crate::input::Molecule,
-        basis: &Basis,
-        df: DfDirect,
-        specs: &[Spec],
-        cutoff: f64,
-    ) -> Result<DfGrid, String> {
-        let extents = Extents::new(basis, cutoff);
-        let ns = basis.shells.len();
-        let pairs: Vec<Pair> = crate::par::map(ns, |a| {
-            (0..=a).map(|b| Pair::new(basis, a, b)).filter(|p| p.bound() > PAIR_BOUND).collect::<Vec<_>>()
-        })
-        .into_iter()
-        .flatten()
-        .collect();
-        let mut partners = vec![Vec::new(); ns];
-        for (i, p) in pairs.iter().enumerate() {
-            partners[p.a].push((p.bound(), p.b as u32, i as u32));
-            if p.a != p.b {
-                partners[p.b].push((p.bound(), p.a as u32, i as u32));
-            }
-        }
-        for l in &mut partners {
-            l.sort_by(|x, y| y.0.total_cmp(&x.0));
-        }
-        let s = super::overlap(basis);
-        let x = super::independent(&s);
-        let grids = specs
-            .iter()
-            .map(|&spec| fit(Grid::reaching(mol, spec, &basis.reach()), basis, &extents, &s, &x))
-            .collect::<Result<_, _>>()?;
-        Ok(DfGrid { df, stored: Vec::new(), extents, pairs, partners, grids, change: f64::INFINITY })
     }
 
     /// Function pairs of orbital shell pair `ib`.
@@ -179,6 +147,59 @@ impl DfGrid {
         out
     }
 
+    pub fn stored_values(&self) -> usize {
+        self.stored.iter().map(Vec::len).sum()
+    }
+}
+
+impl ExchangeGrid {
+    pub fn new(
+        mol: &crate::input::Molecule,
+        basis: &Basis,
+        accuracy: Accuracy,
+        two_grids: bool,
+    ) -> Result<ExchangeGrid, String> {
+        let specs = &specs(accuracy)[if two_grids { 0 } else { 1 }..];
+        let mut t = ExchangeGrid::on(mol, basis, specs, value_cutoff(accuracy))?;
+        if two_grids {
+            t.change = error_budget(accuracy) / COARSE_ERROR;
+        }
+        Ok(t)
+    }
+
+    pub(crate) fn on(
+        mol: &crate::input::Molecule,
+        basis: &Basis,
+        specs: &[Spec],
+        cutoff: f64,
+    ) -> Result<ExchangeGrid, String> {
+        let extents = Extents::new(basis, cutoff);
+        let ns = basis.shells.len();
+        let pairs: Vec<Pair> = crate::par::map(ns, |a| {
+            (0..=a).map(|b| Pair::new(basis, a, b)).filter(|p| p.bound() > PAIR_BOUND).collect::<Vec<_>>()
+        })
+        .into_iter()
+        .flatten()
+        .collect();
+        let mut partners = vec![Vec::new(); ns];
+        for (i, p) in pairs.iter().enumerate() {
+            partners[p.a].push((p.bound(), p.b as u32, i as u32));
+            if p.a != p.b {
+                partners[p.b].push((p.bound(), p.a as u32, i as u32));
+            }
+        }
+        for l in &mut partners {
+            l.sort_by(|x, y| y.0.total_cmp(&x.0));
+        }
+        let s = super::overlap(basis);
+        let x = super::independent(&s);
+        let grids = specs
+            .iter()
+            .map(|&spec| fit(Grid::reaching(mol, spec, &basis.reach()), basis, &extents, &s, &x))
+            .collect::<Result<_, _>>()?;
+        Ok(ExchangeGrid { basis: basis.clone(), extents, pairs, partners, grids, change: f64::INFINITY })
+    }
+
     /// The grid for a build: the coarse one, if there are two, or the fine one.
     pub fn grid(&self, coarse: bool) -> &Fitted {
         &self.grids[if coarse { 0 } else { self.grids.len() - 1 }]
@@ -187,10 +208,6 @@ impl DfGrid {
     /// Points of the coarse and the fine grid.
     pub fn points(&self) -> [usize; 2] {
         [true, false].map(|c| self.grid(c).grid.points)
-    }
-
-    pub fn stored_values(&self) -> usize {
-        self.stored.iter().map(Vec::len).sum()
     }
 }
 
@@ -235,7 +252,7 @@ fn fit(grid: Grid, basis: &Basis, extents: &Extents, s: &Mat<f64>, x: &Mat<f64>)
     let off = (0..m.ncols()).flat_map(|j| off.col_as_slice(j)).fold(0.0f64, |a, &v| a.max(v));
     let refused = || {
         format!(
-            "hf.jk.snk: the exchange grid does not fit this basis set (its overlap is off by {off:.2}); forbid hf.jk.snk"
+            "seminumerical exchange: the grid does not fit this basis set (its overlap is off by {off:.2}); forbid hf.jk.snk"
         )
     };
     if off.is_nan() || off > MAX_OVERLAP_ERROR {
@@ -255,6 +272,12 @@ pub fn weighted(x: &[f64], w: &[f64], out: &mut Vec<f64>) {
     }
 }
 
+/// Seconds on one core of setting up grids of `points` in all, for `n` functions on `natm` atoms.
+pub fn grid_time(points: usize, n: f64, natm: f64) -> f64 {
+    let (points, local) = (points as f64, n * near(natm) / natm);
+    SECONDS_PER_FLOP * (6.0 * n * n * n + 2.0 * points * local * local) + SECONDS_PER_VALUE * points * local
+}
+
 pub struct EriDfGrid;
 
 /// Shares of the plan's memory the three-index integrals may use (one variant each).
@@ -267,7 +290,7 @@ const SECONDS_PER_VALUE: f64 = 2.5e-8;
 /// averaged over organic molecules with their hydrogens.
 const POINTS_LEFT: f64 = 0.85;
 
-fn points(spec: &Spec, reach: &[f64]) -> usize {
+pub fn points(spec: &Spec, reach: &[f64]) -> usize {
     (POINTS_LEFT * reach.iter().map(|&r| spec.atom_points(6, r)).sum::<usize>() as f64) as usize
 }
 
@@ -311,7 +334,6 @@ impl Edge for EriDfGrid {
         let (n, na) = (*nbf as f64, *naux as f64);
         let grids = specs(ctx.accuracy()).map(|s| points(&s, reach));
         let total = (screened_pair_functions * na) as usize;
-        let local = n * near(*natm as f64) / *natm as f64;
         let mut out: Vec<(Estimate, Shape)> = Vec::new();
         // Two grids, or the fine one for every build; the J/K builder's estimate tells them apart.
         for (points, setup) in [(grids, grids[0] + grids[1]), ([grids[1]; 2], grids[1])] {
@@ -323,8 +345,8 @@ impl Edge for EriDfGrid {
                 }
                 let fraction = kept as f64 / total.max(1) as f64;
                 let serial = SECONDS_PER_WORK3 * aux_work * (screened_pair_work * fraction + aux_work)
-                    + SECONDS_PER_FLOP * (na * na * na / 3.0 + 6.0 * n * n * n + 2.0 * setup as f64 * local * local)
-                    + SECONDS_PER_VALUE * setup as f64 * local;
+                    + SECONDS_PER_FLOP * na * na * na / 3.0
+                    + grid_time(setup, n, *natm as f64);
                 let cost = Estimate {
                     time_s: crate::par::wall_time(serial, ctx.cores(), 0.7),
                     memory_bytes: ((values as f64 + ctx.cores() as f64 * n * n + na * na) * 8.0) as u64,
@@ -359,8 +381,8 @@ impl Edge for EriDfGrid {
             "  {} auxiliary functions, {:.2} GB three-index integrals in memory, K on {} and {} points",
             t.df.naux,
             t.stored_values() as f64 * 8e-9,
-            t.points()[0],
-            t.points()[1]
+            t.k.points()[0],
+            t.k.points()[1]
         ));
         Ok(Value::Eri(Eri::DfGrid(Box::new(t))))
     }

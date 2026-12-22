@@ -87,6 +87,7 @@ pub(super) fn iterate(
     d0: &Mat<f64>,
     mut conv: f64,
     ints: second_order::Integrals,
+    analyse: bool,
     mut jk: impl FnMut(&mut RunCtx, &Mat<f64>) -> Result<(Mat<f64>, Mat<f64>), String>,
 ) -> Result<ScfResult, String> {
     let rohf = match mol.reference {
@@ -102,9 +103,20 @@ pub(super) fn iterate(
         return Err(format!("{na} occupied orbitals but only {} functions", x.ncols()));
     }
     let zero = || Mat::<f64>::zeros(n, n);
-    let mut d = [d0 * Scale(0.5), d0 * Scale(0.5)];
-    let mut built = [zero(), zero()];
-    let (mut j, mut k) = ([zero(), zero()], [zero(), zero()]);
+    let mut d = match ints.known() {
+        Some(known) => [known.d[0].clone(), known.d[1].clone()],
+        None => [d0 * Scale(0.5), d0 * Scale(0.5)],
+    };
+    // What builds of the whole density start from.
+    let start = || match ints.known() {
+        Some(known) => (
+            [0, 1].map(|s| known.d[s].clone()),
+            [0, 1].map(|s| known.jk[s].0.clone()),
+            [0, 1].map(|s| known.jk[s].1.clone()),
+        ),
+        None => ([zero(), zero()], [zero(), zero()], [zero(), zero()]),
+    };
+    let (mut built, mut j, mut k) = start();
     let mut diis = Diis::new(DIIS_SPACE);
     // ROHF: the orbitals the effective Fock matrix is built in (none before the first step).
     let mut orbitals: Option<Mat<f64>> = None;
@@ -121,7 +133,7 @@ pub(super) fn iterate(
         let t_iter = std::time::Instant::now();
         let build = builds.next(iter, err_max, conv, &d);
         if build.full {
-            (built, j, k) = ([zero(), zero()], [zero(), zero()], [zero(), zero()]);
+            (built, j, k) = start();
         }
         ctx.set_tolerance(build.tolerance);
         for spin in 0..2 {
@@ -184,11 +196,11 @@ pub(super) fn iterate(
                 (ea, ca, Some((eb, cb)), s2)
             };
             // A minimum, or the way down from a saddle point (see `second_order.rs`).
-            if !stable && checks == MAX_STABILITY_CHECKS {
+            if analyse && !stable && checks == MAX_STABILITY_CHECKS {
                 ctx.warn(&format!("stability not checked: {MAX_STABILITY_CHECKS} unstable solutions left already"));
             }
             let mut lowest = f64::INFINITY;
-            if !stable && checks < MAX_STABILITY_CHECKS {
+            if analyse && !stable && checks < MAX_STABILITY_CHECKS {
                 checks += 1;
                 let sets: Vec<&Mat<f64>> = match &beta {
                     Some((_, cb)) => vec![&mo_coeff, cb],

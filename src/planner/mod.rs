@@ -118,6 +118,8 @@ pub enum Shape {
         pair_work: f64,
         screened_pair_work: f64,
         screened_pair_functions: f64,
+        /// Work measure of exact J without four-index integrals (`Basis::hermite_work`).
+        hermite_work: f64,
         /// Per atom: how far its integration grid must extend (bohr, `Basis::reach`).
         reach: Vec<f64>,
     },
@@ -271,6 +273,7 @@ impl Value {
                 pair_work: b.pair_work(),
                 screened_pair_work: b.screened_pair_work(),
                 screened_pair_functions: b.screened_pair_functions(),
+                hermite_work: b.hermite_work(),
             },
             Value::Mat(m) => Shape::Mat { n: m.nrows() },
             Value::Eri(Eri::S8Packed(v)) => {
@@ -304,7 +307,7 @@ impl Value {
             Value::Eri(Eri::DfGrid(t)) => Shape::Eri(EriShape {
                 layout: EriLayout::DfGrid,
                 values: t.stored_values() + t.df.naux * t.df.naux + 2 * t.df.basis.nbf * t.df.basis.nbf,
-                points: t.points(),
+                points: t.k.points(),
                 ..crate::integrals::eri_df_direct_shape(t.df.basis.nbf, t.df.naux, 0.0, 0.0)
             }),
             Value::Eri(Eri::DfDirect(t)) => Shape::Eri(crate::integrals::eri_df_direct_shape(t.basis.nbf, t.naux, 0.0, 0.0)),

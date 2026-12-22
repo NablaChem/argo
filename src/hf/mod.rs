@@ -16,6 +16,8 @@
 //! | `hf.jk.snk`          | Eri, Density                                  | Jk              | `jk_snk.rs`        |
 //! | `hf.scf`             | Molecule, Overlap, Hcore, Eri, Orthogonalizer, Density | Scf    | this file          |
 //! | `hf.scf.df_refined`  | Molecule, Basis, AuxBasis, Overlap, Hcore, Eri, Orthogonalizer | Scf | `scf_df_refined.rs` |
+//! | `hf.scf.df_refined.grid` | Molecule, Basis, AuxBasis, Overlap, Hcore, Eri, Orthogonalizer | Scf | `scf_grid_refined.rs` |
+//! | `hf.scf.grid_refined` | Molecule, Basis, Overlap, Hcore, Eri, Orthogonalizer, Density | Scf | `scf_grid_refined.rs` |
 //! | `hf.grad.exact`      | Molecule, Basis, Scf                          | Gradient        | `grad.rs`          |
 //! | `hf.hess.exact`      | Molecule, Basis, Scf                          | Hessian         | `grad.rs`          |
 //! | `hf.grad.df`         | Molecule, Basis, AuxBasis, Scf                | Gradient        | `grad.rs`          |
@@ -55,6 +57,7 @@ mod orthogonalize;
 mod reference_tests;
 mod response;
 mod scf_df_refined;
+mod scf_grid_refined;
 mod second_order;
 #[cfg(test)]
 mod snk_tests;
@@ -83,6 +86,8 @@ pub fn edges() -> Vec<Box<dyn Edge>> {
         Box::new(jk_snk::JkSnk),
         Box::new(Scf),
         Box::new(scf_df_refined::DfRefined),
+        Box::new(scf_grid_refined::DfGridRefined),
+        Box::new(scf_grid_refined::GridRefined),
         Box::new(grad::GradExact),
         Box::new(grad::HessExact),
         Box::new(grad::GradDf),
@@ -90,6 +95,18 @@ pub fn edges() -> Vec<Box<dyn Edge>> {
         Box::new(hess_cphf::HessExactCphf),
         Box::new(hess_cphf::HessDfCphf),
     ]
+}
+
+/// J and K of `d` from all four-index integrals, for tests.
+#[cfg(test)]
+pub(crate) fn exact_jk(basis: &crate::integrals::Basis, d: &Mat<f64>) -> (Mat<f64>, Mat<f64>) {
+    jk_direct::jk_direct(&crate::integrals::Direct::new(basis), d, 1e-14)
+}
+
+/// The atoms' superposition density, for tests.
+#[cfg(test)]
+pub(crate) fn sad_density(mol: &Molecule, basis: &crate::integrals::Basis) -> Mat<f64> {
+    guess_sad::sad(mol, basis).unwrap()
 }
 
 /// Converged SCF solution.
@@ -245,7 +262,11 @@ impl Builds {
             second_order::Integrals::Seminumerical { change, .. } => BuildKind::Seminumerical { change },
             _ => BuildKind::Fitted,
         };
-        Builds { kind, fine: None, previous: None }
+        let mut builds = Builds { kind, fine: None, previous: None };
+        if let Some(known) = ints.known() {
+            builds.resume(&known.d);
+        }
+        builds
     }
 
     /// Goes on from densities `d` whose J and K are known, on the fine grid.
@@ -273,7 +294,7 @@ impl Builds {
                     self.fine = Some(d.to_vec());
                 }
                 let tolerance = if refine { 0.0 } else { jk_snk::COARSE_TOLERANCE };
-                Build { full: refine || iter == 1, tolerance, accurate: near || refine }
+                Build { full: refine, tolerance, accurate: near || refine }
             }
         }
     }
@@ -357,7 +378,7 @@ impl Edge for Scf {
         let ints = match eri {
             Value::Eri(Eri::Df(t)) => second_order::Integrals::Fitted(t),
             Value::Eri(Eri::DfDirect(_)) => second_order::Integrals::FittedDirect,
-            Value::Eri(Eri::DfGrid(t)) => second_order::Integrals::Seminumerical { change: t.change, fine: false },
+            Value::Eri(Eri::DfGrid(t)) => second_order::Integrals::Seminumerical { change: t.k.change, fine: false, start: second_order::Start::Nothing },
             _ => second_order::Integrals::Exact,
         };
         let conv = ctx.accuracy().scf_gradient();
@@ -369,22 +390,20 @@ impl Edge for Scf {
         };
         let mol = mol.molecule();
         let mut r = if mol.reference == Reference::Restricted {
-            iterate(ctx, mol, s.mat(), h.mat(), x, d0.mat(), conv, ints, jk)?
+            iterate(ctx, mol, s.mat(), h.mat(), x, d0.mat(), conv, ints, true, jk)?
         } else {
-            open_shell::iterate(ctx, mol, s.mat(), h.mat(), x, d0.mat(), conv, ints, jk)?
+            open_shell::iterate(ctx, mol, s.mat(), h.mat(), x, d0.mat(), conv, ints, true, jk)?
         };
-        r.model = match ints {
-            second_order::Integrals::Exact => Model::Exact,
-            second_order::Integrals::Seminumerical { .. } => Model::Seminumerical,
-            _ => Model::Fitted,
-        };
+        let Shape::Eri(shape) = eri.shape() else { unreachable!() };
+        r.model = model(shape.layout);
         Ok(Value::Scf(Box::new(r)))
     }
 }
 
 /// The SCF iteration from density `d0` until the largest commutator element is below `conv`.
 /// `jk` builds J and K for a density or, with exact integrals, for the change of the density since
-/// the previous build.
+/// the previous build. `analyse`: the solution's stability is analysed, which an SCF that starts at an
+/// analysed solution, or whose solution another one goes on from, leaves out.
 #[allow(clippy::too_many_arguments)]
 fn iterate(
     ctx: &mut RunCtx,
@@ -395,16 +414,22 @@ fn iterate(
     d0: &Mat<f64>,
     mut conv: f64,
     ints: second_order::Integrals,
+    analyse: bool,
     mut jk: impl FnMut(&mut RunCtx, &Mat<f64>) -> Result<(Mat<f64>, Mat<f64>), String>,
 ) -> Result<ScfResult, String> {
     let enuc = mol.nuclear_repulsion();
     let mut builds = Builds::new(ints);
     let nocc = mol.nelec() / 2;
-    let mut d = d0.clone();
+    let mut d = ints.known().map_or(d0, |known| &known.d[0]).clone();
     let n = d.nrows();
     let mut diis = Diis::new(DIIS_SPACE);
     let mut e_old = 0.0;
-    let (mut d_built, mut j, mut k) = (Mat::zeros(n, n), Mat::zeros(n, n), Mat::zeros(n, n));
+    // What builds of the whole density start from.
+    let start = || match ints.known() {
+        Some(known) => (known.d[0].clone(), known.jk[0].0.clone(), known.jk[0].1.clone()),
+        None => (Mat::zeros(n, n), Mat::zeros(n, n), Mat::zeros(n, n)),
+    };
+    let (mut d_built, mut j, mut k) = start();
     let mut err_max = f64::INFINITY;
     // Stability analyses run, whether the solution converging is a minimum already (only
     // converged more tightly), a soft one (see `second_order::SOFT`), and converged more tightly.
@@ -418,7 +443,7 @@ fn iterate(
         let t_iter = std::time::Instant::now();
         let build = builds.next(iter, err_max, conv, std::slice::from_ref(&d));
         if build.full {
-            (d_built, j, k) = (Mat::zeros(n, n), Mat::zeros(n, n), Mat::zeros(n, n));
+            (d_built, j, k) = start();
         }
         ctx.set_tolerance(build.tolerance);
         let (dj, dk) = jk(ctx, &(&d - &d_built))?;
@@ -452,7 +477,7 @@ fn iterate(
             };
             // Once a saddle point was left, the gap says nothing: the next solution (stretched N₂, a
             // gap of 0.5 and a zero mode) is checked too.
-            let check = !stable && (gap < second_order::CLOSED_GAP || checks > 0);
+            let check = analyse && !stable && (gap < second_order::CLOSED_GAP || checks > 0);
             if check && checks == MAX_STABILITY_CHECKS {
                 ctx.warn(&format!("stability not checked: {MAX_STABILITY_CHECKS} unstable solutions left already"));
             }

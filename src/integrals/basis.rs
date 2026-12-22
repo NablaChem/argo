@@ -287,6 +287,24 @@ impl Basis {
         self.screened_pairs().1
     }
 
+    /// Work measure of exact J in Hermite functions (`coulomb.rs`): Σ over primitive pairs of
+    /// (their Hermite functions)^0.6. Fitted to single builds, see
+    /// `hf/scf_grid_refined.rs`.
+    pub fn hermite_work(&self) -> f64 {
+        let mut sum = 0.0;
+        for (ia, a) in self.shells.iter().enumerate() {
+            for b in &self.shells[..=ia] {
+                let r2: f64 = (0..3).map(|k| (a.center[k] - b.center[k]).powi(2)).sum();
+                let pairs = (a.exps.iter().enumerate())
+                    .flat_map(|(i, &ea)| b.exps.iter().enumerate().map(move |(j, &eb)| (i, j, ea * eb / (ea + eb))))
+                    .filter(|&(i, j, mu)| mu * r2 - (a.cmax(i) * b.cmax(j)).ln() <= super::recur::PAIR_CUTOFF)
+                    .count();
+                sum += pairs as f64 * (super::recur::ncum(a.l + b.l + 1) as f64).powf(0.6);
+            }
+        }
+        sum
+    }
+
     fn screened_pairs(&self) -> (f64, f64) {
         let mut sum = 0.0;
         let mut functions = 0.0;

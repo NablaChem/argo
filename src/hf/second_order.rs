@@ -90,12 +90,13 @@ pub(super) enum Integrals<'a> {
     Exact,
     Fitted(&'a crate::integrals::DfTensor),
     FittedDirect,
-    /// Fitted J, K on grids: linear builds, on the coarse grid if the tolerance allows.
+    /// Fitted or exact J, K on grids: linear builds, on the coarse grid if the tolerance allows.
     Seminumerical {
         /// Largest change of the density allowed on the coarse grid.
         change: f64,
         /// Responses on the fine grid (Newton steps), not on the coarse one (stability analysis).
         fine: bool,
+        start: Start<'a>,
     },
     /// Fitted and kept, with the occupied blocks of the orbitals
     /// ([`super::jk_df::occupied_blocks`]): made once for the many responses of the same orbitals.
@@ -105,7 +106,29 @@ pub(super) enum Integrals<'a> {
     Mo(&'a super::jk_df::MoTensor),
 }
 
+/// What an SCF with K on grids starts from.
+#[derive(Clone, Copy)]
+pub(super) enum Start<'a> {
+    /// Nothing: J and K of the density are all from the grid.
+    Nothing,
+    /// Exact J and K at a density near the solution: the grid only serves changes from it.
+    Exact(&'a Known),
+}
+
+/// J and K at the densities `d`: the total one of a closed shell or those of both spins.
+pub(super) struct Known {
+    pub d: Vec<Mat<f64>>,
+    pub jk: Vec<(Mat<f64>, Mat<f64>)>,
+}
+
 impl<'a> Integrals<'a> {
+    pub(super) fn known(self) -> Option<&'a Known> {
+        match self {
+            Integrals::Seminumerical { start: Start::Exact(known), .. } => Some(known),
+            _ => None,
+        }
+    }
+
     /// The occupied blocks of `o`'s orbitals (one channel of a closed shell), with kept fitted
     /// integrals: pass them to [`Integrals::with`].
     fn blocks(self, o: &OpenOrbitals, closed: bool) -> Result<Option<Vec<Vec<f64>>>, String> {
@@ -125,7 +148,7 @@ impl<'a> Integrals<'a> {
     /// With responses on the fine grid, if on grids.
     fn on_fine_grid(self) -> Self {
         match self {
-            Integrals::Seminumerical { change, .. } => Integrals::Seminumerical { change, fine: true },
+            Integrals::Seminumerical { change, start, .. } => Integrals::Seminumerical { change, fine: true, start },
             _ => self,
         }
     }
@@ -577,6 +600,23 @@ impl Determinant<'_> {
         Ok(jks)
     }
 
+    /// The same for whole densities: on grids from known ones on, if there are any.
+    fn build_all(
+        &self,
+        d: &[Mat<f64>; 2],
+        jk: impl FnMut(&Mat<f64>) -> Result<(Mat<f64>, Mat<f64>), String>,
+    ) -> Result<SpinJk, String> {
+        let Some(known) = self.ints.known() else { return self.build(d, jk) };
+        // A closed shell's are of both spins together.
+        let (last, share) = if self.closed { (0, faer::Scale(0.5)) } else { (1, faer::Scale(1.0)) };
+        let changes = [0, 1].map(|c: usize| &d[c] - &known.d[c.min(last)] * share);
+        let built = self.build(&changes, jk)?;
+        Ok([0, 1].map(|c: usize| {
+            let (j, k) = &known.jk[c.min(last)];
+            (&built[c].0 + j * share, &built[c].1 + k * share)
+        }))
+    }
+
     fn focks(&self, jks: &SpinJk) -> [Mat<f64>; 2] {
         let jt = &jks[0].0 + &jks[1].0;
         [0, 1].map(|c| self.h + &jt - &jks[c].1)
@@ -661,7 +701,7 @@ pub(super) fn newton(
     let by_changes = matches!(det.ints, Integrals::Seminumerical { .. });
     let mut shift = if by_changes { -UNSTABLE } else { 0.0 };
     let mut d = det.densities(&cs);
-    let mut jks = det.build(&d, |d| jk(ctx, d))?;
+    let mut jks = det.build_all(&d, |d| jk(ctx, d))?;
     let mut f = det.focks(&jks);
     let mut e = det.energy(&d, &f);
     let mut radius = RADIUS;

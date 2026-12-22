@@ -15,7 +15,7 @@ use faer::linalg::matmul::matmul;
 use faer::linalg::triangular_solve::{solve_lower_triangular_in_place, solve_upper_triangular_in_place};
 use faer::{Accum, Mat, MatMut, MatRef, Par, Scale};
 
-use crate::integrals::eri_grid::{DfGrid, Fitted, Values, near, weighted};
+use crate::integrals::eri_grid::{DfGrid, ExchangeGrid, Fitted, Values, near, weighted};
 use crate::integrals::potential::{Lanes, NOWHERE, Work, from_primitives, lanes, primitives, to_primitives};
 use crate::integrals::{EriWork, SECONDS_PER_FLOP, SECONDS_PER_WORK3};
 use crate::planner::{Accuracy, Edge, Eri, EriLayout, Estimate, Kind, PlanCtx, RunCtx, Shape, Value};
@@ -25,7 +25,7 @@ pub const COARSE_TOLERANCE: f64 = 0.5;
 
 /// Contributions of a shell pair to K on a batch bounded by this are left out. Measured (penicillin
 /// V, def2-SVP): 1e-5 costs 5e-6 hartree per atom, 1e-6 2e-7.
-fn threshold(accuracy: Accuracy) -> f64 {
+pub fn threshold(accuracy: Accuracy) -> f64 {
     if accuracy == Accuracy::Screening { 1e-5 } else { 1e-6 }
 }
 
@@ -68,21 +68,16 @@ impl Edge for JkSnk {
         if eri.layout != EriLayout::DfGrid || ctx.accuracy() == Accuracy::Spectroscopic {
             return None;
         }
-        let (n, na, natm) = (*nbf as f64, eri.aux as f64, eri.natm as f64);
-        let k = |points: usize| {
-            let (local, points) = (n * near(natm) / natm, points as f64);
-            SECONDS_PER_POINT_WORK * eri.screened_pair_work * near(natm) * (points / natm).powf(POINTS_POWER)
-                + SECONDS_PER_FLOP * 4.0 * points * local * local
-        };
+        let (n, na) = (*nbf as f64, eri.aux as f64);
         // One build of an SCF is on the fine grid, the others on the coarse one.
-        let [coarse, fine] = eri.points.map(k);
+        let [coarse, fine] = eri.points.map(|p| exchange_time(p as f64, n, eri.natm as f64, eri.screened_pair_work));
         let k = coarse + (fine - coarse) / *scf_iterations as f64;
         let kept = (eri.values as f64 - na * na - 2.0 * n * n).max(0.0);
         let j = 2.0 * PASS * SECONDS_PER_WORK3 * eri.screened_pair_work * eri.aux_work * (1.0 - eri.cached_fraction)
             + SECONDS_PER_FLOP * 2.0 * na * na;
         let cores = ctx.cores();
         let cost = Estimate {
-            time_s: crate::par::wall_time(j + k + SECONDS_PER_FLOP * 4.0 * n * n * n, cores, EFFICIENCY)
+            time_s: crate::par::wall_time(j + k, cores, EFFICIENCY)
                 + crate::par::wall_time(SECONDS_PER_KEPT * kept, cores, EFFICIENCY_KEPT),
             memory_bytes: ((cores as f64 + 4.0) * n * n * 8.0) as u64,
             disk_bytes: 0,
@@ -92,15 +87,27 @@ impl Edge for JkSnk {
 
     fn run(&self, inputs: &[&Value], ctx: &mut RunCtx) -> Result<Value, String> {
         let [Value::Eri(Eri::DfGrid(t)), d] = inputs else { unreachable!() };
-        let grid = t.grid(ctx.tolerance() >= COARSE_TOLERANCE);
-        let j = coulomb(t, d.mat());
-        // For a change of the density the threshold follows its size, down to a hundredth of the
-        // SCF's: with a fixed one the last changes were left out and the SCF stalled.
-        let (full, conv) = (threshold(ctx.accuracy()), ctx.accuracy().scf_gradient());
-        let threshold = (full * super::linalg::max_abs(d.mat())).clamp((0.01 * conv).min(full), full);
-        let k = exchange(t, grid, d.mat(), threshold);
-        Ok(Value::Jk { j, k })
+        Ok(Value::Jk { j: coulomb(t, d.mat()), k: build(&t.k, d.mat(), ctx, threshold(ctx.accuracy())) })
     }
+}
+
+/// Seconds on one core of K on `points` grid points, for `n` functions on `natm` atoms with shell pairs
+/// of `pair_work`, and of its correction.
+pub fn exchange_time(points: f64, n: f64, natm: f64, pair_work: f64) -> f64 {
+    let local = n * near(natm) / natm;
+    SECONDS_PER_POINT_WORK * pair_work * near(natm) * (points / natm).powf(POINTS_POWER)
+        + SECONDS_PER_FLOP * 4.0 * (points * local * local + n * n * n)
+}
+
+/// K of a density or of a change of it, on the grid and with the threshold of the SCF's step; `full` is
+/// that of a whole density.
+pub fn build(t: &ExchangeGrid, d: &Mat<f64>, ctx: &RunCtx, full: f64) -> Mat<f64> {
+    let grid = t.grid(ctx.tolerance() >= COARSE_TOLERANCE);
+    // For a change of the density the threshold follows its size, down to a hundredth of the
+    // SCF's: with a fixed one the last changes were left out and the SCF stalled.
+    let conv = ctx.accuracy().scf_gradient();
+    let threshold = (full * super::linalg::max_abs(d)).clamp((0.01 * conv).min(full), full);
+    exchange(t, grid, d, threshold)
 }
 
 /// J of a symmetric density: d_P = Σ (P|μν) D_μν, J_μν = Σ_P (μν|P) (V⁻¹ d)_P, over the
@@ -187,8 +194,8 @@ struct Local {
 }
 
 /// K of a symmetric density on `grid`; shell pairs bounded by `threshold` on a batch are left out.
-pub fn exchange(t: &DfGrid, grid: &Fitted, d: &Mat<f64>, threshold: f64) -> Mat<f64> {
-    let basis = &t.df.basis;
+pub fn exchange(t: &ExchangeGrid, grid: &Fitted, d: &Mat<f64>, threshold: f64) -> Mat<f64> {
+    let basis = &t.basis;
     let (n, ns) = (basis.nbf, basis.shells.len());
     let par = faer::get_global_parallelism();
     let mut dq = Mat::<f64>::zeros(n, n);
@@ -216,8 +223,8 @@ pub fn exchange(t: &DfGrid, grid: &Fitted, d: &Mat<f64>, threshold: f64) -> Mat<
 }
 
 /// Adds the batch's share of K before the correction and symmetrization.
-fn batch(t: &DfGrid, b: &crate::grid::Batch, dq: &Mat<f64>, dmax: &Mat<f64>, threshold: f64, w: &mut Local, k: &mut Mat<f64>) {
-    let basis = &t.df.basis;
+fn batch(t: &ExchangeGrid, b: &crate::grid::Batch, dq: &Mat<f64>, dmax: &Mat<f64>, threshold: f64, w: &mut Local, k: &mut Mat<f64>) {
+    let basis = &t.basis;
     let (m, ns) = (b.len(), basis.shells.len());
     w.v.fill(basis, &t.extents, b);
     let nmu = w.v.functions.len();
@@ -374,9 +381,8 @@ mod tests {
         (mol, basis, d, k)
     }
 
-    fn build(mol: &crate::input::Molecule, basis: &Basis, specs: &[Spec], cutoff: f64) -> DfGrid {
-        let aux = Basis::new(mol, JKFIT).unwrap();
-        DfGrid::exchange_only(mol, basis, DfDirect::new(basis, &aux, 1e-11).unwrap(), specs, cutoff).unwrap()
+    fn on_grids(mol: &crate::input::Molecule, basis: &Basis, specs: &[Spec], cutoff: f64) -> ExchangeGrid {
+        ExchangeGrid::on(mol, basis, specs, cutoff).unwrap()
     }
 
     /// Error of the exchange energy ¼ tr(D K).
@@ -390,10 +396,8 @@ mod tests {
         // Parallel loops run inside a pool, as those of a plan do.
         let e = rayon::ThreadPoolBuilder::new().build().unwrap().install(|| {
             let (mol, basis, ..) = case(WATER, "sto-3g");
-            let aux = Basis::new(&mol, JKFIT).unwrap();
-            let df = DfDirect::new(&basis, &aux, 1e-11).unwrap();
             let spec = Spec { radial: 1, angular: [14; 5] };
-            DfGrid::exchange_only(&mol, &basis, df, &[spec], 1e-10).err().expect("refused")
+            ExchangeGrid::on(&mol, &basis, &[spec], 1e-10).err().expect("refused")
         });
         assert!(e.contains("does not fit this basis set"), "{e}");
     }
@@ -403,7 +407,7 @@ mod tests {
     fn exchange_on_a_large_grid_is_the_exact_one() {
         let (mol, basis, d, exact) = case(WATER, "cc-pvtz");
         let spec = Spec { radial: 80, angular: [110, 194, 434, 590, 434] };
-        let t = build(&mol, &basis, &[spec], 1e-10);
+        let t = on_grids(&mol, &basis, &[spec], 1e-10);
         let k = exchange(&t, &t.grids[0], &d, 1e-12);
         let worst = super::super::linalg::max_abs(&(&k - &exact));
         assert!(worst < 1e-5, "{worst:e}");
@@ -419,7 +423,7 @@ mod tests {
         for name in ["cc-pvdz", "cc-pvtz"] {
             let (mol, basis, d, exact) = case(WATER, name);
             for (accuracy, budget) in [(Accuracy::Chemical, 1e-5), (Accuracy::Screening, 1e-4)] {
-                let t = build(&mol, &basis, &specs(accuracy), value_cutoff(accuracy));
+                let t = on_grids(&mol, &basis, &specs(accuracy), value_cutoff(accuracy));
                 let e = [0, 1].map(|g| error(&exchange(&t, &t.grids[g], &d, threshold(accuracy)), &exact, &d) / 3.0);
                 assert!(e[1].abs() < budget, "{name} {accuracy:?}: {e:?}");
                 assert!(e[0].abs() < 1e-3, "{name} {accuracy:?}: {e:?}");
@@ -475,14 +479,14 @@ mod tests {
             let mut e = [0.0; 2];
             let k = [0, 1].map(|g| {
                 timed(&mut || {
-                    let k = exchange(&t, &t.grids[g], &d, threshold(Accuracy::Chemical));
+                    let k = exchange(&t.k, &t.k.grids[g], &d, threshold(Accuracy::Chemical));
                     e[g] = 0.25 * super::super::linalg::dot(&k, &d);
                 })
             });
             if std::env::var("ARGO_SNK_K").is_ok() {
                 println!("K {name} {} atoms {} n {} work {:.4e} points {} {} | setup {setup:.3} K {:.3} {:.3} energies {:.9} {:.9}",
                     file.split('/').rev().nth(1).unwrap(), mol.natm(), basis.nbf, basis.screened_pair_work(),
-                    t.points()[0], t.points()[1], k[0], k[1], e[0], e[1]);
+                    t.k.points()[0], t.k.points()[1], k[0], k[1], e[0], e[1]);
                 continue;
             }
             let j = timed(&mut || drop(coulomb(&t, &d)));
@@ -493,7 +497,7 @@ mod tests {
             let j2 = timed(&mut || drop(coulomb(&t, &d)));
             println!("BUILD {name} {} atoms {} n {} naux {} work {:.3e} auxwork {:.3e} pairs {:.3e} points {} {} | setup {setup:.3} K {:.3} {:.3} J direct {j:.3} | keep {:.3e} in {kept:.3} J {j2:.3}",
                 file.split('/').rev().nth(1).unwrap(), mol.natm(), basis.nbf, aux.nbf, basis.screened_pair_work(), aux.work(),
-                basis.screened_pair_functions(), t.grids[0].grid.points, t.grids[1].grid.points, k[0], k[1], t.stored_values() as f64);
+                basis.screened_pair_functions(), t.k.grids[0].grid.points, t.k.grids[1].grid.points, k[0], k[1], t.stored_values() as f64);
         }
     }
 
@@ -515,7 +519,10 @@ mod tests {
         let request = crate::input::parse(&text).unwrap();
         let edges = crate::edges();
         for route in var("ARGO_SNK_ROUTES", "hf.jk.snk,hf.jk.df,hf.jk.df.direct,hf.jk.direct").split(',') {
-            let steering = Steering { force: vec![route.into()], forbid: vec!["hf.scf.df_refined".into()] };
+            // The other SCFs, which could run the route inside.
+            let forbid = edges.iter().filter(|e| e.output() == Kind::Scf && e.id() != "hf.scf");
+            let forbid = forbid.filter(|e| e.id() != route).map(|e| e.id().into()).collect();
+            let steering = Steering { force: vec![route.into()], forbid };
             let cores = var("ARGO_SNK_CORES", "6").parse().unwrap();
             let planner = Planner::new(&edges, accuracy, 40_000_000_000, &steering).unwrap().with_cores(cores);
             let given = request.given().unwrap();
@@ -533,6 +540,7 @@ mod tests {
                 r.energy, r.iterations, start.elapsed().as_secs_f64(), steps.join(", "));
         }
     }
+
 
     /// Measurements, not a test: errors and times over grids and thresholds. ARGO_SNK_CASE is an
     /// input file; `cargo test --release snk_measure -- --ignored --nocapture`.
@@ -557,7 +565,7 @@ mod tests {
                 g(45, [26, 110, 194, 302, 194]),
             ];
             for pair in grids.chunks_exact(2) {
-                let t = build(&mol, &basis, pair, 1e-10);
+                let t = on_grids(&mol, &basis, pair, 1e-10);
                 for (g, spec) in t.grids.iter().zip(pair) {
                     let k = exchange(&t, g, &d, 1e-11);
                     println!("  {:>3} {:?}: {:>6.0} points/atom, {:+.2e} per atom, max {:.1e}", spec.radial, spec.angular,
@@ -567,7 +575,7 @@ mod tests {
                 let g = &t.grids[1];
                 let tight = exchange(&t, g, &d, 1e-11);
                 for cutoff in [1e-5, 1e-6, 1e-7, 1e-8] {
-                    let c = build(&mol, &basis, pair, cutoff);
+                    let c = on_grids(&mol, &basis, pair, cutoff);
                     for thr in [1e-4, 1e-5, 1e-6, 1e-7] {
                         let start = std::time::Instant::now();
                         let k = exchange(&c, &c.grids[1], &d, thr);
