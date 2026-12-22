@@ -27,6 +27,11 @@ their own estimates.
 | all shells ≤ d | Head-Gordon–Pople: generated Obara–Saika recurrence (`vrr_gen.rs`), HRR on contracted integrals |
 | any shell ≥ f | Rys quadrature (`rys.rs`) for [e0\|f0], HRR on contracted integrals |
 
+Potential integrals at grid points (`potential.rs`): primitive pairs within 10⁶ of the cutoff in
+single precision, by generated Obara–Saika code (`potential_gen.rs`) for la ≤ 3, la + lb ≤ 5;
+everything else by one table-driven kernel. Generating the double-precision code as well would add
+50 kB and no speed: too few primitive pairs need it.
+
 Measured per class on benzene (cc-pVTZ, def2-TZVP, cc-pVQZ), single core: the generated
 recurrence beats Rys on every class up to d by 10–50%; Rys beats the generic recurrence it
 replaced on every class with f or higher by 2–7×. Generated code for f classes would be about 20%

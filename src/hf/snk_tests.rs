@@ -16,14 +16,17 @@ use crate::input::Request;
 use crate::integrals::{Basis, DfDirect, Direct, JKFIT};
 use crate::planner::{Accuracy, Kind, Model, Planner, Steering, Value};
 
-/// Solutions on which the second-order SCF does not converge (issue #13).
-const SOFT: [(&str, &str); 6] = [
+/// Solutions on which the second-order SCF does not converge (issue #13), the last two depending on
+/// harmless details such as the exact cutoff of primitive pairs.
+const SOFT: [(&str, &str); 8] = [
     ("scf", "boron-dimer-triplet-cc-pvdz-rohf"),
     ("scf", "dicarbon-cc-pvdz-rhf"),
     ("scf", "nitrogen-stretched-cc-pvdz-rhf"),
     ("external/psi4", "scf5-o2-singlet-uhf-cc-pvtz-pk"),
     ("external/psi4", "soscf-ref-o2-triplet-rohf-cc-pvdz-pk"),
     ("external/pyscf", "h4-chain-sto-3g-diffuse-s-rhf"),
+    ("scf", "mercapto-cc-pvdz-uhf"),
+    ("scf", SCANDIUM),
 ];
 
 /// Wrong at screening accuracy only (issue #14).

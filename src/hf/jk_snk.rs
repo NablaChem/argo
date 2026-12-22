@@ -32,11 +32,11 @@ fn threshold(accuracy: Accuracy) -> f64 {
 /// Seconds of the potential integrals, per unit of the molecule's pair work, atom within reach and
 /// (points per atom)^[`POINTS_POWER`]. This and the constants below: single builds with converged
 /// densities on 1 and 6 threads (`snk_builds`; benzene to icosane, double and triple zeta; Ryzen 5
-/// 3600), most within 15%, the worst 26% off.
-const SECONDS_PER_POINT_WORK: f64 = 9.9e-9;
+/// 3600), nearly all within 25%.
+const SECONDS_PER_POINT_WORK: f64 = 4.4e-9;
 
 /// More points per atom make smaller batches, for which more pairs are left out.
-const POINTS_POWER: f64 = 0.835;
+const POINTS_POWER: f64 = 0.82;
 
 /// Seconds per three-index integral kept in memory and build of J.
 const SECONDS_PER_KEPT: f64 = 2.4e-9;
@@ -426,7 +426,8 @@ mod tests {
     }
 
     /// Measurements, not a test: times of single builds, against which the estimates are
-    /// calibrated. ARGO_SNK_CASES: comma list of basis:input file.
+    /// calibrated. ARGO_SNK_CASES: comma list of basis:input file; ARGO_SNK_K: only K, with its
+    /// exchange energy.
     #[test]
     #[ignore]
     fn snk_builds() {
@@ -457,7 +458,19 @@ mod tests {
             let mut t = None;
             let setup = timed(&mut || t = Some(DfGrid::new(&mol, &basis, &aux, Accuracy::Chemical, 0, true).unwrap()));
             let t = t.unwrap();
-            let k = [0, 1].map(|g| timed(&mut || drop(exchange(&t, &t.grids[g], &d, threshold(Accuracy::Chemical)))));
+            let mut e = [0.0; 2];
+            let k = [0, 1].map(|g| {
+                timed(&mut || {
+                    let k = exchange(&t, &t.grids[g], &d, threshold(Accuracy::Chemical));
+                    e[g] = 0.25 * super::super::linalg::dot(&k, &d);
+                })
+            });
+            if std::env::var("ARGO_SNK_K").is_ok() {
+                println!("K {name} {} atoms {} n {} work {:.4e} points {} {} | setup {setup:.3} K {:.3} {:.3} energies {:.9} {:.9}",
+                    file.split('/').rev().nth(1).unwrap(), mol.natm(), basis.nbf, basis.screened_pair_work(),
+                    t.points()[0], t.points()[1], k[0], k[1], e[0], e[1]);
+                continue;
+            }
             let j = timed(&mut || drop(coulomb(&t, &d)));
             drop(t);
             let mut t = None;

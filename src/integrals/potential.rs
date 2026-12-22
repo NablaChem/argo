@@ -8,13 +8,18 @@
 //! per pair), and instead of a horizontal recurrence F_b is shifted to the centre A,
 //! (x − B)^b = Σ_c t_bc (x − A)^c: G_a = Σ_c [a + c] Σ_b t_bc F_b with [e] the integrals over
 //! (x − A)^e alone.
+//!
+//! Primitive pairs whose bound is small enough, by far most of them, are worked on in single
+//! precision; for these the common classes are straight-line code (`potential_gen.rs`), twice as
+//! fast. Everything else goes through one compact table-driven kernel, to keep the binary small.
 
 use std::f64::consts::PI;
 
 use std::sync::OnceLock;
 
-use super::boys::{LANES, boys_lanes};
-pub use super::boys::Lanes;
+pub use super::lanes::{LANES, Lanes};
+use super::lanes::{Real, Row, V, boys};
+use super::potential_gen::{self, classes};
 use super::recur::{NONE, PAIR_CUTOFF, index, ncart, ncum, sph_rows, tables};
 use super::{Basis, Shell};
 
@@ -37,8 +42,7 @@ pub struct Pair {
     pub b: usize,
     la: usize,
     lb: usize,
-    /// Primitives of b.
-    nb: usize,
+    /// Largest bound first.
     prims: Vec<Prim>,
     /// (x − B)^b = Σ_c t (x − A)^c: (b within its level, c, t).
     shift: Vec<(usize, usize, f64)>,
@@ -85,12 +89,12 @@ impl Pair {
                 });
             }
         }
+        prims.sort_by(|x: &Prim, y| y.bound.total_cmp(&x.bound));
         Pair {
             a,
             b,
             la: sa.l,
             lb: sb.l,
-            nb: sb.nprim(),
             prims,
             shift: shift(sb.l, ab),
             near,
@@ -205,13 +209,165 @@ fn recurrence(l: usize) -> &'static Recurrence {
     })[l]
 }
 
+/// Primitive pairs bounded by the cutoff times this go in single precision. Measured (benzene and
+/// decane, cc-pVDZ and cc-pVTZ): 1e6 changes the exchange energy by at most 3e-8 hartree per atom;
+/// 1e7 by six times as much for 3% less time.
+const SINGLE: f64 = 1e6;
+
+/// How a class of shell pairs evaluates the integrals of a primitive pair.
+pub trait Class {
+    fn new(la: usize, lb: usize) -> Self;
+    fn levels(&self) -> [usize; 2];
+    /// G_a += Σ_c [a + c] F_c and G_c += Σ_a [a + c] F_a at a group of points for one primitive
+    /// pair, from `f`, 2π/p · exp(−μ R²) F_n(T) for n ≤ la + lb; `pa` = P − A, `cp` = r − P,
+    /// `h` = 1/(2p).
+    #[allow(clippy::too_many_arguments)]
+    fn eval<T: Real>(
+        &self,
+        f: &[V<T>],
+        pa: [V<T>; 3],
+        cp: [V<T>; 3],
+        h: V<T>,
+        fa: &[V<T>],
+        fc: &[V<T>],
+        ga: &mut [V<T>],
+        gc: &mut [V<T>],
+        scratch: &mut Vec<V<T>>,
+    );
+}
+
+/// Any class, by the tables of [`recurrence`] and [`sums`].
+struct Any(usize, usize);
+
+impl Class for Any {
+    fn new(la: usize, lb: usize) -> Self {
+        Any(la, lb)
+    }
+
+    fn levels(&self) -> [usize; 2] {
+        [self.0, self.1]
+    }
+
+    fn eval<T: Real>(
+        &self,
+        f: &[V<T>],
+        pa: [V<T>; 3],
+        cp: [V<T>; 3],
+        h: V<T>,
+        fa: &[V<T>],
+        fc: &[V<T>],
+        ga: &mut [V<T>],
+        gc: &mut [V<T>],
+        v: &mut Vec<V<T>>,
+    ) {
+        let r = recurrence(self.0 + self.1);
+        v.resize(v.len().max(r.size), V::default());
+        v[..f.len()].copy_from_slice(f);
+        // [e+1_i]^(n) = PA_i [e]^(n) − PC_i [e]^(n+1) + e_i/(2p) ([e−1_i]^(n) − [e−1_i]^(n+1)).
+        for s in &r.steps {
+            let (done, rest) = v.split_at_mut(s.to);
+            let from = &done[s.from..][..s.orders + 1];
+            let (pa, cp) = (pa[s.axis], cp[s.axis]);
+            for (o, w) in rest[..s.orders].iter_mut().zip(from.windows(2)) {
+                *o = cp.fma(w[1], pa * w[0]);
+            }
+            if s.count != 0.0 {
+                let c = h * V::splat(T::of(s.count));
+                for (o, l) in rest[..s.orders].iter_mut().zip(done[s.low..].windows(2)) {
+                    *o = c.fma(l[0] - l[1], *o);
+                }
+            }
+        }
+        for ((sums, fa), ga) in sums(self.0, self.1).chunks_exact(fc.len()).zip(fa).zip(ga) {
+            for ((&e, fc), gc) in sums.iter().zip(fc).zip(gc.iter_mut()) {
+                let v = v[r.at[e as usize]];
+                *ga = v.fma(*fc, *ga);
+                *gc = v.fma(*fa, *gc);
+            }
+        }
+    }
+}
+
+/// A primitive pair in the precision it is worked on.
+struct Constants<T> {
+    center: [f64; 3],
+    pa: [T; 3],
+    p: T,
+    h: T,
+    k: T,
+    /// Where its primitives start in F and G of the shells.
+    a: usize,
+    c: usize,
+}
+
+/// Scratch space of [`Pair::part`]: the primitive pairs, and at one group of points F and G over
+/// the primitives of a and b that take part, those of b shifted to A.
+#[derive(Default)]
+struct Scratch<T> {
+    prims: Vec<Constants<T>>,
+    /// Those primitives.
+    i: Vec<usize>,
+    j: Vec<usize>,
+    fa: Vec<V<T>>,
+    fc: Vec<V<T>>,
+    ga: Vec<V<T>>,
+    gc: Vec<V<T>>,
+    v: Vec<V<T>>,
+}
+
 /// Scratch space of [`Pair::apply`].
 #[derive(Default)]
 pub struct Work {
-    v: Vec<Lanes>,
-    /// F_b shifted to A and G over (x − A)^c, [primitive of b][c].
-    fc: Vec<Lanes>,
-    gc: Vec<Lanes>,
+    double: Scratch<f64>,
+    single: Scratch<f32>,
+}
+
+/// Adds the contributions of all primitive pairs in `w` to its G at the points `x`.
+fn run<C: Class, T: Real>(la: usize, lb: usize, table: &[Row<T>], x: [&Lanes; 3], w: &mut Scratch<T>) {
+    let class = C::new(la, lb);
+    let [la, lb] = class.levels();
+    let (na, nc) = (ncart(la), ncum(lb + 1));
+    let mut f = [V::default(); L_PAIR + 1];
+    for prim in &w.prims {
+        // Differences in double precision: near P they are far smaller than the coordinates.
+        let cp: [V<T>; 3] = std::array::from_fn(|i| V::from_fn(|k| T::of(x[i][k] - prim.center[i])));
+        let t = V::splat(prim.p) * cp[2].fma(cp[2], cp[1].fma(cp[1], cp[0] * cp[0]));
+        boys(la + lb, table, t, prim.k, &mut f);
+        class.eval(
+            &f[..la + lb + 1],
+            prim.pa.map(V::splat),
+            cp,
+            V::splat(prim.h),
+            &w.fa[prim.a..][..na],
+            &w.fc[prim.c..][..nc],
+            &mut w.ga[prim.a..][..na],
+            &mut w.gc[prim.c..][..nc],
+            &mut w.v,
+        );
+    }
+}
+
+type Run<T> = fn(usize, usize, &[Row<T>], [&Lanes; 3], &mut Scratch<T>);
+
+/// [`run`] in single precision: the generated code of the class, if there is any.
+fn single(la: usize, lb: usize) -> Run<f32> {
+    macro_rules! pick {
+        ($(($a:literal, $b:literal, $class:ident)),*) => {
+            match (la, lb) {
+                $(($a, $b) => run::<potential_gen::$class, f32>,)*
+                _ => run::<Any, f32>,
+            }
+        };
+    }
+    classes!(pick)
+}
+
+/// Place of `x` in `list`, put there if it is new.
+fn place(list: &mut Vec<usize>, x: usize) -> usize {
+    list.iter().position(|&y| y == x).unwrap_or_else(|| {
+        list.push(x);
+        list.len() - 1
+    })
 }
 
 /// Where the functions of a shell are in F and G; `NOWHERE` if F is negligible there.
@@ -227,63 +383,85 @@ impl Pair {
         &self,
         x: [&[Lanes]; 3],
         f: &[Lanes],
-        [fa, fb]: [usize; 2],
+        from: [usize; 2],
         g: &mut [Lanes],
-        [ga, gb]: [usize; 2],
+        to: [usize; 2],
         cutoff: f64,
         w: &mut Work,
     ) {
+        let double = self.prims.partition_point(|p| p.bound >= SINGLE * cutoff);
+        let all = self.prims.partition_point(|p| p.bound >= cutoff);
+        self.part(run::<Any, f64>, &self.prims[..double], x, f, from, g, to, &mut w.double);
+        self.part(single(self.la, self.lb), &self.prims[double..all], x, f, from, g, to, &mut w.single);
+    }
+
+    /// [`Pair::apply`] for some of the primitive pairs, by `run`.
+    #[allow(clippy::too_many_arguments)]
+    fn part<T: Real>(
+        &self,
+        run: Run<T>,
+        prims: &[Prim],
+        x: [&[Lanes]; 3],
+        f: &[Lanes],
+        [fa, fb]: [usize; 2],
+        g: &mut [Lanes],
+        [ga, gb]: [usize; 2],
+        w: &mut Scratch<T>,
+    ) {
+        if prims.is_empty() {
+            return;
+        }
         let m = x[0].len();
-        let r = recurrence(self.la + self.lb);
         let (na, nb, nc) = (ncart(self.la), ncart(self.lb), ncum(self.lb + 1));
-        // [a + c] for a in its level and every c up to level lb.
-        let sums = sums(self.la, self.lb);
         let forward = fb != NOWHERE;
         let backward = fa != NOWHERE && self.a != self.b;
-        w.v.resize(w.v.len().max(r.size), [0.0; LANES]);
-        let v = &mut w.v[..r.size];
+        w.i.clear();
+        w.j.clear();
+        w.prims.clear();
+        for p in prims {
+            let (a, c) = (na * place(&mut w.i, p.i), nc * place(&mut w.j, p.j));
+            let [p_, h, k] = [p.p, 0.5 / p.p, p.k].map(T::of);
+            w.prims.push(Constants { center: p.center, pa: p.pa.map(T::of), p: p_, h, k, a, c });
+        }
+        let table = T::table(self.la + self.lb);
+        // F stays zero where it is negligible, and G there is not used.
+        for (v, n) in [(&mut w.fa, na * w.i.len()), (&mut w.fc, nc * w.j.len())] {
+            v.clear();
+            v.resize(n, V::default());
+        }
+        let shift: &[(usize, usize, f64)] = &self.shift;
         for q in 0..m {
-            w.fc.clear();
-            w.fc.resize(self.nb * nc, [0.0; LANES]);
-            w.gc.clear();
-            w.gc.resize(self.nb * nc, [0.0; LANES]);
-            if forward {
-                for j in 0..self.nb {
-                    for &(b, c, t) in &self.shift {
-                        add(&mut w.fc[j * nc + c], t, &f[fb + (j * nb + b) * m + q]);
+            if backward {
+                for (&i, fa_) in w.i.iter().zip(w.fa.chunks_exact_mut(na)) {
+                    for (a, o) in fa_.iter_mut().enumerate() {
+                        *o = V::of(&f[fa + (i * na + a) * m + q]);
                     }
                 }
             }
-            for prim in &self.prims {
-                if prim.bound < cutoff {
-                    continue;
-                }
-                prim.integrals(r, self.la + self.lb, [&x[0][q], &x[1][q], &x[2][q]], v);
-                let fc: &[Lanes] = &w.fc[prim.j * nc..][..nc];
-                let gc = &mut w.gc[prim.j * nc..][..nc];
-                for (a, sums) in sums.chunks_exact(nc).enumerate() {
-                    if forward {
-                        let mut s = [0.0; LANES];
-                        for (&e, fc) in sums.iter().zip(fc) {
-                            fma(&mut s, &v[r.at[e as usize]], fc);
-                        }
-                        let g = &mut g[ga + (prim.i * na + a) * m + q];
-                        for k in 0..LANES {
-                            g[k] += s[k];
-                        }
+            if forward {
+                for (&j, fc) in w.j.iter().zip(w.fc.chunks_exact_mut(nc)) {
+                    fc.fill(V::default());
+                    for &(b, c, t) in shift {
+                        fc[c] = V::splat(T::of(t)).fma(V::of(&f[fb + (j * nb + b) * m + q]), fc[c]);
                     }
-                    if backward {
-                        let fa = &f[fa + (prim.i * na + a) * m + q];
-                        for (&e, gc) in sums.iter().zip(gc.iter_mut()) {
-                            fma(gc, &v[r.at[e as usize]], fa);
-                        }
+                }
+            }
+            for (v, n) in [(&mut w.ga, w.fa.len()), (&mut w.gc, w.fc.len())] {
+                v.clear();
+                v.resize(n, V::default());
+            }
+            run(self.la, self.lb, table, [&x[0][q], &x[1][q], &x[2][q]], w);
+            if forward {
+                for (&i, ga_) in w.i.iter().zip(w.ga.chunks_exact(na)) {
+                    for (a, v) in ga_.iter().enumerate() {
+                        v.add_to(&mut g[ga + (i * na + a) * m + q]);
                     }
                 }
             }
             if backward {
-                for j in 0..self.nb {
-                    for &(b, c, t) in &self.shift {
-                        add(&mut g[gb + (j * nb + b) * m + q], t, &w.gc[j * nc + c]);
+                for (&j, gc) in w.j.iter().zip(w.gc.chunks_exact(nc)) {
+                    for &(b, c, t) in shift {
+                        (V::splat(T::of(t)) * gc[c]).add_to(&mut g[gb + (j * nb + b) * m + q]);
                     }
                 }
             }
@@ -308,76 +486,10 @@ fn sums(la: usize, lb: usize) -> &'static [u32] {
 }
 
 #[inline(always)]
-fn fma(s: &mut Lanes, a: &Lanes, b: &Lanes) {
-    let (mut o, a, b) = (*s, *a, *b);
-    for k in 0..LANES {
-        o[k] = a[k].mul_add(b[k], o[k]);
-    }
-    *s = o;
-}
-
-#[inline(always)]
 fn add(s: &mut Lanes, t: f64, a: &Lanes) {
     for k in 0..LANES {
         s[k] = t.mul_add(a[k], s[k]);
     }
-}
-
-impl Prim {
-    /// [e]^(0) = ∫ (x − A)^e exp(−p (x − P)²) / |r − x| for all |e| ≤ l, in `v` (see
-    /// [`Recurrence`]).
-    #[inline]
-    fn integrals(&self, r: &Recurrence, l: usize, x: [&Lanes; 3], v: &mut [Lanes]) {
-        let mut d = [[0.0; LANES]; 3];
-        let mut t = [0.0; LANES];
-        for i in 0..3 {
-            for k in 0..LANES {
-                d[i][k] = self.center[i] - x[i][k];
-                t[k] += self.p * d[i][k] * d[i][k];
-            }
-        }
-        boys_lanes(l, &t, v);
-        for v in &mut v[..=l] {
-            for v in v {
-                *v *= self.k;
-            }
-        }
-        // [e+1_i]^(n) = PA_i [e]^(n) − PC_i [e]^(n+1) + e_i/(2p) ([e−1_i]^(n) − [e−1_i]^(n+1)).
-        // Values go through local copies: with references the compiler stays scalar.
-        let cp = d.map(|d| d.map(|x| -x));
-        for s in &r.steps {
-            let (done, rest) = v.split_at_mut(s.to);
-            let out = &mut rest[..s.orders];
-            let from = &done[s.from..][..s.orders + 1];
-            let (pa, cp) = (self.pa[s.axis], cp[s.axis]);
-            if s.count == 0.0 {
-                for (o, w) in out.iter_mut().zip(from.windows(2)) {
-                    *o = step(pa, w[0], cp, w[1]);
-                }
-            } else {
-                let low = &done[s.low..][..s.orders + 1];
-                let c = s.count * 0.5 / self.p;
-                for ((o, w), l) in out.iter_mut().zip(from.windows(2)).zip(low.windows(2)) {
-                    let (x, l0, l1) = (step(pa, w[0], cp, w[1]), l[0], l[1]);
-                    let mut y = [0.0; LANES];
-                    for k in 0..LANES {
-                        y[k] = c.mul_add(l0[k] - l1[k], x[k]);
-                    }
-                    *o = y;
-                }
-            }
-        }
-    }
-}
-
-/// a x + b y.
-#[inline(always)]
-fn step(a: f64, x: Lanes, b: Lanes, y: Lanes) -> Lanes {
-    let mut o = [0.0; LANES];
-    for k in 0..LANES {
-        o[k] = b[k].mul_add(y[k], a * x[k]);
-    }
-    o
 }
 
 /// Groups of points of a slice of values.
@@ -396,7 +508,8 @@ pub fn primitives(shell: &Shell) -> usize {
 /// coefficient).
 fn components(shell: &Shell) -> impl Iterator<Item = (usize, usize, f64)> {
     let (l, pure) = (shell.l, shell.pure && shell.l > 1);
-    let rows = pure.then(|| sph_rows(l).iter().enumerate().flat_map(|(s, row)| row.iter().map(move |&(c, w)| (s, c, w))));
+    let rows =
+        pure.then(|| sph_rows(l).iter().enumerate().flat_map(|(s, row)| row.iter().map(move |&(c, w)| (s, c, w))));
     let plain = (!pure).then(|| (0..ncart(l)).map(|c| (c, c, 1.0)));
     rows.into_iter().flatten().chain(plain.into_iter().flatten())
 }
@@ -449,7 +562,8 @@ mod tests {
             let mol = Molecule::new(vec!["O".into(), "H".into(), "H".into()], xyz.clone(), 0, 1, name.into()).unwrap();
             let basis = Basis::new(&mol, name).unwrap();
             // The three nuclei, and the first again to fill the group.
-            let x: [[Lanes; 1]; 3] = std::array::from_fn(|k| [std::array::from_fn(|g| xyz[if g < 3 { g } else { 0 }][k])]);
+            let x: [[Lanes; 1]; 3] =
+                std::array::from_fn(|k| [std::array::from_fn(|g| xyz[if g < 3 { g } else { 0 }][k])]);
             let single = |r: &[f64; 3]| Batch { x: r.map(|c| vec![c]), w: vec![1.0], lo: *r, hi: *r };
             let h = crate::integrals::hcore(&mol, &basis);
             let t = crate::integrals::kinetic(&basis);
@@ -466,7 +580,8 @@ mod tests {
                             let mut fp = vec![[0.0; LANES]; primitives(sf)];
                             to_primitives(sf, &f, 1, &mut fp);
                             let mut gp = vec![[0.0; LANES]; primitives(st)];
-                            let (f_at, g_at) = if from == p.b { ([NOWHERE, 0], [0, NOWHERE]) } else { ([0, NOWHERE], [NOWHERE, 0]) };
+                            let (f_at, g_at) =
+                                if from == p.b { ([NOWHERE, 0], [0, NOWHERE]) } else { ([0, NOWHERE], [NOWHERE, 0]) };
                             if a == b && from == p.a && f_at[0] == 0 {
                                 continue;
                             }
@@ -476,7 +591,11 @@ mod tests {
                             for (i, g) in g.iter().enumerate() {
                                 for (g, r) in g.iter().zip(&xyz) {
                                     // Spherical combinations of Cartesian ones: up to twice the bound.
-                                    assert!(g.abs() <= 2.0 * p.bound_at(&single(r)), "{g} > {}", p.bound_at(&single(r)));
+                                    assert!(
+                                        g.abs() <= 2.0 * p.bound_at(&single(r)),
+                                        "{g} > {}",
+                                        p.bound_at(&single(r))
+                                    );
                                 }
                                 let v = -8.0 * g[0] - g[1] - g[2];
                                 let (i, j) = (st.start + i, sf.start + j);
@@ -490,6 +609,44 @@ mod tests {
         }
     }
 
+    /// Single precision, generated code or not, agrees with double precision for every class.
+    #[test]
+    fn single_precision_agrees_with_double() {
+        let xyz = vec![[0.0, 0.0, 0.0], [0.4, -0.3, 2.6]];
+        let mol = Molecule::new(vec!["C".into(), "C".into()], xyz, 0, 1, "cc-pvtz".into()).unwrap();
+        let basis = Basis::new(&mol, "cc-pvtz").unwrap();
+        let x: [[Lanes; 1]; 3] = std::array::from_fn(|i| [std::array::from_fn(|k| 0.7 * (k * (i + 1)) as f64 - 2.0)]);
+        let half = basis.shells.len() / 2;
+        for a in 0..basis.shells.len() {
+            for b in (0..=a).filter(|b| a < half || *b >= half || a - half >= *b) {
+                let p = Pair::new(&basis, a, b);
+                let n = [p.a, p.b].map(|s| primitives(&basis.shells[s]));
+                let f: Vec<Lanes> =
+                    (0..n[0] + n[1]).map(|i| std::array::from_fn(|k| ((3 * i + k) as f64).sin())).collect();
+                let points = [&x[0][..], &x[1], &x[2]];
+                let mut double = vec![[0.0; LANES]; f.len()];
+                p.part(
+                    run::<Any, f64>,
+                    &p.prims,
+                    points,
+                    &f,
+                    [0, n[0]],
+                    &mut double,
+                    [0, n[0]],
+                    &mut Scratch::default(),
+                );
+                for run in [single(p.la, p.lb), run::<Any, f32>] {
+                    let mut g = vec![[0.0; LANES]; f.len()];
+                    p.part(run, &p.prims, points, &f, [0, n[0]], &mut g, [0, n[0]], &mut Scratch::default());
+                    let scale = double.iter().flatten().fold(0.0f64, |m, x| m.max(x.abs()));
+                    let worst =
+                        g.iter().flatten().zip(double.iter().flatten()).fold(0.0f64, |m, (x, y)| m.max((x - y).abs()));
+                    assert!(worst < 1e-5 * scale, "({} {}): {worst:e} of {scale:e}", p.la, p.lb);
+                }
+            }
+        }
+    }
+
     /// Measurement, not a test: time per point for each class of shell pairs.
     #[test]
     #[ignore]
@@ -498,18 +655,26 @@ mod tests {
         let mol = Molecule::new(vec!["C".into(), "C".into()], xyz, 0, 1, "cc-pvtz".into()).unwrap();
         let basis = Basis::new(&mol, "cc-pvtz").unwrap();
         const M: usize = 16;
-        let x: [Vec<Lanes>; 3] =
-            std::array::from_fn(|i| (0..M).map(|q| std::array::from_fn(|k| 1.0 + 0.01 * ((q * LANES + k) * (i + 1)) as f64)).collect());
+        let x: [Vec<Lanes>; 3] = std::array::from_fn(|i| {
+            (0..M).map(|q| std::array::from_fn(|k| 1.0 + 0.01 * ((q * LANES + k) * (i + 1)) as f64)).collect()
+        });
         let points = (M * LANES) as f64;
-        for (nmax, t0) in [(0, 1.0), (2, 1.0), (6, 1.0), (0, 50.0), (6, 50.0)] {
-            let t: Lanes = std::array::from_fn(|k| t0 + 0.1 * k as f64);
-            let mut f = [[0.0; LANES]; 7];
+        fn boys_times<T: Real>(nmax: usize, t0: f64) -> f64 {
+            let t = V::from_fn(|k| T::of(t0 + 0.1 * k as f64));
+            let mut f = [V::default(); L_PAIR + 1];
             let start = std::time::Instant::now();
             for _ in 0..1_000_000 {
-                boys_lanes(nmax, std::hint::black_box(&t), &mut f);
+                boys(nmax, std::hint::black_box(T::table(nmax)), std::hint::black_box(t), T::of(1.0), &mut f);
                 std::hint::black_box(&f);
             }
-            println!("Boys to order {nmax} at {t0}: {:.2} ns primitives per point", start.elapsed().as_secs_f64() * 1e3 / LANES as f64);
+            start.elapsed().as_secs_f64() * 1e3 / LANES as f64
+        }
+        for (nmax, t0) in [(0, 1.0), (2, 1.0), (6, 1.0), (0, 50.0), (6, 50.0), (2, 19.7), (2, 35.7)] {
+            println!(
+                "Boys to order {nmax} at {t0}: {:.2} ns per point, single precision {:.2}",
+                boys_times::<f64>(nmax, t0),
+                boys_times::<f32>(nmax, t0)
+            );
         }
         let mut w = Work::default();
         let half = basis.shells.len() / 2;
@@ -519,14 +684,24 @@ mod tests {
                 let f = vec![[0.5; LANES]; 1000 * M];
                 let mut g = vec![[0.0; LANES]; 1000 * M];
                 let reps = 500;
-                let start = std::time::Instant::now();
-                for _ in 0..reps {
-                    p.apply([&x[0], &x[1], &x[2]], &f, [0, 500 * M], &mut g, [0, 500 * M], 0.0, &mut w);
-                }
-                let ns = start.elapsed().as_secs_f64() * 1e9 / (reps as f64 * points);
-                let pairs = basis.shells[p.a].nfunc() * basis.shells[p.b].nfunc();
-                println!("({} {}) {} primitives: {ns:.1} ns per point, {:.2} per primitive, {:.2} per function pair",
-                    p.la, p.lb, p.prims.len(), ns / p.prims.len() as f64, ns / pairs as f64);
+                // All in double, all in single precision.
+                let largest = p.prims[0].bound;
+                let ns = [0.0, 1.01 * largest / SINGLE].map(|cutoff| {
+                    let start = std::time::Instant::now();
+                    for _ in 0..reps {
+                        p.apply([&x[0], &x[1], &x[2]], &f, [0, 500 * M], &mut g, [0, 500 * M], cutoff, &mut w);
+                    }
+                    let left = p.prims.iter().filter(|p| p.bound >= cutoff).count();
+                    start.elapsed().as_secs_f64() * 1e9 / (reps as f64 * points * left as f64)
+                });
+                println!(
+                    "({} {}) {} primitives: {:.2} ns per point and primitive, single precision {:.2}",
+                    p.la,
+                    p.lb,
+                    p.prims.len(),
+                    ns[0],
+                    ns[1]
+                );
             }
         }
     }
