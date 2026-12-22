@@ -237,8 +237,15 @@ impl Edge for GridRefined {
     }
 
     fn estimate(&self, inputs: &[&Shape], ctx: &mut PlanCtx) -> Option<(Estimate, Shape)> {
-        let [Shape::Molecule { reference, .. }, _, _, _, Shape::Eri(eri), Shape::Orthogonalizer { nbf, nmo }, density] =
-            inputs
+        let [
+            Shape::Molecule { reference, natm, .. },
+            _,
+            _,
+            _,
+            Shape::Eri(eri),
+            Shape::Orthogonalizer { nbf, nmo },
+            density,
+        ] = inputs
         else {
             return None;
         };
@@ -247,7 +254,8 @@ impl Edge for GridRefined {
         if super::model(eri.layout) != model {
             return None;
         }
-        // Open shells: both spins, about half as many iterations again, and a stability analysis.
+        // Open shells: both spins, about half as many iterations again, and always a stability
+        // analysis; closed shells get one if their gap is small.
         let open = *reference != Reference::Restricted;
         let spins = if open { 2 } else { 1 };
         let shape = Shape::Density { nbf: *nbf, nocc, scf_iterations: spins };
@@ -256,7 +264,8 @@ impl Edge for GridRefined {
         let more = if open { 1.5 } else { 1.0 };
         let builds =
             CHANGE_SHARE * more * (COARSE_BUILDS as f64 * (c.j + c.coarse) + FINE_BUILDS as f64 * (c.j + c.fine));
-        let stability = if open { second_order::BUILDS as f64 * (c.j + c.coarse) } else { 0.0 };
+        let analysis = if open { second_order::BUILDS } else { second_order::expected_builds(*natm, eri.layout) };
+        let stability = analysis as f64 * (c.j + c.coarse);
         let (cores, dense) = crate::par::best_cores(ctx.cores(), |cores| {
             more * (COARSE_BUILDS + FINE_BUILDS) as f64 * super::dense_time(*nbf, cores)
         });

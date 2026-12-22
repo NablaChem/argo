@@ -325,18 +325,26 @@ impl Edge for Scf {
     }
 
     fn estimate(&self, inputs: &[&Shape], ctx: &mut PlanCtx) -> Option<(Estimate, Shape)> {
-        let [Shape::Molecule { reference, .. }, _, _, Shape::Eri(eri), Shape::Orthogonalizer { nbf, nmo }, density] =
-            inputs
+        let [
+            Shape::Molecule { reference, natm, .. },
+            _,
+            _,
+            Shape::Eri(eri),
+            Shape::Orthogonalizer { nbf, nmo },
+            density,
+        ] = inputs
         else {
             return None;
         };
         let Shape::Density { nocc, scf_iterations, .. } = **density else { return None };
         // Open shells: J and K of the α and of the β density in every iteration.
-        // Open shells also get a stability analysis (see `second_order.rs`).
         // They also take about half as many iterations again.
         let open = *reference != Reference::Restricted;
         let scf_iterations = if open { scf_iterations * 3 / 2 } else { scf_iterations };
-        let (spins, stability) = if *reference == Reference::Restricted { (1, 0) } else { (2, second_order::BUILDS) };
+        // The stability analysis (see `second_order.rs`): open shells always get one, closed shells
+        // if their gap is small.
+        let (spins, stability) =
+            if open { (2, second_order::BUILDS) } else { (1, second_order::expected_builds(*natm, eri.layout)) };
         let jk = ctx.subplan(
             Kind::Jk,
             &[(Kind::Eri, Shape::Eri(eri.clone())), (Kind::Density, (*density).clone())],
@@ -345,11 +353,12 @@ impl Edge for Scf {
         let n = *nbf as f64;
         let (cores, time) = crate::par::best_cores(ctx.cores(), |c| scf_iterations as f64 * dense_time(*nbf, c));
         ctx.use_cores(cores);
-        // UHF's stability analysis keeps the fitted integrals in the orbitals' basis where that
-        // pays and fits (the rule of `second_order::mo_tensor`; nocc is that of the α electrons,
-        // which the β ones have one less of, here immaterial).
-        let mo = if *reference == Reference::Unrestricted && eri.layout == crate::planner::EriLayout::Df {
-            let bytes = jk_df::mo_bytes(*nmo, eri.aux, 2);
+        // The stability analysis of UHF and of closed shells keeps the fitted integrals in the
+        // orbitals' basis where that pays and fits (the rule of `second_order::mo_tensor`; nocc is
+        // that of the α electrons, which the β ones have one less of, here immaterial).
+        let kept = *reference != Reference::RestrictedOpen && stability > 0;
+        let mo = if kept && eri.layout == crate::planner::EriLayout::Df {
+            let bytes = jk_df::mo_bytes(*nmo, eri.aux, spins);
             let fits = (bytes + eri.values as u64 * 8) as f64 <= 0.8 * ctx.memory_bytes() as f64;
             if fits && jk_df::mo_pays(*nbf, nocc, second_order::BUILDS) { bytes } else { 0 }
         } else {

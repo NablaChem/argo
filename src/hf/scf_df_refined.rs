@@ -68,7 +68,7 @@ impl Edge for DfRefined {
 /// The fitted SCFs and `builds` exact ones.
 pub(super) fn estimate(inputs: &[&Shape], ctx: &mut PlanCtx, builds: usize) -> Option<(Estimate, Shape)> {
     let [
-        Shape::Molecule { nelec, multiplicity, reference: crate::input::Reference::Restricted, .. },
+        Shape::Molecule { natm, nelec, multiplicity, reference: crate::input::Reference::Restricted, .. },
         Shape::Basis { nbf, screened_pair_work, screened_pair_functions, .. },
         Shape::Basis { nbf: naux, work: aux_work, .. },
         _,
@@ -91,10 +91,13 @@ pub(super) fn estimate(inputs: &[&Shape], ctx: &mut PlanCtx, builds: usize) -> O
     let density = Shape::Density { nbf: *nbf, nocc, scf_iterations: builds };
     let exact = ctx.subplan(Kind::Jk, &[(Kind::Eri, Shape::Eri(eri.clone())), (Kind::Density, density)], builds)?;
     // The fitted part runs on this step's cores: as many as make it fastest.
+    // The first fitted SCF analyses the stability of a solution with a small gap.
+    let stability = super::second_order::expected_builds(*natm, crate::planner::EriLayout::Df);
     let fitted = |c: usize| {
         let dense = Estimate { disk_bytes: 0, time_s: super::dense_time(*nbf, c), memory_bytes: 0 };
         eri_df::cost(*naux as f64, *screened_pair_work, *aux_work, *screened_pair_functions, c)
             .then(jk_df::cost(*nbf, *naux, nocc, c).then(dense).times(DF_ITERATIONS))
+            .then(jk_df::cost(*nbf, *naux, nocc, c).times(stability))
     };
     let (cores, _) = crate::par::best_cores(ctx.cores(), |c| fitted(c).time_s);
     ctx.use_cores(cores);
@@ -103,7 +106,12 @@ pub(super) fn estimate(inputs: &[&Shape], ctx: &mut PlanCtx, builds: usize) -> O
     let tensor = (*screened_pair_functions * *naux as f64 * 8.0) as u64;
     let matrices = (2 * super::DIIS_SPACE + 8) as u64 * (nbf * nbf * 8) as u64;
     let build = jk_df::cost(*nbf, *naux, nocc, cores).memory_bytes.max(exact.memory_bytes);
-    cost.memory_bytes = cost.memory_bytes.max(tensor + matrices + build);
+    // And the analysis's integrals in the orbitals' basis, by the rule of `second_order::mo_tensor`.
+    let mo = jk_df::mo_bytes(*nmo, *naux, 1);
+    let fits = (mo + tensor) as f64 <= 0.8 * ctx.memory_bytes() as f64;
+    let pays = jk_df::mo_pays(*nbf, nocc, super::second_order::BUILDS);
+    let mo = if stability > 0 && fits && pays { mo } else { 0 };
+    cost.memory_bytes = cost.memory_bytes.max(tensor + matrices + build.max(mo));
     Some((
         cost,
         Shape::Scf {

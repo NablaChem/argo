@@ -5,7 +5,7 @@
 //! the dense Hessian routes fail (issue #2). The routes differ in the signs and rounding of the
 //! orbitals, on which it depends whether the mode is found.
 
-use crate::planner::{Accuracy, Kind, Planner, Steering, Value};
+use crate::planner::{Accuracy, Kind, Planner, Shape, Steering, Value};
 
 /// Method and basis, charge and multiplicity, element, bond length (Å). Chosen because the analysis
 /// missed the mode in 25–65% of trials with random signs of the orbitals.
@@ -91,4 +91,64 @@ fn hessians_with_a_zero_mode_agree_on_every_route() {
         // Fitting changes the Hessian by about 1e-4.
         assert!(worst < 1e-3, "{name} against {}: {worst:.1e}", found[0].0);
     }
+}
+
+/// Issue #8: the estimate of a closed shell counts its stability analysis on every route. Whether
+/// there is one depends on the gap, which is not known when planning but shrinks with size: more
+/// atoms (only the shape says so, the basis stays the same) make the analysis more likely, along a
+/// curve that levels off: the estimate at 50 atoms lies above the line through those at 3 and 97.
+/// Everything else is constant in the atoms, or lies below that line (the points of a grid).
+#[test]
+fn estimates_count_the_analysis_of_closed_shells_on_every_route() {
+    // Naphthalene: in a small molecule, making the integrals hides the cost of the builds.
+    let text =
+        include_str!("../../tests/perf/acenes/naphthalene-cc-pvtz-energy/argo.inp").replace("cc-pvtz", "cc-pvdz");
+    let request = crate::input::parse(&text).unwrap();
+    let edges = crate::edges();
+    let mut given = request.given().unwrap();
+    if !given.iter().any(|(k, _)| *k == Kind::AuxBasis) {
+        let aux = crate::integrals::Basis::new(&request.molecule, crate::integrals::JKFIT).unwrap();
+        given.push((Kind::AuxBasis, Value::Basis(aux)));
+    }
+    let time = |edge: &str, accuracy: Accuracy, atoms: usize| -> Option<f64> {
+        // The J/K routes in the plain SCF, whatever the planner would choose.
+        let mut force = vec![edge.to_string()];
+        if edge.starts_with("hf.jk.") {
+            force.push("hf.scf".into());
+        }
+        let steering = Steering { force, ..Steering::default() };
+        let planner = Planner::new(&edges, accuracy, 4 << 30, &steering).unwrap().with_cores(1);
+        let shapes: Vec<_> = given
+            .iter()
+            .map(|(k, v)| {
+                let mut shape = v.shape();
+                if let Shape::Molecule { natm, .. } = &mut shape {
+                    *natm = atoms;
+                }
+                (*k, shape)
+            })
+            .collect();
+        let plan = planner.solve(&shapes, &[Kind::Scf]).ok()?;
+        Some(plan.steps.iter().find(|s| s.kind == Kind::Scf).unwrap().estimate.time_s)
+    };
+    let mut failures = Vec::new();
+    for edge in edges.iter().filter(|e| [Kind::Jk, Kind::Scf].contains(&e.output())) {
+        let mut applies = false;
+        for accuracy in [Accuracy::Spectroscopic, Accuracy::Chemical] {
+            let [Some(a), Some(b), Some(c)] = [3, 50, 97].map(|atoms| time(edge.id(), accuracy, atoms)) else {
+                continue;
+            };
+            applies = true;
+            let off = (b - 0.5 * (a + c)) / b;
+            let line = format!("{} {accuracy:?}: {a:.2e}, {b:.2e}, {c:.2e} s, {off:.1e} off a line", edge.id());
+            println!("RESULT {line}");
+            if off < 0.01 {
+                failures.push(line);
+            }
+        }
+        if !applies {
+            failures.push(format!("{}: applies to no accuracy", edge.id()));
+        }
+    }
+    assert!(failures.is_empty(), "{} failures:\n{}", failures.len(), failures.join("\n"));
 }

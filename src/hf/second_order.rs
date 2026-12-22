@@ -52,6 +52,28 @@ pub(super) const CLOSED_GAP: f64 = 0.46;
 /// J/K builds a stability analysis takes the time of, about (per spin): for the planner's
 /// estimate. Measured 19–37 (allyl, benzyl and vinyl UHF, cc-pVDZ, fitted; 1 and 4 cores).
 pub(crate) const BUILDS: usize = 30;
+/// The same for a closed shell whose integrals are fitted and made again by every build: its
+/// responses take about two passes over them. Measured in units of the planner's estimate of a
+/// build (naphthalene and anthracene, cc-pVDZ and def2-TZVPP, 10 cores): 48–64, on the other
+/// routes 22–42.
+const BUILDS_FITTED_DIRECT: usize = 55;
+/// Atoms of a closed shell at which every second one is checked (see [`expected_builds`]).
+const HALF_CHECKED: f64 = 37.0;
+
+/// J/K builds to expect for the stability analysis of a closed shell of `natm` atoms, for the
+/// planner's estimates: the cost of one, times how likely the gap is below [`CLOSED_GAP`].
+///
+/// The gap is not known when planning. It depends on the bonding (naphthalene is checked, decane
+/// and Gly₁₆ are not), which the planner does not see, but it also shrinks with size: of 200 QM9
+/// molecules (cc-pVDZ, 14 atoms on average) 25 were checked; of 12 larger ones (acenes, alkanes,
+/// glycine peptides, penicillin V, pheophytin a; 18–138 atoms) 6. The curve n²/(n² + 37²) gives
+/// 12% at 14 atoms and 6.3 of these 12.
+pub(super) fn expected_builds(natm: usize, layout: crate::planner::EriLayout) -> usize {
+    let builds = if layout == crate::planner::EriLayout::DfDirect { BUILDS_FITTED_DIRECT } else { BUILDS };
+    let n2 = (natm * natm) as f64;
+    (builds as f64 * n2 / (n2 + HALF_CHECKED * HALF_CHECKED)).round() as usize
+}
+
 /// Davidson iterations at most, and start vectors besides the two dense ones.
 const MAX_ITERATIONS: usize = 40;
 const START: usize = 3;
