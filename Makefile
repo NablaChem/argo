@@ -1,5 +1,6 @@
 # make build: the release binary, at target/release/argo (nothing is installed).
-# make test: the test suite (correctness).
+# make fmt: format the code with rustfmt; run it before every commit.
+# make test: check the formatting, then the test suite (correctness).
 # make perf: the performance cases of tests/perf/ (tests/perf.rs): every case at every accuracy level
 #   on 1, 8 and 64 cores, timed, checked, and written to each case's timings.jsonl; then the report.
 #   TOPIC=acenes,peptides  ACCURACY=chemical  CORES=1,8  ONLY=text   narrow the run (comma lists)
@@ -7,12 +8,16 @@
 #   MAX_MIN=15             skip runs argo estimates to take longer (minutes)
 # make perf-report: the report from the timings.jsonl files, without running anything (same filters).
 
-.PHONY: build test perf perf-report
+.PHONY: build fmt test perf perf-report
 
 build:
 	cargo build --release
 
+fmt:
+	cargo fmt
+
 test:
+	cargo fmt --check
 	cargo test --release
 
 PERF_ENV = ARGO_PERF_TOPIC="$(TOPIC)" ARGO_PERF_ACCURACY="$(ACCURACY)" ARGO_PERF_CORES="$(CORES)" \
