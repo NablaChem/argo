@@ -443,18 +443,42 @@ mod tests {
         }
     }
 
-    /// Where the grid does not fit the basis set (diffuse functions on every atom of a ring) the routes
-    /// go on with four-index builds.
+    /// Where the grid does not fit the basis set (functions so tight that they fall between its radial
+    /// points) the routes go on with four-index builds.
     #[test]
-    #[ignore = "slow"]
     fn grids_that_do_not_fit_leave_the_builds_to_four_index_integrals() {
-        let text = std::fs::read_to_string("tests/perf/acenes/benzene-cc-pvtz-energy/argo.inp").unwrap();
-        let request = crate::input::parse(&text.replacen("cc-pvtz", "aug-cc-pvdz", 1)).unwrap();
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/tight");
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("tight.nw");
+        let sto = "H S\n  3.42525091  0.15432897\n  0.62391373  0.53532814\n  0.16885540  0.44463454\n";
+        std::fs::write(&file, format!("{sto}H S\n  1e7  1.0\n")).unwrap();
+        let mut request = crate::input::parse("hf/sto-3g\n- energy\n0 1\nH 0 0 0\nH 0 0 0.74\n").unwrap();
+        request.basis = file.display().to_string();
+        request.molecule.basis = request.basis.clone();
         let basis = request.given().unwrap().into_iter().find(|(k, _)| *k == Kind::Basis).unwrap().1.basis().clone();
-        assert!(grids(&request.molecule, &basis).is_err(), "the grid fits: another case is needed");
+        let fits =
+            rayon::ThreadPoolBuilder::new().build().unwrap().install(|| grids(&request.molecule, &basis).is_ok());
+        assert!(!fits, "the grid fits: another case is needed");
         let exact = solve(&request, "hf.jk.direct").unwrap().energy;
+        let mut routes = 0;
         for route in ROUTES {
             // No route without a fitting basis.
+            let Some(r) = solve(&request, route) else { continue };
+            routes += 1;
+            assert!((r.energy - exact).abs() < 1e-8, "{route}: {:e}", r.energy - exact);
+        }
+        assert!(routes > 0);
+    }
+
+    /// Diffuse functions on every atom of a ring: the coarse grid is refined, and the solution stays
+    /// the exact one.
+    #[test]
+    #[ignore = "slow"]
+    fn refined_coarse_grids_keep_the_exact_energy() {
+        let text = std::fs::read_to_string("tests/perf/acenes/benzene-cc-pvtz-energy/argo.inp").unwrap();
+        let request = crate::input::parse(&text.replacen("cc-pvtz", "aug-cc-pvdz", 1)).unwrap();
+        let exact = solve(&request, "hf.jk.direct").unwrap().energy;
+        for route in ROUTES {
             let Some(r) = solve(&request, route) else { continue };
             assert!((r.energy - exact).abs() < 1e-8, "{route}: {:e}", r.energy - exact);
         }

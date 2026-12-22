@@ -409,6 +409,29 @@ mod tests {
         assert!(e.contains("does not fit this basis set"), "{e}");
     }
 
+    /// Nearly dependent functions enlarge the coarse grid's overlap error: it gets more directions
+    /// until it fits, and stays coarser than the fine one (issue #19).
+    #[test]
+    fn coarse_grid_is_refined_until_it_fits_the_basis() {
+        for (name, basis) in [
+            ("benzene", "def2-tzvpp"),
+            ("naphthalene", "def2-tzvpp"),
+            ("naphthalene", "def2-tzvp"),
+            ("benzene", "aug-cc-pvdz"),
+        ] {
+            let text = std::fs::read_to_string(format!("tests/perf/acenes/{name}-cc-pvtz-energy/argo.inp")).unwrap();
+            let mol = crate::input::parse(&text.replacen("cc-pvtz", basis, 1)).unwrap().molecule;
+            let basis = Basis::new(&mol, basis).unwrap();
+            for accuracy in [Accuracy::Chemical, Accuracy::Screening] {
+                let [coarse, fine] = rayon::ThreadPoolBuilder::new()
+                    .build()
+                    .unwrap()
+                    .install(|| ExchangeGrid::new(&mol, &basis, accuracy, true).unwrap().points());
+                assert!(coarse < fine, "{name} {accuracy:?}: {coarse} {fine}");
+            }
+        }
+    }
+
     /// K approaches the exact one with the grid, for f functions too, and any symmetric matrix.
     #[test]
     fn exchange_on_a_large_grid_is_the_exact_one() {

@@ -32,7 +32,9 @@ impl Spec {
             0..=2 => self.radial - self.radial / 6,
             3..=10 => self.radial,
             11..=18 => self.radial + self.radial / 6,
-            _ => self.radial + self.radial / 3,
+            // Core functions up to 1e5 and more: 4/3 of the radial points left 3e-4 hartree per atom
+            // in the exchange energy of Cu and Br, 7/4 leave 1e-5 (def2-TZVP, issue #14).
+            _ => self.radial + self.radial * 3 / 4,
         }
     }
 
@@ -44,6 +46,16 @@ impl Spec {
             _ => 2,
         }];
         self.angular[bounds.iter().filter(|&&b| r > b * bragg(z)).count()]
+    }
+
+    /// The next larger rule in every region, if there is one.
+    pub fn finer(&self) -> Option<Spec> {
+        const RULES: [usize; 8] = [14, 26, 50, 110, 194, 302, 434, 590];
+        let mut angular = self.angular;
+        for n in &mut angular {
+            *n = *RULES.iter().find(|&&m| m > *n)?;
+        }
+        Some(Spec { angular, ..*self })
     }
 
     /// Points of the grid of an atom that extends to `reach`, before the partition drops those deep in other atoms' cells.

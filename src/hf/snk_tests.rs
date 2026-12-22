@@ -16,9 +16,6 @@ use crate::input::Request;
 use crate::integrals::{Basis, DfDirect, Direct, JKFIT};
 use crate::planner::{Accuracy, Kind, Model, Planner, Steering, Value};
 
-/// Wrong at screening accuracy only (issue #14).
-const SCANDIUM: &str = "scandium-hydride-def2-svp-uhf";
-
 /// Nearly dependent, very diffuse functions: on a grid that ends too early, or with an overlap fit
 /// that keeps the dependent functions, H₄ collapses far below its energy (issue #15).
 const DEPENDENT: [&str; 2] = ["lih-custom-basis-rhf", "h4-chain-sto-3g-diffuse-s-rhf"];
@@ -132,9 +129,7 @@ fn small_molecules_match_exact_integrals() {
     for module in ["scf", "hf"] {
         for case in crate::reference::load(module).iter() {
             for accuracy in LEVELS {
-                if (case.name.as_str(), accuracy) != (SCANDIUM, Accuracy::Screening) {
-                    errors.check_grid(&case.name, &case.request(), case.value("energy", "pyscf"), accuracy);
-                }
+                errors.check_grid(&case.name, &case.request(), case.value("energy", "pyscf"), accuracy);
             }
         }
     }
@@ -214,12 +209,95 @@ fn nearly_dependent_functions_keep_the_tolerance() {
     errors.finish();
 }
 
+/// The solution by the forced `route`, or `None` if it does not apply.
+fn by_route(request: &Request, route: &str, accuracy: Accuracy) -> Option<Result<ScfResult, String>> {
+    let edges = crate::edges();
+    let steering = Steering { force: vec![route.into()], ..Steering::default() };
+    let planner = Planner::new(&edges, accuracy, 16 << 30, &steering).unwrap();
+    let mut given = request.given().unwrap();
+    if !given.iter().any(|(k, _)| *k == Kind::AuxBasis) {
+        given.push((Kind::AuxBasis, Value::Basis(Basis::new(&request.molecule, JKFIT).unwrap())));
+    }
+    let shapes: Vec<_> = given.iter().map(|(k, v)| (*k, v.shape())).collect();
+    let plan = planner.solve(&shapes, &[Kind::Scf]).ok()?;
+    Some(planner.execute(&plan, given).map(|mut out| match out.remove(0).1 {
+        Value::Scf(r) => *r,
+        _ => panic!("not an SCF result"),
+    }))
+}
+
+/// A hydride with a bond of 1.75 Å.
+fn hydride(element: &str, multiplicity: u32, basis: &str) -> Request {
+    crate::input::parse(&format!("hf/{basis}\n- energy\n0 {multiplicity}\n{element} 0 0 0\nH 0 0 1.75\n")).unwrap()
+}
+
+/// Core functions of the fourth period need more radial points, their diffuse functions more
+/// directions, on the coarse grid too, whose errors add up over an SCF (issue #14).
 #[test]
-#[ignore = "fails: issue #14"]
-fn scandium_hydride_matches_at_screening_accuracy() {
+fn fourth_period_matches_exact_integrals() {
     let mut errors = Errors::default();
-    let (request, exact) = case("scf", SCANDIUM);
-    errors.check_grid(SCANDIUM, &request, exact, Accuracy::Screening);
+    for (element, multiplicity, basis) in [
+        ("K", 1, "def2-svp"),
+        ("Sc", 1, "def2-svp"),
+        ("Sc", 3, "def2-tzvp"),
+        ("V", 5, "def2-svp"),
+        ("Mn", 7, "def2-tzvp"),
+        ("Cu", 1, "def2-tzvp"),
+        ("Zn", 2, "def2-tzvp"),
+        ("Br", 1, "def2-tzvp"),
+    ] {
+        let request = hydride(element, multiplicity, basis);
+        let exact = by_route(&request, "hf.jk.s8", Accuracy::Spectroscopic).unwrap().unwrap().energy;
+        for accuracy in LEVELS {
+            errors.check_grid(&format!("{element}H {multiplicity} {basis}"), &request, exact, accuracy);
+        }
+    }
+    errors.finish();
+}
+
+/// Every route of the planner, taken from the list of edges, gives the energy of a heavy atom at every
+/// level it serves: the exact one, or that and the errors of its approximations.
+#[test]
+fn heavy_atoms_by_every_route() {
+    let mut errors = Errors::default();
+    for (element, multiplicity) in [("Sc", 1), ("Br", 1)] {
+        let request = hydride(element, multiplicity, "def2-svp");
+        let exact = by_route(&request, "hf.jk.s8", Accuracy::Spectroscopic).unwrap().unwrap().energy;
+        for edge in crate::edges() {
+            if ![Kind::Eri, Kind::Jk, Kind::Scf].contains(&edge.output()) {
+                continue;
+            }
+            for accuracy in [Accuracy::Spectroscopic, Accuracy::Chemical, Accuracy::Screening] {
+                let Some(r) = by_route(&request, edge.id(), accuracy) else { continue };
+                let tolerance = match r.as_ref().map(|r| r.model) {
+                    Ok(Model::Exact) => 1e-7,
+                    Ok(Model::Seminumerical) => grid_tolerance(accuracy),
+                    // K is fitted, too.
+                    _ => 1e-4,
+                };
+                let error =
+                    r.map(|r| r.energy - exact - if r.model == Model::Exact { 0.0 } else { fit_error(&request, &r) });
+                errors.judge(&format!("{element}H {}", edge.id()), &request, accuracy, tolerance, error);
+            }
+        }
+    }
+    errors.finish();
+}
+
+/// Rings in basis sets with nearly dependent functions, whose overlap the coarse grid misses unless it
+/// is refined (issue #19). Energies: PySCF, exact integrals. Takes minutes; that the grids fit is tested
+/// in `jk_snk.rs`.
+#[test]
+#[ignore = "slow"]
+fn rings_in_triple_zeta_basis_sets_have_a_grid() {
+    let mut errors = Errors::default();
+    for (case, exact) in [("benzene", -230.78570999478612), ("naphthalene", -383.48818775769683)] {
+        let mut request = read(&directory("perf/acenes").join(format!("{case}-cc-pvtz-energy")));
+        request.basis = "def2-tzvpp".into();
+        request.molecule.basis = request.basis.clone();
+        errors.check(case, &request, exact, Accuracy::Chemical, 16 << 30);
+        errors.check(case, &request, exact, Accuracy::Screening, 16 << 30);
+    }
     errors.finish();
 }
 

@@ -23,7 +23,9 @@ fn error_budget(accuracy: Accuracy) -> f64 {
 /// The coarse and the fine grid of an accuracy level.
 pub fn specs(accuracy: Accuracy) -> [Spec; 2] {
     let fine = match accuracy {
-        Accuracy::Screening => [26, 50, 110, 194, 110],
+        // 110 directions in the last region left 5e-5 hartree per atom where the functions of K to Br
+        // reach into it, on their neighbours' grids too (issue #14).
+        Accuracy::Screening => [26, 50, 110, 194, 194],
         _ => [26, 110, 194, 302, 194],
     };
     [Spec { radial: 25, angular: [14, 26, 50, 50, 26] }, Spec { radial: 30, angular: fine }]
@@ -32,6 +34,10 @@ pub fn specs(accuracy: Accuracy) -> [Spec; 2] {
 /// Error (hartree per atom) of building K on the coarse grid for a change of the density, per unit
 /// of the change's largest element: measured 1.2e-6 for a change of 0.1 (penicillin V, def2-SVP).
 const COARSE_ERROR: f64 = 1.2e-5;
+
+/// The same with atoms of the fourth period and beyond: measured 1e-4 for a change of 0.05 (VH) and 4e-4
+/// for 0.17 (ScH), def2-SVP and def2-TZVP.
+const COARSE_ERROR_HEAVY: f64 = 2e-3;
 
 /// Basis function values below this are left out.
 pub(crate) fn value_cutoff(accuracy: Accuracy) -> f64 {
@@ -168,7 +174,8 @@ impl ExchangeGrid {
         let specs = &specs(accuracy)[if two_grids { 0 } else { 1 }..];
         let mut t = ExchangeGrid::on(mol, basis, specs, value_cutoff(accuracy))?;
         if two_grids {
-            t.change = error_budget(accuracy) / COARSE_ERROR;
+            let heavy = mol.charges().iter().any(|&z| z > 18);
+            t.change = error_budget(accuracy) / if heavy { COARSE_ERROR_HEAVY } else { COARSE_ERROR };
         }
         Ok(t)
     }
@@ -199,10 +206,8 @@ impl ExchangeGrid {
         }
         let s = super::overlap(basis);
         let x = super::independent(&s);
-        let grids = specs
-            .iter()
-            .map(|&spec| fit(Grid::reaching(mol, spec, &basis.reach()), basis, &extents, &s, &x))
-            .collect::<Result<_, _>>()?;
+        let grids =
+            specs.iter().map(|&spec| fit_or_refine(mol, spec, basis, &extents, &s, &x)).collect::<Result<_, _>>()?;
         Ok(ExchangeGrid { basis: basis.clone(), extents, pairs, partners, grids, change: f64::INFINITY })
     }
 
@@ -219,11 +224,11 @@ impl ExchangeGrid {
 
 /// Largest error of the grid's overlap, in the orthonormal functions, that Q can correct: a grid
 /// beyond it is refused, as its energies are wrong without any other sign (0.95: 0.2 hartree per atom
-/// for H₄, issue #15). The coarse grids of all test cases stay below 0.09.
+/// for H₄, issue #15). It is refined first ([`fit_or_refine`]).
 const MAX_OVERLAP_ERROR: f64 = 0.25;
 
-/// The grid with its overlap correction.
-fn fit(grid: Grid, basis: &Basis, extents: &Extents, s: &Mat<f64>, x: &Mat<f64>) -> Result<Fitted, String> {
+/// The overlap matrix on the grid.
+fn grid_overlap(grid: &Grid, basis: &Basis, extents: &Extents) -> Mat<f64> {
     let n = basis.nbf;
     let (sg, ..) = crate::par::accumulate(
         grid.batches.len(),
@@ -252,7 +257,41 @@ fn fit(grid: Grid, basis: &Basis, extents: &Extents, s: &Mat<f64>, x: &Mat<f64>)
         },
         |a, b| a.0 += &b.0,
     );
+    sg
+}
+
+/// Times a grid may get more directions.
+const REFINEMENTS: usize = 2;
+
+/// The grid of `spec` with its overlap correction, or one with more directions if that does not fit the
+/// basis set: nearly dependent functions enlarge the error of the few directions of the coarse grid
+/// (rings in def2-TZVPP: 0.4, and 0.02 with the next rules; issue #19).
+fn fit_or_refine(
+    mol: &crate::input::Molecule,
+    mut spec: Spec,
+    basis: &Basis,
+    extents: &Extents,
+    s: &Mat<f64>,
+    x: &Mat<f64>,
+) -> Result<Fitted, String> {
+    let reach = basis.reach();
+    let mut fitted = fit(Grid::reaching(mol, spec, &reach), basis, extents, s, x);
+    for _ in 0..REFINEMENTS {
+        if fitted.is_ok() {
+            break;
+        }
+        let Some(finer) = spec.finer() else { break };
+        spec = finer;
+        fitted = fit(Grid::reaching(mol, spec, &reach), basis, extents, s, x);
+    }
+    fitted
+}
+
+/// The grid with its overlap correction.
+fn fit(grid: Grid, basis: &Basis, extents: &Extents, s: &Mat<f64>, x: &Mat<f64>) -> Result<Fitted, String> {
+    let sg = grid_overlap(&grid, basis, extents);
     // P = S X (Xᵀ S_g X)⁻¹ Xᵀ, which is S S_g⁻¹ without the linearly dependent functions.
+    let n = basis.nbf;
     let m = x.transpose() * &sg * x;
     let off = Mat::from_fn(m.nrows(), m.ncols(), |i, j| (m[(i, j)] - if i == j { 1.0 } else { 0.0 }).abs());
     let off = (0..m.ncols()).flat_map(|j| off.col_as_slice(j)).fold(0.0f64, |a, &v| a.max(v));
