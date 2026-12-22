@@ -130,9 +130,7 @@ impl Edge for HessExactCphf {
         let dense = crate::integrals::SECONDS_PER_FLOP * (nx * nx * nmo * nocc * 2 + nx * 6 * nbf * nbf * nocc) as f64;
         let response = response_builds(ctx.accuracy()) * build + dense;
         let serial = ints + if open { OPEN_FACTOR * response } else { response };
-        // Either the one-electron derivatives on every core, or the batches and the integrals' buffers.
-        let one = super::grad::one_electron_bytes(*natm, *nbf, ctx.cores());
-        let memory_bytes = (l.memory_bytes - eri.bytes()).max(one);
+        let memory_bytes = l.memory_bytes - eri.bytes();
         let cost = Estimate {
             time_s: crate::par::wall_time(serial, ctx.cores(), super::grad::EFFICIENCY),
             memory_bytes,
@@ -477,8 +475,7 @@ impl Edge for HessDfCphf {
         let (serial, extra) = if open { (serial, 10 * 3 * *natm as u64 * (nmo * nmo * 8) as u64) } else { (serial, 0) };
         let cost = Estimate {
             time_s: crate::par::wall_time(serial, ctx.cores(), 0.58),
-            memory_bytes: (l.memory_bytes - eri.bytes() + extra)
-                .max(super::grad::one_electron_bytes(*natm, *nbf, ctx.cores())),
+            memory_bytes: l.memory_bytes - eri.bytes() + extra,
             disk_bytes: l.disk_bytes,
         };
         Some((cost, Shape::Hessian { natm: *natm, model: Model::Fitted }))

@@ -17,6 +17,7 @@ use super::boys::boys;
 use super::overlap::{L1, Table1d, overlap_1d};
 use super::recur::{PAIR_CUTOFF, hrr, ncart, ncum, sph, tables};
 use crate::input::Molecule;
+use crate::par::DisjointMat;
 
 /// A derivative step: center (0 = a, 1 = b, 2 = the nucleus of V) and direction.
 #[derive(Clone, Copy)]
@@ -206,7 +207,11 @@ fn nuclear(
 
 /// Cartesian block [ca·ncb + cb][x][na][nb] → spherical, scattered into the matrices
 /// `out[x]` (and mirrored), x = target index of each component.
-fn scatter(a: &Shell, b: &Shell, cblock: &[f64], targets: &[usize], out: &mut [Mat<f64>], t: &mut [Vec<f64>; 3]) {
+///
+/// # Safety
+/// No other core works on the same shell pair, in either order: the blocks (a, b) and (b, a) are
+/// the only elements touched.
+unsafe fn scatter(a: &Shell, b: &Shell, cblock: &[f64], targets: &[usize], out: &[DisjointMat], t: &mut [Vec<f64>; 3]) {
     let (na, nb) = (ncart(a.l), ncart(b.l));
     let (sa, sb) = (a.ncomp(), b.ncomp());
     let ncomp = targets.len();
@@ -217,13 +222,15 @@ fn scatter(a: &Shell, b: &Shell, cblock: &[f64], targets: &[usize], out: &mut [M
                 let [t0, t1, _] = t;
                 sph(src, b.l, b.pure, na, 1, t0);
                 sph(t0, a.l, a.pure, 1, sb, t1);
-                let m = &mut out[target];
+                let m = &out[target];
                 for i in 0..sa {
                     for j in 0..sb {
                         let (r, c) = (a.start + ca * sa + i, b.start + cb * sb + j);
-                        m[(r, c)] += t1[i * sb + j];
-                        if a.start != b.start {
-                            m[(c, r)] += t1[i * sb + j];
+                        unsafe {
+                            m.add(r, c, t1[i * sb + j]);
+                            if a.start != b.start {
+                                m.add(c, r, t1[i * sb + j]);
+                            }
                         }
                     }
                 }
@@ -233,7 +240,8 @@ fn scatter(a: &Shell, b: &Shell, cblock: &[f64], targets: &[usize], out: &mut [M
 }
 
 /// First derivatives of S and of the core Hamiltonian H = T + V with respect to every nuclear
-/// coordinate: (S^x, H^x) for x = 0 .. 3N.
+/// coordinate: (S^x, H^x) for x = 0 .. 3N. Shell pairs fill disjoint blocks, so all cores write into
+/// the same matrices: the memory is that of the result, on any number of cores.
 pub fn first(mol: &Molecule, basis: &Basis) -> (Vec<Mat<f64>>, Vec<Mat<f64>>) {
     let n = basis.nbf;
     let natm = mol.natm();
@@ -243,10 +251,11 @@ pub fn first(mol: &Molecule, basis: &Basis) -> (Vec<Mat<f64>>, Vec<Mat<f64>>) {
     let t = tables();
     let ncomp_s = 6;
     let ncomp_h = 6 + 3 * natm;
-    let (s1, h1) = crate::par::accumulate(
-        pairs.len(),
-        || (vec![Mat::<f64>::zeros(n, n); 3 * natm], vec![Mat::<f64>::zeros(n, n); 3 * natm]),
-        |(s1, h1), ip| {
+    let zeros = || vec![Mat::<f64>::zeros(n, n); 3 * natm];
+    let (mut s1, mut h1) = (zeros(), zeros());
+    {
+        let [s1, h1] = [&mut s1, &mut h1].map(|m| m.iter_mut().map(DisjointMat::new).collect::<Vec<_>>());
+        crate::par::for_each(pairs.len(), |ip| {
             let (a, b) = (&basis.shells[pairs[ip].0], &basis.shells[pairs[ip].1]);
             let (na, nb) = (ncart(a.l), ncart(b.l));
             let (ga, gb) = (ncum(a.l), ncum(b.l));
@@ -307,20 +316,13 @@ pub fn first(mol: &Molecule, basis: &Basis) -> (Vec<Mat<f64>>, Vec<Mat<f64>>) {
             });
             let mut ts: [Vec<f64>; 3] = Default::default();
             let st: Vec<usize> = (0..6).map(|x| 3 * if x < 3 { a.atom } else { b.atom } + x % 3).collect();
-            scatter(a, b, &cs, &st, s1, &mut ts);
+            // SAFETY: every pair of shells is one item.
+            unsafe { scatter(a, b, &cs, &st, &s1, &mut ts) };
             let ht: Vec<usize> =
                 (0..6).map(|x| 3 * if x < 3 { a.atom } else { b.atom } + x % 3).chain(0..3 * natm).collect();
-            scatter(a, b, &ch, &ht, h1, &mut ts);
-        },
-        |acc, other| {
-            for (x, y) in acc.0.iter_mut().zip(&other.0) {
-                *x += y;
-            }
-            for (x, y) in acc.1.iter_mut().zip(&other.1) {
-                *x += y;
-            }
-        },
-    );
+            unsafe { scatter(a, b, &ch, &ht, &h1, &mut ts) };
+        });
+    }
     (s1, h1)
 }
 

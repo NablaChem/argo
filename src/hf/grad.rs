@@ -39,10 +39,10 @@ const SECONDS_SETUP: [f64; 2] = [1e-2, 4e-2];
 pub(super) const EFFICIENCY: f64 = 0.74;
 const EFFICIENCY_FITTED: f64 = 0.6;
 
-/// Bytes of the one-electron derivatives while `one_deriv::first` makes them: ∂S and ∂h for every
-/// coordinate, on every core.
-pub(super) fn one_electron_bytes(natm: usize, n: usize, cores: usize) -> u64 {
-    (cores * 6 * natm * n * n * 8) as u64
+/// Bytes of the one-electron derivatives: ∂S and ∂h for every coordinate. Making them takes no more
+/// (`one_deriv::first` has no copies per core).
+fn one_electron_bytes(natm: usize, n: usize) -> u64 {
+    (6 * natm * n * n * 8) as u64
 }
 
 /// Bytes of work space of derivative integrals of `order` 1 or 2: the class tables once and
@@ -77,15 +77,14 @@ impl Edge for GradExact {
     }
 
     fn estimate(&self, inputs: &[&Shape], ctx: &mut PlanCtx) -> Option<(Estimate, Shape)> {
-        let [Shape::Molecule { natm, .. }, Shape::Basis { nbf, lmax, screened_pair_work: w, .. }, Shape::Scf { .. }] = inputs
+        let [Shape::Molecule { natm, .. }, Shape::Basis { nbf, lmax, screened_pair_work: w, .. }, Shape::Scf { .. }] =
+            inputs
         else {
             return None;
         };
         let serial = FIRST_FACTOR * crate::integrals::SECONDS_PER_WORK2 * w * w / 2.0;
         // The one-electron derivatives are kept while the integrals are made.
-        let (cores, memory_bytes) = cores_within(ctx, |c| {
-            one_electron_bytes(*natm, *nbf, c).max(one_electron_bytes(*natm, *nbf, 1) + work_bytes(*lmax, 1, c))
-        });
+        let (cores, memory_bytes) = cores_within(ctx, |c| one_electron_bytes(*natm, *nbf) + work_bytes(*lmax, 1, c));
         let cost = Estimate {
             disk_bytes: 0,
             time_s: SECONDS_SETUP[0] + crate::par::wall_time(serial, cores, EFFICIENCY),
@@ -144,10 +143,11 @@ impl Edge for HessExact {
         let ints = (FIRST_FACTOR + SECOND_FACTOR + 2.0) * crate::integrals::SECONDS_PER_WORK2 * w * w / 2.0;
         let flops = 4.0 * n * n * n * n * no + nov * nov * nov / 3.0 + 2.0 * (nm * no).powi(2) * nov;
         let serial = ints + crate::integrals::SECONDS_PER_FLOP * flops;
-        // Derivative integrals: J and K derivatives on every core. MO integrals: the
+        // Derivative integrals: J and K derivatives on every core (as large as the one-electron
+        // derivatives), next to the one-electron derivatives. MO integrals: the
         // half-transformed ones twice (as rows, then as a matrix), and the transformed ones.
-        let one = one_electron_bytes(*natm, *nbf, 1);
-        let derivatives = one_electron_bytes(*natm, *nbf, ctx.cores() + 1) + work_bytes(*lmax, 2, ctx.cores());
+        let one = one_electron_bytes(*natm, *nbf);
+        let derivatives = (ctx.cores() as u64 + 1) * one + work_bytes(*lmax, 2, ctx.cores());
         let mo = 8.0 * (n * (n + 1.0) * nm * no + (nm * no).powi(2) + nov * nov);
         let memory = derivatives.max(mo as u64 + 3 * one / 2);
         let cost = Estimate {
@@ -224,20 +224,16 @@ fn fitted_cost(inputs: &[&Shape], hessian: bool, ctx: &mut PlanCtx) -> Option<(E
         let skeleton = na * m * npair + 3.0 * na * na;
         let (aoo, boo) = (no * no * nv * no, nm * no * no * no);
         let response = (nv * no).powi(2) + aoo + boo + aoo.max(boo);
-        // (And the one-electron derivatives of all coordinates in the AO basis; about half of what
-        // making them on every core took stays with the allocator.)
-        let memory = 8.0 * (na * nm * no + na * no * no + na * nv * nv + skeleton.max(response) + 2.0 * m * n * n)
-            + 0.5 * one_electron_bytes(*natm, *nbf, ctx.cores()) as f64
-            + 4e7;
+        // (And the one-electron derivatives of all coordinates in the AO basis.)
+        let memory =
+            8.0 * (na * nm * no + na * no * no + na * nv * nv + skeleton.max(response) + 2.0 * m * n * n) + 4e7;
         (ctx.cores(), memory as u64)
     } else {
         // Occupied-block MO integrals (B and Z), the metric and its factor, and per core the
         // integrals of an auxiliary shell as dense matrices (up to 9 functions) and its Γ.
-        // Before that, the one-electron derivatives.
+        // The one-electron derivatives are kept meanwhile.
         let arrays = 8.0 * (2.0 * na * no * no + 2.0 * na * na);
-        cores_within(ctx, |c| {
-            arrays as u64 + one_electron_bytes(*natm, *nbf, c).max((c * 18 * nbf * nbf * 8) as u64)
-        })
+        cores_within(ctx, |c| arrays as u64 + one_electron_bytes(*natm, *nbf) + (c * 18 * nbf * nbf * 8) as u64)
     };
     Some((
         Estimate {

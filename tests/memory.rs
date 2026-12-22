@@ -1,0 +1,214 @@
+//! Memory: what a route takes at its peak must be no more than the planner was told, on one core
+//! and on many. This binary counts every allocation, so it holds a single test: others running at
+//! the same time would be counted too. The routes are taken from the list of edges: a new one is
+//! tested without being named here.
+
+use std::alloc::{GlobalAlloc, Layout, System};
+use std::collections::HashMap;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+
+use argo::input::Request;
+use argo::integrals::{Basis, JKFIT, one_deriv};
+use argo::planner::{Accuracy, Edge, Estimate, Kind, Plan, PlanCtx, Planner, RunCtx, Shape, Steering, Value};
+
+/// The system's allocator, counting the bytes in use and their peak.
+struct Counting;
+
+static LIVE: AtomicUsize = AtomicUsize::new(0);
+static PEAK: AtomicUsize = AtomicUsize::new(0);
+
+/// Bytes counted for an allocation. The matrix multiplication (`private_gemm_x86`) reserves 64 MB of
+/// scratch on each new thread that multiplies, whatever the sizes, and touches only what they need:
+/// which step meets a new thread is chance. Its buffers are the only ones aligned to pages.
+fn counted(l: &Layout) -> usize {
+    if l.align() >= 4096 { 0 } else { l.size() }
+}
+
+fn grow(bytes: usize) {
+    PEAK.fetch_max(LIVE.fetch_add(bytes, Relaxed) + bytes, Relaxed);
+}
+
+unsafe impl GlobalAlloc for Counting {
+    unsafe fn alloc(&self, l: Layout) -> *mut u8 {
+        grow(counted(&l));
+        unsafe { System.alloc(l) }
+    }
+    unsafe fn alloc_zeroed(&self, l: Layout) -> *mut u8 {
+        grow(counted(&l));
+        unsafe { System.alloc_zeroed(l) }
+    }
+    unsafe fn dealloc(&self, p: *mut u8, l: Layout) {
+        LIVE.fetch_sub(counted(&l), Relaxed);
+        unsafe { System.dealloc(p, l) }
+    }
+    unsafe fn realloc(&self, p: *mut u8, l: Layout, new: usize) -> *mut u8 {
+        grow(if counted(&l) == 0 { 0 } else { new });
+        LIVE.fetch_sub(counted(&l), Relaxed);
+        unsafe { System.realloc(p, l, new) }
+    }
+}
+
+#[global_allocator]
+static ALLOCATOR: Counting = Counting;
+
+/// The result of `f` and the most memory in use while it ran, beyond what was in use before.
+fn peak_of<T>(f: impl FnOnce() -> T) -> (T, usize) {
+    let before = LIVE.load(Relaxed);
+    PEAK.store(before, Relaxed);
+    let out = f();
+    (out, PEAK.load(Relaxed).saturating_sub(before))
+}
+
+/// Peaks of the measured edges in the last plan run, by edge.
+static MEASURED: Mutex<Option<HashMap<&'static str, usize>>> = Mutex::new(None);
+
+/// An edge that notes the peak of its `run`.
+struct Measured(Box<dyn Edge>);
+
+impl Edge for Measured {
+    fn id(&self) -> &'static str {
+        self.0.id()
+    }
+    fn inputs(&self) -> &'static [Kind] {
+        self.0.inputs()
+    }
+    fn output(&self) -> Kind {
+        self.0.output()
+    }
+    fn inner(&self) -> &'static [Kind] {
+        self.0.inner()
+    }
+    fn estimate(&self, inputs: &[&Shape], ctx: &mut PlanCtx) -> Option<(Estimate, Shape)> {
+        self.0.estimate(inputs, ctx)
+    }
+    fn variants(&self, inputs: &[&Shape], ctx: &mut PlanCtx) -> Vec<(Estimate, Shape)> {
+        self.0.variants(inputs, ctx)
+    }
+    fn run(&self, inputs: &[&Value], ctx: &mut RunCtx) -> Result<Value, String> {
+        let (out, peak) = peak_of(|| self.0.run(inputs, ctx));
+        MEASURED.lock().unwrap().get_or_insert_default().insert(self.0.id(), peak);
+        out
+    }
+}
+
+/// Edges whose memory is tested: those with these outputs.
+const TESTED: [Kind; 2] = [Kind::Gradient, Kind::Hessian];
+
+const CORES: usize = 8;
+
+/// Allowed beyond the estimate: small things no estimate counts.
+const SLACK: usize = 4 << 20;
+
+/// Staggered chain C_k H_(2k+2); `radical` leaves out the last hydrogen.
+fn alkane(k: usize, basis: &str, method: &str, radical: bool) -> Request {
+    let (mut atoms, dx, dz) = (Vec::new(), 1.2606, 0.4457);
+    let sign = |i: usize| if i % 2 == 0 { 1.0 } else { -1.0 };
+    for i in 0..k {
+        let (x, z) = (i as f64 * dx, sign(i) * dz);
+        atoms.push(("C", x, 0.0, z));
+        atoms.push(("H", x, 0.89, z + sign(i) * 0.63));
+        atoms.push(("H", x, -0.89, z + sign(i) * 0.63));
+    }
+    atoms.push(("H", -0.89, 0.0, dz - 0.63));
+    if !radical {
+        atoms.push(("H", (k - 1) as f64 * dx + 0.89, 0.0, sign(k - 1) * (dz - 0.63)));
+    }
+    let geometry: String = atoms.iter().map(|(s, x, y, z)| format!("{s} {x} {y} {z}\n")).collect();
+    let state = if radical { "0 2" } else { "0 1" };
+    argo::input::parse(&format!("{method}/{basis}\n- energy\n{state}\n{geometry}")).unwrap()
+}
+
+/// All cores write into one set of ∂S and ∂h: no core has a copy.
+fn one_electron_derivatives(failures: &mut Vec<String>) {
+    let r = alkane(4, "cc-pvdz", "rhf", false);
+    let basis = Basis::new(&r.molecule, &r.basis).unwrap();
+    let on = |cores: usize| {
+        let pool = rayon::ThreadPoolBuilder::new().num_threads(cores).build().unwrap();
+        pool.install(|| peak_of(|| one_deriv::first(&r.molecule, &basis)))
+    };
+    let ((s, h), one) = on(1);
+    let ((s8, h8), many) = on(CORES);
+    let result = 6 * r.molecule.natm() * basis.nbf * basis.nbf * 8;
+    let line = format!("one_deriv::first: result {result}, peak {one} on 1 core, {many} on {CORES}");
+    println!("RESULT {line}");
+    if one.max(many) > result + result / 10 + SLACK {
+        failures.push(line);
+    }
+    for (a, b) in s.iter().zip(&s8).chain(h.iter().zip(&h8)) {
+        assert!((a - b).norm_max() < 1e-12, "one_deriv::first depends on the number of cores");
+    }
+}
+
+/// Plan and run `target` by the forced route in `memory`; the planned and the measured peak.
+fn run(r: &Request, route: &str, target: Kind, cores: usize, memory: Memory) -> Option<(usize, usize)> {
+    let edges: Vec<Box<dyn Edge>> = argo::edges()
+        .into_iter()
+        .map(|e| if TESTED.contains(&e.output()) { Box::new(Measured(e)) as Box<dyn Edge> } else { e })
+        .collect();
+    let mut given = r.given().unwrap();
+    if !given.iter().any(|(k, _)| *k == Kind::AuxBasis) {
+        given.push((Kind::AuxBasis, Value::Basis(Basis::new(&r.molecule, JKFIT).unwrap())));
+    }
+    let shapes: Vec<_> = given.iter().map(|(k, v)| (*k, v.shape())).collect();
+    let steering = Steering { force: vec![route.into()], ..Steering::default() };
+    let planner = |bytes: u64| Planner::new(&edges, Accuracy::Screening, bytes, &steering).unwrap().with_cores(cores);
+    let solve = |bytes: u64| -> Option<Plan> { planner(bytes).solve(&shapes, &[target]).ok() };
+    let ample = 8u64 << 30;
+    solve(ample)?;
+    let bytes = match memory {
+        Memory::Ample => ample,
+        Memory::Least => {
+            let (mut no, mut yes) = (0, ample);
+            while yes - no > yes / 50 {
+                let mid = (no + yes) / 2;
+                if solve(mid).is_some() { yes = mid } else { no = mid }
+            }
+            yes
+        }
+    };
+    let plan = solve(bytes)?;
+    let planned = plan.steps.iter().find(|s| s.id == route)?.estimate.memory_bytes as usize;
+    planner(bytes).execute(&plan, given).unwrap_or_else(|e| panic!("{route}: {e}"));
+    let measured = MEASURED.lock().unwrap().take()?.remove(route)?;
+    Some((planned, measured))
+}
+
+/// Memory offered to a plan.
+#[derive(Clone, Copy, Debug)]
+enum Memory {
+    Ample,
+    /// The least with which the route can be planned: work is split into batches.
+    Least,
+}
+
+#[test]
+fn no_derivative_route_takes_more_memory_than_planned() {
+    let mut failures = Vec::new();
+    one_electron_derivatives(&mut failures);
+    let cases = [alkane(4, "cc-pvdz", "rhf", false), alkane(3, "cc-pvdz", "uhf", true)];
+    for edge in argo::edges().iter().filter(|e| TESTED.contains(&e.output())) {
+        let mut applies = false;
+        for (r, name) in cases.iter().zip(["closed", "open"]) {
+            for (cores, memory) in [(1, Memory::Ample), (CORES, Memory::Ample), (CORES, Memory::Least)] {
+                let t = std::time::Instant::now();
+                let Some((planned, measured)) = run(r, edge.id(), edge.output(), cores, memory) else { continue };
+                applies = true;
+                let line = format!(
+                    "{} {name} shell, {cores} cores, {memory:?} memory: planned {:.1} MB, measured {:.1} MB",
+                    edge.id(),
+                    planned as f64 / 1e6,
+                    measured as f64 / 1e6
+                );
+                println!("RESULT {line} ({:.1} s)", t.elapsed().as_secs_f64());
+                if measured > planned + planned / 10 + SLACK {
+                    failures.push(line);
+                }
+            }
+        }
+        if !applies {
+            failures.push(format!("{}: applies to no case", edge.id()));
+        }
+    }
+    assert!(failures.is_empty(), "{} failures:\n{}", failures.len(), failures.join("\n"));
+}

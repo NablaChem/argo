@@ -1,6 +1,7 @@
 # Tests
 
 - `cli.rs`: the command line (`argo run <input> <result.json>`, `argo plan [input]`, `argo estimate <input>`).
+- `memory.rs`: the peak memory of every gradient and Hessian route, on 1 and 8 cores, against what the planner was told.
 - `perf.rs`, `perf/`: end-to-end performance cases; run with `make perf` (see below).
 - `external.rs`, `external/<source>/<case>/`: Hartree-Fock (RHF, UHF, ROHF) numbers copied literally from the test suites of Psi4 and PySCF (`argo.inp`, `expected.json`; each source directory has its `LICENSE` and a `README.md` naming the origin). Run by `make test`. Only converged, exact-integral references are kept (see `missing.md` for what was left out and why).
 - `<module>/<case>/`: reference values from other codes for the tests of `src/<module>`.

@@ -175,6 +175,36 @@ impl<'a, T> Disjoint<'a, T> {
     }
 }
 
+/// A matrix that several items add into at once, each to elements no other item touches: for loops
+/// whose items fill disjoint blocks (shell pairs), which then need no copy of it per core.
+pub struct DisjointMat<'a> {
+    ptr: *mut f64,
+    rows: usize,
+    cols: usize,
+    stride: isize,
+    _mat: std::marker::PhantomData<&'a mut faer::Mat<f64>>,
+}
+
+unsafe impl Sync for DisjointMat<'_> {}
+unsafe impl Send for DisjointMat<'_> {}
+
+impl<'a> DisjointMat<'a> {
+    pub fn new(m: &'a mut faer::Mat<f64>) -> Self {
+        let (rows, cols, stride) = (m.nrows(), m.ncols(), m.col_stride());
+        DisjointMat { ptr: m.as_ptr_mut(), rows, cols, stride, _mat: std::marker::PhantomData }
+    }
+
+    /// Add `v` to the element (r, c).
+    ///
+    /// # Safety
+    /// No other item reads or writes the element (r, c) while the loop runs.
+    #[inline(always)]
+    pub unsafe fn add(&self, r: usize, c: usize, v: f64) {
+        assert!(r < self.rows && c < self.cols);
+        unsafe { *self.ptr.offset(r as isize + c as isize * self.stride) += v }
+    }
+}
+
 /// Wall time of a loop that takes `serial_s` on one core, spread over `cores`. The machine says
 /// how much those cores compute together ([`crate::machine::capacity`], in units of one core);
 /// the edge that runs the loop knows which share of every core beyond the first its loop puts to
@@ -235,6 +265,15 @@ mod tests {
         let d = Disjoint::new(&mut v);
         pool(3).install(|| for_each(1000, |i| unsafe { d.write(i, 2 * i) }));
         assert!(v.iter().enumerate().all(|(i, &x)| x == 2 * i));
+    }
+
+    #[test]
+    fn disjoint_blocks_of_a_matrix_are_added_in_place() {
+        // 5 rows: columns may be padded.
+        let mut m = faer::Mat::from_fn(5, 40, |r, c| (r * c) as f64);
+        let d = DisjointMat::new(&mut m);
+        pool(3).install(|| for_each(200, |i| unsafe { d.add(i % 5, i / 5, i as f64) }));
+        assert_eq!(m, faer::Mat::from_fn(5, 40, |r, c| (r * c + 5 * c + r) as f64));
     }
 
     #[test]
