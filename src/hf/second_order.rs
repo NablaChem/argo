@@ -19,6 +19,12 @@
 //! A threshold of a few eV would miss every instability; checked are gaps below 12.5 eV.
 //! Davidson stops once the sign is clear.
 //!
+//! A minimum with modes almost without curvature may lie behind a barrier lower than the analysis can
+//! resolve. The solution 3d⁷4s¹ of iron (quintet, def2-SVP, UHF; issue #24) has three zero modes and
+//! two of 3d → 4s with a curvature of 1e-4 (elsewhere on the same almost flat valley −3e-4), and
+//! 3d⁶4s², 0.09 Eh lower, lies beyond. So the energy is searched a finite step away along such modes
+//! ([`beyond_barrier`]).
+//!
 //! DIIS also stalls: Fe (quintet, def2-SVP, UHF) crawls from a commutator of 1e-4 to 1e-7 in a
 //! hundred iterations, 0.15 Eh above the minimum. When it stalls ([`stalled`]) the SCF switches to
 //! trust-region Newton steps on the same orbital Hessian ([`newton`]) until converged, and hands
@@ -88,6 +94,9 @@ const ROOTS: usize = 3;
 /// lower eigenvector can hide behind it: a part c of it in the Ritz vector of θ adds only c·|θ − λ|
 /// to the residual, so 0.1 lets up to a tenth of it pass unnoticed.
 const RELATIVE: f64 = 0.1;
+/// Ritz pairs at most where there are more soft modes than [`ROOTS`]: all are converged, and the
+/// next one, which shows that there are no more (zero modes hide others: iron has five).
+const MAX_ROOTS: usize = 10;
 /// That is enough to call a solution unstable: the Ritz value bounds the lowest eigenvalue from
 /// above. To call it stable, the search goes on once more from [`PROBES`] directions it has hardly
 /// looked at (see [`probes`]) and with this limit. In a simulation on the dense orbital Hessians of
@@ -307,14 +316,18 @@ fn probes(o: &Orbitals, pairs: &[(f64, usize, usize, usize)], b: &[Vec<Mat<f64>>
     new
 }
 
-/// The lowest eigenvalue of the half orbital Hessian of `o` (an upper bound) and, if it is an
-/// instability, the rotation that leads away from it: κ per set on the free pairs, unit norm.
-pub(super) fn instability(
-    ctx: &mut RunCtx,
-    o: &Orbitals,
-    ints: Integrals,
-    jk: &mut JkFn,
-) -> Result<(f64, Option<Rotation>), String> {
+/// What the stability analysis finds. Rotations are κ per set on the free pairs, of unit norm.
+pub(super) struct Curvature {
+    /// The lowest eigenvalue of the half orbital Hessian (an upper bound).
+    pub lowest: f64,
+    /// The rotation that leads away from an instability, if it is one.
+    pub down: Option<Rotation>,
+    /// Else the modes with an eigenvalue below [`SOFT`], orthonormal.
+    pub soft: Vec<Rotation>,
+}
+
+/// The stability analysis of the orbitals `o`.
+pub(super) fn instability(ctx: &mut RunCtx, o: &Orbitals, ints: Integrals, jk: &mut JkFn) -> Result<Curvature, String> {
     let t = std::time::Instant::now();
     let nsets = o.sets.len();
     let diag = o.diagonal();
@@ -323,7 +336,7 @@ pub(super) fn instability(
         .map(|(s, p, q)| (diag[s][(p, q)], s, p, q))
         .collect();
     if pairs.is_empty() {
-        return Ok((f64::INFINITY, None));
+        return Ok(Curvature { lowest: f64::INFINITY, down: None, soft: Vec::new() });
     }
     pairs.sort_by(|a, b| a.0.total_cmp(&b.0));
     let zero = || o.rotation(|_, _, _| 0.0);
@@ -376,7 +389,8 @@ pub(super) fn instability(
         // instability; above it only the sign matters, but a single root can settle on a higher
         // eigenvector that the start vectors favour while the lowest has hardly entered the space.
         let (mut lowest, mut new) = (None, Vec::<Vec<Mat<f64>>>::new());
-        for root in 0..ROOTS.min(m) {
+        let nsoft = thetas.iter().filter(|&&theta| theta < SOFT).count().min(MAX_ROOTS);
+        for root in 0..ROOTS.max(nsoft + 1).min(MAX_ROOTS).min(m) {
             let theta = thetas[root];
             let (x, ax) = (combine(&b, root), combine(&ab, root));
             let r = axpy(&ax, -theta, &x);
@@ -409,10 +423,11 @@ pub(super) fn instability(
                 t.elapsed().as_secs_f64()
             ));
             if theta >= UNSTABLE {
-                return Ok((theta, None));
+                let soft = (0..nsoft).map(|root| combine(&b, root)).collect();
+                return Ok(Curvature { lowest: theta, down: None, soft });
             }
             let norm = dot(&x, &x).sqrt();
-            return Ok((theta, Some(scaled(&x, 1.0 / norm))));
+            return Ok(Curvature { lowest: theta, down: Some(scaled(&x, 1.0 / norm)), soft: Vec::new() });
         }
         ab.extend(hessian(ctx, o, &new, ints, true, jk)?);
         b.extend(new);
@@ -457,6 +472,114 @@ pub(super) fn descend(
     ctx.progress(&format!("  unstable: the orbitals rotated by {t:+.2} along the lowest eigenvector, E={e:.12}"));
     Ok(c)
 }
+
+/// Orbitals of lower energy at the distance [`BEYOND`] from the minimum `sets`, rotated along its
+/// `soft` modes; `None` if there are none.
+///
+/// The modes are searched together, not one by one: the analysis cannot tell a curvature of 1e-4 from
+/// zero, so its modes are any mixture of those that lead down and those that lead nowhere. The energy
+/// is minimized on the sphere of their unit vectors y by conjugate gradients along great circles, from
+/// two opposite points (the energy differs between them by its odd terms, which lead down at one of
+/// them). A single mode has only these two.
+///
+/// Second-order steps have to follow: they only go down, while DIIS returned to the minimum (iron).
+pub(super) fn beyond_barrier(
+    ctx: &mut RunCtx,
+    det: &Determinant,
+    sets: &[&Mat<f64>],
+    soft: &[Rotation],
+    ints: Integrals,
+    jk: &mut JkFn,
+) -> Result<Option<Vec<Mat<f64>>>, String> {
+    if soft.is_empty() {
+        return Ok(None);
+    }
+    let ints = ints.on_fine_grid();
+    let cs: Vec<Mat<f64>> = sets.iter().map(|&c| c.clone()).collect();
+    let f = det.focks(&build_all(ctx, det, ints, det.densities(&cs), jk)?.jk);
+    // The change of the energy at y, its gradient there (within the soft modes) and the orbitals.
+    let mut at = |y: &[f64]| -> Result<(f64, Vec<f64>, Vec<Mat<f64>>), String> {
+        let zero = scaled(&soft[0], 0.0);
+        let kappa = soft.iter().zip(y).fold(zero, |sum, (k, y)| axpy(&sum, BEYOND * y, k));
+        let (c, dd) = det.step(&cs, &kappa);
+        let f_new = det.focks(&build_all(ctx, det, ints, det.densities(&c), jk)?.jk);
+        let de = 0.5 * dot(&dd, &axpy(&f, 1.0, &f_new));
+        let g = Orbitals::new(c.iter().collect(), det.nocc, &f_new).gradient();
+        // dE = 2 g·dκ, as in [`newton`].
+        let g = soft.iter().map(|k| 2.0 * BEYOND * dot(&g, k)).collect();
+        Ok((de, g, c))
+    };
+    let vdot = |a: &[f64], b: &[f64]| a.iter().zip(b).map(|(a, b)| a * b).sum::<f64>();
+    let plus =
+        |a: f64, x: &[f64], b: f64, y: &[f64]| -> Vec<f64> { x.iter().zip(y).map(|(x, y)| a * x + b * y).collect() };
+    let (mut lowest, mut builds) = (f64::INFINITY, 0);
+    for side in [1.0, -1.0] {
+        let mut y = vec![side / (soft.len() as f64).sqrt(); soft.len()];
+        let (mut e, mut g, mut c) = at(&y)?;
+        let mut left = BEYOND_BUILDS - 1;
+        // The angle of the next step, and the last direction with the gradient it was made from.
+        let mut angle = 0.5f64;
+        let mut last: Option<(Vec<f64>, Vec<f64>)> = None;
+        while e > -BELOW && soft.len() > 1 && left > 0 {
+            // Downhill, tangential to the sphere (Polak–Ribière).
+            let down = plus(-1.0, &g, vdot(&g, &y), &y);
+            if vdot(&down, &down).sqrt() < 0.1 * BELOW {
+                break;
+            }
+            let mut u = down.clone();
+            if let Some((direction, before)) = &last {
+                let beta = vdot(&down, &plus(1.0, &down, -1.0, before)) / vdot(before, before);
+                let conjugate = plus(1.0, &down, beta.max(0.0), direction);
+                let conjugate = plus(1.0, &conjugate, -vdot(&conjugate, &y), &y);
+                if vdot(&conjugate, &down) > 0.0 {
+                    u = conjugate;
+                }
+            }
+            let length = vdot(&u, &u).sqrt();
+            let slope = -vdot(&down, &u) / length;
+            let u: Vec<f64> = u.iter().map(|u| u / length).collect();
+            let mut moved = false;
+            while left > 0 && !moved {
+                left -= 1;
+                let (sin, cos) = angle.sin_cos();
+                let z = plus(cos, &y, sin, &u);
+                let (e_new, g_new, c_new) = at(&z)?;
+                // The minimum of the parabola through both energies and the slope.
+                let quadratic = (e_new - e - slope * angle) / (angle * angle);
+                let best = if quadratic > 0.0 { -0.5 * slope / quadratic } else { 2.0 * angle };
+                moved = e_new < e;
+                if moved {
+                    last = Some((plus(-sin, &y, cos, &u).iter().map(|x| x * length).collect(), down.clone()));
+                    (y, e, g, c) = (z, e_new, g_new, c_new);
+                    angle = best.clamp(0.25 * angle, 1.2);
+                } else {
+                    angle = best.clamp(0.1 * angle, 0.5 * angle);
+                }
+            }
+        }
+        builds += BEYOND_BUILDS - left;
+        lowest = lowest.min(e);
+        if e < -BELOW {
+            ctx.progress(&format!(
+                "  lower beyond a barrier along {} soft modes: dE={e:+.1e}, {builds} builds",
+                soft.len()
+            ));
+            return Ok(Some(c));
+        }
+    }
+    ctx.progress(&format!("  nothing lower along {} soft modes: dE={lowest:+.1e}, {builds} builds", soft.len()));
+    Ok(None)
+}
+
+/// Where [`beyond_barrier`] looks, in units of the unit-norm rotation. For iron (3d⁷4s¹), searches
+/// from six random starts found the way down in 2–10 builds each at 0.35, and missed it once at 0.25
+/// and at 0.5; at 0.1 it is not beyond the barrier.
+const BEYOND: f64 = 0.35;
+/// J/K builds of each of its two searches at most.
+const BEYOND_BUILDS: usize = 12;
+/// How much lower the energy has to be there (hartree): clear of [`ENERGY_NOISE`] and of what grids
+/// make of a zero mode. Iron: 2.4e-5.
+const BELOW: f64 = 1e-5;
 
 /// First and largest step of [`descend`], in units of the unit-norm rotation.
 const FIRST_STEP: f64 = 0.25;

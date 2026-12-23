@@ -12,7 +12,7 @@ use super::diis::Diis;
 use super::linalg::{max_abs, side_by_side, split};
 use super::orbitals::{Orbitals, weight};
 use super::reference::Occupation;
-use super::second_order::{self, Integrals};
+use super::second_order::{self, Curvature, Integrals};
 use super::{ScfResult, jk_snk};
 use crate::input::Molecule;
 use crate::planner::RunCtx;
@@ -34,6 +34,11 @@ const TOLERANCE_SHARE: f64 = 0.01;
 /// DIIS that stalls with a commutator below this many times the threshold is close enough to a
 /// stationary point to ask whether it is a saddle point.
 const STALLED_CLOSE: f64 = 10.0;
+
+/// Second-order steps from beyond a barrier ([`second_order::beyond_barrier`]) go on to this gradient:
+/// they are to leave the higher minimum behind, and DIIS converges the rest. (To convergence they
+/// took 46 steps for iron, most of them along a mode of the lower solution almost without curvature.)
+const BEYOND_GRADIENT: f64 = 1e-4;
 
 /// How the next J/K build of an SCF is made.
 struct Build {
@@ -159,7 +164,7 @@ struct Control {
     soft: bool,
     /// The threshold is that of soft minima already.
     tightened: bool,
-    /// Lowest energy of the saddle points left, and whether second-order steps followed the last.
+    /// Lowest energy of the saddle points (and of minima behind a low barrier) left, and whether second-order steps followed the last.
     left: Option<(f64, bool)>,
     /// Commutator and energy of every iteration since the last restart.
     history: Vec<(f64, f64)>,
@@ -186,6 +191,11 @@ impl Control {
     fn minimum(&mut self, lowest: f64) {
         self.analyse = false;
         self.soft |= lowest < second_order::SOFT;
+    }
+
+    /// The solution of this energy is no lower than one that was left.
+    fn left_before(&self, energy: f64) -> bool {
+        self.left.is_some_and(|(left, _)| energy > left - second_order::ENERGY_NOISE)
     }
 
     /// The solution of this energy has the negative curvature `lowest`.
@@ -292,6 +302,8 @@ pub(super) fn iterate(
         let mut restart = None;
         // The orbitals second-order steps start from, if there are to be any.
         let mut newton = None;
+        // The gradient they converge to.
+        let mut goal = 0.1 * control.conv;
         if iter > 1 && (err_max < control.conv || settled) && build.accurate {
             let solved = occupation.orbitals(x, &effective, &f);
             if control.in_doubt(occupation.gap(&solved)) {
@@ -302,9 +314,21 @@ pub(super) fn iterate(
                 control.checks += 1;
                 let sets: Vec<&Mat<f64>> = solved.iter().map(|(_, c)| c).collect();
                 let o = Orbitals::new(sets.clone(), nocc, &f);
-                match second_order::instability(ctx, &o, ints, &mut jk)? {
-                    (lowest, None) => control.minimum(lowest),
-                    (lowest, Some(k)) => match control.unstable(e, lowest) {
+                let Curvature { lowest, down, soft } = second_order::instability(ctx, &o, ints, &mut jk)?;
+                match down {
+                    None => {
+                        if !control.left_before(e) {
+                            newton = second_order::beyond_barrier(ctx, &det, &sets, &soft, ints, &mut jk)?;
+                        }
+                        match newton {
+                            Some(_) => {
+                                control.left = Some((e, true));
+                                goal = goal.max(BEYOND_GRADIENT);
+                            }
+                            None => control.minimum(lowest),
+                        }
+                    }
+                    Some(k) => match control.unstable(e, lowest) {
                         Leave::Stay => control.minimum(lowest),
                         Leave::Diis => restart = Some(second_order::descend(ctx, &det, &sets, &k, &mut jk)?),
                         Leave::Newton => {
@@ -343,7 +367,8 @@ pub(super) fn iterate(
                     if close && control.in_doubt(occupation.gap(&solved)) {
                         control.checks += 1;
                         let o = Orbitals::new(sets.clone(), nocc, &f);
-                        if let (lowest, Some(k)) = second_order::instability(ctx, &o, ints, &mut jk)?
+                        if let Curvature { lowest, down: Some(k), .. } =
+                            second_order::instability(ctx, &o, ints, &mut jk)?
                             && lowest < -second_order::SOFT
                         {
                             control.unstable(e, lowest);
@@ -355,10 +380,10 @@ pub(super) fn iterate(
             }
         }
         if let Some(cs) = newton {
-            let (c, known) = second_order::newton(ctx, &det, ints, cs, 0.1 * control.conv, &mut jk)?;
+            let (c, known) = second_order::newton(ctx, &det, ints, cs, goal, &mut jk)?;
             if let Some(known) = known {
                 builds.resume(&known.d);
-                (built, settled) = (known, true);
+                (built, settled) = (known, goal < control.conv);
             }
             // The next build is of a converged solution: exact, not at the precision the
             // error before the second-order steps allowed (in single precision the

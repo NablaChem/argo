@@ -156,6 +156,37 @@ fn second_order_steps_converge_along_zero_modes_on_every_route() {
     assert!(failures.is_empty(), "{} failures:\n{}", failures.len(), failures.join("\n"));
 }
 
+/// Issue #24: an iron atom (quintet, UHF) has solutions 3d⁷4s¹ and 3d⁶4s², 0.09 hartree lower. Which
+/// one an SCF ended in depended on the rounding and the route: the higher one is a minimum, but only
+/// behind a barrier of about 1e-6 hartree. DIIS declared stalled early stands for other rounding.
+#[test]
+#[cfg_attr(not(feature = "slow-tests"), ignore = "slow")]
+fn minima_behind_a_low_barrier_are_left_on_every_route() {
+    // Far helium gives the atom a nuclear repulsion of its own (see `with_stall`).
+    let request = crate::input::parse("uhf/def2-svp\n- energy\n0 5\nFe 0 0 0\nHe 0 0 20\n").unwrap();
+    let enuc = request.molecule.nuclear_repulsion();
+    let mut failures = Vec::new();
+    for edge in crate::edges().iter().filter(|e| [Kind::Jk, Kind::Scf].contains(&e.output())) {
+        for accuracy in [Accuracy::Spectroscopic, Accuracy::Chemical] {
+            let route = Route { force: &[edge.id()], memory: 4 << 30, fitting: true, ..Route::at(accuracy) };
+            let (out, _) = super::second_order::tests::with_stall(enuc, 3, || route.solve(&request, Kind::Scf));
+            let Some(out) = out else { continue };
+            let (ok, found) = match out.map(|s| s.value) {
+                // Fitting changes the energy by about 1e-4.
+                Ok(Value::Scf(r)) => ((r.energy + 1265.115).abs() < 1e-3, format!("E={:.8}", r.energy)),
+                Ok(_) => unreachable!(),
+                Err(e) => (false, e),
+            };
+            let line = format!("{} {accuracy:?}: {found}", edge.id());
+            println!("RESULT {line}");
+            if !ok {
+                failures.push(line);
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{} failures:\n{}", failures.len(), failures.join("\n"));
+}
+
 /// Issue #2: the Hessian of stretched N₂ on every route, whatever the planner would choose.
 #[test]
 fn hessians_with_a_zero_mode_agree_on_every_route() {
