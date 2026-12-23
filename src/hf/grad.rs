@@ -264,7 +264,7 @@ impl Edge for GradDf {
         let threshold = ctx.accuracy().integral_threshold();
         let (d, w, _) = all_densities(r);
         let (s1, h1) = one_deriv::first(mol, basis);
-        let fit = Fitting::new(basis, aux, threshold)?;
+        let fit = Fitting::new(basis, aux, threshold);
         let cs = r.channels();
         let cmats: Vec<&Mat<f64>> = cs.iter().map(|c| c.0).collect();
         let fs = fit.fitted(&cs, false, false);
@@ -306,7 +306,7 @@ impl Edge for HessDf {
         let (s1, h1) = one_deriv::first(mol, basis);
         ctx.progress(&format!("  one-electron derivatives {:.2} s", t.elapsed().as_secs_f64()));
         let t = std::time::Instant::now();
-        let fit = Fitting::new(basis, aux, threshold)?;
+        let fit = Fitting::new(basis, aux, threshold);
         let f = fit.fitted(&[(c, nocc)], true, true).pop().expect("one channel");
         ctx.progress(&format!("  fitted MO integrals {:.2} s", t.elapsed().as_secs_f64()));
         let t = std::time::Instant::now();

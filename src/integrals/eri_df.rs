@@ -1,6 +1,6 @@
 //! `ints.eri.df`: density-fitted two-electron integrals (Vahtras, Almlöf, Feyereisen 1993;
 //! Weigend 2002), (μν|λσ) ≈ Σ_P B^P_μν B^P_λσ with B = L⁻¹ (Q|μν) and the Coulomb metric
-//! (P|Q) = L Lᵀ.
+//! (P|Q) = L Lᵀ. Linearly dependent auxiliary functions are left out (`factor`).
 //!
 //! Three- and two-centre integrals come from the quartet code, with each auxiliary shell paired
 //! with the constant function 1. Orbital shell pairs are Schwarz-screened against the auxiliary
@@ -11,6 +11,7 @@
 //! file: the planner picks the share kept in memory among the edge's variants, and the J/K
 //! builders read the rest once per build ([`DfTensor::for_row_blocks`]).
 
+use faer::prelude::*;
 use faer::{Accum, Mat, MatMut, MatRef, Par, Side};
 
 use super::basis::Basis;
@@ -34,11 +35,12 @@ const EFFICIENCY: f64 = 0.52;
 /// Columns of the three-index integrals fitted at a time.
 const BLOCK_COLUMNS: usize = 1024;
 
-/// The fitting operator applied to the three-index integrals.
-enum Fit {
-    Cholesky(Mat<f64>),
-    Eigen(Mat<f64>),
-}
+/// An auxiliary function is left out of the fit if the part of it (its squared Coulomb norm, relative
+/// to the whole) that the functions before it do not span is below this.
+const DEPENDENT: f64 = 1e-12;
+
+/// Diagonal element of the metric's factor for a function left out: solving with it gives 0.
+const LEFT_OUT: f64 = 1e200;
 
 /// Fitted three-index integrals over the significant function pairs.
 pub struct DfTensor {
@@ -293,13 +295,14 @@ pub fn shape(nbf: usize, naux: usize, pairs: usize, screened_pair_work: f64, aux
     }
 }
 
-/// The shells of an auxiliary basis, each paired with the constant function 1, and their metric.
+/// The shells of an auxiliary basis, each paired with the constant function 1, and the factor of
+/// their metric.
 pub(super) struct AuxMetric {
     pub pairs: Vec<Pair>,
     /// First function of each shell.
     pub start: Vec<usize>,
-    /// (P|Q).
-    pub v: Mat<f64>,
+    /// L of (P|Q) = L Lᵀ, see [`factor`].
+    pub l: Mat<f64>,
     /// Schwarz bound of each shell, √max (P|P).
     pub bounds: Vec<f64>,
 }
@@ -333,7 +336,61 @@ pub(super) fn metric(aux: &Basis) -> AuxMetric {
     }
     let largest = |p: usize| (start[p]..start[p] + nf(p)).map(|i| v[(i, i)]).fold(0.0, f64::max);
     let bounds = (0..pairs.len()).map(|p| largest(p).sqrt()).collect();
-    AuxMetric { pairs, start, v, bounds }
+    AuxMetric { pairs, start, l: factor(v), bounds }
+}
+
+/// The lower triangular Cholesky factor L of the metric v. Functions that depend linearly on those
+/// before them are left out of the fit: their rows and columns of L are zero but for a huge diagonal
+/// element, so that triangular solves with L and Lᵀ give 0 for them and, for the others, what the
+/// basis without them gives. (Fitted derivatives thus stay the exact ones of the fitted energy.)
+fn factor(mut v: Mat<f64>) -> Mat<f64> {
+    let n = v.nrows();
+    if let Ok(llt) = v.llt(Side::Lower) {
+        let l = llt.L();
+        if (0..n).all(|i| l[(i, i)] * l[(i, i)] > DEPENDENT * v[(i, i)]) {
+            return l.to_owned();
+        }
+    }
+    const BLOCK: usize = 64;
+    let norms: Vec<f64> = (0..n).map(|i| v[(i, i)]).collect();
+    for k0 in (0..n).step_by(BLOCK) {
+        let k1 = (k0 + BLOCK).min(n);
+        // The columns of the block, less the part of the columns before it.
+        let (done, mut rest) = v.as_mut().split_at_col_mut(k0);
+        let done = done.rb();
+        faer::linalg::matmul::matmul(
+            rest.as_mut().submatrix_mut(k0, 0, n - k0, k1 - k0),
+            Accum::Add,
+            done.submatrix(k0, 0, n - k0, k0),
+            done.submatrix(k0, 0, k1 - k0, k0).transpose(),
+            -1.0,
+            faer::get_global_parallelism(),
+        );
+        for j in k0..k1 {
+            for i in 0..j {
+                v[(i, j)] = 0.0;
+            }
+            if v[(j, j)] <= DEPENDENT * norms[j] {
+                for i in 0..j {
+                    v[(j, i)] = 0.0;
+                }
+                v.col_as_slice_mut(j)[j..].fill(0.0);
+                v[(j, j)] = LEFT_OUT;
+                continue;
+            }
+            let scale = 1.0 / v[(j, j)].sqrt();
+            v.col_as_slice_mut(j)[j..].iter_mut().for_each(|x| *x *= scale);
+            let (done, mut rest) = v.as_mut().split_at_col_mut(j + 1);
+            let x = done.rb().col(j);
+            for c in j + 1..k1 {
+                let f = x[c];
+                for i in c..n {
+                    rest[(i, c - j - 1)] -= f * x[i];
+                }
+            }
+        }
+    }
+    v
 }
 
 /// The fitted integrals of `basis` with auxiliary basis `aux`. Three-centre integrals whose
@@ -343,25 +400,8 @@ pub(super) fn metric(aux: &Basis) -> AuxMetric {
 /// to a scratch file, collected `stage_bytes` at a time.
 pub fn build(basis: &Basis, aux: &Basis, threshold: f64, share: f64, stage_bytes: usize) -> Result<DfTensor, String> {
     let n = basis.nbf;
-    let AuxMetric { pairs: ap, start, v, bounds: qaux } = metric(aux);
-    let na = aux.nbf;
-
-    // The fitting operator: L⁻¹ with (P|Q) = L Lᵀ or, if the metric is numerically singular,
-    // s^-½ Uᵀ over its eigenvectors above a cutoff.
-    let fit = match v.llt(Side::Lower) {
-        Ok(llt) => Fit::Cholesky(llt.L().to_owned()),
-        Err(_) => {
-            let evd = v.self_adjoint_eigen(Side::Lower).expect("symmetric eigensolver failed");
-            let (s, u) = (evd.S().column_vector(), evd.U());
-            let smax = (0..na).map(|k| s[k]).fold(0.0, f64::max);
-            let keep: Vec<usize> = (0..na).filter(|&k| s[k] > 1e-12 * smax).collect();
-            Fit::Eigen(Mat::from_fn(keep.len(), na, |k, q| u[(q, keep[k])] / s[keep[k]].sqrt()))
-        }
-    };
-    let naux = match &fit {
-        Fit::Cholesky(_) => na,
-        Fit::Eigen(m) => m.nrows(),
-    };
+    let AuxMetric { pairs: ap, start, l, bounds: qaux } = metric(aux);
+    let naux = aux.nbf;
 
     // (P|μν) for μ ≥ ν, a column per function pair of the significant shell pairs only (the
     // fitting acts on the auxiliary index, so negligible pairs stay negligible), in the order of
@@ -424,7 +464,7 @@ pub fn build(basis: &Basis, aux: &Basis, threshold: f64, share: f64, stage_bytes
             || (Work::default(), Vec::new()),
             |(w, block), xi| {
                 let (first, last, c0, width) = fit_blocks[x0 + xi];
-                let mut t = Mat::<f64>::zeros(na, width);
+                let mut t = Mat::<f64>::zeros(naux, width);
                 let mut c = 0;
                 for &ib in &significant[first..last] {
                     let pi = orbital.pairs()[ib];
@@ -442,21 +482,7 @@ pub fn build(basis: &Basis, aux: &Basis, threshold: f64, share: f64, stage_bytes
                     }
                     c += cols.len();
                 }
-                let t = match &fit {
-                    Fit::Cholesky(l) => {
-                        faer::linalg::triangular_solve::solve_lower_triangular_in_place(
-                            l.as_ref(),
-                            t.as_mut(),
-                            Par::Seq,
-                        );
-                        t
-                    }
-                    Fit::Eigen(m) => {
-                        let mut f = Mat::zeros(m.nrows(), width);
-                        faer::linalg::matmul::matmul(f.as_mut(), faer::Accum::Replace, m, &t, 1.0, Par::Seq);
-                        f
-                    }
-                };
+                faer::linalg::triangular_solve::solve_lower_triangular_in_place(l.as_ref(), t.as_mut(), Par::Seq);
                 for p in 0..naux {
                     // Columns c0..c0 + width of row p are this block's alone.
                     let o = if p < mem_rows {

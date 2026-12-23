@@ -14,6 +14,8 @@ pub struct Route<'a> {
     pub reference: Option<Reference>,
     /// Offer a fitting basis also where the request has none.
     pub fitting: bool,
+    /// Add (almost) exact copies of functions to the fitting basis.
+    pub fitting_copies: bool,
 }
 
 /// The value asked for and the edges that made it.
@@ -22,10 +24,32 @@ pub struct Solution {
     pub value: Value,
 }
 
+/// Copies two of three shells of `basis`: one exactly, the other with its exponents off by 1e-8.
+fn add_copies(basis: &mut crate::integrals::Basis) {
+    for i in (0..basis.shells.len()).filter(|i| i % 3 < 2) {
+        let mut shell = basis.shells[i].clone();
+        let functions = shell.nctr * shell.ncomp();
+        if i % 3 == 1 {
+            shell.exps.iter_mut().for_each(|e| *e *= 1.0 + 1e-8);
+        }
+        shell.start = basis.nbf;
+        basis.nbf += functions;
+        basis.shells.push(shell);
+    }
+}
+
 impl Route<'_> {
     /// The planner's choice at this accuracy.
     pub fn at(accuracy: Accuracy) -> Route<'static> {
-        Route { accuracy, force: &[], forbid: &[], memory: u64::MAX, reference: None, fitting: false }
+        Route {
+            accuracy,
+            force: &[],
+            forbid: &[],
+            memory: u64::MAX,
+            reference: None,
+            fitting: false,
+            fitting_copies: false,
+        }
     }
 
     /// `target` of `request`; `None` if there is no such plan.
@@ -39,7 +63,10 @@ impl Route<'_> {
             let aux = crate::integrals::Basis::new(&request.molecule, crate::integrals::JKFIT).unwrap();
             given.push((Kind::AuxBasis, Value::Basis(aux)));
         }
-        for (_, v) in given.iter_mut() {
+        for (k, v) in given.iter_mut() {
+            if let (Kind::AuxBasis, Value::Basis(aux), true) = (*k, &mut *v, self.fitting_copies) {
+                add_copies(aux);
+            }
             if let (Value::Molecule(m), Some(reference)) = (v, self.reference) {
                 m.reference = reference;
             }

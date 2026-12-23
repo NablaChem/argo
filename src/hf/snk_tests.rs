@@ -55,7 +55,7 @@ fn fit_error(request: &Request, r: &ScfResult) -> f64 {
     // Parallel loops run inside a pool, as those of a plan do.
     rayon::ThreadPoolBuilder::new().build().unwrap().install(|| {
         let (exact, _) = super::jk_direct::jk_direct(&Direct::new(&basis), &d, 1e-13);
-        let fitted = DfDirect::new(&basis, &aux, 1e-12).unwrap();
+        let fitted = DfDirect::new(&basis, &aux, 1e-12);
         let (fitted, _) = super::jk_df_direct::jk_df_direct(&fitted, &d, 1 << 30);
         0.5 * super::linalg::dot(&(fitted - exact), &d)
     })

@@ -484,8 +484,7 @@ mod tests {
     fn coulomb_equals_the_fitted_route() {
         let (mol, basis, d, _) = case(WATER, "cc-pvdz");
         let aux = Basis::new(&mol, JKFIT).unwrap();
-        let (exact, _) =
-            super::super::jk_df_direct::jk_df_direct(&DfDirect::new(&basis, &aux, 1e-11).unwrap(), &d, 1 << 30);
+        let (exact, _) = super::super::jk_df_direct::jk_df_direct(&DfDirect::new(&basis, &aux, 1e-11), &d, 1 << 30);
         for store in [0, 20_000, usize::MAX] {
             let t = DfGrid::new(&mol, &basis, &aux, Accuracy::Chemical, store, false).unwrap();
             assert!(super::super::linalg::max_abs(&(coulomb(&t, &d) - &exact)) < 1e-8, "{store}");

@@ -109,7 +109,7 @@ impl DfGrid {
         store_values: usize,
         two_grids: bool,
     ) -> Result<DfGrid, String> {
-        let df = DfDirect::new(basis, aux, accuracy.integral_threshold())?;
+        let df = DfDirect::new(basis, aux, accuracy.integral_threshold());
         let mut t = DfGrid { df, stored: Vec::new(), k: ExchangeGrid::new(mol, basis, accuracy, two_grids)? };
         // The shells that fit, from the first on.
         let mut left = store_values;

@@ -3,7 +3,7 @@
 //! `ints.eri.df` (so the fitted energy is the same).
 
 use faer::linalg::triangular_solve::{solve_lower_triangular_in_place, solve_upper_triangular_in_place};
-use faer::{Mat, MatMut, Side};
+use faer::{Mat, MatMut};
 
 use super::eri::{Pair, quartet};
 use super::eri_df::{AuxMetric, metric};
@@ -19,22 +19,17 @@ pub struct DfDirect {
     pub(crate) aatom: Vec<usize>,
     pub(crate) qaux: Vec<f64>,
     pub(crate) naux: usize,
-    /// Cholesky factor of the metric, V = L Lᵀ.
+    /// Cholesky factor of the metric, V = L Lᵀ, without linearly dependent functions.
     pub(crate) l: Mat<f64>,
     /// Integrals left out of the fitted energy (as `ints.eri.df` does).
     pub(crate) threshold: f64,
 }
 
 impl DfDirect {
-    pub fn new(basis: &Basis, aux: &Basis, threshold: f64) -> Result<DfDirect, String> {
-        let AuxMetric { pairs: ap, start: astart, v, bounds: qaux } = metric(aux);
+    pub fn new(basis: &Basis, aux: &Basis, threshold: f64) -> DfDirect {
+        let AuxMetric { pairs: ap, start: astart, l, bounds: qaux } = metric(aux);
         let aatom = aux.shells.iter().map(|s| s.atom).collect();
-        let l = v
-            .llt(Side::Lower)
-            .map_err(|_| "fitted derivatives need a positive definite auxiliary metric".to_string())?
-            .L()
-            .to_owned();
-        Ok(DfDirect {
+        DfDirect {
             basis: basis.clone(),
             orbital: Direct::new(basis),
             ap,
@@ -44,7 +39,7 @@ impl DfDirect {
             naux: aux.nbf,
             l,
             threshold,
-        })
+        }
     }
 
     /// x ← V⁻¹ x over the auxiliary index (rows).
@@ -123,7 +118,7 @@ impl Edge for EriDfDirect {
     }
 
     fn run(&self, inputs: &[&Value], ctx: &mut RunCtx) -> Result<Value, String> {
-        let t = DfDirect::new(inputs[0].basis(), inputs[1].basis(), ctx.accuracy().integral_threshold())?;
+        let t = DfDirect::new(inputs[0].basis(), inputs[1].basis(), ctx.accuracy().integral_threshold());
         ctx.progress(&format!("  {} auxiliary functions, three-index integrals computed when needed", t.naux));
         Ok(Value::Eri(Eri::DfDirect(t)))
     }

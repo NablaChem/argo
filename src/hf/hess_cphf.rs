@@ -466,7 +466,7 @@ impl Edge for HessDfCphf {
         let o = Orbitals::of(r);
         let (d, w, _) = super::grad::all_densities(r);
         let (mut hess, s1, mut f1) = one_electron(mol, basis, &o, &d, &w);
-        let fit = super::df_derivs::Fitting::new(basis, aux, threshold)?;
+        let fit = super::df_derivs::Fitting::new(basis, aux, threshold);
         let cs = o.channels();
         let cmats: Vec<&Mat<f64>> = cs.iter().map(|x| x.0).collect();
         let f = fit.fitted(&cs, true, false);

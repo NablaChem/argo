@@ -1,7 +1,8 @@
 //! Linearly dependent basis functions in every route of the planner: a basis in which functions
 //! appear (almost) twice spans the same space as the one without the copies, so energies and
 //! derivatives must be the same. The routes are taken from the list of edges: a new one is tested
-//! without being named here.
+//! without being named here. The same holds for the auxiliary basis of the fitted routes, whose
+//! metric such copies make singular.
 
 use std::path::Path;
 
@@ -64,12 +65,16 @@ fn request(method: &str, state: &str, copies: bool) -> Request {
 /// The numbers of `target` by the forced route; `None` if it does not apply to the case.
 fn numbers(r: &Request, route: &str, target: Kind) -> Option<Result<Vec<f64>, String>> {
     let route = Route { force: &[route], memory: 4 << 30, fitting: true, ..Route::at(Accuracy::Chemical) };
-    Some(route.solve(r, target)?.map(|solution| match solution.value {
+    Some(route.solve(r, target)?.map(|solution| values(solution.value)))
+}
+
+fn values(value: Value) -> Vec<f64> {
+    match value {
         Value::Scf(s) => vec![s.energy],
         Value::Gradient { gradient, .. } => gradient.concat(),
         Value::Hessian { hessian, .. } => (0..hessian.ncols()).flat_map(|j| hessian.col_as_slice(j).to_vec()).collect(),
-        _ => panic!("{target:?} is not a number"),
-    }))
+        _ => panic!("not a number"),
+    }
 }
 
 /// Every route of `kinds` gives the same `target` with and without the copies.
@@ -115,4 +120,58 @@ fn copies_of_functions_change_the_gradient_by_no_route() {
 #[test]
 fn copies_of_functions_change_the_hessian_by_no_route() {
     check(&[Kind::Hessian], Kind::Hessian, 1e-4);
+}
+
+/// Every route of `kinds` that uses an auxiliary basis gives the same `target` with and without
+/// copies of functions in that basis.
+fn check_fitting(kinds: &[Kind], target: Kind, tolerance: f64) {
+    const CASES: [(&str, &str); 2] = [("rhf", "0 1"), ("uhf", "1 2")];
+    let edges = crate::edges();
+    let (mut failures, mut routes) = (Vec::new(), 0);
+    for edge in edges.iter().filter(|e| kinds.contains(&e.output())) {
+        for (method, state) in CASES {
+            let r = request(method, state, false);
+            let solve = |fitting_copies| {
+                let force = [edge.id()];
+                let route = Route { force: &force, memory: 4 << 30, fitting: true, ..Route::at(Accuracy::Chemical) };
+                Route { fitting_copies, ..route }.solve(&r, target)
+            };
+            let Some(plain) = solve(false) else { continue };
+            let fitted =
+                |ids: &[&str]| edges.iter().any(|e| ids.contains(&e.id()) && e.inputs().contains(&Kind::AuxBasis));
+            if plain.as_ref().is_ok_and(|s| !fitted(&s.ids)) {
+                continue;
+            }
+            routes += 1;
+            let worst = match (plain, solve(true)) {
+                (Ok(a), Some(Ok(b))) if fitted(&b.ids) => {
+                    let (a, b) = (values(a.value), values(b.value));
+                    Ok(a.iter().zip(&b).map(|(a, b)| (a - b).abs()).fold(0.0, f64::max))
+                }
+                (a, b) => Err(format!("{:?} / {:?}", a.err(), b.map(|b| b.map(|s| s.ids)))),
+            };
+            let line = format!("{} {method}: {worst:?} (tolerance {tolerance:.0e})", edge.id());
+            println!("RESULT {line}");
+            if !worst.is_ok_and(|w| w <= tolerance) {
+                failures.push(line);
+            }
+        }
+    }
+    assert!(routes > 0, "no fitted route");
+    assert!(failures.is_empty(), "{} failures:\n{}", failures.len(), failures.join("\n"));
+}
+
+#[test]
+fn copies_of_fitting_functions_change_the_energy_by_no_route() {
+    check_fitting(&[Kind::Eri, Kind::Jk, Kind::Scf], Kind::Scf, 1e-6);
+}
+
+#[test]
+fn copies_of_fitting_functions_change_the_gradient_by_no_route() {
+    check_fitting(&[Kind::Gradient], Kind::Gradient, 1e-5);
+}
+
+#[test]
+fn copies_of_fitting_functions_change_the_hessian_by_no_route() {
+    check_fitting(&[Kind::Hessian], Kind::Hessian, 1e-4);
 }

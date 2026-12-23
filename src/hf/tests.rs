@@ -462,7 +462,7 @@ fn fitted_jk_computed_again_equals_jk_from_the_tensor() {
     let d = super::guess_sad::sad(&request.molecule, &basis).unwrap();
     let t = crate::integrals::eri_df::build(&basis, &aux, 1e-12, 1.0, 0).unwrap();
     let (j0, k0) = super::jk_df::jk_df(&t, &d, false).unwrap();
-    let direct = crate::integrals::DfDirect::new(&basis, &aux, 1e-12).unwrap();
+    let direct = crate::integrals::DfDirect::new(&basis, &aux, 1e-12);
     let one_column = (aux.nbf * basis.nbf * 8 * 2) as u64;
     for (memory, cores) in [(u64::MAX, 1), (one_column, 1), (one_column, 3)] {
         let pool = rayon::ThreadPoolBuilder::new().num_threads(cores).build().unwrap();
