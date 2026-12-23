@@ -39,7 +39,7 @@ use crate::planner::{Kept, RunCtx};
 
 /// Eigenvalues of the half orbital Hessian below this are an instability (hartree). Davidson
 /// stops at this residual too (as PySCF's stability analysis).
-const UNSTABLE: f64 = -1e-4;
+pub(super) const UNSTABLE: f64 = -1e-4;
 const RESIDUAL: f64 = 1e-4;
 /// A minimum is soft when its lowest eigenvalue is below this (hartree; zero modes of broken
 /// symmetry, as rotating the spin density of triplet O₂ ROHF about the bond). Such minima have

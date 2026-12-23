@@ -75,6 +75,8 @@ mod snk_tests;
 mod stability_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod zero_mode_tests;
 
 use faer::Mat;
 

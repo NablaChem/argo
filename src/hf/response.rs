@@ -5,15 +5,17 @@
 //! orbital Hessian A_ai,bj = (ε_a − ε_i) δ + 4(ai|bj) − (ab|ij) − (aj|bi). A is the same for all
 //! coordinates and positive definite for a stable RHF solution: it is factorized once (Cholesky)
 //! and every right-hand side is solved exactly, so the response has no convergence threshold
-//! (soft solutions, with zero modes, from its eigenvectors instead).
+//! (where it has zero modes, from its eigenvectors instead).
 //! The Hessian follows as in Pople, Krishnan, Schlegel, Binkley, IJQC S13, 225 (1979); the
 //! expressions match PySCF's `hessian/rhf.py`. `cphf.rs` solves the same equations iteratively.
 
 use faer::linalg::matmul::matmul;
 use faer::linalg::triangular_solve::{solve_lower_triangular_in_place, solve_upper_triangular_in_place};
-use faer::{Accum, Mat, MatRef};
+use faer::reborrow::*;
+use faer::{Accum, Mat, MatRef, Scale};
 
 use super::mo_ints::MoInts;
+use super::second_order;
 
 /// Cᵀ M C_occ (nmo × nocc) for every matrix M.
 pub fn to_mo(c: &Mat<f64>, nocc: usize, ms: &[Mat<f64>]) -> Vec<Mat<f64>> {
@@ -118,17 +120,153 @@ pub fn matrices_fitted(bpo: MatRef<f64>, bvv: MatRef<f64>, eps: &[f64], nocc: us
     ResponseMatrices { a, aoo, boo }
 }
 
-/// Orbital Hessian eigenvalues below this (in magnitude) belong to zero modes of a soft solution
-/// (see `hessian_response`).
+/// Orbital Hessian eigenvalues below this belong to zero modes (hartree; see [`Modes`]), and below
+/// `ZERO_MODE_GRADIENT` times the largest element of the commutator the SCF left. An SCF that did not
+/// know of the mode leaves a gradient g, from which the eigenvalue is off by about 0.1 g and the
+/// right-hand sides along the mode by up to 0.1 g (stretched N₂ RHF, 6-31G). Kept with an eigenvalue
+/// λ, the mode adds their square over λ to the Hessian: up to 7e-5 at g = 1e-5, λ = 5e-8.
 const ZERO_MODE: f64 = 1e-6;
+const ZERO_MODE_GRADIENT: f64 = 10.0;
+
+/// Inverse iterations [`lowest_eigenvalue`] makes, and on how many vectors. Every iteration
+/// separates a zero mode from the others by the ratio of the eigenvalues (1e-3 and more for the
+/// lowest of the others), and it costs nothing next to the factorization.
+const INVERSE_ITERATIONS: usize = 4;
+const INVERSE_VECTORS: usize = 4;
+
+/// What the eigenvalues of the orbital Hessian of a solution mean. It is half that of
+/// `second_order.rs`, and so are the limits taken from there.
+pub struct Modes {
+    /// The SCF knows that the solution is soft (`ScfResult::soft`).
+    soft: bool,
+    /// Eigenvalues below this are zero modes, which the response leaves out ...
+    zero: f64,
+    /// ... unless they are below this: the solution is no minimum.
+    unstable: f64,
+}
+
+impl Modes {
+    pub fn of(r: &super::ScfResult) -> Modes {
+        // The SCF takes soft solutions for minima down to a lower curvature (`scf::Leave::Stay`).
+        let unstable = if r.soft { -second_order::SOFT } else { second_order::UNSTABLE };
+        Modes { soft: r.soft, zero: ZERO_MODE.max(ZERO_MODE_GRADIENT * r.commutator), unstable: 0.5 * unstable }
+    }
+}
+
+/// The Cholesky factor of `a` in its lower triangle; whether there is one. The part above the
+/// diagonal is left as it is, so that `a` can be put together again without a copy of it. (faer's
+/// own factorization writes there, next to the diagonal: it only gets copies of the blocks on it.)
+fn factorize(a: &mut Mat<f64>) -> bool {
+    use faer::linalg::cholesky::llt::factor::{cholesky_in_place, cholesky_in_place_scratch};
+    use faer::linalg::matmul::triangular::{BlockStructure::*, matmul};
+    const BLOCK: usize = 128;
+    let par = faer::get_global_parallelism();
+    let mut buf = faer::dyn_stack::MemBuffer::new(cholesky_in_place_scratch::<f64>(BLOCK, par, Default::default()));
+    let mut rest = a.as_mut();
+    while rest.nrows() > 0 {
+        let k = BLOCK.min(rest.nrows());
+        let (mut diagonal, _, mut below, mut next) = rest.split_at_mut(k, k);
+        let mut l = diagonal.to_owned();
+        let stack = faer::dyn_stack::MemStack::new(&mut buf);
+        if cholesky_in_place(l.as_mut(), Default::default(), par, stack, Default::default()).is_err() {
+            return false;
+        }
+        for j in 0..k {
+            for i in j..k {
+                diagonal[(i, j)] = l[(i, j)];
+            }
+        }
+        solve_lower_triangular_in_place(l.as_ref(), below.rb_mut().transpose_mut(), par);
+        let below = below.rb();
+        matmul(
+            next.rb_mut(),
+            TriangularLower,
+            Accum::Add,
+            below,
+            Rectangular,
+            below.transpose(),
+            Rectangular,
+            -1.0,
+            par,
+        );
+        rest = next;
+    }
+    true
+}
+
+/// L Lᵀ x = b in place, L from [`factorize`].
+fn solve(l: &Mat<f64>, b: &mut Mat<f64>) {
+    let par = faer::get_global_parallelism();
+    solve_lower_triangular_in_place(l.as_ref(), b.as_mut(), par);
+    solve_upper_triangular_in_place(l.transpose(), b.as_mut(), par);
+}
+
+/// The lowest eigenvalue of L Lᵀ, from above, by inverse iterations. (The smallest pivot is an
+/// upper bound too, but it can be far off.)
+fn lowest_eigenvalue(l: &Mat<f64>) -> f64 {
+    // Any start will do that favours no symmetry: pseudorandom numbers (a linear congruential
+    // generator), the same in every run.
+    let mut state = 1u64;
+    let mut x = Mat::from_fn(l.nrows(), INVERSE_VECTORS, |_, _| {
+        state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        (state >> 11) as f64 / (1u64 << 53) as f64 - 0.5
+    });
+    let mut lowest = f64::INFINITY;
+    for _ in 0..INVERSE_ITERATIONS {
+        let mut y = x.clone();
+        solve(l, &mut y);
+        for k in 0..x.ncols() {
+            let norm2 = y.col(k).squared_norm_l2();
+            // The Rayleigh quotient of y = A⁻¹ x.
+            lowest = lowest.min((y.col(k).transpose() * x.col(k)) / norm2);
+            x.col_mut(k).copy_from(y.col(k) * Scale(1.0 / norm2.sqrt()));
+        }
+    }
+    lowest
+}
+
+/// A⁻¹ `rhs` for the orbital Hessian `a`, by Cholesky, or without the zero modes from the
+/// eigenvectors: along those of broken symmetry (rotations of the density) the right-hand sides
+/// vanish but for the errors of the SCF, which A⁻¹ would blow up. (The iterative solver of
+/// `cphf.rs` never enters them.) The SCF may have missed such a mode: then the factorization fails
+/// or the factor is nearly singular, depending on the sign of an eigenvalue that is all error.
+fn solve_modes(mut a: Mat<f64>, mut rhs: Mat<f64>, modes: &Modes) -> Result<Mat<f64>, String> {
+    if !modes.soft {
+        let diagonal: Vec<f64> = (0..a.nrows()).map(|i| a[(i, i)]).collect();
+        if factorize(&mut a) && lowest_eigenvalue(&a) >= modes.zero {
+            solve(&a, &mut rhs);
+            return Ok(rhs);
+        }
+        // A again, from the half above the diagonal.
+        for (j, d) in diagonal.into_iter().enumerate() {
+            a[(j, j)] = d;
+            for i in j + 1..a.nrows() {
+                a[(i, j)] = a[(j, i)];
+            }
+        }
+    }
+    let (lambda, v) = super::linalg::eigh(&a);
+    drop(a);
+    if lambda.first().is_some_and(|&l| l < modes.unstable) {
+        return Err(format!(
+            "orbital Hessian not positive definite (lowest eigenvalue {:.1e}): the RHF solution is unstable",
+            lambda[0]
+        ));
+    }
+    let mut w = v.transpose() * &rhs;
+    for (i, &l) in lambda.iter().enumerate() {
+        let inverse = if l < modes.zero { 0.0 } else { 1.0 / l };
+        for x in 0..w.ncols() {
+            w[(i, x)] *= inverse;
+        }
+    }
+    Ok(&v * w)
+}
 
 /// The response part of the Hessian (3N × 3N) from the skeleton derivatives of the Fock matrix
 /// in the MO basis `h1mo` (nmo × nocc; one- and two-electron, at fixed orbitals) and of the
-/// overlap `s1ao`, for every coordinate, with the orbital Hessian factorized in place. A `soft`
-/// solution (a broken-symmetry minimum, see `ScfResult::soft`) has zero modes, along which the
-/// orbital Hessian is singular (or, numerically, slightly negative) and the right-hand sides
-/// vanish by symmetry: it is solved from its eigenvectors instead, without those modes (as an
-/// iterative solver, PySCF's, never enters them).
+/// overlap `s1ao`, for every coordinate, with the orbital Hessian factorized in place
+/// (without its zero modes: see [`Modes`]).
 #[allow(clippy::too_many_arguments)]
 pub fn hessian_response(
     c: &Mat<f64>,
@@ -137,53 +275,24 @@ pub fn hessian_response(
     h1mo: &[Mat<f64>],
     s1ao: &[Mat<f64>],
     m: ResponseMatrices,
-    soft: bool,
+    modes: &Modes,
 ) -> Result<Mat<f64>, String> {
     let par = faer::get_global_parallelism();
     let nmo = c.ncols();
     let nx = h1mo.len();
     let (npo, noo) = (nmo * nocc, nocc * nocc);
-    let ResponseMatrices { mut a, aoo, boo } = m;
+    let ResponseMatrices { a, aoo, boo } = m;
     let s1mo = to_mo(c, nocc, s1ao);
     let s1oo = Mat::from_fn(noo, nx, |r, x| s1mo[x][(r / nocc, r % nocc)]);
     // v[U_oo] for every coordinate (all rows), then the right-hand sides.
     let mut voo = Mat::<f64>::zeros(npo, nx);
     matmul(voo.as_mut(), Accum::Replace, &boo, &s1oo, 1.0, par);
     drop(boo);
-    let mut rhs = Mat::from_fn(a.nrows(), nx, |r, x| {
+    let rhs = Mat::from_fn(a.nrows(), nx, |r, x| {
         let (av, i) = (nocc + r / nocc, r % nocc);
         -(h1mo[x][(av, i)] - s1mo[x][(av, i)] * eps[i] + voo[(av * nocc + i, x)])
     });
-    if soft {
-        let (lambda, v) = super::linalg::eigh(&a);
-        drop(a);
-        let mut w = v.transpose() * &rhs;
-        for (i, l) in lambda.iter().enumerate() {
-            let inverse = if l.abs() < ZERO_MODE { 0.0 } else { 1.0 / l };
-            for x in 0..nx {
-                w[(i, x)] *= inverse;
-            }
-        }
-        rhs = &v * w;
-    } else {
-        // Cholesky of A in place (its lower triangle), then both triangular solves for all
-        // coordinates.
-        use faer::linalg::cholesky::llt::factor::{cholesky_in_place, cholesky_in_place_scratch};
-        let req = cholesky_in_place_scratch::<f64>(a.nrows(), par, Default::default());
-        let mut buf = faer::dyn_stack::MemBuffer::new(req);
-        cholesky_in_place(
-            a.as_mut(),
-            Default::default(),
-            par,
-            faer::dyn_stack::MemStack::new(&mut buf),
-            Default::default(),
-        )
-        .map_err(|_| "orbital Hessian not positive definite: the RHF solution is unstable".to_string())?;
-        solve_lower_triangular_in_place(a.as_ref(), rhs.as_mut(), par);
-        solve_upper_triangular_in_place(a.transpose(), rhs.as_mut(), par);
-        drop(a);
-    }
-    let uvo = rhs;
+    let uvo = solve_modes(a, rhs, modes)?;
     // v[U] on the occupied rows; e1^x_ki = h1_ki + v_ki − ½ S_ki (ε_k + ε_i).
     let mut v = voo.subrows(0, noo).to_owned();
     matmul(v.as_mut(), Accum::Add, &aoo, &uvo, 1.0, par);
@@ -204,4 +313,41 @@ pub fn hessian_response(
     matmul(h.as_mut(), Accum::Replace, hm.transpose(), &u, 1.0, par);
     matmul(h.as_mut(), Accum::Add, s1oo.transpose(), &e1, -2.0, par);
     Ok(Mat::from_fn(nx, nx, |x, y| 0.5 * (h[(x, y)] + h[(y, x)])))
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A = 1 − (1 − λ) v vᵀ, with the eigenvalue λ along v and 1 otherwise, over several blocks of
+    /// the factorization: it leaves the upper half alone, the lowest eigenvalue is found, and the
+    /// solution has no part along a zero mode of either sign.
+    #[test]
+    fn zero_modes_are_found_and_left_out() {
+        let n = 300;
+        let v = Mat::from_fn(n, 1, |i, _| ((i * i + 1) as f64).sin());
+        let v = &v * Scale(1.0 / v.norm_l2());
+        let matrix = |lambda: f64| Mat::<f64>::identity(n, n) - &v * v.transpose() * Scale(1.0 - lambda);
+        let modes = Modes { soft: false, zero: 1e-6, unstable: -1e-4 };
+        // Right-hand side with noise along v; without it, it is its own solution.
+        let b = Mat::from_fn(n, 1, |i, _| (i as f64).cos());
+        let b = &b - &v * (v.transpose() * &b);
+        let rhs = &b + &v * Scale(1e-6);
+        for lambda in [1e-3, 1e-5, 1e-7] {
+            let a = matrix(lambda);
+            let mut l = a.clone();
+            assert!(factorize(&mut l));
+            assert!((0..n).all(|j| (0..j).all(|i| l[(i, j)] == a[(i, j)])));
+            let found = lowest_eigenvalue(&l);
+            assert!((found / lambda - 1.0).abs() < 1e-3, "{found:e} for {lambda:e}");
+        }
+        for lambda in [-1e-5, -1e-8, 1e-8, 1e-7] {
+            let x = solve_modes(matrix(lambda), rhs.clone(), &modes).unwrap();
+            let error = (x - &b).norm_max();
+            assert!(error < 1e-10, "{error:e} for {lambda:e}");
+        }
+        // Real, if soft: the solution follows it.
+        let x = solve_modes(matrix(1e-3), rhs.clone(), &modes).unwrap();
+        assert!((x - &b - &v * Scale(1e-3)).norm_max() < 1e-10);
+        assert!(solve_modes(matrix(-1e-3), rhs, &modes).is_err());
+    }
 }

@@ -190,7 +190,7 @@ pub(super) fn refine(inputs: &[&Value], ctx: &mut RunCtx, grid: Option<&CoulombG
         if err < conv {
             let solved = occupation.orbitals(x, &f, &f);
             let mut result = ScfResult::new(&occupation, energy, r.enuc, solved, f, s, build + 1);
-            result.soft = soft;
+            (result.soft, result.commutator) = (soft, err);
             return Ok(Value::Scf(Box::new(result)));
         }
         let (jf, kf) = jk_df(&t, &d, false)?;

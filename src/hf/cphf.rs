@@ -16,7 +16,10 @@
 //! the derivative at fixed orbitals, v_c[U] = J[D¹] − K[D¹_c] with D¹_c = C (U_c 1_oᵀ + 1_o U_cᵀ) Cᵀ
 //! per spin and D¹ of both spins. Each left-hand side is half the energy's gradient in κ_pq, so the
 //! equations for κ are half the orbital Hessian, symmetric and positive definite at a stable
-//! minimum; preconditioned conjugate gradients solve them, all coordinates together.
+//! minimum; preconditioned conjugate gradients solve them, all coordinates together. Along a zero
+//! mode (a rotation of a density of broken symmetry) the right-hand sides vanish but for errors far
+//! below the threshold, so the solver never enters it, whatever the sign its eigenvalue has from
+//! rounding (`zero_mode_tests.rs`).
 //!
 //! The Hessian is the derivative of the gradient E^(x) − Σ_c tr(D_c F_c D_c S^x), which depends
 //! on the orbitals through the densities alone:
