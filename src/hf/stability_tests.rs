@@ -35,11 +35,15 @@ fn run_along(
     force: &[&str],
     target: Kind,
 ) -> Option<Result<Value, String>> {
+    let route = Route { force, memory: 4 << 30, fitting: true, ..Route::at(accuracy) };
+    Some(route.solve(&request(case, axis), target)?.map(|solution| solution.value))
+}
+
+/// The input of a case with the bond along the unit vector `axis`.
+fn request(case: (&str, &str, &str, f64), axis: [f64; 3]) -> crate::input::Request {
     let (method, state, x, r) = case;
     let [a, b, c] = axis.map(|u| r * u);
-    let request = crate::input::parse(&format!("{method}\n- energy\n{state}\n{x} 0 0 0\n{x} {a} {b} {c}\n")).unwrap();
-    let route = Route { force, memory: 4 << 30, fitting: true, ..Route::at(accuracy) };
-    Some(route.solve(&request, target)?.map(|solution| solution.value))
+    crate::input::parse(&format!("{method}\n- energy\n{state}\n{x} 0 0 0\n{x} {a} {b} {c}\n")).unwrap()
 }
 
 #[test]
@@ -79,6 +83,8 @@ fn zero_modes_are_found_on_every_route() {
 fn solutions_do_not_depend_on_the_orientation_on_any_route() {
     let diagonal = 1.0 / 3.0f64.sqrt();
     let axes = [[0.0, 0.0, 1.0], [0.6, 0.0, 0.8], [diagonal; 3]];
+    // `CASES[2]`, by a hair, which no other test uses (see `with_stall`).
+    let case = ("rohf/def2-svp", "0 3", "N", 2.150001);
     // The lowest solution known, in any orientation.
     let lowest = -108.41929;
     let mut failures = Vec::new();
@@ -86,7 +92,11 @@ fn solutions_do_not_depend_on_the_orientation_on_any_route() {
         for accuracy in [Accuracy::Spectroscopic, Accuracy::Chemical] {
             for axis in axes {
                 // (Some routes are for closed shells only.)
-                let Some(out) = run_along(CASES[2], axis, accuracy, &[edge.id()], Kind::Scf) else { continue };
+                let enuc = request(case, axis).molecule.nuclear_repulsion();
+                let (out, unconverged) = super::second_order::tests::with_stall(enuc, 0, || {
+                    run_along(case, axis, accuracy, &[edge.id()], Kind::Scf)
+                });
+                let Some(out) = out else { continue };
                 let (ok, found) = match out {
                     // Fitting changes the energy by about 1e-4.
                     Ok(Value::Scf(r)) => {
@@ -95,10 +105,50 @@ fn solutions_do_not_depend_on_the_orientation_on_any_route() {
                     Ok(_) => unreachable!(),
                     Err(e) => (false, e),
                 };
-                let line = format!("{} {accuracy:?} {axis:.2?}: {found}", edge.id());
+                let line = format!("{} {accuracy:?} {axis:.2?}: {found}, {unconverged} ran out", edge.id());
                 println!("RESULT {line}");
-                if !ok {
+                // Issue #25: no second-order steps in vain, even where a route falls back on others.
+                if !ok || unconverged > 0 {
                     failures.push(line);
+                }
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{} failures:\n{}", failures.len(), failures.join("\n"));
+}
+
+/// Issue #25: second-order steps converge in spite of a zero mode, on every route and wherever they
+/// start: DIIS is declared stalled at an early iteration, before or at a saddle point, and again
+/// after every restart.
+#[test]
+#[cfg_attr(not(feature = "slow-tests"), ignore = "slow")]
+fn second_order_steps_converge_along_zero_modes_on_every_route() {
+    // In no other test (see `with_stall`).
+    let case = ("rohf/def2-svp", "0 3", "N", 2.1501);
+    // From so early a start they may end in the second minimum, at -108.40254; the saddle points lie
+    // at -108.274 and -108.399.
+    let minima = -108.4025;
+    let mut failures = Vec::new();
+    for edge in crate::edges().iter().filter(|e| [Kind::Jk, Kind::Scf].contains(&e.output())) {
+        for accuracy in [Accuracy::Spectroscopic, Accuracy::Chemical] {
+            for axis in [[0.0, 0.0, 1.0], [0.6, 0.0, 0.8]] {
+                for stall in [3, 6, 10] {
+                    let enuc = request(case, axis).molecule.nuclear_repulsion();
+                    let (out, unconverged) = super::second_order::tests::with_stall(enuc, stall, || {
+                        run_along(case, axis, accuracy, &[edge.id()], Kind::Scf)
+                    });
+                    let (ok, found) = match out {
+                        None => continue,
+                        Some(Ok(Value::Scf(r))) => (r.energy < minima, format!("E={:.8}", r.energy)),
+                        Some(Ok(_)) => unreachable!(),
+                        Some(Err(e)) => (false, e),
+                    };
+                    let line =
+                        format!("{} {accuracy:?} {axis:?} stall {stall}: {found}, {unconverged} ran out", edge.id());
+                    println!("RESULT {line}");
+                    if !ok || unconverged > 0 {
+                        failures.push(line);
+                    }
                 }
             }
         }

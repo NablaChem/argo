@@ -119,6 +119,9 @@ pub(super) enum Integrals<'a> {
         change: f64,
         /// Responses on the fine grid (Newton steps), not on the coarse one (stability analysis).
         fine: bool,
+        /// Newton steps converge the whole gradient to this, and below it only the modes with a
+        /// curvature of their own (see [`newton`]).
+        whole: f64,
         start: Start<'a>,
     },
     /// Fitted and kept, with the occupied blocks of the orbitals
@@ -165,7 +168,9 @@ impl<'a> Integrals<'a> {
     /// With responses on the fine grid, if on grids.
     fn on_fine_grid(self) -> Self {
         match self {
-            Integrals::Seminumerical { change, start, .. } => Integrals::Seminumerical { change, fine: true, start },
+            Integrals::Seminumerical { change, whole, start, .. } => {
+                Integrals::Seminumerical { change, fine: true, whole, start }
+            }
             _ => self,
         }
     }
@@ -471,7 +476,7 @@ const MAX_STEP: f64 = 2.0;
 pub(super) fn stalled(history: &[(f64, f64)], enuc: f64) -> bool {
     let n = history.len();
     #[cfg(test)]
-    if *tests::STALL.lock().unwrap() == Some((enuc.to_bits(), n)) {
+    if tests::STALLS.lock().unwrap().contains(&(enuc.to_bits(), n)) {
         return true;
     }
     #[cfg(not(test))]
@@ -518,6 +523,13 @@ const NEWTON_STEPS: usize = 64;
 const CG_STEPS: usize = 30;
 const RADIUS: f64 = 0.5;
 
+/// Part of the gradient below which the share of the determined modes (see [`newton`]) is that of a
+/// zero mode: the grids give it a curvature λ, and it keeps (λ/(λ + μ))² of its gradient there, 1% for
+/// 1e-5 hartree. Without this limit no step changed a share of 1.4e-11 where 1e-11 was asked for
+/// (stretched N₂, triplet ROHF). Where `whole` is the threshold of the accuracy level, 1% of it is that
+/// of soft minima ([`soft_convergence`]).
+const UNDETERMINED: f64 = 0.01;
+
 /// Second-order SCF from the orbitals `cs` (sets as in [`Determinant`]), until the largest
 /// element of the energy gradient is below `conv`: trust-region Newton steps, each solved by
 /// truncated conjugate gradients (Steihaug) on the orbital Hessian, preconditioned by its
@@ -543,11 +555,11 @@ const RADIUS: f64 = 0.5;
 ///
 /// - The steps solve (A + μ) κ = −g. μ starts at the curvature below which the stability analysis
 ///   tells a mode from an instability (−[`UNSTABLE`]), and falls while the model holds.
-/// - Once the whole gradient is below the threshold of the accuracy level, only modes with a
+/// - Once the whole gradient is below `whole` (see [`Integrals::Seminumerical`]), only modes with a
 ///   curvature of their own are converged on to `conv`. With μ = −[`UNSTABLE`] again, the step is
 ///   that of a second solution, (A + μ) κ' = A κ, which is λ/(λ + μ) times κ along a mode of
 ///   curvature λ and so leaves undetermined ones where they are. What it takes off the gradient,
-///   A κ', is their share of it still to go, and is what is tested. It leads to the stationary point, uphill along
+///   A κ', is their share of it still to go, and is what is tested (see [`UNDETERMINED`]). It leads to the stationary point, uphill along
 ///   modes of slightly negative curvature, so it is kept if the model holds, not if the energy falls.
 pub(super) fn newton(
     ctx: &mut RunCtx,
@@ -560,7 +572,11 @@ pub(super) fn newton(
     #[cfg(test)]
     tests::NEWTON_RUNS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let ints = ints.on_fine_grid();
-    let by_changes = matches!(ints, Integrals::Seminumerical { .. });
+    let whole = match ints {
+        Integrals::Seminumerical { whole, .. } => Some(whole),
+        _ => None,
+    };
+    let by_changes = whole.is_some();
     let mut shift = if by_changes { -UNSTABLE } else { 0.0 };
     let mut built = build_all(ctx, det, ints, det.densities(&cs), jk)?;
     let mut f = det.focks(&built.jk);
@@ -575,17 +591,20 @@ pub(super) fn newton(
             return Ok((cs, by_changes.then_some(built)));
         }
         let precond = o.preconditioner();
-        let last = by_changes && gmax < ctx.accuracy().scf_gradient();
+        let last = whole.is_some_and(|whole| gmax < whole);
         let mu = if last { -UNSTABLE } else { shift };
-        let mut solution = steihaug(ctx, &o, &g, &precond, radius, mu, ints, jk)?;
+        // What the determined modes may have left of the gradient, and no need to solve for much less.
+        let left = conv.max(UNDETERMINED * gmax);
+        let enough = if last { 0.1 * left } else { 0.0 };
+        let mut solution = steihaug(ctx, &o, &g, &precond, radius, mu, enough, ints, jk)?;
         let mut iterations = solution.iterations;
         // Whether the step is one to the stationary point of the determined modes.
         let filtered = last && solution.inside;
         if filtered {
             let rhs = scaled(&solution.a_kappa, -1.0);
-            solution = steihaug(ctx, &o, &rhs, &precond, radius, mu, ints, jk)?;
+            solution = steihaug(ctx, &o, &rhs, &precond, radius, mu, enough, ints, jk)?;
             iterations += solution.iterations;
-            if solution.inside && largest(&solution.a_kappa) < conv {
+            if solution.inside && largest(&solution.a_kappa) < left {
                 return Ok((cs, Some(built)));
             }
         }
@@ -628,6 +647,8 @@ pub(super) fn newton(
             (cs, built, f, e) = (trial, new, f_new, e + de);
         }
     }
+    #[cfg(test)]
+    tests::UNCONVERGED.lock().unwrap().push(det.enuc.to_bits());
     Err(format!("second-order SCF did not converge in {NEWTON_STEPS} steps"))
 }
 
@@ -646,7 +667,8 @@ struct Step {
 }
 
 /// Minimizes g·κ + ½ κ·(A + shift)κ within ‖κ‖_M ≤ radius by preconditioned conjugate gradients,
-/// stopping at the boundary, on negative curvature, or once the residual is small relative to g.
+/// stopping at the boundary, on negative curvature, or once the residual is small relative to g or
+/// below `enough`.
 #[allow(clippy::too_many_arguments)]
 fn steihaug(
     ctx: &mut RunCtx,
@@ -655,6 +677,7 @@ fn steihaug(
     m: &[Mat<f64>],
     radius: f64,
     shift: f64,
+    enough: f64,
     ints: Integrals,
     jk: &mut JkFn,
 ) -> Result<Step, String> {
@@ -664,7 +687,7 @@ fn steihaug(
         (-zd + (zd * zd + dd * (radius * radius - zz)).max(0.0).sqrt()) / dd
     };
     let gn = dot(g, g).sqrt();
-    let tol = gn * gn.sqrt().min(0.5);
+    let tol = (gn * gn.sqrt().min(0.5)).max(enough);
     let mut z = scaled(g, 0.0);
     let mut az = z.clone();
     let mut r = g.to_vec();
@@ -700,7 +723,7 @@ fn steihaug(
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
@@ -709,9 +732,24 @@ mod tests {
     use crate::planner::{Accuracy, Kind, Value};
 
     /// Tests declare DIIS stalled at an iteration, for the molecule of a nuclear repulsion (its
-    /// bits). Plans run on a thread pool, so this is process-wide: the test molecule is used by no
+    /// bits). Plans run on a thread pool, so this is process-wide: the test molecules are used by no
     /// other test.
-    pub(super) static STALL: Mutex<Option<(u64, usize)>> = Mutex::new(None);
+    pub(super) static STALLS: Mutex<Vec<(u64, usize)>> = Mutex::new(Vec::new());
+    /// The molecules (as in [`STALLS`]) of second-order solutions that ran out of steps.
+    pub(super) static UNCONVERGED: Mutex<Vec<u64>> = Mutex::new(Vec::new());
+
+    /// `run` with DIIS declared stalled at iteration `stall` for the molecule of nuclear repulsion
+    /// `enuc`, and how many of its second-order solutions ran out of steps.
+    pub(in crate::hf) fn with_stall<T>(enuc: f64, stall: usize, run: impl FnOnce() -> T) -> (T, usize) {
+        let declared = (enuc.to_bits(), stall);
+        STALLS.lock().unwrap().push(declared);
+        let out = run();
+        STALLS.lock().unwrap().retain(|s| *s != declared);
+        let mut unconverged = UNCONVERGED.lock().unwrap();
+        let before = unconverged.len();
+        unconverged.retain(|e| *e != declared.0);
+        (out, before - unconverged.len())
+    }
     /// Second-order solutions started.
     pub(super) static NEWTON_RUNS: AtomicUsize = AtomicUsize::new(0);
 
@@ -719,16 +757,9 @@ mod tests {
     /// `stall` (0: never).
     fn energy(text: &str, reference: Reference, accuracy: Accuracy, force: &[&str], stall: usize) -> f64 {
         let request = crate::input::parse(text).unwrap();
-        // Only a declared stall takes the slot: tests run in parallel, and one that declares none
-        // must not clear another's.
-        if stall > 0 {
-            *STALL.lock().unwrap() = Some((request.molecule.nuclear_repulsion().to_bits(), stall));
-        }
         let route = Route { reference: Some(reference), force, ..Route::at(accuracy) };
-        let result = route.solve(&request, Kind::Scf).unwrap();
-        if stall > 0 {
-            *STALL.lock().unwrap() = None;
-        }
+        let enuc = request.molecule.nuclear_repulsion();
+        let (result, _) = with_stall(enuc, stall, || route.solve(&request, Kind::Scf).unwrap());
         let Value::Scf(r) = result.unwrap().value else { panic!() };
         r.energy
     }
@@ -738,7 +769,7 @@ mod tests {
     /// differently).
     #[test]
     fn second_order_steps_reach_the_diis_solution() {
-        // Water, distorted as in no other test (see `STALL`).
+        // Water, distorted as in no other test (see `STALLS`).
         let water = "hf/cc-pvdz\n{}\nO 0 0 0.1173\nH 0 0.7572 -0.4692\nH 0.137 -0.7572 -0.4692\n";
         for (accuracy, force) in [(Accuracy::Spectroscopic, &[][..]), (Accuracy::Chemical, &["hf.jk.df"][..])] {
             for (reference, spin) in

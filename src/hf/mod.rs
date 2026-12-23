@@ -150,6 +150,9 @@ pub struct ScfResult {
     /// (`second_order::SOFT`; a zero mode of broken symmetry), so response equations are singular
     /// or nearly so along it.
     pub soft: bool,
+    /// Largest element of the last commutator: above the threshold where second-order steps on grids
+    /// left the gradient along a zero mode (`second_order::newton`).
+    commutator: f64,
     /// The energy this solution belongs to.
     pub model: crate::planner::Model,
 }
@@ -203,6 +206,7 @@ impl ScfResult {
             focks: focks.try_into().ok(),
             s2,
             soft: false,
+            commutator: 0.0,
             model: Model::Exact,
         }
     }
@@ -321,6 +325,7 @@ impl Edge for Scf {
             Value::Eri(Eri::DfGrid(t)) => second_order::Integrals::Seminumerical {
                 change: t.k.change,
                 fine: false,
+                whole: ctx.accuracy().scf_gradient(),
                 start: second_order::Start::Nothing,
             },
             _ => second_order::Integrals::Exact,
@@ -333,7 +338,7 @@ impl Edge for Scf {
             _ => unreachable!(),
         };
         let mol = mol.molecule();
-        let mut r = scf::iterate(ctx, mol, s.mat(), h.mat(), x, d0.mat(), conv, ints, true, jk)?;
+        let mut r = scf::iterate(ctx, mol, s.mat(), h.mat(), x, d0.mat(), conv, ints, scf::Analysis::Run, jk)?;
         let Shape::Eri(shape) = eri.shape() else { unreachable!() };
         r.model = model(shape.layout);
         Ok(Value::Scf(Box::new(r)))

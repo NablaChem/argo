@@ -136,6 +136,17 @@ enum Leave {
     Stay,
 }
 
+/// Whether an SCF analyses the stability of its solution.
+#[derive(Clone, Copy)]
+pub(super) enum Analysis {
+    /// It starts at an analysed solution, or another SCF goes on from its own.
+    Skip,
+    Run,
+    /// It starts at a soft minimum of this energy. A slightly negative curvature found there again
+    /// is that of the zero mode ([`Leave::Stay`]).
+    Soft(f64),
+}
+
 /// Decides how the SCF goes on, from the numbers of its iterations alone.
 struct Control {
     /// Threshold of the commutator.
@@ -155,8 +166,13 @@ struct Control {
 }
 
 impl Control {
-    fn new(conv: f64, analyse: bool) -> Control {
-        Control { conv, analyse, checks: 0, soft: false, tightened: false, left: None, history: Vec::new() }
+    fn new(conv: f64, analysis: Analysis) -> Control {
+        let left = match analysis {
+            Analysis::Soft(energy) => Some((energy, true)),
+            _ => None,
+        };
+        let analyse = !matches!(analysis, Analysis::Skip);
+        Control { conv, analyse, checks: 0, soft: false, tightened: false, left, history: Vec::new() }
     }
 
     /// Whether a converged solution with this gap ([`Occupation::gap`]) needs a stability analysis.
@@ -210,8 +226,6 @@ impl Control {
 /// The SCF iteration from the total density `d0` (shared evenly by the channels) until the largest
 /// commutator element is below `conv`. `jk` builds J and K for the density of a channel (the total
 /// one of a closed shell) or, with exact integrals, for its change since the previous build.
-/// `analyse`: the solution's stability is analysed, which an SCF that starts at an analysed
-/// solution, or whose solution another one goes on from, leaves out.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn iterate(
     ctx: &mut RunCtx,
@@ -222,7 +236,7 @@ pub(super) fn iterate(
     d0: &Mat<f64>,
     conv: f64,
     ints: Integrals,
-    analyse: bool,
+    analysis: Analysis,
     mut jk: impl FnMut(&mut RunCtx, &Mat<f64>) -> Result<(Mat<f64>, Mat<f64>), String>,
 ) -> Result<ScfResult, String> {
     let occupation = Occupation::of(mol);
@@ -231,7 +245,7 @@ pub(super) fn iterate(
         return Err(format!("{} occupied orbitals but only {} functions", nocc[0], x.ncols()));
     }
     let det = Determinant { h, enuc: mol.nuclear_repulsion(), nocc };
-    let mut control = Control::new(conv, analyse);
+    let mut control = Control::new(conv, analysis);
     let mut builds = Builds::new(ints);
     let mut diis = Diis::new(DIIS_SPACE);
     // What builds of the whole density start from.
@@ -304,7 +318,7 @@ pub(super) fn iterate(
                 if control.finished() {
                     let energy = det.energy(&d, &f);
                     let mut r = ScfResult::new(&occupation, energy, det.enuc, solved, f, s, iter);
-                    r.soft = control.soft;
+                    (r.soft, r.commutator) = (control.soft, err_max);
                     return Ok(r);
                 }
                 ctx.progress(&format!("  soft minimum: converging to {:.0e}", control.conv));
@@ -392,20 +406,31 @@ mod tests {
     #[test]
     fn stability_is_analysed_where_it_is_in_doubt() {
         let (small, large) = (Some(0.5 * second_order::CLOSED_GAP), Some(2.0 * second_order::CLOSED_GAP));
-        let mut control = Control::new(1e-6, true);
+        let mut control = Control::new(1e-6, Analysis::Run);
         assert!(control.in_doubt(None) && control.in_doubt(small) && !control.in_doubt(large));
         control.checks = 1;
         assert!(control.in_doubt(large));
         control.minimum(1.0);
         assert!(!control.in_doubt(None) && !control.in_doubt(small));
-        assert!(!Control::new(1e-6, false).in_doubt(None));
+        assert!(!Control::new(1e-6, Analysis::Skip).in_doubt(None));
+    }
+
+    /// Issue #25: an SCF from a known soft minimum does not leave it along its zero mode, but does
+    /// along a clear instability, and analyses a lower solution as any other.
+    #[test]
+    fn a_known_soft_minimum_is_not_left_along_its_zero_mode() {
+        let control = || Control::new(1e-6, Analysis::Soft(-10.0));
+        assert!(control().in_doubt(None));
+        assert_eq!(control().unstable(-10.0, -1.6e-4), Leave::Stay);
+        assert_eq!(control().unstable(-10.0, -1e-2), Leave::Newton);
+        assert_eq!(control().unstable(-10.1, -1.6e-4), Leave::Diis);
     }
 
     /// Where DIIS comes back to a saddle point left before, second-order steps follow; if they end
     /// there too, almost without curvature, it is a minimum with a zero mode.
     #[test]
     fn a_saddle_point_found_again_is_left_by_second_order_steps() {
-        let mut control = Control::new(1e-6, true);
+        let mut control = Control::new(1e-6, Analysis::Run);
         assert_eq!(control.unstable(-1.0, -0.3), Leave::Diis);
         assert_eq!(control.unstable(-1.1, -5e-3), Leave::Diis);
         assert_eq!(control.unstable(-1.1, -5e-3), Leave::Newton);
@@ -413,7 +438,7 @@ mod tests {
         assert_eq!(control.unstable(-1.2, -2e-4), Leave::Newton);
         assert_eq!(control.unstable(-1.2, -2e-4), Leave::Stay);
         // Of clear curvature, it is a saddle point still.
-        let mut control = Control::new(1e-6, true);
+        let mut control = Control::new(1e-6, Analysis::Run);
         for leave in [Leave::Diis, Leave::Newton, Leave::Newton] {
             assert_eq!(control.unstable(-1.0, -5e-3), leave);
         }
@@ -422,10 +447,10 @@ mod tests {
     /// A soft minimum is converged further, once; any other solution is final.
     #[test]
     fn soft_minima_are_converged_further_once() {
-        let mut control = Control::new(1e-6, true);
+        let mut control = Control::new(1e-6, Analysis::Run);
         control.minimum(1.0);
         assert!(control.finished() && control.conv == 1e-6);
-        let mut control = Control::new(1e-6, true);
+        let mut control = Control::new(1e-6, Analysis::Run);
         control.minimum(0.1 * second_order::SOFT);
         assert!(!control.finished() && control.conv == second_order::soft_convergence(1e-6));
         assert!(control.finished() && control.soft);
@@ -435,7 +460,7 @@ mod tests {
     /// the count of iterations starts again with the history.
     #[test]
     fn stalled_diis_gives_way_to_second_order_steps() {
-        let mut control = Control::new(1e-6, true);
+        let mut control = Control::new(1e-6, Analysis::Run);
         for i in 0..MAX_ITER - 1 {
             assert_eq!(control.next(0.5f64.powi(i as i32), -1.0, 0.0), Step::Extrapolate, "{i}");
         }

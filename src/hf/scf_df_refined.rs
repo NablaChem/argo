@@ -19,7 +19,7 @@ use super::determinant::{Determinant, Known};
 use super::jk_df::{self, jk_df};
 use super::linalg::max_abs;
 use super::reference::Occupation;
-use super::scf::{MAX_ITER, REBUILD, commutator, iterate};
+use super::scf::{Analysis, MAX_ITER, REBUILD, commutator, iterate};
 use super::scf_grid_refined::{self, CoulombGrid, GRID_SHARE};
 use super::second_order::Integrals;
 use super::{ScfResult, density, guess_sad};
@@ -145,7 +145,8 @@ pub(super) fn refine(inputs: &[&Value], ctx: &mut RunCtx, grid: Option<&CoulombG
     // error away: they do so again only if it was soft.
     let mut soft = false;
     for build in 0..MAX_ITER {
-        let r = iterate(ctx, mol, s, h, x, &d, inner, Integrals::Fitted(&t), build == 0 || soft, |ctx, dd| {
+        let analysis = if build == 0 || soft { Analysis::Run } else { Analysis::Skip };
+        let r = iterate(ctx, mol, s, h, x, &d, inner, Integrals::Fitted(&t), analysis, |ctx, dd| {
             let (jf, kf) = jk_df(&t, dd, ctx.tolerance() >= jk_df::SINGLE_TOLERANCE)?;
             Ok((jf + &dj, kf + &dk))
         })?;

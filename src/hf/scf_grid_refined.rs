@@ -30,6 +30,7 @@ use faer::{Mat, Scale};
 use super::determinant::Known;
 use super::linalg::max_abs;
 use super::orbitals::weight;
+use super::scf::Analysis;
 use super::second_order::{Integrals, Start};
 use super::{ScfResult, jk_snk, scf, scf_df_refined, second_order};
 use crate::input::Reference;
@@ -279,7 +280,9 @@ impl Edge for GridRefined {
             ctx.warn(&format!("all builds from four-index integrals: {e}"));
             let [mol, _, s, h, eri, x, d0] = inputs else { unreachable!() };
             let conv = ctx.accuracy().scf_gradient();
-            iterate(ctx, [mol, s, h, x, d0], conv, Integrals::Exact, true, |ctx, d| four_index(ctx, eri, d.clone()))
+            iterate(ctx, [mol, s, h, x, d0], conv, Integrals::Exact, Analysis::Run, |ctx, d| {
+                four_index(ctx, eri, d.clone())
+            })
         })?;
         Ok(Value::Scf(Box::new(r)))
     }
@@ -291,25 +294,26 @@ fn iterate(
     [mol, s, h, x, d0]: [&Value; 5],
     conv: f64,
     ints: Integrals,
-    analyse: bool,
+    analysis: Analysis,
     jk: impl FnMut(&mut RunCtx, &Mat<f64>) -> Result<(Mat<f64>, Mat<f64>), String>,
 ) -> Result<ScfResult, String> {
-    scf::iterate(ctx, mol.molecule(), s.mat(), h.mat(), x.mat(), d0.mat(), conv, ints, analyse, jk)
+    scf::iterate(ctx, mol.molecule(), s.mat(), h.mat(), x.mat(), d0.mat(), conv, ints, analysis, jk)
 }
 
 fn on_grids(inputs: &[&Value], ctx: &mut RunCtx) -> Result<ScfResult, String> {
     let [mol, basis, s, h, eri, x, d0] = inputs else { unreachable!() };
     let t = grids(mol.molecule(), basis.basis())?;
     let conv = ctx.accuracy().scf_gradient();
-    let solve = |ctx: &mut RunCtx, conv: f64, ints: Integrals, analyse: bool| {
-        iterate(ctx, [mol, s, h, x, d0], conv, ints, analyse, |ctx, d| {
+    let solve = |ctx: &mut RunCtx, conv: f64, ints: Integrals, analysis: Analysis| {
+        iterate(ctx, [mol, s, h, x, d0], conv, ints, analysis, |ctx, d| {
             let j = t.j.build(d, ctx.accuracy().integral_threshold());
             Ok((j, jk_snk::build(&t.k, d, ctx, jk_snk::threshold(GRID))))
         })
     };
     ctx.progress("  draft on grids");
-    let draft = Integrals::Seminumerical { change: DRAFT_CHANGE, fine: false, start: Start::Nothing };
-    let mut r = solve(ctx, CONV_DRAFT.max(conv), draft, false)?;
+    let rough = CONV_DRAFT.max(conv);
+    let draft = Integrals::Seminumerical { change: DRAFT_CHANGE, fine: false, whole: rough, start: Start::Nothing };
+    let mut r = solve(ctx, rough, draft, Analysis::Skip)?;
     let (mut iterations, mut soft) = (r.iterations, false);
     // From the first refinement on at an analysed solution, unless it is a soft one.
     for refinement in 0..MAX_REFINEMENTS {
@@ -321,8 +325,17 @@ fn on_grids(inputs: &[&Value], ctx: &mut RunCtx) -> Result<ScfResult, String> {
             .collect::<Result<_, _>>()?;
         let known = Known { d, jk };
         let start = Start::Exact(&known);
-        let ints = Integrals::Seminumerical { change: coarse_change(conv), fine: false, start };
-        r = solve(ctx, conv, ints, refinement == 0 || soft)?;
+        // The first refinement can go far, to another minimum. There the grid gives a zero mode a slope
+        // above `conv` (1e-7 for stretched N₂, ROHF), and second-order steps would follow it without
+        // end. They leave it: to the next refinement, if there is more of it than `conv`, whose exact J and K have no such slope.
+        let whole = if refinement == 0 { rough } else { conv };
+        let ints = Integrals::Seminumerical { change: coarse_change(conv), fine: false, whole, start };
+        let analysis = match refinement {
+            0 => Analysis::Run,
+            _ if soft => Analysis::Soft(r.energy),
+            _ => Analysis::Skip,
+        };
+        r = solve(ctx, conv, ints, analysis)?;
         soft |= r.soft;
         iterations += r.iterations;
         let last = r.densities();
@@ -330,7 +343,10 @@ fn on_grids(inputs: &[&Value], ctx: &mut RunCtx) -> Result<ScfResult, String> {
         let errors = last.iter().zip(&known.d).map(|(d, from)| grid_error(&t, &(d - from), d, share, s.mat(), x.mat()));
         let error = errors.fold(0.0, f64::max);
         ctx.progress(&format!("  error of the grid {error:.1e}"));
-        if error <= conv * GRID_SHARE {
+        // Another four-index build only if the grid's error asks for it, or the first refinement left
+        // more along a zero mode than the threshold allows.
+        let converged = refinement > 0 || r.commutator <= conv;
+        if error <= conv * GRID_SHARE && converged {
             (r.soft, r.iterations) = (soft, iterations);
             return Ok(r);
         }
