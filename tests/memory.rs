@@ -95,12 +95,6 @@ impl Edge for Measured {
 /// Edges whose memory is tested: those with these outputs.
 const TESTED: [Kind; 3] = [Kind::Gradient, Kind::Hessian, Kind::Scf];
 
-/// Cases known to take more than planned.
-const KNOWN: [&str; 1] = [
-    // Issue #27: the atomic guess has a higher rank than the solution.
-    "hf.scf hf.jk.df.direct closed shell, 1 cores, Ample memory",
-];
-
 /// Held by the test that runs.
 static ALONE: Mutex<()> = Mutex::new(());
 
@@ -215,7 +209,7 @@ fn check(force: &[&str], target: Kind, cases: &[(&str, Request)], failures: &mut
                 measured as f64 / 1e6
             );
             println!("RESULT {line} ({:.1} s)", t.elapsed().as_secs_f64());
-            if measured > planned + planned / 10 + SLACK && !KNOWN.iter().any(|k| line.starts_with(k)) {
+            if measured > planned + planned / 10 + SLACK {
                 failures.push(line);
             }
         }

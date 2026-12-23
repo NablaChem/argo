@@ -140,23 +140,26 @@ struct Costs {
     memory_bytes: u64,
 }
 
-fn costs(molecule: &Shape, basis: &Shape, cores: usize) -> Option<Costs> {
-    let (Shape::Molecule { natm, .. }, Shape::Basis { nbf, lmax, screened_pair_work, hermite_work, reach, .. }) =
-        (molecule, basis)
+fn costs(molecule: &Shape, basis: &Shape, ctx: &PlanCtx) -> Option<Costs> {
+    let (
+        Shape::Molecule { natm, charges, .. },
+        Shape::Basis { nbf, lmax, screened_pair_work, hermite_work, reach, coarse, .. },
+    ) = (molecule, basis)
     else {
         return None;
     };
+    let cores = ctx.cores();
     if *lmax > crate::integrals::coulomb::LMAX {
         return None;
     }
     let (n, natm) = (*nbf as f64, *natm as f64);
-    let points = eri_grid::specs(GRID).map(|s| eri_grid::points(&s, reach));
+    let (points, setup) = coarse.points(GRID, charges, reach, ctx);
     let [coarse, fine] = points.map(|p| {
         crate::par::wall_time(jk_snk::exchange_time(p as f64, n, natm, *screened_pair_work), cores, EFFICIENCY)
     });
     Some(Costs {
         setup: SECONDS_PER_PAIR_WORK * screened_pair_work
-            + crate::par::wall_time(eri_grid::grid_time(points[0] + points[1], n, natm), cores, 0.7),
+            + crate::par::wall_time(eri_grid::grid_time(setup, n, natm), cores, 0.7),
         j: crate::par::wall_time(SECONDS_PER_HERMITE_WORK * hermite_work.powf(J_POWER), cores, EFFICIENCY),
         coarse,
         fine,
@@ -195,7 +198,7 @@ impl Edge for DfGridRefined {
 
     fn variants(&self, inputs: &[&Shape], ctx: &mut PlanCtx) -> Vec<(Estimate, Shape)> {
         let Some(mut variants) = scf_df_refined::variants(inputs, ctx, 1) else { return Vec::new() };
-        let Some(c) = costs(inputs[0], inputs[1], ctx.cores()) else { return Vec::new() };
+        let Some(c) = costs(inputs[0], inputs[1], ctx) else { return Vec::new() };
         for (cost, _) in &mut variants {
             // Every correction with the estimate of its error.
             cost.time_s += c.setup + CORRECTIONS * (c.j + (1.0 + TIGHT) * c.fine + c.coarse);
@@ -261,9 +264,9 @@ impl Edge for GridRefined {
         // analysis; closed shells get one if their gap is small.
         let open = *reference != Reference::Restricted;
         let spins = if open { 2 } else { 1 };
-        let shape = Shape::Density { nbf: *nbf, nocc, scf_iterations: spins };
+        let shape = Shape::Density { nbf: *nbf, nocc, rank: nocc, scf_iterations: spins };
         let mut cost = ctx.subplan(Kind::Jk, &[(Kind::Eri, Shape::Eri(eri.clone())), (Kind::Density, shape)], spins)?;
-        let c = costs(inputs[0], inputs[1], ctx.cores())?;
+        let c = costs(inputs[0], inputs[1], ctx)?;
         let more = if open { 1.5 } else { 1.0 };
         let builds =
             CHANGE_SHARE * more * (COARSE_BUILDS as f64 * (c.j + c.coarse) + FINE_BUILDS as f64 * (c.j + c.fine));

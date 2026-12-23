@@ -68,9 +68,9 @@ impl Edge for JkSnk {
             return None;
         }
         let (n, na) = (*nbf as f64, eri.aux as f64);
-        // One build of an SCF is on the fine grid, the others on the coarse one.
+        // A few builds of an SCF are on the fine grid, the others on the coarse one.
         let [coarse, fine] = eri.points.map(|p| exchange_time(p as f64, n, eri.natm as f64, eri.screened_pair_work));
-        let k = coarse + (fine - coarse) / *scf_iterations as f64;
+        let k = coarse + (fine - coarse) * (eri.fine_builds as f64 / *scf_iterations as f64).min(1.0);
         let kept = (eri.values as f64 - na * na - 2.0 * n * n).max(0.0);
         let j = 2.0 * PASS * SECONDS_PER_WORK3 * eri.screened_pair_work * eri.aux_work * (1.0 - eri.cached_fraction)
             + SECONDS_PER_FLOP * 2.0 * na * na;
@@ -429,6 +429,57 @@ mod tests {
                     .unwrap()
                     .install(|| ExchangeGrid::new(&mol, &basis, accuracy, true).unwrap().points());
                 assert!(coarse < fine, "{name} {accuracy:?}: {coarse} {fine}");
+            }
+        }
+    }
+
+    /// The planner expects about the points the grids have, with heavy atoms (more radial points) and where
+    /// the coarse grid is refined, and more builds on the fine grid with heavy atoms (issue #21).
+    #[test]
+    fn planned_grids_are_those_built() {
+        use crate::planner::{Planner, Steering};
+        let acene = |name: &str| {
+            let text = std::fs::read_to_string(format!("tests/perf/acenes/{name}-cc-pvtz-energy/argo.inp")).unwrap();
+            text.lines().filter(|l| l.split_whitespace().count() == 4).collect::<Vec<_>>().join("\n")
+        };
+        let turned: Vec<String> = acene("benzene")
+            .lines()
+            .map(|l| {
+                let t: Vec<&str> = l.split_whitespace().collect();
+                let r: Vec<f64> = t[1..].iter().map(|x| x.parse().unwrap()).collect();
+                // By an angle of tangent 3/4 about x and then about z.
+                let (y, z) = (0.8 * r[1] - 0.6 * r[2], 0.6 * r[1] + 0.8 * r[2]);
+                format!("{} {} {} {z}", t[0], 0.8 * r[0] - 0.6 * y, 0.6 * r[0] + 0.8 * y)
+            })
+            .collect();
+        let edges = crate::edges();
+        for (name, xyz, basis, fine_builds) in [
+            ("water", WATER.to_string(), "cc-pvdz", 1),
+            ("benzene", acene("benzene"), "def2-tzvpp", 1),
+            ("turned benzene", turned.join("\n"), "def2-tzvpp", 1),
+            ("naphthalene", acene("naphthalene"), "def2-tzvpp", 1),
+            ("HBr", "Br 0 0 0\nH 0 0 1.414".into(), "def2-svp", 2),
+            ("Br2", "Br 0 0 0\nBr 0 0 2.28".into(), "def2-tzvp", 2),
+            ("ZnCl2", "Zn 0 0 0\nCl 0 0 2.07\nCl 0 0 -2.07".into(), "def2-svp", 2),
+        ] {
+            let request = crate::input::parse(&format!("hf/{basis}\n- energy\n0 1\n{xyz}\n")).unwrap();
+            for accuracy in [Accuracy::Chemical, Accuracy::Screening] {
+                let steering = Steering { force: vec!["hf.jk.snk".into(), "hf.scf".into()], ..Steering::default() };
+                let planner = Planner::new(&edges, accuracy, 8 << 30, &steering).unwrap().with_cores(2);
+                let shapes: Vec<_> = request.given().unwrap().iter().map(|(k, v)| (*k, v.shape())).collect();
+                let plan = planner.solve(&shapes, &[Kind::Scf]).unwrap();
+                let step = plan.steps.iter().find(|s| s.kind == Kind::Eri).unwrap();
+                let Shape::Eri(eri) = &step.shape else { panic!() };
+                assert_eq!(eri.fine_builds, fine_builds, "{name}");
+                let two_grids = eri.points[0] != eri.points[1];
+                let b = Basis::new(&request.molecule, basis).unwrap();
+                let pool = rayon::ThreadPoolBuilder::new().build().unwrap();
+                let built =
+                    pool.install(|| ExchangeGrid::new(&request.molecule, &b, accuracy, two_grids).unwrap().points());
+                for (planned, built) in eri.points.iter().zip(built) {
+                    let ratio = *planned as f64 / built as f64;
+                    assert!((0.85..1.15).contains(&ratio), "{name} {accuracy:?}: planned {planned}, built {built}");
+                }
             }
         }
     }

@@ -50,7 +50,9 @@ impl Edge for SadGuess {
     }
 
     fn estimate(&self, inputs: &[&Shape], ctx: &mut PlanCtx) -> Option<(Estimate, Shape)> {
-        let [Shape::Molecule { natm, nelec, multiplicity, .. }, _, Shape::Orthogonalizer { nbf, nmo }] = inputs else {
+        let [Shape::Molecule { natm, nelec, multiplicity, charges, .. }, _, Shape::Orthogonalizer { nbf, nmo }] =
+            inputs
+        else {
             return None;
         };
         // The occupied orbitals (of the α electrons) must fit.
@@ -64,13 +66,32 @@ impl Edge for SadGuess {
             time_s: SECONDS_SETUP + SECONDS_PER_ATOM * *natm as f64,
             memory_bytes: (2.0 * n * n * 8.0) as u64,
         };
-        Some((cost, Shape::Density { nbf: *nbf, nocc: nalpha, scf_iterations: scf_iterations(ctx.accuracy()) }))
+        let rank = rank(charges).min(*nbf);
+        Some((cost, Shape::Density { nbf: *nbf, nocc: nalpha, rank, scf_iterations: scf_iterations(ctx.accuracy()) }))
     }
 
     fn run(&self, inputs: &[&Value], _: &mut RunCtx) -> Result<Value, String> {
         let [mol, basis, _] = inputs else { unreachable!() };
         Ok(Value::Mat(sad(mol.molecule(), basis.basis())?))
     }
+}
+
+/// Rank of the superposed atomic densities: every orbital of an atom's occupied subshells counts,
+/// however few electrons it has (5 for carbon, with 3 pairs).
+pub(super) fn rank(charges: &[u32]) -> usize {
+    /// Orbitals of the subshells in the order they are filled: 1s 2s 2p 3s 3p 4s 3d 4p …
+    const FILLED: [usize; 19] = [1, 1, 3, 1, 3, 1, 5, 3, 1, 5, 3, 1, 7, 5, 3, 1, 7, 5, 3];
+    let atom = |z: u32| {
+        let mut orbitals = 0;
+        for shell in FILLED {
+            if 2 * orbitals >= z as usize {
+                break;
+            }
+            orbitals += shell;
+        }
+        orbitals
+    };
+    charges.iter().map(|&z| atom(z)).sum()
 }
 
 /// The superposed atomic densities of `mol` in `basis`, scaled to its electron count.

@@ -47,6 +47,7 @@ impl Edge for EriS8 {
                 disk_values: 0,
                 aux_work: 0.0,
                 points: [0; 2],
+                fine_builds: 0,
                 natm: 0,
             }),
         ))

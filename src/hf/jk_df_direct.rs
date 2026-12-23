@@ -46,13 +46,18 @@ impl Edge for JkDfDirect {
     }
 
     fn estimate(&self, inputs: &[&Shape], ctx: &mut PlanCtx) -> Option<(Estimate, Shape)> {
-        let [Shape::Eri(eri), Shape::Density { nbf, nocc, .. }] = inputs else { return None };
+        let [Shape::Eri(eri), Shape::Density { nbf, nocc, rank, scf_iterations }] = inputs else { return None };
         if eri.layout != EriLayout::DfDirect || ctx.accuracy() == Accuracy::Spectroscopic {
             return None;
         }
-        let (n, na, r) = (*nbf as f64, eri.aux as f64, *nocc as f64);
-        let cols = columns(eri.aux, *nbf, *nocc, ctx.memory_bytes());
-        let passes = nocc.div_ceil(cols) as f64 + 1.0;
+        let (n, na) = (*nbf as f64, eri.aux as f64);
+        // The first density of an SCF may have a higher rank than the others: it needs the most memory,
+        // and more passes and operations.
+        let first = 1.0 / (*scf_iterations).max(1) as f64;
+        let average = |f: &dyn Fn(usize) -> f64| f(*nocc) + (f(*rank) - f(*nocc)) * first;
+        let cols = columns(eri.aux, *nbf, *rank.max(nocc), ctx.memory_bytes());
+        let passes = average(&|r| r.div_ceil(cols) as f64) + 1.0;
+        let r = average(&|r| r as f64);
         let ints = PASS * SECONDS_PER_WORK3 * eri.screened_pair_work * eri.aux_work;
         // X̃, its fit, K, J and d.
         let flops = 2.0 * n * n * r * na + na * na * n * r + 2.0 * n * n * na * r + 4.0 * n * n * na;

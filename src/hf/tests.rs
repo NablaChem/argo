@@ -477,6 +477,41 @@ fn fitted_jk_computed_again_equals_jk_from_the_tensor() {
     }
 }
 
+/// The first density of an SCF has the rank its guess tells the planner, which sizes the fitted builds'
+/// memory (issue #27).
+#[test]
+fn guess_densities_have_the_planned_rank() {
+    use crate::planner::{Accuracy, Kind, Planner, Shape, Steering};
+    let edges = crate::edges();
+    let cases = [
+        ("water", "def2-svp", "0 1\nO 0 0 0.1173\nH 0 0.7572 -0.4692\nH 0 -0.7572 -0.4692"),
+        ("HCl", "cc-pvdz", "0 1\nCl 0 0 0\nH 0 0 1.275"),
+        ("KH", "def2-svp", "0 1\nK 0 0 0\nH 0 0 2.24"),
+        ("ScH", "def2-svp", "0 1\nSc 0 0 0\nH 0 0 1.78"),
+        ("ZnBr2", "def2-svp", "0 1\nZn 0 0 0\nBr 0 0 2.2\nBr 0 0 -2.2"),
+        ("CH3", "cc-pvdz", "0 2\nC 0 0 0\nH 1.079 0 0\nH -0.5395 0.9344 0\nH -0.5395 -0.9344 0"),
+    ];
+    for (name, basis, atoms) in cases {
+        let method = if atoms.starts_with("0 1") { "rhf" } else { "uhf" };
+        let request = crate::input::parse(&format!("{method}/{basis}\n- energy\n{atoms}\n")).unwrap();
+        for edge in edges.iter().filter(|e| e.output() == Kind::Density) {
+            let steering = Steering { force: vec![edge.id().into()], ..Steering::default() };
+            let planner = Planner::new(&edges, Accuracy::Chemical, 8 << 30, &steering).unwrap().with_cores(1);
+            let given = request.given().unwrap();
+            let shapes: Vec<_> = given.iter().map(|(k, v)| (*k, v.shape())).collect();
+            let Ok(plan) = planner.solve(&shapes, &[Kind::Density]) else {
+                assert!(edge.id() == "hf.guess.core" && method == "uhf", "{name} {}: no plan", edge.id());
+                continue;
+            };
+            let step = plan.steps.iter().find(|s| s.kind == Kind::Density).unwrap();
+            let Shape::Density { rank: planned, .. } = step.shape else { panic!() };
+            let d = &planner.execute(&plan, given).unwrap()[0].1;
+            let rank = super::linalg::pivoted_cholesky(d.mat()).ncols();
+            assert_eq!(planned, rank, "{name} {}", edge.id());
+        }
+    }
+}
+
 /// For an extended molecule (a chain of 24 hydrogen molecules, cc-pVDZ) fitted K multiplies only
 /// a band of each auxiliary function's matrix, with the same K as over the whole matrix.
 #[test]

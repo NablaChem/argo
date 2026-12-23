@@ -73,7 +73,7 @@ impl Edge for DfRefined {
 /// The fitted SCFs and `builds` exact ones, by what is kept for the stability analysis.
 pub(super) fn variants(inputs: &[&Shape], ctx: &mut PlanCtx, builds: usize) -> Option<Vec<(Estimate, Shape)>> {
     let [
-        Shape::Molecule { natm, nelec, multiplicity, reference: crate::input::Reference::Restricted, .. },
+        Shape::Molecule { natm, nelec, multiplicity, reference: crate::input::Reference::Restricted, charges, .. },
         Shape::Basis { nbf, screened_pair_work, screened_pair_functions, .. },
         Shape::Basis { nbf: naux, work: aux_work, .. },
         _,
@@ -93,8 +93,10 @@ pub(super) fn variants(inputs: &[&Shape], ctx: &mut PlanCtx, builds: usize) -> O
         return None;
     }
     let nocc = nelec / 2;
-    let density = Shape::Density { nbf: *nbf, nocc, scf_iterations: builds };
+    let density = Shape::Density { nbf: *nbf, nocc, rank: nocc, scf_iterations: builds };
     let exact = ctx.subplan(Kind::Jk, &[(Kind::Eri, Shape::Eri(eri.clone())), (Kind::Density, density)], builds)?;
+    // The fitted SCF starts from atomic densities.
+    let rank = super::guess_sad::rank(charges).min(*nbf);
     // The fitted part runs on this step's cores: as many as make it fastest.
     // The first fitted SCF analyses the stability of a solution with a small gap.
     let sizes = Sizes { nbf: *nbf, nmo: *nmo, nocc, channels: 1 };
@@ -104,7 +106,7 @@ pub(super) fn variants(inputs: &[&Shape], ctx: &mut PlanCtx, builds: usize) -> O
     let fitted = |c: usize| {
         let dense = Estimate { disk_bytes: 0, time_s: super::dense_time(*nbf, c), memory_bytes: 0 };
         eri_df::cost(*naux as f64, *screened_pair_work, *aux_work, *screened_pair_functions, c)
-            .then(jk_df::cost(*nbf, *naux, nocc, c).then(dense).times(DF_ITERATIONS))
+            .then(jk_df::cost(*nbf, *naux, nocc, rank, c).then(dense).times(DF_ITERATIONS))
     };
     let (cores, _) = crate::par::best_cores(ctx.cores(), |c| fitted(c).then(analysis(ways(c)[0].1)).time_s);
     ctx.use_cores(cores);
@@ -112,7 +114,7 @@ pub(super) fn variants(inputs: &[&Shape], ctx: &mut PlanCtx, builds: usize) -> O
     let cost = fitted(cores).then(exact);
     let tensor = (*screened_pair_functions * *naux as f64 * 8.0) as u64;
     let matrices = super::scf::matrices_bytes(*nbf, 1);
-    let build = jk_df::cost(*nbf, *naux, nocc, cores).memory_bytes.max(exact.memory_bytes);
+    let build = jk_df::cost(*nbf, *naux, nocc, rank, cores).memory_bytes.max(exact.memory_bytes);
     // And the stability analysis's trial vectors and what it keeps.
     let variant = |(kept, time, bytes): (Kept, f64, u64)| {
         let mut cost = cost.then(analysis(time));

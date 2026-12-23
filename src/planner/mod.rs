@@ -17,6 +17,7 @@ use serde_json::{Value as Json, json};
 use crate::hf::ScfResult;
 use crate::input::{Molecule, Reference};
 use crate::integrals::Basis;
+use crate::integrals::eri_grid::CoarseGrid;
 
 pub use execute::RunCtx;
 pub use solve::{NoPlan, Outcome, Plan, PlanCtx, Planner, Step, Trace};
@@ -93,6 +94,8 @@ pub struct EriShape {
     pub aux_work: f64,
     /// Points of the coarse and the fine grid, the same for a single one (layout DfGrid), else 0.
     pub points: [usize; 2],
+    /// Builds of an SCF on the fine grid (layout DfGrid), else 0.
+    pub fine_builds: usize,
     /// Atoms of the molecule (layout DfGrid), else 0.
     pub natm: usize,
 }
@@ -117,6 +120,8 @@ pub enum Shape {
         nelec: usize,
         multiplicity: u32,
         reference: Reference,
+        /// Nuclear charge of every atom.
+        charges: Vec<u32>,
     },
     /// Basis functions on the atoms; `pair_work` measures the cost of all two-electron
     /// integrals, `screened_pair_work` that of the significant ones.
@@ -134,6 +139,8 @@ pub enum Shape {
         hermite_work: f64,
         /// Per atom: how far its integration grid must extend (bohr, `Basis::reach`).
         reach: Vec<f64>,
+        /// The coarse grid of seminumerical exchange that fits the basis set.
+        coarse: CoarseGrid,
     },
     Mat {
         n: usize,
@@ -143,10 +150,12 @@ pub enum Shape {
         nbf: usize,
         nmo: usize,
     },
-    /// A density together with the SCF iterations expected when starting from it.
+    /// A density together with the SCF iterations expected when starting from it. `rank` is its own,
+    /// `nocc` that of the densities of these iterations.
     Density {
         nbf: usize,
         nocc: usize,
+        rank: usize,
         scf_iterations: usize,
     },
     Jk {
@@ -276,8 +285,10 @@ impl Value {
                 nelec: m.nelec(),
                 multiplicity: m.multiplicity,
                 reference: m.reference,
+                charges: m.charges(),
             },
             Value::Basis(b) => Shape::Basis {
+                coarse: CoarseGrid::new(b),
                 reach: b.reach(),
                 nbf: b.nbf,
                 nshell: b.shells.len(),
@@ -302,6 +313,7 @@ impl Value {
                     disk_values: 0,
                     aux_work: 0.0,
                     points: [0; 2],
+                    fine_builds: 0,
                     natm: 0,
                 })
             }
@@ -315,12 +327,14 @@ impl Value {
                 disk_values: 0,
                 aux_work: 0.0,
                 points: [0; 2],
+                fine_builds: 0,
                 natm: 0,
             }),
             Value::Eri(Eri::DfGrid(t)) => Shape::Eri(EriShape {
                 layout: EriLayout::DfGrid,
                 values: t.stored_values() + t.df.naux * t.df.naux + 2 * t.df.basis.nbf * t.df.basis.nbf,
                 points: t.k.points(),
+                fine_builds: t.k.fine_builds,
                 ..crate::integrals::eri_df_direct_shape(t.df.basis.nbf, t.df.naux, 0.0, 0.0)
             }),
             Value::Eri(Eri::DfDirect(t)) => {

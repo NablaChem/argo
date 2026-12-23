@@ -91,7 +91,7 @@ impl Planner<'_> {
     }
 
     /// The thread pool with `cores` threads.
-    fn pool(&self, cores: usize) -> Result<Arc<rayon::ThreadPool>, String> {
+    pub(super) fn pool(&self, cores: usize) -> Result<Arc<rayon::ThreadPool>, String> {
         let mut pools = self.pools.lock().unwrap();
         if let Some((_, p)) = pools.iter().find(|(n, _)| *n == cores) {
             return Ok(p.clone());

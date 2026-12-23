@@ -43,7 +43,7 @@ impl Edge for JkDf {
     }
 
     fn estimate(&self, inputs: &[&Shape], ctx: &mut PlanCtx) -> Option<(Estimate, Shape)> {
-        let [Shape::Eri(eri), Shape::Density { nbf, nocc, .. }] = inputs else { return None };
+        let [Shape::Eri(eri), Shape::Density { nbf, nocc, rank, .. }] = inputs else { return None };
         if eri.layout != EriLayout::Df || ctx.accuracy() == Accuracy::Spectroscopic {
             return None;
         }
@@ -52,7 +52,7 @@ impl Edge for JkDf {
             if eri.disk_values > 0 { eri.disk_values as f64 * 8.0 * ctx.disk_speed()?.read_s_per_byte } else { 0.0 };
         let disk_share = eri.disk_values as f64 / (eri.values + eri.disk_values) as f64;
         let wall = |c: usize| {
-            let e = cost(*nbf, eri.aux, *nocc, c);
+            let e = cost(*nbf, eri.aux, *nocc, *rank, c);
             let t = e.time_s * (1.0 - disk_share) + (e.time_s * disk_share).max(read_s);
             let pieces = if eri.disk_values > 0 { 2 * PIECE_BYTES as u64 } else { 0 };
             Estimate { time_s: t, memory_bytes: e.memory_bytes + pieces, ..e }
@@ -71,11 +71,13 @@ impl Edge for JkDf {
 
 /// Cost of one J/K build on `cores`: J, and K for a density of rank nocc. Averaged over an SCF
 /// from atomic densities, about half of the K builds are in single precision at half the cost.
-pub fn cost(nbf: usize, naux: usize, nocc: usize, cores: usize) -> Estimate {
+/// The first density may have a higher `rank`, which counts for the memory.
+pub fn cost(nbf: usize, naux: usize, nocc: usize, rank: usize, cores: usize) -> Estimate {
     let (n, na, no) = (nbf as f64, naux as f64, nocc as f64);
     // Per core: a block of X (as `jk` sizes it), an auxiliary function's matrix and a share of K.
     let share = if cores > 1 { naux.div_ceil(4 * cores) as f64 } else { na };
-    let block = (BLOCK as f64).max(n * no).min(n * no * share);
+    let columns = n * rank.max(nocc) as f64;
+    let block = (BLOCK as f64).max(columns).min(columns * share);
     Estimate {
         disk_bytes: 0,
         time_s: crate::par::wall_time(

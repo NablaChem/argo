@@ -112,10 +112,14 @@ impl Grid {
 
     /// The grid whose atoms' radial points extend at least to the distances `reach` (bohr).
     pub fn reaching(mol: &Molecule, spec: Spec, reach: &[f64]) -> Grid {
-        let atoms = &mol.coords_bohr;
+        Grid::around(&mol.coords_bohr, &mol.charges(), spec, reach)
+    }
+
+    /// The same for nuclei of `charges` at `atoms`.
+    pub fn around(atoms: &[[f64; 3]], charges: &[u32], spec: Spec, reach: &[f64]) -> Grid {
         let near = Neighbours::new(atoms);
         let mut points: Vec<[f64; 4]> = crate::par::map(atoms.len(), |a| {
-            let z = mol.charges()[a] as usize;
+            let z = charges[a] as usize;
             let radial = stretched(spec.radial_points(z), scale(z), reach[a]);
             let mut out = Vec::new();
             for &(r, wr) in &radial {

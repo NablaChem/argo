@@ -3,6 +3,8 @@
 //! computed again by every build), shell pairs for the potential integrals, and two grids: a fine
 //! one for the density and a coarse one for its small changes.
 
+use std::sync::{Arc, OnceLock};
+
 use faer::linalg::solvers::Solve;
 use faer::{Mat, Scale, Side};
 
@@ -38,6 +40,16 @@ const COARSE_ERROR: f64 = 1.2e-5;
 /// The same with atoms of the fourth period and beyond: measured 1e-4 for a change of 0.05 (VH) and 4e-4
 /// for 0.17 (ScH), def2-SVP and def2-TZVP.
 const COARSE_ERROR_HEAVY: f64 = 2e-3;
+
+fn heavy(charges: &[u32]) -> bool {
+    charges.iter().any(|&z| z > 18)
+}
+
+/// Builds of an SCF on the fine grid when there is a coarse one: the smaller changes that atoms of the
+/// fourth period allow there take one more (measured for HBr to C₆Br₆, and benzene to penicillin V).
+fn fine_builds(charges: &[u32]) -> usize {
+    if heavy(charges) { 2 } else { 1 }
+}
 
 /// Basis function values below this are left out.
 pub(crate) fn value_cutoff(accuracy: Accuracy) -> f64 {
@@ -95,6 +107,8 @@ pub struct ExchangeGrid {
     /// Largest change of a density element that builds may put on the coarse grid within the
     /// level's error budget; infinite with a single grid.
     pub change: f64,
+    /// Expected builds of an SCF on the fine grid.
+    pub fine_builds: usize,
 }
 
 /// Shell pairs with all potential integrals below this are left out.
@@ -174,8 +188,7 @@ impl ExchangeGrid {
         let specs = &specs(accuracy)[if two_grids { 0 } else { 1 }..];
         let mut t = ExchangeGrid::on(mol, basis, specs, value_cutoff(accuracy))?;
         if two_grids {
-            let heavy = mol.charges().iter().any(|&z| z > 18);
-            t.change = error_budget(accuracy) / if heavy { COARSE_ERROR_HEAVY } else { COARSE_ERROR };
+            t.change = error_budget(accuracy) / if heavy(&mol.charges()) { COARSE_ERROR_HEAVY } else { COARSE_ERROR };
         }
         Ok(t)
     }
@@ -206,9 +219,13 @@ impl ExchangeGrid {
         }
         let s = super::overlap(basis);
         let x = super::independent(&s);
-        let grids =
-            specs.iter().map(|&spec| fit_or_refine(mol, spec, basis, &extents, &s, &x)).collect::<Result<_, _>>()?;
-        Ok(ExchangeGrid { basis: basis.clone(), extents, pairs, partners, grids, change: f64::INFINITY })
+        let (atoms, charges) = (&mol.coords_bohr, mol.charges());
+        let grids = specs
+            .iter()
+            .map(|&spec| fit_or_refine(atoms, &charges, spec, basis, &extents, &x).1?.corrected(&s, &x))
+            .collect::<Result<_, _>>()?;
+        let fine_builds = fine_builds(&charges);
+        Ok(ExchangeGrid { basis: basis.clone(), extents, pairs, partners, grids, change: f64::INFINITY, fine_builds })
     }
 
     /// The grid for a build: the coarse one, if there are two, or the fine one.
@@ -263,50 +280,112 @@ fn grid_overlap(grid: &Grid, basis: &Basis, extents: &Extents) -> Mat<f64> {
 /// Times a grid may get more directions.
 const REFINEMENTS: usize = 2;
 
-/// The grid of `spec` with its overlap correction, or one with more directions if that does not fit the
-/// basis set: nearly dependent functions enlarge the error of the few directions of the coarse grid
-/// (rings in def2-TZVPP: 0.4, and 0.02 with the next rules; issue #19).
-fn fit_or_refine(
-    mol: &crate::input::Molecule,
-    mut spec: Spec,
-    basis: &Basis,
-    extents: &Extents,
-    s: &Mat<f64>,
-    x: &Mat<f64>,
-) -> Result<Fitted, String> {
-    let reach = basis.reach();
-    let mut fitted = fit(Grid::reaching(mol, spec, &reach), basis, extents, s, x);
-    for _ in 0..REFINEMENTS {
-        if fitted.is_ok() {
-            break;
-        }
-        let Some(finer) = spec.finer() else { break };
-        spec = finer;
-        fitted = fit(Grid::reaching(mol, spec, &reach), basis, extents, s, x);
-    }
-    fitted
+/// A grid that fits the basis set, with its overlap in the orthonormal functions.
+struct Fitting {
+    grid: Grid,
+    overlap: Mat<f64>,
 }
 
-/// The grid with its overlap correction.
-fn fit(grid: Grid, basis: &Basis, extents: &Extents, s: &Mat<f64>, x: &Mat<f64>) -> Result<Fitted, String> {
-    let sg = grid_overlap(&grid, basis, extents);
-    // P = S X (Xᵀ S_g X)⁻¹ Xᵀ, which is S S_g⁻¹ without the linearly dependent functions.
-    let n = basis.nbf;
-    let m = x.transpose() * &sg * x;
-    let off = Mat::from_fn(m.nrows(), m.ncols(), |i, j| (m[(i, j)] - if i == j { 1.0 } else { 0.0 }).abs());
-    let off = (0..m.ncols()).flat_map(|j| off.col_as_slice(j)).fold(0.0f64, |a, &v| a.max(v));
-    let refused = || {
-        format!(
-            "seminumerical exchange: the grid does not fit this basis set (its overlap is off by {off:.2}); forbid hf.jk.snk"
-        )
-    };
-    if off.is_nan() || off > MAX_OVERLAP_ERROR {
-        return Err(refused());
+/// The grid of `spec`, or one with more directions if that does not fit the basis set: nearly
+/// dependent functions enlarge the error of the few directions of the coarse grid (rings in
+/// def2-TZVPP: 0.4, and 0.02 with the next rules; issue #19). Also all grids tried, that one last.
+fn fit_or_refine(
+    atoms: &[[f64; 3]],
+    charges: &[u32],
+    spec: Spec,
+    basis: &Basis,
+    extents: &Extents,
+    x: &Mat<f64>,
+) -> (Vec<Spec>, Result<Fitting, String>) {
+    let reach = basis.reach();
+    let fit = |spec| fit(Grid::around(atoms, charges, spec, &reach), basis, extents, x);
+    let mut tried = vec![spec];
+    let mut fitted = fit(spec);
+    while fitted.is_err() && tried.len() <= REFINEMENTS {
+        let Some(finer) = tried[tried.len() - 1].finer() else { break };
+        tried.push(finer);
+        fitted = fit(finer);
     }
-    let llt = m.llt(Side::Lower).map_err(|_| refused())?;
-    let pt = x * llt.solve((s * x).transpose());
-    let q = (pt.transpose() + Mat::<f64>::identity(n, n)) * Scale(0.5);
-    Ok(Fitted { grid, q })
+    (tried, fitted)
+}
+
+fn refused(off: f64) -> String {
+    format!(
+        "seminumerical exchange: the grid does not fit this basis set (its overlap is off by {off:.2}); forbid hf.jk.snk"
+    )
+}
+
+/// The grid, if the error of its overlap can be corrected.
+fn fit(grid: Grid, basis: &Basis, extents: &Extents, x: &Mat<f64>) -> Result<Fitting, String> {
+    let overlap = x.transpose() * grid_overlap(&grid, basis, extents) * x;
+    let off = overlap_error(&overlap);
+    if off.is_nan() || off > MAX_OVERLAP_ERROR { Err(refused(off)) } else { Ok(Fitting { grid, overlap }) }
+}
+
+fn overlap_error(m: &Mat<f64>) -> f64 {
+    let off = Mat::from_fn(m.nrows(), m.ncols(), |i, j| (m[(i, j)] - if i == j { 1.0 } else { 0.0 }).abs());
+    (0..m.ncols()).flat_map(|j| off.col_as_slice(j)).fold(0.0f64, |a, &v| a.max(v))
+}
+
+impl Fitting {
+    /// With the overlap correction.
+    fn corrected(self, s: &Mat<f64>, x: &Mat<f64>) -> Result<Fitted, String> {
+        // P = S X (Xᵀ S_g X)⁻¹ Xᵀ, which is S S_g⁻¹ without the linearly dependent functions.
+        let n = s.nrows();
+        let llt = self.overlap.llt(Side::Lower).map_err(|_| refused(overlap_error(&self.overlap)))?;
+        let pt = x * llt.solve((s * x).transpose());
+        let q = (pt.transpose() + Mat::<f64>::identity(n, n)) * Scale(0.5);
+        Ok(Fitted { grid: self.grid, q })
+    }
+}
+
+/// The coarse grid that a molecule gets in a basis set, found when an estimate first asks. Whether
+/// it is refined depends on the molecule's orientation, too (benzene in def2-TZVPP: its overlap is
+/// off by 0.31 along the axes and by 0.09 to 0.17 turned), so only the overlap on the grid
+/// tells. That takes less than an iteration of any SCF.
+#[derive(Clone)]
+pub struct CoarseGrid(Arc<(Basis, OnceLock<Vec<Spec>>)>);
+
+impl std::fmt::Debug for CoarseGrid {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(f, "CoarseGrid({:?})", self.0.1.get())
+    }
+}
+
+impl PartialEq for CoarseGrid {
+    fn eq(&self, other: &CoarseGrid) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl CoarseGrid {
+    pub fn new(basis: &Basis) -> CoarseGrid {
+        CoarseGrid(Arc::new((basis.clone(), OnceLock::new())))
+    }
+
+    /// The grids tried, the one that is used last.
+    fn tried(&self, charges: &[u32], ctx: &PlanCtx) -> &[Spec] {
+        let (basis, tried) = &*self.0;
+        tried.get_or_init(|| {
+            let mut atoms = vec![[0.0; 3]; charges.len()];
+            basis.shells.iter().for_each(|s| atoms[s.atom] = s.center);
+            // Both levels have the same coarse grid.
+            let [coarse, _] = specs(Accuracy::Chemical);
+            ctx.install((basis.nbf * basis.nbf * 8) as u64, || {
+                let extents = Extents::new(basis, value_cutoff(Accuracy::Chemical));
+                let x = super::independent(&super::overlap(basis));
+                fit_or_refine(&atoms, charges, coarse, basis, &extents, &x).0
+            })
+        })
+    }
+
+    /// Expected points of the coarse and of the fine grid of an accuracy level, and of all grids tried
+    /// to set them up.
+    pub fn points(&self, accuracy: Accuracy, charges: &[u32], reach: &[f64], ctx: &PlanCtx) -> ([usize; 2], usize) {
+        let coarse: Vec<usize> = self.tried(charges, ctx).iter().map(|s| points(s, charges, reach)).collect();
+        let fine = points(&specs(accuracy)[1], charges, reach);
+        ([coarse[coarse.len() - 1], fine], coarse.iter().sum::<usize>() + fine)
+    }
 }
 
 /// Function values times the weights of the points.
@@ -331,12 +410,13 @@ const BUDGET_SHARES: [f64; 4] = [0.6, 0.3, 0.1, 0.0];
 /// Seconds per point and function near it of setting up a grid (Ryzen 5 3600).
 const SECONDS_PER_VALUE: f64 = 2.5e-8;
 
-/// Share of the points of an atomic grid of the second period that is left after the partition,
-/// averaged over organic molecules with their hydrogens.
-const POINTS_LEFT: f64 = 0.85;
+/// Share of the points of the atomic grids that is left after the partition: 0.85 to 0.98, the more
+/// the smaller the molecule.
+const POINTS_LEFT: f64 = 0.9;
 
-pub fn points(spec: &Spec, reach: &[f64]) -> usize {
-    (POINTS_LEFT * reach.iter().map(|&r| spec.atom_points(6, r)).sum::<usize>() as f64) as usize
+fn points(spec: &Spec, charges: &[u32], reach: &[f64]) -> usize {
+    let atoms = charges.iter().zip(reach).map(|(&z, &r)| spec.atom_points(z as usize, r));
+    (POINTS_LEFT * atoms.sum::<usize>() as f64) as usize
 }
 
 /// Atoms that exchange reaches from a point, in a molecule of `natm`: all of a small one, at most
@@ -366,8 +446,8 @@ impl Edge for EriDfGrid {
 
     fn variants(&self, inputs: &[&Shape], ctx: &mut PlanCtx) -> Vec<(Estimate, Shape)> {
         let [
-            Shape::Molecule { natm, .. },
-            Shape::Basis { nbf, screened_pair_work, screened_pair_functions, reach, .. },
+            Shape::Molecule { natm, charges, .. },
+            Shape::Basis { nbf, screened_pair_work, screened_pair_functions, reach, coarse, .. },
             Shape::Basis { nbf: naux, work: aux_work, .. },
         ] = inputs
         else {
@@ -377,11 +457,11 @@ impl Edge for EriDfGrid {
             return Vec::new();
         }
         let (n, na) = (*nbf as f64, *naux as f64);
-        let grids = specs(ctx.accuracy()).map(|s| points(&s, reach));
+        let (grids, setup) = coarse.points(ctx.accuracy(), charges, reach, ctx);
         let total = (screened_pair_functions * na) as usize;
         let mut out: Vec<(Estimate, Shape)> = Vec::new();
         // Two grids, or the fine one for every build; the J/K builder's estimate tells them apart.
-        for (points, setup) in [(grids, grids[0] + grids[1]), ([grids[1]; 2], grids[1])] {
+        for (points, setup) in [(grids, setup), ([grids[1]; 2], grids[1])] {
             for share in BUDGET_SHARES {
                 let kept = total.min((share * ctx.memory_bytes() as f64 / 8.0) as usize);
                 let values = kept + fixed(*nbf, *naux);
@@ -407,6 +487,7 @@ impl Edge for EriDfGrid {
                     disk_values: 0,
                     aux_work: *aux_work,
                     points,
+                    fine_builds: fine_builds(charges),
                     natm: *natm,
                 };
                 out.push((cost, Shape::Eri(shape)));

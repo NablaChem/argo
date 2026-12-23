@@ -215,6 +215,13 @@ impl PlanCtx<'_, '_> {
         self.planner.cores
     }
 
+    /// `f` on as many of the offered cores as can each hold `bytes` in half of the memory, for the few
+    /// things about the input that an estimate must compute.
+    pub fn install<T: Send>(&self, bytes: u64, f: impl FnOnce() -> T + Send) -> T {
+        let cores = (self.memory_bytes() / 2 / bytes.max(1)).clamp(1, self.cores() as u64) as usize;
+        self.planner.pool(cores).expect("no threads").install(f)
+    }
+
     /// Run this step on `cores` of the offered cores.
     pub fn use_cores(&mut self, cores: usize) {
         self.use_cores = Some(cores.clamp(1, self.planner.cores));

@@ -57,6 +57,7 @@ impl Edge for CoreGuess {
             Shape::Density {
                 nbf: *nbf,
                 nocc: nalpha,
+                rank: nalpha,
                 scf_iterations: super::guess_sad::scf_iterations(ctx.accuracy()) + MORE_ITERATIONS,
             },
         ))
