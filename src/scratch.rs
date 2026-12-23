@@ -2,9 +2,9 @@
 //!
 //! A scratch file is created in the working directory and removed from it right away: it has no
 //! name, so nothing is left behind however the run ends, and its space returns when the run ends.
-//! The operating system's file cache is bypassed (data on disk is data that does not fit in memory,
-//! and caching it would evict memory the plan counts on), so reads and writes cost what the disk
-//! speed in [`crate::machine::disk`] says.
+//! Plans use them only if nothing fits in memory. The operating system may still keep part of them in
+//! memory that is free at the moment (on Linux; on macOS its file cache is bypassed): reads and
+//! writes then cost less than [`crate::machine::disk_speed`] says.
 
 use std::fs::File;
 use std::os::unix::fs::FileExt;
