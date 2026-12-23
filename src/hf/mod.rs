@@ -81,10 +81,9 @@ use faer::Mat;
 use determinant::{Energy, density};
 use orbitals::{Channel, weight};
 use reference::{Occupation, Solved};
-use scf::DIIS_SPACE;
 
 use crate::input::Reference;
-use crate::planner::{Edge, Eri, Estimate, Kind, Model, PlanCtx, RunCtx, Shape, Value};
+use crate::planner::{Edge, Eri, Estimate, Kept, Kind, Model, PlanCtx, RunCtx, Shape, Value};
 
 /// Every edge that can take part in Hartree-Fock. The planner decides which are used.
 pub fn edges() -> Vec<Box<dyn Edge>> {
@@ -260,6 +259,11 @@ impl Edge for Scf {
     }
 
     fn estimate(&self, inputs: &[&Shape], ctx: &mut PlanCtx) -> Option<(Estimate, Shape)> {
+        self.variants(inputs, ctx).into_iter().next()
+    }
+
+    /// With kept fitted integrals: what is kept for the stability analysis.
+    fn variants(&self, inputs: &[&Shape], ctx: &mut PlanCtx) -> Vec<(Estimate, Shape)> {
         let [
             Shape::Molecule { reference, natm, .. },
             _,
@@ -269,46 +273,52 @@ impl Edge for Scf {
             density,
         ] = inputs
         else {
-            return None;
+            return Vec::new();
         };
-        let Shape::Density { nocc, scf_iterations, .. } = **density else { return None };
+        let Shape::Density { nocc, scf_iterations, .. } = **density else { return Vec::new() };
         // Open shells: J and K of the α and of the β density in every iteration.
         // They also take about half as many iterations again.
         let open = *reference != Reference::Restricted;
-        let scf_iterations = if open { scf_iterations * 3 / 2 } else { scf_iterations };
+        let (spins, scf_iterations) = if open { (2, scf_iterations * 3 / 2) } else { (1, scf_iterations) };
         // The stability analysis (see `second_order.rs`): open shells always get one, closed shells
-        // if their gap is small.
-        let (spins, stability) =
-            if open { (2, second_order::BUILDS) } else { (1, second_order::expected_builds(*natm, eri.layout)) };
-        let jk = ctx.subplan(
+        // if their gap is small. With kept fitted integrals it makes its products itself, on the
+        // cores of this step, else from J/K builds.
+        let sizes = second_order::Sizes { nbf: *nbf, nmo: *nmo, nocc, channels: spins };
+        let kept = eri.layout == crate::planner::EriLayout::Df;
+        let builds = match (kept, open) {
+            (true, _) => 0,
+            (false, true) => second_order::BUILDS,
+            (false, false) => second_order::expected_builds(*natm, eri.layout),
+        };
+        let likely = if open { 1.0 } else { second_order::likelihood(*natm) };
+        let ways = |c: usize| match kept {
+            true => sizes.ways(eri.aux, *reference != Reference::RestrictedOpen, c),
+            false => vec![(Kept::Nothing, 0.0, 0)],
+        };
+        let Some(jk) = ctx.subplan(
             Kind::Jk,
             &[(Kind::Eri, Shape::Eri(eri.clone())), (Kind::Density, (*density).clone())],
-            spins * (scf_iterations + stability),
-        )?;
-        let n = *nbf as f64;
-        let (cores, time) = crate::par::best_cores(ctx.cores(), |c| scf_iterations as f64 * dense_time(*nbf, c));
+            spins * (scf_iterations + builds),
+        ) else {
+            return Vec::new();
+        };
+        let dense = |c: usize| scf_iterations as f64 * dense_time(*nbf, c);
+        let (cores, _) = crate::par::best_cores(ctx.cores(), |c| dense(c) + likely * ways(c)[0].1);
         ctx.use_cores(cores);
-        // The stability analysis of UHF and of closed shells keeps the fitted integrals in the
-        // orbitals' basis where that pays and fits (the rule of `second_order::mo_tensor`; nocc is
-        // that of the α electrons, which the β ones have one less of, here immaterial).
-        let kept = *reference != Reference::RestrictedOpen && stability > 0;
-        let mo = if kept && eri.layout == crate::planner::EriLayout::Df {
-            let bytes = jk_df::mo_bytes(*nmo, eri.aux, spins);
-            let fits = (bytes + eri.values as u64 * 8) as f64 <= 0.8 * ctx.memory_bytes() as f64;
-            if fits && jk_df::mo_pays(*nbf, nocc, second_order::BUILDS) { bytes } else { 0 }
-        } else {
-            0
-        };
-        let dense = Estimate {
-            disk_bytes: 0,
-            time_s: time,
-            memory_bytes: ((2 * DIIS_SPACE + 8) as f64 * n * n * 8.0) as u64
-                + mo
-                + jk.memory_bytes
-                + ctx.cores() as u64 * 2_000_000,
-        };
         let model = model(eri.layout);
-        Some((jk.then(dense), Shape::Scf { nbf: *nbf, nmo: *nmo, nocc, model, reference: *reference }))
+        let variant = |(kept, time, bytes): (Kept, f64, u64)| {
+            let own = Estimate {
+                disk_bytes: 0,
+                time_s: dense(cores) + likely * time,
+                memory_bytes: scf::matrices_bytes(*nbf, spins)
+                    + sizes.vectors_bytes()
+                    + bytes
+                    + jk.memory_bytes
+                    + ctx.cores() as u64 * 2_000_000,
+            };
+            (jk.then(own), Shape::Scf { nbf: *nbf, nmo: *nmo, nocc, model, reference: *reference, kept })
+        };
+        ways(cores).into_iter().map(variant).collect()
     }
 
     fn run(&self, inputs: &[&Value], ctx: &mut RunCtx) -> Result<Value, String> {
@@ -320,7 +330,10 @@ impl Edge for Scf {
         // Fitted J/K cost the same for any density and need a positive semidefinite one: no
         // incremental builds.
         let ints = match eri {
-            Value::Eri(Eri::Df(t)) => second_order::Integrals::Fitted(t),
+            Value::Eri(Eri::Df(t)) => {
+                let Shape::Scf { kept, .. } = *ctx.shape() else { unreachable!() };
+                second_order::Integrals::Fitted { t, kept }
+            }
             Value::Eri(Eri::DfDirect(_)) => second_order::Integrals::FittedDirect,
             Value::Eri(Eri::DfGrid(t)) => second_order::Integrals::Seminumerical {
                 change: t.k.change,

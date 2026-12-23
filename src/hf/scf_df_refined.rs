@@ -21,10 +21,10 @@ use super::linalg::max_abs;
 use super::reference::Occupation;
 use super::scf::{Analysis, MAX_ITER, REBUILD, commutator, iterate};
 use super::scf_grid_refined::{self, CoulombGrid, GRID_SHARE};
-use super::second_order::Integrals;
+use super::second_order::{self, Integrals, Sizes};
 use super::{ScfResult, density, guess_sad};
 use crate::integrals::eri_df;
-use crate::planner::{Edge, Estimate, Kind, PlanCtx, RunCtx, Shape, Value};
+use crate::planner::{Edge, Estimate, Kept, Kind, PlanCtx, RunCtx, Shape, Value};
 
 /// Expected fitted SCF iterations (from superposed atomic densities, then per refinement) and
 /// exact J/K builds.
@@ -58,7 +58,11 @@ impl Edge for DfRefined {
     }
 
     fn estimate(&self, inputs: &[&Shape], ctx: &mut PlanCtx) -> Option<(Estimate, Shape)> {
-        estimate(inputs, ctx, EXACT_BUILDS)
+        self.variants(inputs, ctx).into_iter().next()
+    }
+
+    fn variants(&self, inputs: &[&Shape], ctx: &mut PlanCtx) -> Vec<(Estimate, Shape)> {
+        variants(inputs, ctx, EXACT_BUILDS).unwrap_or_default()
     }
 
     fn run(&self, inputs: &[&Value], ctx: &mut RunCtx) -> Result<Value, String> {
@@ -66,8 +70,8 @@ impl Edge for DfRefined {
     }
 }
 
-/// The fitted SCFs and `builds` exact ones.
-pub(super) fn estimate(inputs: &[&Shape], ctx: &mut PlanCtx, builds: usize) -> Option<(Estimate, Shape)> {
+/// The fitted SCFs and `builds` exact ones, by what is kept for the stability analysis.
+pub(super) fn variants(inputs: &[&Shape], ctx: &mut PlanCtx, builds: usize) -> Option<Vec<(Estimate, Shape)>> {
     let [
         Shape::Molecule { natm, nelec, multiplicity, reference: crate::input::Reference::Restricted, .. },
         Shape::Basis { nbf, screened_pair_work, screened_pair_functions, .. },
@@ -93,36 +97,30 @@ pub(super) fn estimate(inputs: &[&Shape], ctx: &mut PlanCtx, builds: usize) -> O
     let exact = ctx.subplan(Kind::Jk, &[(Kind::Eri, Shape::Eri(eri.clone())), (Kind::Density, density)], builds)?;
     // The fitted part runs on this step's cores: as many as make it fastest.
     // The first fitted SCF analyses the stability of a solution with a small gap.
-    let stability = super::second_order::expected_builds(*natm, crate::planner::EriLayout::Df);
+    let sizes = Sizes { nbf: *nbf, nmo: *nmo, nocc, channels: 1 };
+    let ways = |c: usize| sizes.ways(*naux, true, c);
+    let analysis =
+        |time_s: f64| Estimate { disk_bytes: 0, time_s: second_order::likelihood(*natm) * time_s, memory_bytes: 0 };
     let fitted = |c: usize| {
         let dense = Estimate { disk_bytes: 0, time_s: super::dense_time(*nbf, c), memory_bytes: 0 };
         eri_df::cost(*naux as f64, *screened_pair_work, *aux_work, *screened_pair_functions, c)
             .then(jk_df::cost(*nbf, *naux, nocc, c).then(dense).times(DF_ITERATIONS))
-            .then(jk_df::cost(*nbf, *naux, nocc, c).times(stability))
     };
-    let (cores, _) = crate::par::best_cores(ctx.cores(), |c| fitted(c).time_s);
+    let (cores, _) = crate::par::best_cores(ctx.cores(), |c| fitted(c).then(analysis(ways(c)[0].1)).time_s);
     ctx.use_cores(cores);
     // The fitted integrals stay in memory next to the builds and the SCF's matrices.
-    let mut cost = fitted(cores).then(exact);
+    let cost = fitted(cores).then(exact);
     let tensor = (*screened_pair_functions * *naux as f64 * 8.0) as u64;
-    let matrices = (2 * super::scf::DIIS_SPACE + 8) as u64 * (nbf * nbf * 8) as u64;
+    let matrices = super::scf::matrices_bytes(*nbf, 1);
     let build = jk_df::cost(*nbf, *naux, nocc, cores).memory_bytes.max(exact.memory_bytes);
-    // And the analysis's integrals in the orbitals' basis, by the rule of `second_order::mo_tensor`.
-    let mo = jk_df::mo_bytes(*nmo, *naux, 1);
-    let fits = (mo + tensor) as f64 <= 0.8 * ctx.memory_bytes() as f64;
-    let pays = jk_df::mo_pays(*nbf, nocc, super::second_order::BUILDS);
-    let mo = if stability > 0 && fits && pays { mo } else { 0 };
-    cost.memory_bytes = cost.memory_bytes.max(tensor + matrices + build.max(mo));
-    Some((
-        cost,
-        Shape::Scf {
-            nbf: *nbf,
-            nmo: *nmo,
-            nocc,
-            model: crate::planner::Model::Exact,
-            reference: crate::input::Reference::Restricted,
-        },
-    ))
+    // And the stability analysis's trial vectors and what it keeps.
+    let variant = |(kept, time, bytes): (Kept, f64, u64)| {
+        let mut cost = cost.then(analysis(time));
+        cost.memory_bytes = cost.memory_bytes.max(tensor + matrices + build + sizes.vectors_bytes() + bytes);
+        let (model, reference) = (crate::planner::Model::Exact, crate::input::Reference::Restricted);
+        (cost, Shape::Scf { nbf: *nbf, nmo: *nmo, nocc, model, reference, kept })
+    };
+    Some(ways(cores).into_iter().map(variant).collect())
 }
 
 /// The refinement. With `grid`, builds of small changes of the density are made there.
@@ -133,6 +131,7 @@ pub(super) fn refine(inputs: &[&Value], ctx: &mut RunCtx, grid: Option<&CoulombG
     let t = eri_df::build(basis, aux.basis(), ctx.accuracy().integral_threshold(), 1.0, 0)?;
     ctx.progress(&format!("  fitted SCF ({} auxiliary functions)", t.naux));
     let occupation = Occupation::of(mol);
+    let Shape::Scf { kept, .. } = *ctx.shape() else { unreachable!() };
     let det = Determinant { h, enuc: mol.nuclear_repulsion(), nocc: &occupation.nocc };
     let mut d = guess_sad::sad(mol, basis)?;
     let n = d.nrows();
@@ -146,7 +145,7 @@ pub(super) fn refine(inputs: &[&Value], ctx: &mut RunCtx, grid: Option<&CoulombG
     let mut soft = false;
     for build in 0..MAX_ITER {
         let analysis = if build == 0 || soft { Analysis::Run } else { Analysis::Skip };
-        let r = iterate(ctx, mol, s, h, x, &d, inner, Integrals::Fitted(&t), analysis, |ctx, dd| {
+        let r = iterate(ctx, mol, s, h, x, &d, inner, Integrals::Fitted { t: &t, kept }, analysis, |ctx, dd| {
             let (jf, kf) = jk_df(&t, dd, ctx.tolerance() >= jk_df::SINGLE_TOLERANCE)?;
             Ok((jf + &dj, kf + &dk))
         })?;

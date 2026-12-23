@@ -97,6 +97,18 @@ pub struct EriShape {
     pub natm: usize,
 }
 
+/// What an SCF keeps, besides kept fitted integrals, for the many products of the orbital Hessian
+/// in its stability analysis: less time for more memory.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Kept {
+    /// The integrals in the orbitals' basis (`hf::jk_df::MoTensor`).
+    Whole,
+    /// Their blocks with an occupied orbital (`hf::jk_df::occupied_blocks`).
+    Blocks,
+    /// Nothing: every pass over the integrals makes the blocks again.
+    Nothing,
+}
+
 /// What is known about a piece of information before it is computed.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Shape {
@@ -147,6 +159,7 @@ pub enum Shape {
         nocc: usize,
         model: Model,
         reference: Reference,
+        kept: Kept,
     },
     Gradient {
         natm: usize,
@@ -325,6 +338,7 @@ impl Value {
                 nocc: r.nocc,
                 model: r.model,
                 reference: r.reference,
+                kept: Kept::Nothing,
             },
             Value::Gradient { gradient, model, .. } => Shape::Gradient { natm: gradient.len(), model: *model },
             Value::Hessian { hessian, model, .. } => Shape::Hessian { natm: hessian.nrows() / 3, model: *model },
@@ -471,7 +485,7 @@ pub trait Edge: Sync {
     fn estimate(&self, inputs: &[&Shape], ctx: &mut PlanCtx) -> Option<(Estimate, Shape)>;
     /// Alternative ways to run, each with its cost and output shape (e.g. how much of a large
     /// output stays in memory and how much goes to disk). The planner picks one; `run` finds the
-    /// choice in [`RunCtx::shape`]. By default the one way of [`Edge::estimate`].
+    /// choice in [`RunCtx::shape`]. They share the edge's inner plans. By default the one way of [`Edge::estimate`].
     fn variants(&self, inputs: &[&Shape], ctx: &mut PlanCtx) -> Vec<(Estimate, Shape)> {
         self.estimate(inputs, ctx).into_iter().collect()
     }

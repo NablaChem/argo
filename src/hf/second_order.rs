@@ -35,7 +35,7 @@ use faer::Mat;
 use super::determinant::{Determinant, Known, minus};
 use super::linalg::{eigh, max_abs};
 use super::orbitals::{Channel, Orbitals, axpy, dot, largest, over, scaled, times};
-use crate::planner::RunCtx;
+use crate::planner::{Kept, RunCtx};
 
 /// Eigenvalues of the half orbital Hessian below this are an instability (hartree). Davidson
 /// stops at this residual too (as PySCF's stability analysis).
@@ -68,17 +68,72 @@ const BUILDS_FITTED_DIRECT: usize = 55;
 const HALF_CHECKED: f64 = 37.0;
 
 /// J/K builds to expect for the stability analysis of a closed shell of `natm` atoms, for the
-/// planner's estimates: the cost of one, times how likely the gap is below [`CLOSED_GAP`].
+/// planner's estimates: the cost of one, times how likely it is.
+pub(super) fn expected_builds(natm: usize, layout: crate::planner::EriLayout) -> usize {
+    let builds = if layout == crate::planner::EriLayout::DfDirect { BUILDS_FITTED_DIRECT } else { BUILDS };
+    (builds as f64 * likelihood(natm)).round() as usize
+}
+
+/// How likely the gap of a closed shell of `natm` atoms is below [`CLOSED_GAP`].
 ///
 /// The gap is not known when planning. It depends on the bonding (naphthalene is checked, decane
 /// and Gly₁₆ are not), which the planner does not see, but it also shrinks with size: of 200 QM9
 /// molecules (cc-pVDZ, 14 atoms on average) 25 were checked; of 12 larger ones (acenes, alkanes,
 /// glycine peptides, penicillin V, pheophytin a; 18–138 atoms) 6. The curve n²/(n² + 37²) gives
 /// 12% at 14 atoms and 6.3 of these 12.
-pub(super) fn expected_builds(natm: usize, layout: crate::planner::EriLayout) -> usize {
-    let builds = if layout == crate::planner::EriLayout::DfDirect { BUILDS_FITTED_DIRECT } else { BUILDS };
+pub(super) fn likelihood(natm: usize) -> f64 {
     let n2 = (natm * natm) as f64;
-    (builds as f64 * n2 / (n2 + HALF_CHECKED * HALF_CHECKED)).round() as usize
+    n2 / (n2 + HALF_CHECKED * HALF_CHECKED)
+}
+
+/// Trial vectors a stability analysis is expected to hold at most, for the planner's estimates.
+const VECTORS: usize = 40;
+
+/// The sizes of an SCF with kept fitted integrals or others, for the planner's estimates.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Sizes {
+    pub nbf: usize,
+    pub nmo: usize,
+    /// Occupied orbitals of the channel with the most.
+    pub nocc: usize,
+    pub channels: usize,
+}
+
+impl Sizes {
+    /// Bytes of the trial vectors of a stability analysis and their products.
+    pub(super) fn vectors_bytes(self) -> u64 {
+        (2 * VECTORS * self.channels * self.nmo * self.nocc * 8) as u64
+    }
+
+    /// The ways to run the stability analysis with kept fitted integrals: what is kept, the time on
+    /// `cores` and the bytes of it. The planner takes the fastest that fits. `one_channel_per_set`:
+    /// UHF or a closed shell, whose rotations are between occupied and empty orbitals only, as
+    /// [`Kept::Whole`] needs. Newton steps keep the blocks unless it is [`Kept::Nothing`].
+    pub(super) fn ways(self, naux: usize, one_channel_per_set: bool, cores: usize) -> Vec<(Kept, f64, u64)> {
+        let blocks = super::jk_df::blocks_bytes(self.nmo, naux, self.nocc, self.channels);
+        let way = |kept| {
+            let bytes = match kept {
+                Kept::Whole => blocks.max(super::jk_df::mo_bytes(self.nmo, naux, self.channels)),
+                Kept::Blocks => blocks,
+                Kept::Nothing => 0,
+            };
+            let time = super::jk_df::products_time(self.nbf, naux, self.nocc, self.channels, BUILDS, kept, cores);
+            (kept, time, bytes)
+        };
+        let possible = |&kept: &Kept| kept != Kept::Whole || one_channel_per_set;
+        let mut ways: Vec<_> =
+            [Kept::Whole, Kept::Blocks, Kept::Nothing].into_iter().filter(possible).map(way).collect();
+        ways.sort_by(|a, b| a.1.total_cmp(&b.1));
+        // More memory must buy time.
+        let mut least = u64::MAX;
+        ways.retain(|w| {
+            w.2 < least && {
+                least = w.2;
+                true
+            }
+        });
+        ways
+    }
 }
 
 /// Davidson iterations at most, and start vectors besides the two dense ones.
@@ -120,7 +175,11 @@ pub(super) type Rotation = Vec<Mat<f64>>;
 #[derive(Clone, Copy)]
 pub(super) enum Integrals<'a> {
     Exact,
-    Fitted(&'a crate::integrals::DfTensor),
+    Fitted {
+        t: &'a crate::integrals::DfTensor,
+        /// What the plan keeps for the responses (see [`Sizes::ways`]).
+        kept: Kept,
+    },
     FittedDirect,
     /// Fitted or exact J, K on grids: linear builds, on the coarse grid if the tolerance allows.
     Seminumerical {
@@ -158,18 +217,20 @@ impl<'a> Integrals<'a> {
         }
     }
 
-    /// The occupied blocks of `o`'s orbitals, with kept fitted
-    /// integrals: pass them to [`Integrals::with`].
+    /// The occupied blocks of `o`'s orbitals, with kept fitted integrals if the plan keeps them: pass
+    /// them to [`Integrals::with`].
     fn blocks(self, o: &Orbitals) -> Result<Option<Vec<Vec<f64>>>, String> {
         match self {
-            Integrals::Fitted(t) => Ok(Some(super::jk_df::occupied_blocks(t, &o.channels())?)),
+            Integrals::Fitted { t, kept } if kept != Kept::Nothing => {
+                Ok(Some(super::jk_df::occupied_blocks(t, &o.channels())?))
+            }
             _ => Ok(None),
         }
     }
 
     fn with(self, blocks: &'a Option<Vec<Vec<f64>>>) -> Self {
         match (self, blocks) {
-            (Integrals::Fitted(t), Some(b)) => Integrals::Blocks(t, b),
+            (Integrals::Fitted { t, .. }, Some(b)) => Integrals::Blocks(t, b),
             _ => self,
         }
     }
@@ -206,7 +267,7 @@ fn response(
         Integrals::Blocks(t, blocks) => {
             return super::jk_df::response_df(t, &o.channels(), Some(blocks), us, single);
         }
-        Integrals::Fitted(t) => return super::jk_df::response_df(t, &o.channels(), None, us, single),
+        Integrals::Fitted { t, .. } => return super::jk_df::response_df(t, &o.channels(), None, us, single),
         _ => {}
     }
     let mut of_channel = |(c, n): Channel, u: &Mat<f64>| -> Result<(Mat<f64>, Mat<f64>), String> {
@@ -265,10 +326,10 @@ fn hessian(
     Ok(b.iter().zip(&v).map(|(k, v)| o.hessian(k, v)).collect())
 }
 
-/// `v` orthogonalized against `b` (twice) and normalized; `None` if nothing is left of it.
-fn orthonormal(b: &[Vec<Mat<f64>>], mut v: Vec<Mat<f64>>) -> Option<Vec<Mat<f64>>> {
+/// `v` orthogonalized against `b` and `new` (twice) and normalized; `None` if nothing is left of it.
+fn orthonormal(b: &[Rotation], new: &[Rotation], mut v: Rotation) -> Option<Rotation> {
     for _ in 0..2 {
-        for bk in b {
+        for bk in b.iter().chain(new) {
             v = axpy(&v, -dot(bk, &v), bk);
         }
     }
@@ -276,21 +337,15 @@ fn orthonormal(b: &[Vec<Mat<f64>>], mut v: Vec<Mat<f64>>) -> Option<Vec<Mat<f64>
     (n > 1e-8).then(|| scaled(&v, 1.0 / n))
 }
 
-/// The [`super::jk_df::MoTensor`] of `o` for a stability analysis, where it applies (kept fitted
-/// integrals; UHF or a closed shell, whose rotations are between occupied and empty orbitals
-/// only), pays for [`BUILDS`] products and fits, with the kept integrals, in 80% of the memory.
-fn mo_tensor(ctx: &RunCtx, o: &Orbitals, ints: Integrals) -> Result<Option<super::jk_df::MoTensor>, String> {
-    let Integrals::Fitted(t) = ints else { return Ok(None) };
-    if !o.one_channel_per_set() {
-        return Ok(None);
+/// The [`super::jk_df::MoTensor`] of `o` for a stability analysis, with kept fitted integrals and
+/// if the plan keeps it.
+fn mo_tensor(o: &Orbitals, ints: Integrals) -> Result<Option<super::jk_df::MoTensor>, String> {
+    match ints {
+        Integrals::Fitted { t, kept: Kept::Whole } if o.one_channel_per_set() => {
+            super::jk_df::mo_tensor(t, &o.channels()).map(Some)
+        }
+        _ => Ok(None),
     }
-    let cs = o.channels();
-    let nocc = cs.iter().map(|c| c.1).min().unwrap_or(0);
-    let bytes = super::jk_df::mo_bytes(o.nmo(), t.naux, cs.len()) + (t.b.len() * 8) as u64;
-    if !super::jk_df::mo_pays(t.nbf, nocc, BUILDS) || bytes as f64 > 0.8 * ctx.memory_bytes() as f64 {
-        return Ok(None);
-    }
-    super::jk_df::mo_tensor(t, &cs).map(Some)
 }
 
 /// [`PROBES`] directions among the pairs of the lowest diagonals (`pairs`, sorted) that the space
@@ -311,7 +366,7 @@ fn probes(o: &Orbitals, pairs: &[(f64, usize, usize, usize)], b: &[Vec<Mat<f64>>
         for (i, &(_, s, p, q)) in pairs.iter().enumerate() {
             v[s][(p, q)] = w[i] * y[(i, k)];
         }
-        new.extend(orthonormal(&[b, new.as_slice()].concat(), v));
+        new.extend(orthonormal(b, &new, v));
     }
     new
 }
@@ -353,7 +408,7 @@ pub(super) fn instability(ctx: &mut RunCtx, o: &Orbitals, ints: Integrals, jk: &
             v
         })
         .collect();
-    b.extend(orthonormal(&b, o.rotation(weighted)));
+    b.extend(orthonormal(&b, &[], o.rotation(weighted)));
     // And the same with signs from a fixed hash of the pair: deterministic, and without the
     // symmetry of the molecule, which the dense vector has and Davidson keeps (a mode that breaks
     // it, the difference of two degenerate pairs, was found only by rounding noise: N₂ triplet
@@ -366,8 +421,8 @@ pub(super) fn instability(ctx: &mut RunCtx, o: &Orbitals, ints: Integrals, jk: &
         h = h.wrapping_mul(0x9e37_79b9_7f4a_7c15);
         if (h >> 40) & 1 == 0 { 1.0 } else { -1.0 }
     };
-    b.extend(orthonormal(&b, o.rotation(|s, p, q| sign(s, p, q) * weighted(s, p, q))));
-    let mo = mo_tensor(ctx, o, ints)?;
+    b.extend(orthonormal(&b, &[], o.rotation(|s, p, q| sign(s, p, q) * weighted(s, p, q))));
+    let mo = mo_tensor(o, ints)?;
     let blocks = if mo.is_some() { None } else { ints.blocks(o)? };
     let ints = match &mo {
         Some(m) => Integrals::Mo(m),
@@ -401,7 +456,7 @@ pub(super) fn instability(ctx: &mut RunCtx, o: &Orbitals, ints: Integrals, jk: &
                     let den = diag[s][(p, q)] - theta;
                     r[s][(p, q)] / if den.abs() < 1e-2 { 1e-2_f64.copysign(den) } else { den }
                 });
-                new.extend(orthonormal(&[b.as_slice(), new.as_slice()].concat(), t));
+                new.extend(orthonormal(&b, &new, t));
             }
             lowest.get_or_insert((theta, x, rn));
         }
@@ -1041,6 +1096,54 @@ pub(super) mod tests {
         let (result, _) = with_stall(enuc, stall, || route.solve(&request, Kind::Scf).unwrap());
         let Value::Scf(r) = result.unwrap().value else { panic!() };
         r.energy
+    }
+
+    /// Issue #7: with kept fitted integrals the planner is offered the stability analysis at several
+    /// prices, each faster for more memory than the next, on every route that has one. It takes the
+    /// fastest with ample memory, a slower one when that does not fit, and the last one needs
+    /// nothing besides. All find the same solution.
+    #[test]
+    fn a_stability_analysis_takes_memory_for_speed_where_there_is_some() {
+        use crate::planner::{Kept, Planner, Shape, Steering};
+        let text = include_str!("../../tests/perf/acenes/naphthalene-cc-pvtz-energy/argo.inp");
+        let closed = crate::input::parse(&text.replace("cc-pvtz", "6-31g")).unwrap();
+        let radical = "- energy\n0 2\nC 0 0 0\nH 1.08 0 0\nH -0.54 0.935 0\nH -0.54 -0.935 0\n";
+        let open = |method: &str| crate::input::parse(&format!("{method}/cc-pvdz\n{radical}")).unwrap();
+        let all = &[Kept::Whole, Kept::Blocks, Kept::Nothing][..];
+        let edges = crate::edges();
+        for (request, force, expected) in [
+            (&closed, &["hf.scf", "hf.jk.df"][..], all),
+            (&closed, &["hf.scf.df_refined"], all),
+            (&closed, &["hf.scf.df_refined.grid"], all),
+            (&open("uhf"), &["hf.scf", "hf.jk.df"], all),
+            (&open("rohf"), &["hf.scf", "hf.jk.df"], &all[1..]),
+        ] {
+            let mut given = request.given().unwrap();
+            if !given.iter().any(|(k, _)| *k == Kind::AuxBasis) {
+                let aux = crate::integrals::Basis::new(&request.molecule, crate::integrals::JKFIT).unwrap();
+                given.push((Kind::AuxBasis, Value::Basis(aux)));
+            }
+            let shapes: Vec<_> = given.iter().map(|(k, v)| (*k, v.shape())).collect();
+            let steering = Steering { force: force.iter().map(|f| f.to_string()).collect(), ..Steering::default() };
+            let mut memory = 8 << 30;
+            let mut found: Vec<(Kept, f64, u64)> = Vec::new();
+            while let Ok(plan) =
+                Planner::new(&edges, Accuracy::Chemical, memory, &steering).unwrap().solve(&shapes, &[Kind::Scf])
+            {
+                let step = plan.steps.last().unwrap();
+                let Shape::Scf { kept, .. } = step.shape else { unreachable!() };
+                if found.last().is_none_or(|f| f.0 != kept) {
+                    found.push((kept, step.estimate.time_s, step.estimate.memory_bytes));
+                }
+                if found.len() == expected.len() {
+                    break;
+                }
+                memory = plan.cost().memory_bytes - 1;
+            }
+            println!("RESULT {force:?} {:?}: {found:?}", request.molecule.reference);
+            assert_eq!(found.iter().map(|f| f.0).collect::<Vec<_>>(), expected, "{force:?}");
+            assert!(found.windows(2).all(|w| w[0].1 < w[1].1 && w[0].2 > w[1].2), "{force:?}: {found:?}");
+        }
     }
 
     /// Second-order steps from an early iterate (third DIIS iteration) reach the DIIS solution of

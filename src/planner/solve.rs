@@ -478,7 +478,8 @@ impl<'a> Planner<'a> {
                 let mut ctx = PlanCtx { planner: self, owner: idx, via: via.clone(), sub: Vec::new(), use_cores: None };
                 let variants: Vec<(Estimate, Shape)> =
                     edge.variants(&shapes, &mut ctx).into_iter().filter(|(_, out)| consistent(&shapes, out)).collect();
-                assert!(variants.len() <= 1 || ctx.sub.is_empty(), "edge {}: variants with inner plans", edge.id());
+                let once = |k: Kind| ctx.sub.iter().filter(|s| s.0 == k).count() == 1;
+                assert!(ctx.sub.iter().all(|s| once(s.0)), "edge {}: two inner plans for one kind", edge.id());
                 if variants.is_empty() {
                     self.record(edge.id(), via.clone(), Outcome::NotApplicable);
                 }

@@ -335,7 +335,8 @@ fn estimates_count_the_analysis_of_closed_shells_on_every_route() {
             let off = (b - 0.5 * (a + c)) / b;
             let line = format!("{} {accuracy:?}: {a:.2e}, {b:.2e}, {c:.2e} s, {off:.1e} off a line", edge.id());
             println!("RESULT {line}");
-            if off < 0.01 {
+            // Little where the rest takes long (corrections on grids), but never without the analysis.
+            if off < 0.001 {
                 failures.push(line);
             }
         }

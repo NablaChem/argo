@@ -36,7 +36,7 @@ use super::{ScfResult, jk_snk, scf, scf_df_refined, second_order};
 use crate::input::Reference;
 use crate::integrals::coulomb::Coulomb;
 use crate::integrals::eri_grid::{self, ExchangeGrid};
-use crate::planner::{Accuracy, Edge, Estimate, Kind, PlanCtx, RunCtx, Shape, Value};
+use crate::planner::{Accuracy, Edge, Estimate, Kept, Kind, PlanCtx, RunCtx, Shape, Value};
 
 /// The grids used, whatever the accuracy: they only see changes of the density.
 pub(super) const GRID: Accuracy = Accuracy::Chemical;
@@ -190,12 +190,18 @@ impl Edge for DfGridRefined {
     }
 
     fn estimate(&self, inputs: &[&Shape], ctx: &mut PlanCtx) -> Option<(Estimate, Shape)> {
-        let (mut cost, shape) = scf_df_refined::estimate(inputs, ctx, 1)?;
-        let c = costs(inputs[0], inputs[1], ctx.cores())?;
-        // Every correction with the estimate of its error.
-        cost.time_s += c.setup + CORRECTIONS * (c.j + (1.0 + TIGHT) * c.fine + c.coarse);
-        cost.memory_bytes += c.memory_bytes;
-        Some((cost, shape))
+        self.variants(inputs, ctx).into_iter().next()
+    }
+
+    fn variants(&self, inputs: &[&Shape], ctx: &mut PlanCtx) -> Vec<(Estimate, Shape)> {
+        let Some(mut variants) = scf_df_refined::variants(inputs, ctx, 1) else { return Vec::new() };
+        let Some(c) = costs(inputs[0], inputs[1], ctx.cores()) else { return Vec::new() };
+        for (cost, _) in &mut variants {
+            // Every correction with the estimate of its error.
+            cost.time_s += c.setup + CORRECTIONS * (c.j + (1.0 + TIGHT) * c.fine + c.coarse);
+            cost.memory_bytes += c.memory_bytes;
+        }
+        variants
     }
 
     fn run(&self, inputs: &[&Value], ctx: &mut RunCtx) -> Result<Value, String> {
@@ -268,8 +274,11 @@ impl Edge for GridRefined {
         });
         ctx.use_cores(cores);
         cost.time_s += c.setup + spins as f64 * (builds + stability + c.coarse + c.fine) + dense;
-        cost.memory_bytes += c.memory_bytes + ((2 * scf::DIIS_SPACE + 8) * spins * nbf * nbf * 8) as u64;
-        Some((cost, Shape::Scf { nbf: *nbf, nmo: *nmo, nocc, model, reference: *reference }))
+        cost.memory_bytes += c.memory_bytes + scf::matrices_bytes(*nbf, spins);
+        if analysis > 0 {
+            cost.memory_bytes += second_order::Sizes { nbf: *nbf, nmo: *nmo, nocc, channels: spins }.vectors_bytes();
+        }
+        Some((cost, Shape::Scf { nbf: *nbf, nmo: *nmo, nocc, model, reference: *reference, kept: Kept::Nothing }))
     }
 
     fn run(&self, inputs: &[&Value], ctx: &mut RunCtx) -> Result<Value, String> {

@@ -28,6 +28,11 @@ pub(super) const MAX_STABILITY_CHECKS: usize = 8;
 pub(super) const REBUILD: usize = 8;
 pub(super) const DIIS_SPACE: usize = 8;
 
+/// Bytes of the matrices an SCF of `channels` channels holds: DIIS's and those of an iteration.
+pub(super) fn matrices_bytes(nbf: usize, channels: usize) -> u64 {
+    ((2 * DIIS_SPACE + 8) * channels * nbf * nbf * 8) as u64
+}
+
 /// J and K may be built with an error of this share of the previous iteration's commutator.
 const TOLERANCE_SHARE: f64 = 0.01;
 

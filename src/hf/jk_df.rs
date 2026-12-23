@@ -14,7 +14,7 @@ use super::linalg::pivoted_cholesky;
 use super::orbitals::Channel;
 use crate::integrals::eri_df::{PIECE_BYTES, Real};
 use crate::integrals::{DfTensor, SECONDS_PER_FLOP};
-use crate::planner::{Accuracy, Edge, Eri, EriLayout, Estimate, Kind, PlanCtx, RunCtx, Shape, Value};
+use crate::planner::{Accuracy, Edge, Eri, EriLayout, Estimate, Kept, Kind, PlanCtx, RunCtx, Shape, Value};
 
 /// Smallest error tolerance at which K is built in single precision (errors about 10⁻⁵;
 /// mixed precision as in Vysotskiy, Cederbaum, JCTC 7, 320 (2011)): twice as fast.
@@ -383,11 +383,39 @@ pub fn mo_bytes(nmo: usize, naux: usize, spins: usize) -> u64 {
     (spins * naux * nmo * nmo * 4) as u64
 }
 
-/// Whether a [`MoTensor`] pays for `products` orbital Hessian products: making it costs about
-/// 4 n³ per auxiliary function and spin (B^P C, then Cᵀ (B^P C)), and it saves about
-/// 2 n² n_o per product (see [`MoTensor`], with nmo ≈ n and the band of B^P ignored).
-pub fn mo_pays(nbf: usize, nocc: usize, products: usize) -> bool {
-    4 * nbf < 2 * products * nocc
+/// Bytes of the [`occupied_blocks`] of `spins` spins.
+pub fn blocks_bytes(nmo: usize, naux: usize, nocc: usize, spins: usize) -> u64 {
+    (spins * naux * nmo * nocc * 8) as u64
+}
+
+/// Seconds on one core per operation counted in [`products_time`]: measured 2.3e-11 to 2.9e-11 for
+/// all three [`Kept`] (naphthalene 6-31G, cc-pVDZ, cc-pVTZ; benzyl UHF cc-pVDZ, cc-pVTZ; Ryzen 5 3600).
+const SECONDS_PER_PRODUCT_OPERATION: f64 = 2.5e-11;
+/// Passes over the integrals of a stability analysis after the first, which make the occupied
+/// blocks again if they are not kept: 2 to 8 by the time they took in the same runs.
+const PASSES: f64 = 6.0;
+
+/// Time of `products` orbital Hessian products in single precision, with what is `kept` for them and
+/// the making of it. Per auxiliary function and spin, with nmo ≈ n and the band of B^P ignored, the
+/// integrals in the orbitals' basis take 2 n³ to make and n n_v n_o + 2 n_v n_o² per product, the
+/// occupied blocks 2 n² n_o to make and 2 n² n_o + 2 n n_o² per product.
+pub fn products_time(
+    nbf: usize,
+    naux: usize,
+    nocc: usize,
+    spins: usize,
+    products: usize,
+    kept: Kept,
+    cores: usize,
+) -> f64 {
+    let (n, no, products) = (nbf as f64, nocc as f64, products as f64);
+    let (nv, blocks) = (n - no, 2.0 * n * n * no);
+    let operations = match kept {
+        Kept::Whole => 2.0 * n * n * n + products * (n * nv * no + 2.0 * nv * no * no),
+        Kept::Blocks => blocks + products * (blocks + 2.0 * n * no * no),
+        Kept::Nothing => (1.0 + PASSES) * blocks + products * (blocks + 2.0 * n * no * no),
+    };
+    crate::par::wall_time(SECONDS_PER_PRODUCT_OPERATION * (spins * naux) as f64 * operations, cores, EFFICIENCY)
 }
 
 /// The [`MoTensor`] of the spins in `cs` (one for a closed shell), from one pass over B.

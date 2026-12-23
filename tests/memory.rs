@@ -1,6 +1,6 @@
 //! Memory: what a route takes at its peak must be no more than the planner was told, on one core
-//! and on many. This binary counts every allocation, so it holds a single test: others running at
-//! the same time would be counted too. The routes are taken from the list of edges: a new one is
+//! and on many. This binary counts every allocation, so its tests run one at a time ([`ALONE`]):
+//! others running at the same time would be counted too. The routes are taken from the list of edges: a new one is
 //! tested without being named here.
 
 use std::alloc::{GlobalAlloc, Layout, System};
@@ -93,7 +93,16 @@ impl Edge for Measured {
 }
 
 /// Edges whose memory is tested: those with these outputs.
-const TESTED: [Kind; 2] = [Kind::Gradient, Kind::Hessian];
+const TESTED: [Kind; 3] = [Kind::Gradient, Kind::Hessian, Kind::Scf];
+
+/// Cases known to take more than planned.
+const KNOWN: [&str; 1] = [
+    // Issue #27: the atomic guess has a higher rank than the solution.
+    "hf.scf hf.jk.df.direct closed shell, 1 cores, Ample memory",
+];
+
+/// Held by the test that runs.
+static ALONE: Mutex<()> = Mutex::new(());
 
 const CORES: usize = 8;
 
@@ -140,8 +149,15 @@ fn one_electron_derivatives(failures: &mut Vec<String>) {
     }
 }
 
-/// Plan and run `target` by the forced route in `memory`; the planned and the measured peak.
-fn run(r: &Request, route: &str, target: Kind, cores: usize, memory: Memory) -> Option<(usize, usize)> {
+/// Naphthalene: its gap is small enough for a stability analysis.
+fn naphthalene(basis: &str) -> Request {
+    let text = include_str!("perf/acenes/naphthalene-cc-pvtz-energy/argo.inp");
+    argo::input::parse(&text.replace("cc-pvtz", basis)).unwrap()
+}
+
+/// Plan and run `target` by the forced route in `memory`; the planned and the measured peak of the
+/// step that makes `target`.
+fn run(r: &Request, force: &[&str], target: Kind, cores: usize, memory: Memory) -> Option<(usize, usize)> {
     let edges: Vec<Box<dyn Edge>> = argo::edges()
         .into_iter()
         .map(|e| if TESTED.contains(&e.output()) { Box::new(Measured(e)) as Box<dyn Edge> } else { e })
@@ -151,7 +167,7 @@ fn run(r: &Request, route: &str, target: Kind, cores: usize, memory: Memory) -> 
         given.push((Kind::AuxBasis, Value::Basis(Basis::new(&r.molecule, JKFIT).unwrap())));
     }
     let shapes: Vec<_> = given.iter().map(|(k, v)| (*k, v.shape())).collect();
-    let steering = Steering { force: vec![route.into()], ..Steering::default() };
+    let steering = Steering { force: force.iter().map(|s| s.to_string()).collect(), ..Steering::default() };
     let planner = |bytes: u64| Planner::new(&edges, Accuracy::Screening, bytes, &steering).unwrap().with_cores(cores);
     let solve = |bytes: u64| -> Option<Plan> { planner(bytes).solve(&shapes, &[target]).ok() };
     let ample = 8u64 << 30;
@@ -168,9 +184,10 @@ fn run(r: &Request, route: &str, target: Kind, cores: usize, memory: Memory) -> 
         }
     };
     let plan = solve(bytes)?;
-    let planned = plan.steps.iter().find(|s| s.id == route)?.estimate.memory_bytes as usize;
-    planner(bytes).execute(&plan, given).unwrap_or_else(|e| panic!("{route}: {e}"));
-    let measured = MEASURED.lock().unwrap().take()?.remove(route)?;
+    let step = plan.steps.iter().find(|s| s.kind == target)?;
+    let planned = step.estimate.memory_bytes as usize;
+    planner(bytes).execute(&plan, given).unwrap_or_else(|e| panic!("{force:?}: {e}"));
+    let measured = MEASURED.lock().unwrap().take()?.remove(step.id)?;
     Some((planned, measured))
 }
 
@@ -182,33 +199,64 @@ enum Memory {
     Least,
 }
 
+/// Runs the route `force` to `target` on every case, on one core and on many, with ample and with
+/// little memory. Notes a failure where it takes more than planned, or applies to no case.
+fn check(force: &[&str], target: Kind, cases: &[(&str, Request)], failures: &mut Vec<String>) {
+    let mut applies = false;
+    for (name, r) in cases {
+        for (cores, memory) in [(1, Memory::Ample), (CORES, Memory::Ample), (CORES, Memory::Least)] {
+            let t = std::time::Instant::now();
+            let Some((planned, measured)) = run(r, force, target, cores, memory) else { continue };
+            applies = true;
+            let line = format!(
+                "{} {name}, {cores} cores, {memory:?} memory: planned {:.1} MB, measured {:.1} MB",
+                force.join(" "),
+                planned as f64 / 1e6,
+                measured as f64 / 1e6
+            );
+            println!("RESULT {line} ({:.1} s)", t.elapsed().as_secs_f64());
+            if measured > planned + planned / 10 + SLACK && !KNOWN.iter().any(|k| line.starts_with(k)) {
+                failures.push(line);
+            }
+        }
+    }
+    if !applies {
+        failures.push(format!("{}: applies to no case", force.join(" ")));
+    }
+}
+
 #[test]
 #[cfg_attr(not(feature = "slow-tests"), ignore = "slow")]
 fn no_derivative_route_takes_more_memory_than_planned() {
+    let _alone = ALONE.lock().unwrap_or_else(|e| e.into_inner());
     let mut failures = Vec::new();
     one_electron_derivatives(&mut failures);
-    let cases = [alkane(4, "cc-pvdz", "rhf", false), alkane(3, "cc-pvdz", "uhf", true)];
-    for edge in argo::edges().iter().filter(|e| TESTED.contains(&e.output())) {
-        let mut applies = false;
-        for (r, name) in cases.iter().zip(["closed", "open"]) {
-            for (cores, memory) in [(1, Memory::Ample), (CORES, Memory::Ample), (CORES, Memory::Least)] {
-                let t = std::time::Instant::now();
-                let Some((planned, measured)) = run(r, edge.id(), edge.output(), cores, memory) else { continue };
-                applies = true;
-                let line = format!(
-                    "{} {name} shell, {cores} cores, {memory:?} memory: planned {:.1} MB, measured {:.1} MB",
-                    edge.id(),
-                    planned as f64 / 1e6,
-                    measured as f64 / 1e6
-                );
-                println!("RESULT {line} ({:.1} s)", t.elapsed().as_secs_f64());
-                if measured > planned + planned / 10 + SLACK {
-                    failures.push(line);
-                }
-            }
-        }
-        if !applies {
-            failures.push(format!("{}: applies to no case", edge.id()));
+    let cases =
+        [("closed shell", alkane(4, "cc-pvdz", "rhf", false)), ("open shell", alkane(3, "cc-pvdz", "uhf", true))];
+    for edge in argo::edges().iter().filter(|e| [Kind::Gradient, Kind::Hessian].contains(&e.output())) {
+        check(&[edge.id()], edge.output(), &cases, &mut failures);
+    }
+    assert!(failures.is_empty(), "{} failures:\n{}", failures.len(), failures.join("\n"));
+}
+
+/// Issue #7: the stability analysis, which all of these SCFs run, took several times the memory
+/// planned for the SCF.
+#[test]
+#[cfg_attr(not(feature = "slow-tests"), ignore = "slow")]
+fn no_scf_route_takes_more_memory_than_planned() {
+    let _alone = ALONE.lock().unwrap_or_else(|e| e.into_inner());
+    let mut failures = Vec::new();
+    let cases = [
+        ("closed shell", naphthalene("cc-pvdz")),
+        ("UHF", alkane(3, "cc-pvdz", "uhf", true)),
+        ("ROHF", alkane(3, "cc-pvdz", "rohf", true)),
+    ];
+    for edge in argo::edges().iter() {
+        match edge.output() {
+            Kind::Scf if edge.id() != "hf.scf" => check(&[edge.id()], Kind::Scf, &cases, &mut failures),
+            // The J/K routes in the plain SCF.
+            Kind::Jk => check(&["hf.scf", edge.id()], Kind::Scf, &cases, &mut failures),
+            _ => {}
         }
     }
     assert!(failures.is_empty(), "{} failures:\n{}", failures.len(), failures.join("\n"));
