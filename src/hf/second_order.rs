@@ -641,17 +641,18 @@ fn build_all(
 /// conjugate gradients then stop at a residual of √‖g‖ ≥ 1% of ‖g‖.
 const SINGLE_GRADIENT: f64 = 1e-4;
 
-/// Newton steps and conjugate gradients per step at most, and the first trust radius.
+/// Newton steps at most, and the first trust radius.
 const NEWTON_STEPS: usize = 64;
-const CG_STEPS: usize = 30;
 const RADIUS: f64 = 0.5;
 
-/// Part of the gradient below which the share of the determined modes (see [`newton`]) is that of a
-/// zero mode: the grids give it a curvature λ, and it keeps (λ/(λ + μ))² of its gradient there, 1% for
-/// 1e-5 hartree. Without this limit no step changed a share of 1.4e-11 where 1e-11 was asked for
-/// (stretched N₂, triplet ROHF). Where `whole` is the threshold of the accuracy level, 1% of it is that
-/// of soft minima ([`soft_convergence`]).
+/// Part of the gradient below which the share of the determined modes (see [`newton`]) is taken for
+/// that of the others: the Ritz vectors do not separate them better. Where `whole` is the threshold of
+/// the accuracy level, 1% of it is that of soft minima ([`soft_convergence`]).
 const UNDETERMINED: f64 = 0.01;
+
+/// Curvature (hartree, either sign) from which on a mode is told from a zero mode, whose curvature
+/// is an error of the grids.
+const DETERMINED: f64 = -UNSTABLE / 9.0;
 
 /// Second-order SCF from the orbitals `cs` (sets as in [`Determinant`]), until the largest
 /// element of the energy gradient is below `conv`: trust-region Newton steps, each solved by
@@ -679,11 +680,20 @@ const UNDETERMINED: f64 = 0.01;
 /// - The steps solve (A + μ) κ = −g. μ starts at the curvature below which the stability analysis
 ///   tells a mode from an instability (−[`UNSTABLE`]), and falls while the model holds.
 /// - Once the whole gradient is below `whole` (see [`Integrals::Seminumerical`]), only modes with a
-///   curvature of their own are converged on to `conv`. With μ = −[`UNSTABLE`] again, the step is
-///   that of a second solution, (A + μ) κ' = A κ, which is λ/(λ + μ) times κ along a mode of
-///   curvature λ and so leaves undetermined ones where they are. What it takes off the gradient,
-///   A κ', is their share of it still to go, and is what is tested (see [`UNDETERMINED`]). It leads to the stationary point, uphill along
-///   modes of slightly negative curvature, so it is kept if the model holds, not if the energy falls.
+///   curvature of their own ([`DETERMINED`]) are converged on to `conv`, and the others stay where
+///   they are. With μ = −[`UNSTABLE`] again, the conjugate gradients span the space the modes are
+///   found in ([`Path::determined`]). The step goes to the stationary point of the determined ones,
+///   uphill along those of slightly negative curvature, so it is kept if the model holds, not if the
+///   energy falls. Their share of the gradient is what is tested (see [`UNDETERMINED`]).
+///
+/// Valleys almost without curvature are bent: a step along the floor ends on the wall, where the
+/// energy is higher although the floor falls, and a radius small enough to avoid that takes dozens
+/// of steps (iron, issue #26; the Maratos effect of constrained minimization). So a step whose model
+/// is poor is not judged alone but with a second one from where it ends, which leads back to the
+/// floor, against the model of the first (the watchdog technique: Chamberlain, Powell, Lemaréchal,
+/// Pedersen, Math. Program. Study 16, 1 (1982)). The second one is cheap: the wall is steep, so few
+/// conjugate gradients solve for it. If the pair fails too, the shorter step lies on the path
+/// of the first one's conjugate gradients ([`Path::shorter`]) and costs no products.
 pub(super) fn newton(
     ctx: &mut RunCtx,
     det: &Determinant,
@@ -705,33 +715,49 @@ pub(super) fn newton(
     let mut f = det.focks(&built.jk);
     let mut e = det.total(&built.d, &f);
     let mut radius = RADIUS;
+    let mut watch: Option<Watch> = None;
+    // The conjugate gradients' path from these orbitals, after a step along it that failed.
+    let mut known: Option<Path> = None;
+    // What the determined modes had of the gradient before the last step, if that was one along them
+    // and was kept.
+    let mut share = f64::INFINITY;
     for step in 1..=NEWTON_STEPS {
         let t_step = std::time::Instant::now();
         let o = Orbitals::new(cs.iter().collect(), det.nocc, &f);
         let g = o.gradient();
         let gmax = largest(&g);
-        if gmax < conv {
+        if gmax < conv && watch.is_none() {
             return Ok((cs, by_changes.then_some(built)));
         }
         let precond = o.preconditioner();
-        let last = whole.is_some_and(|whole| gmax < whole);
+        let last = watch.is_none() && whole.is_some_and(|whole| gmax < whole);
         let mu = if last { -UNSTABLE } else { shift };
         // What the determined modes may have left of the gradient, and no need to solve for much less.
         let left = conv.max(UNDETERMINED * gmax);
         let enough = if last { 0.1 * left } else { 0.0 };
-        let mut solution = steihaug(ctx, &o, &g, &precond, radius, mu, enough, ints, jk)?;
-        let mut iterations = solution.iterations;
+        let mut solution = match known.take().and_then(|path| path.shorter(radius, &precond)) {
+            Some(step) => step,
+            None => steihaug(ctx, &o, &g, &precond, radius, mu, enough, ints, jk)?,
+        };
+        let iterations = solution.iterations;
+        let before = std::mem::replace(&mut share, f64::INFINITY);
+        let mut now = f64::INFINITY;
         // Whether the step is one to the stationary point of the determined modes.
         let filtered = last && solution.inside;
         if filtered {
-            let rhs = scaled(&solution.a_kappa, -1.0);
-            solution = steihaug(ctx, &o, &rhs, &precond, radius, mu, enough, ints, jk)?;
-            iterations += solution.iterations;
-            if solution.inside && largest(&solution.a_kappa) < left {
+            solution = solution.path.determined(&g, &o);
+            // These steps solve for the share exactly, so what does not shrink is noise of the grids.
+            now = largest(&solution.a_kappa);
+            if now < left || now >= before {
                 return Ok((cs, Some(built)));
             }
+            let length = norm(&solution.kappa, &precond);
+            if length > radius {
+                let t = radius / length;
+                (solution.kappa, solution.a_kappa) = (scaled(&solution.kappa, t), scaled(&solution.a_kappa, t));
+            }
         }
-        let Step { kappa, a_kappa, inside, .. } = solution;
+        let Step { kappa, a_kappa, inside, path, .. } = solution;
         let model = dot(&g, &kappa) + 0.5 * dot(&kappa, &a_kappa);
         let (trial, dd) = det.step(&cs, &kappa);
         let new = if by_changes {
@@ -751,7 +777,33 @@ pub(super) fn newton(
             e + de,
             t_step.elapsed().as_secs_f64()
         ));
+        #[cfg(test)]
+        tests::STEPS.lock().unwrap().push((det.enuc.to_bits(), step, iterations));
         let length = norm(&kappa, &precond);
+        // The second step of a pair is judged with the first, by the model of the first.
+        if let Some(start) = watch.take() {
+            let ratio = (start.de + de) / start.model;
+            if start.de + de < 0.0 {
+                (cs, built, f, e) = (trial, new, f_new, e + de);
+            } else {
+                (cs, built, f, e) = (start.cs, start.built, start.f, start.e);
+                known = Some(start.path);
+            }
+            if ratio < 0.25 {
+                radius = 0.25 * start.length;
+                if by_changes {
+                    shift = (4.0 * shift).min(-UNSTABLE);
+                }
+            } else if ratio > 0.75 && start.length > 0.9 * radius {
+                radius = (2.0 * radius).min(1.0);
+            }
+            continue;
+        }
+        if !filtered && ratio < 0.75 {
+            watch = Some(Watch { cs, built, f, e, de, model: 2.0 * model, length, path });
+            (cs, built, f, e) = (trial, new, f_new, e + de);
+            continue;
+        }
         let scale = dot(&kappa, &a_kappa) + mu * dot(&kappa, &kappa);
         let holds = (de - 2.0 * model).abs() < 0.75 * scale;
         if if filtered { !holds } else { ratio < 0.25 } {
@@ -767,12 +819,27 @@ pub(super) fn newton(
             }
         }
         if if filtered { holds } else { de < 0.0 } {
+            share = now;
             (cs, built, f, e) = (trial, new, f_new, e + de);
         }
     }
     #[cfg(test)]
     tests::UNCONVERGED.lock().unwrap().push(det.enuc.to_bits());
     Err(format!("second-order SCF did not converge in {NEWTON_STEPS} steps"))
+}
+
+/// Where a step of [`newton`] with a poor model started, while a second one goes on from it.
+struct Watch {
+    cs: Vec<Mat<f64>>,
+    built: Known,
+    f: Vec<Mat<f64>>,
+    e: f64,
+    /// The change of the energy by the first step, and what its model predicted.
+    de: f64,
+    model: f64,
+    /// The length of the first step.
+    length: f64,
+    path: Path,
 }
 
 /// ‖κ‖ in the metric of the preconditioner M.
@@ -784,9 +851,83 @@ fn norm(k: &[Mat<f64>], m: &[Mat<f64>]) -> f64 {
 struct Step {
     kappa: Vec<Mat<f64>>,
     a_kappa: Vec<Mat<f64>>,
-    /// The equations are solved: not stopped at the boundary or by the count of iterations.
+    /// The equations are solved: not stopped at the boundary.
     inside: bool,
     iterations: usize,
+    path: Path,
+}
+
+/// The iterates κ of [`steihaug`] with their Aκ, each longer than the one before (‖κ‖_M). The
+/// solution within a smaller radius lies on the lines between them (from zero on), so a step that
+/// failed is shortened without another product.
+#[derive(Default)]
+struct Path(Vec<(Rotation, Rotation)>);
+
+impl Path {
+    /// The step to where the path leaves the radius; `None` if it does not.
+    fn shorter(self, radius: f64, m: &[Mat<f64>]) -> Option<Step> {
+        let end = self.0.iter().position(|(k, _)| norm(k, m) >= radius)?;
+        let mut path = self.0;
+        path.truncate(end + 1);
+        let (z1, az1) = path.pop().expect("the point outside");
+        let (z, az) = match path.last() {
+            Some((z, az)) => (z.clone(), az.clone()),
+            None => (scaled(&z1, 0.0), scaled(&z1, 0.0)),
+        };
+        let (d, ad) = (axpy(&z1, -1.0, &z), axpy(&az1, -1.0, &az));
+        let tau = to_boundary(&z, &d, m, radius);
+        let (kappa, a_kappa) = (axpy(&z, tau, &d), axpy(&az, tau, &ad));
+        path.push((kappa.clone(), a_kappa.clone()));
+        Some(Step { kappa, a_kappa, inside: false, iterations: 0, path: Path(path) })
+    }
+}
+
+impl Path {
+    /// The Newton step −A⁻¹g along the modes with a curvature of their own, |λ| above
+    /// [`DETERMINED`], and none along the others: the modes are the Ritz vectors of A in the space
+    /// the path spans, so they cost no product.
+    fn determined(self, g: &[Mat<f64>], o: &Orbitals) -> Step {
+        // An orthonormal basis v of the space, with A v: twice Gram–Schmidt, the same on both.
+        let (mut v, mut av): (Vec<Rotation>, Vec<Rotation>) = (Vec::new(), Vec::new());
+        let mut before: Option<&(Rotation, Rotation)> = None;
+        for point in &self.0 {
+            let (mut d, mut ad) = match before {
+                Some((z, az)) => (axpy(&point.0, -1.0, z), axpy(&point.1, -1.0, az)),
+                None => point.clone(),
+            };
+            before = Some(point);
+            let size = dot(&d, &d).sqrt();
+            for _ in 0..2 {
+                for (b, ab) in v.iter().zip(&av) {
+                    let c = -dot(b, &d);
+                    (d, ad) = (axpy(&d, c, b), axpy(&ad, c, ab));
+                }
+            }
+            let left = dot(&d, &d).sqrt();
+            // (Nearly) in the space already: A d would be mostly rounding.
+            if left > 1e-6 * size {
+                v.push(scaled(&d, 1.0 / left));
+                av.push(scaled(&ad, 1.0 / left));
+            }
+        }
+        let a = Mat::from_fn(v.len(), v.len(), |i, j| 0.5 * (dot(&v[i], &av[j]) + dot(&v[j], &av[i])));
+        let (lambda, y) = eigh(&a);
+        let gv: Vec<f64> = v.iter().map(|v| dot(v, g)).collect();
+        let mut c = vec![0.0; v.len()];
+        for (k, &lambda) in lambda.iter().enumerate().filter(|(_, l)| l.abs() > DETERMINED) {
+            let share: f64 = (0..v.len()).map(|i| y[(i, k)] * gv[i]).sum();
+            c.iter_mut().enumerate().for_each(|(i, c)| *c -= y[(i, k)] * share / lambda);
+        }
+        let zero = || o.rotation(|_, _, _| 0.0);
+        let sum = |vs: &[Rotation]| vs.iter().zip(&c).fold(zero(), |sum, (v, &c)| axpy(&sum, c, v));
+        Step { kappa: sum(&v), a_kappa: sum(&av), inside: true, iterations: 0, path: Path::default() }
+    }
+}
+
+/// The τ ≥ 0 with ‖z + τ d‖_M = radius.
+fn to_boundary(z: &[Mat<f64>], d: &[Mat<f64>], m: &[Mat<f64>], radius: f64) -> f64 {
+    let (zz, zd, dd) = (dot(z, &times(z, m)), dot(z, &times(d, m)), dot(d, &times(d, m)));
+    (-zd + (zd * zd + dd * (radius * radius - zz)).max(0.0).sqrt()) / dd
 }
 
 /// Minimizes g·κ + ½ κ·(A + shift)κ within ‖κ‖_M ≤ radius by preconditioned conjugate gradients,
@@ -804,13 +945,9 @@ fn steihaug(
     ints: Integrals,
     jk: &mut JkFn,
 ) -> Result<Step, String> {
-    // The τ ≥ 0 with ‖z + τ d‖_M = radius.
-    let to_boundary = |z: &[Mat<f64>], d: &[Mat<f64>]| {
-        let (zz, zd, dd) = (dot(z, &times(z, m)), dot(z, &times(d, m)), dot(d, &times(d, m)));
-        (-zd + (zd * zd + dd * (radius * radius - zz)).max(0.0).sqrt()) / dd
-    };
     let gn = dot(g, g).sqrt();
     let tol = (gn * gn.sqrt().min(0.5)).max(enough);
+    let mut path = Path::default();
     let mut z = scaled(g, 0.0);
     let mut az = z.clone();
     let mut r = g.to_vec();
@@ -822,20 +959,26 @@ fn steihaug(
     // Single precision while the conjugate gradients stop at a residual of 1% of g or more, far
     // above its errors; the last steps, at small gradients, in double.
     let single = gn >= SINGLE_GRADIENT;
-    for it in 1..=CG_STEPS {
+    // In exact arithmetic they end after as many steps as there are unknowns. Stopped earlier, they
+    // would start again from nothing at the next step.
+    let most = (0..o.sets.len()).map(|s| o.pairs(s).count()).sum::<usize>().max(1);
+    for it in 1..=most {
         let ad = hessian(ctx, o, std::slice::from_ref(&d), ints, single, jk)?.pop().expect("one");
         let dad = dot(&d, &ad) + shift * dot(&d, &d);
         let alpha = ry / dad;
         let z1 = axpy(&z, alpha, &d);
         if dad <= 0.0 || norm(&z1, m) >= radius {
-            let tau = to_boundary(&z, &d);
-            return Ok(Step { kappa: axpy(&z, tau, &d), a_kappa: axpy(&az, tau, &ad), inside: false, iterations: it });
+            let tau = to_boundary(&z, &d, m, radius);
+            let (kappa, a_kappa) = (axpy(&z, tau, &d), axpy(&az, tau, &ad));
+            path.0.push((kappa.clone(), a_kappa.clone()));
+            return Ok(Step { kappa, a_kappa, inside: false, iterations: it, path });
         }
         (z, az) = (z1, axpy(&az, alpha, &ad));
+        path.0.push((z.clone(), az.clone()));
         r = axpy(&r, alpha, &axpy(&ad, shift, &d));
         let solved = dot(&r, &r).sqrt() < tol;
-        if solved || it == CG_STEPS {
-            return Ok(Step { kappa: z, a_kappa: az, inside: solved, iterations: it });
+        if solved || it == most {
+            return Ok(Step { kappa: z, a_kappa: az, inside: solved, iterations: it, path });
         }
         y = over(&r, m);
         let ry1 = dot(&r, &y);
@@ -860,6 +1003,19 @@ pub(super) mod tests {
     pub(super) static STALLS: Mutex<Vec<(u64, usize)>> = Mutex::new(Vec::new());
     /// The molecules (as in [`STALLS`]) of second-order solutions that ran out of steps.
     pub(super) static UNCONVERGED: Mutex<Vec<u64>> = Mutex::new(Vec::new());
+
+    /// The molecule (as in [`STALLS`]), the number within its run and the Hessian products of every
+    /// second-order step.
+    pub(super) static STEPS: Mutex<Vec<(u64, usize, usize)>> = Mutex::new(Vec::new());
+
+    /// The second-order steps of the longest run for the molecule of nuclear repulsion `enuc` since
+    /// the last call, and the Hessian products of all runs.
+    pub(in crate::hf) fn steps_made(enuc: f64) -> (usize, usize) {
+        let mut steps = STEPS.lock().unwrap();
+        let of_it: Vec<_> = steps.iter().filter(|s| s.0 == enuc.to_bits()).copied().collect();
+        steps.retain(|s| s.0 != enuc.to_bits());
+        (of_it.iter().map(|s| s.1).max().unwrap_or(0), of_it.iter().map(|s| s.2).sum())
+    }
 
     /// `run` with DIIS declared stalled at iteration `stall` for the molecule of nuclear repulsion
     /// `enuc`, and how many of its second-order solutions ran out of steps.

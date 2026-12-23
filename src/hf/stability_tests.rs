@@ -187,6 +187,78 @@ fn minima_behind_a_low_barrier_are_left_on_every_route() {
     assert!(failures.is_empty(), "{} failures:\n{}", failures.len(), failures.join("\n"));
 }
 
+/// Issue #26: second-order steps do not creep along a bent valley almost without curvature, on any
+/// route.
+#[test]
+#[cfg_attr(not(feature = "slow-tests"), ignore = "slow")]
+fn flat_valleys_take_few_second_order_steps_on_every_route() {
+    // In no other test (see `steps_made`).
+    let request = crate::input::parse("uhf/def2-svp\n- energy\n0 5\nFe 0 0 0\nHe 0 0 21\n").unwrap();
+    let enuc = request.molecule.nuclear_repulsion();
+    let mut failures = Vec::new();
+    for edge in crate::edges().iter().filter(|e| [Kind::Jk, Kind::Scf].contains(&e.output())) {
+        for accuracy in [Accuracy::Spectroscopic, Accuracy::Chemical] {
+            let route = Route { force: &[edge.id()], memory: 4 << 30, fitting: true, ..Route::at(accuracy) };
+            let t = std::time::Instant::now();
+            let Some(out) = route.solve(&request, Kind::Scf) else { continue };
+            let (steps, products) = super::second_order::tests::steps_made(enuc);
+            let (ok, found) = match out.map(|s| s.value) {
+                // Fitting changes the energy by about 1e-4.
+                Ok(Value::Scf(r)) => ((r.energy + 1265.115).abs() < 1e-3, format!("E={:.8}", r.energy)),
+                Ok(_) => unreachable!(),
+                Err(e) => (false, e),
+            };
+            let line = format!(
+                "{} {accuracy:?}: {found}, {steps} steps at once, {products} products, {:.1} s",
+                edge.id(),
+                t.elapsed().as_secs_f64()
+            );
+            println!("RESULT {line}");
+            // Without the second step of a pair (see `newton`) up to 56, or they ran out.
+            if !ok || steps > 40 {
+                failures.push(line);
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{} failures:\n{}", failures.len(), failures.join("\n"));
+}
+
+/// Issue #22: DIIS converges in basis sets with nearly dependent functions, which enlarge the errors of
+/// J and K in the commutator, without second-order steps on any route.
+#[test]
+#[cfg_attr(not(feature = "slow-tests"), ignore = "slow")]
+fn diis_converges_with_nearly_dependent_functions_on_every_route() {
+    let text = include_str!("../../tests/perf/acenes/benzene-cc-pvtz-energy/argo.inp").replace("cc-pvtz", "def2-tzvpp");
+    let request = crate::input::parse(&text).unwrap();
+    let enuc = request.molecule.nuclear_repulsion();
+    let mut failures = Vec::new();
+    for edge in crate::edges().iter().filter(|e| [Kind::Jk, Kind::Scf].contains(&e.output())) {
+        // Where the errors are largest. (The slowest routes take minutes at each level.)
+        for accuracy in [Accuracy::Screening] {
+            let route = Route { force: &[edge.id()], memory: 16 << 30, fitting: true, ..Route::at(accuracy) };
+            let t = std::time::Instant::now();
+            let Some(out) = route.solve(&request, Kind::Scf) else { continue };
+            let (steps, products) = super::second_order::tests::steps_made(enuc);
+            let (ok, found) = match out.map(|s| s.value) {
+                // Fitting changes the energy by about 1e-4 per atom at most.
+                Ok(Value::Scf(r)) => ((r.energy + 230.785710).abs() < 1e-3, format!("E={:.8}", r.energy)),
+                Ok(_) => unreachable!(),
+                Err(e) => (false, e),
+            };
+            let line = format!(
+                "{} {accuracy:?}: {found}, {steps} steps at once, {products} products, {:.1} s",
+                edge.id(),
+                t.elapsed().as_secs_f64()
+            );
+            println!("RESULT {line}");
+            if !ok || steps > 0 {
+                failures.push(line);
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{} failures:\n{}", failures.len(), failures.join("\n"));
+}
+
 /// Issue #2: the Hessian of stretched N₂ on every route, whatever the planner would choose.
 #[test]
 fn hessians_with_a_zero_mode_agree_on_every_route() {

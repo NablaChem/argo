@@ -102,11 +102,15 @@ pub fn exchange_time(points: f64, n: f64, natm: f64, pair_work: f64) -> f64 {
 /// that of a whole density.
 pub fn build(t: &ExchangeGrid, d: &Mat<f64>, ctx: &RunCtx, full: f64) -> Mat<f64> {
     let grid = t.grid(ctx.tolerance() >= COARSE_TOLERANCE);
-    // For a change of the density the threshold follows its size, down to a hundredth of the
-    // SCF's: with a fixed one the last changes were left out and the SCF stalled.
-    let conv = ctx.accuracy().scf_gradient();
-    let threshold = (full * super::linalg::max_abs(d)).clamp((0.01 * conv).min(full), full);
-    exchange(t, grid, d, threshold)
+    exchange(t, grid, d, full * share(d))
+}
+
+/// The part of the screening threshold of a whole density that builds for `d`, a change of it, use:
+/// its size, without a lower limit. What is left out then vanishes with the change. With a limit (a
+/// hundredth of the SCF's threshold) the Fock matrix depended on the way to the density, by an error
+/// that nearly dependent functions enlarge in the commutator, and DIIS stalled there (issue #22).
+fn share(d: &Mat<f64>) -> f64 {
+    super::linalg::max_abs(d).min(1.0)
 }
 
 /// J of a symmetric density: d_P = Σ (P|μν) D_μν, J_μν = Σ_P (μν|P) (V⁻¹ d)_P, over the
@@ -441,6 +445,23 @@ mod tests {
         assert!(error(&k, &exact, &d).abs() < 1e-7);
         let minus = exchange(&t, &t.grids[0], &(&d * Scale(-0.5)), 1e-12);
         assert!(super::super::linalg::max_abs(&(minus + &k * Scale(0.5))) < 1e-10);
+    }
+
+    /// K of a change of the density is as many times smaller as the change, however small it is.
+    #[test]
+    fn exchange_of_a_change_is_linear_in_it() {
+        let (mol, basis, d, _) = case(WATER, "cc-pvdz");
+        for accuracy in [Accuracy::Chemical, Accuracy::Screening] {
+            let t = on_grids(&mol, &basis, &specs(accuracy), value_cutoff(accuracy));
+            let d = &d * Scale(1.0 / super::super::linalg::max_abs(&d));
+            let k = |d: &Mat<f64>| exchange(&t, &t.grids[0], d, threshold(accuracy) * share(d));
+            let whole = k(&d);
+            // Powers of two: no rounding, on which it could depend whether a pair is left out.
+            for size in [7, 14, 20].map(|n| 0.5f64.powi(n)) {
+                let worst = super::super::linalg::max_abs(&(k(&(&d * Scale(size))) * Scale(1.0 / size) - &whole));
+                assert!(worst < 1e-10, "{accuracy:?} {size:e}: {worst:e}");
+            }
+        }
     }
 
     /// The fine grids keep their level's error budget per atom, the coarse ones, used
