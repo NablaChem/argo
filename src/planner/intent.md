@@ -56,6 +56,10 @@ an estimate, such as Schwarz-screened shell pairs (O(n²)), to obtain the number
 integrals. Probes become part of the shapes of the given nodes (`Shape::Basis` carries the screened
 pair work), so every cost model sees the same numbers.
 
+**Planning takes less than 0.1 s, for any input.** Estimates only have to rank the routes and give a rough
+time. No probe may build or diagonalize a matrix of the basis size or evaluate a grid: what would need
+that is guessed from the geometry and the exponents (as `eri_grid::refined` does).
+
 **Only cost models are called.** The planner walks back from the target and calls `estimate` with
 predicted shapes. It never runs an algorithm to find out its cost.
 

@@ -3,8 +3,6 @@
 //! computed again by every build), shell pairs for the potential integrals, and two grids: a fine
 //! one for the density and a coarse one for its small changes.
 
-use std::sync::{Arc, OnceLock};
-
 use faer::linalg::solvers::Solve;
 use faer::{Mat, Scale, Side};
 
@@ -222,7 +220,7 @@ impl ExchangeGrid {
         let (atoms, charges) = (&mol.coords_bohr, mol.charges());
         let grids = specs
             .iter()
-            .map(|&spec| fit_or_refine(atoms, &charges, spec, basis, &extents, &x).1?.corrected(&s, &x))
+            .map(|&spec| fit_or_refine(atoms, &charges, spec, basis, &extents, &x)?.corrected(&s, &x))
             .collect::<Result<_, _>>()?;
         let fine_builds = fine_builds(&charges);
         Ok(ExchangeGrid { basis: basis.clone(), extents, pairs, partners, grids, change: f64::INFINITY, fine_builds })
@@ -288,7 +286,7 @@ struct Fitting {
 
 /// The grid of `spec`, or one with more directions if that does not fit the basis set: nearly
 /// dependent functions enlarge the error of the few directions of the coarse grid (rings in
-/// def2-TZVPP: 0.4, and 0.02 with the next rules; issue #19). Also all grids tried, that one last.
+/// def2-TZVPP: 0.4, and 0.02 with the next rules; issue #19).
 fn fit_or_refine(
     atoms: &[[f64; 3]],
     charges: &[u32],
@@ -296,17 +294,17 @@ fn fit_or_refine(
     basis: &Basis,
     extents: &Extents,
     x: &Mat<f64>,
-) -> (Vec<Spec>, Result<Fitting, String>) {
+) -> Result<Fitting, String> {
     let reach = basis.reach();
     let fit = |spec| fit(Grid::around(atoms, charges, spec, &reach), basis, extents, x);
-    let mut tried = vec![spec];
+    let mut spec = spec;
     let mut fitted = fit(spec);
-    while fitted.is_err() && tried.len() <= REFINEMENTS {
-        let Some(finer) = tried[tried.len() - 1].finer() else { break };
-        tried.push(finer);
-        fitted = fit(finer);
+    for _ in 0..REFINEMENTS {
+        let Some(finer) = spec.finer().filter(|_| fitted.is_err()) else { break };
+        spec = finer;
+        fitted = fit(spec);
     }
-    (tried, fitted)
+    fitted
 }
 
 fn refused(off: f64) -> String {
@@ -339,53 +337,53 @@ impl Fitting {
     }
 }
 
-/// The coarse grid that a molecule gets in a basis set, found when an estimate first asks. Whether
-/// it is refined depends on the molecule's orientation, too (benzene in def2-TZVPP: its overlap is
-/// off by 0.31 along the axes and by 0.09 to 0.17 turned), so only the overlap on the grid
-/// tells. That takes less than an iteration of any SCF.
-#[derive(Clone)]
-pub struct CoarseGrid(Arc<(Basis, OnceLock<Vec<Spec>>)>);
-
-impl std::fmt::Debug for CoarseGrid {
-    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-        write!(f, "CoarseGrid({:?})", self.0.1.get())
-    }
+/// Whether the coarse grid will probably be refined ([`fit_or_refine`]), guessed in no time for the
+/// planner: if an atom has a ring's worth of atoms around it in a plane along two of the axes, all with
+/// wide functions. The few directions of the coarse grid suit such a plane badly; turned out of it, the same ring
+/// is integrated well. Measured (error of the overlap, limit 0.25): benzene to anthracene,
+/// halogenated benzenes and benzyl are above it with exponents down to 0.10 (def2-TZVP, def2-TZVPP,
+/// cc-pVQZ: 0.25 to 0.67; only C₆Cl₆ stays below, 0.15 to 0.22) and with diffuse functions (0.27 to 1.03),
+/// but not with 0.12 (cc-pVTZ: at most 0.16). Molecules without rings, or with rings along no axes, are
+/// below it. Missed: butadiene and pyrrole in 6-31++G**, and turned rings in aug-cc-pVDZ. A miss makes
+/// builds on the coarse grid look about twice as cheap.
+fn refined(charges: &[u32], atoms: &[[f64; 3]], widest: &[f64]) -> bool {
+    /// Largest smallest exponent of the atoms.
+    const WIDE: f64 = 0.11;
+    /// Atoms of a ring around one of them.
+    const RING: usize = 5;
+    /// Distance across a ring, and from its plane, at most (bohr).
+    const ACROSS: f64 = 6.0;
+    const FLAT: f64 = 0.1;
+    let wide: Vec<&[f64; 3]> =
+        (0..atoms.len()).filter(|&a| charges[a] > 2 && widest[a] <= WIDE).map(|a| &atoms[a]).collect();
+    wide.iter().any(|a| {
+        let mut flat = [0; 3];
+        for b in &wide {
+            let d: [f64; 3] = std::array::from_fn(|k| (a[k] - b[k]).abs());
+            if d.iter().map(|x| x * x).sum::<f64>() < ACROSS * ACROSS {
+                (0..3).filter(|&k| d[k] < FLAT).for_each(|k| flat[k] += 1);
+            }
+        }
+        // The atom itself is counted, too.
+        flat.iter().any(|&n| n > RING)
+    })
 }
 
-impl PartialEq for CoarseGrid {
-    fn eq(&self, other: &CoarseGrid) -> bool {
-        Arc::ptr_eq(&self.0, &other.0)
+/// Expected points of the coarse and of the fine grid of an accuracy level, and of all grids tried
+/// to set them up. The shapes are those of the molecule and its orbital basis.
+pub fn expected_points(accuracy: Accuracy, molecule: &Shape, basis: &Shape) -> Option<([usize; 2], usize)> {
+    let (Shape::Molecule { charges, atoms, .. }, Shape::Basis { reach, widest, .. }) = (molecule, basis) else {
+        return None;
+    };
+    let [first, fine] = specs(accuracy);
+    let fine = points(&fine, charges, reach);
+    let mut coarse = points(&first, charges, reach);
+    let mut tried = coarse;
+    if let Some(finer) = first.finer().filter(|_| refined(charges, atoms, widest)) {
+        coarse = points(&finer, charges, reach);
+        tried += coarse;
     }
-}
-
-impl CoarseGrid {
-    pub fn new(basis: &Basis) -> CoarseGrid {
-        CoarseGrid(Arc::new((basis.clone(), OnceLock::new())))
-    }
-
-    /// The grids tried, the one that is used last.
-    fn tried(&self, charges: &[u32], ctx: &PlanCtx) -> &[Spec] {
-        let (basis, tried) = &*self.0;
-        tried.get_or_init(|| {
-            let mut atoms = vec![[0.0; 3]; charges.len()];
-            basis.shells.iter().for_each(|s| atoms[s.atom] = s.center);
-            // Both levels have the same coarse grid.
-            let [coarse, _] = specs(Accuracy::Chemical);
-            ctx.install((basis.nbf * basis.nbf * 8) as u64, || {
-                let extents = Extents::new(basis, value_cutoff(Accuracy::Chemical));
-                let x = super::independent(&super::overlap(basis));
-                fit_or_refine(&atoms, charges, coarse, basis, &extents, &x).0
-            })
-        })
-    }
-
-    /// Expected points of the coarse and of the fine grid of an accuracy level, and of all grids tried
-    /// to set them up.
-    pub fn points(&self, accuracy: Accuracy, charges: &[u32], reach: &[f64], ctx: &PlanCtx) -> ([usize; 2], usize) {
-        let coarse: Vec<usize> = self.tried(charges, ctx).iter().map(|s| points(s, charges, reach)).collect();
-        let fine = points(&specs(accuracy)[1], charges, reach);
-        ([coarse[coarse.len() - 1], fine], coarse.iter().sum::<usize>() + fine)
-    }
+    Some(([coarse, fine], tried + fine))
 }
 
 /// Function values times the weights of the points.
@@ -415,7 +413,15 @@ const SECONDS_PER_VALUE: f64 = 2.5e-8;
 const POINTS_LEFT: f64 = 0.9;
 
 fn points(spec: &Spec, charges: &[u32], reach: &[f64]) -> usize {
-    let atoms = charges.iter().zip(reach).map(|(&z, &r)| spec.atom_points(z as usize, r));
+    // Most atoms are alike: one atomic grid for all of a kind.
+    let mut kinds: Vec<((u32, f64), usize)> = Vec::new();
+    let atoms = charges.iter().zip(reach).map(|(&z, &r)| {
+        kinds.iter().find(|k| k.0 == (z, r)).map(|k| k.1).unwrap_or_else(|| {
+            let n = spec.atom_points(z as usize, r);
+            kinds.push(((z, r), n));
+            n
+        })
+    });
     (POINTS_LEFT * atoms.sum::<usize>() as f64) as usize
 }
 
@@ -446,8 +452,8 @@ impl Edge for EriDfGrid {
 
     fn variants(&self, inputs: &[&Shape], ctx: &mut PlanCtx) -> Vec<(Estimate, Shape)> {
         let [
-            Shape::Molecule { natm, charges, .. },
-            Shape::Basis { nbf, screened_pair_work, screened_pair_functions, reach, coarse, .. },
+            molecule @ Shape::Molecule { natm, charges, .. },
+            basis @ Shape::Basis { nbf, screened_pair_work, screened_pair_functions, .. },
             Shape::Basis { nbf: naux, work: aux_work, .. },
         ] = inputs
         else {
@@ -457,7 +463,7 @@ impl Edge for EriDfGrid {
             return Vec::new();
         }
         let (n, na) = (*nbf as f64, *naux as f64);
-        let (grids, setup) = coarse.points(ctx.accuracy(), charges, reach, ctx);
+        let Some((grids, setup)) = expected_points(ctx.accuracy(), molecule, basis) else { return Vec::new() };
         let total = (screened_pair_functions * na) as usize;
         let mut out: Vec<(Estimate, Shape)> = Vec::new();
         // Two grids, or the fine one for every build; the J/K builder's estimate tells them apart.

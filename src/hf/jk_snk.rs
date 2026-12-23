@@ -457,6 +457,7 @@ mod tests {
             ("water", WATER.to_string(), "cc-pvdz", 1),
             ("benzene", acene("benzene"), "def2-tzvpp", 1),
             ("turned benzene", turned.join("\n"), "def2-tzvpp", 1),
+            ("benzene", acene("benzene"), "cc-pvtz", 1),
             ("naphthalene", acene("naphthalene"), "def2-tzvpp", 1),
             ("HBr", "Br 0 0 0\nH 0 0 1.414".into(), "def2-svp", 2),
             ("Br2", "Br 0 0 0\nBr 0 0 2.28".into(), "def2-tzvp", 2),

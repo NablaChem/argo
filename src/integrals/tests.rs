@@ -282,3 +282,36 @@ fn grid_reach_follows_the_exponents_of_the_basis() {
     assert!((reach[0] - 20.0).abs() < 1e-12 && reach[1] == reach[0], "{reach:?}");
     assert!((reach[2] - 2.0).abs() < 1e-12, "{reach:?}");
 }
+
+/// The tabulated sums over significant pairs are those of a loop over all primitive pairs.
+#[test]
+fn pair_sums_are_those_of_all_primitive_pairs() {
+    use super::recur::ncart;
+    let text = std::fs::read_to_string("tests/perf/peptides/gly4-cc-pvdz-energy/argo.inp").unwrap();
+    let mol = crate::input::parse(&text).unwrap().molecule;
+    for name in ["cc-pvdz", "def2-tzvpp", "6-31g*:cart", super::basis::JKFIT] {
+        let basis = Basis::new(&mol, name).unwrap();
+        let (mut work, mut functions, mut hermite, mut all) = (0.0, 0.0, 0.0, 0.0);
+        for (ia, a) in basis.shells.iter().enumerate() {
+            for b in &basis.shells[..=ia] {
+                let r2: f64 = (0..3).map(|k| (a.center[k] - b.center[k]).powi(2)).sum();
+                let exponents = (0..a.nprim())
+                    .flat_map(|i| (0..b.nprim()).map(move |j| (i, j)))
+                    .map(|(i, j)| a.exps[i] * b.exps[j] / (a.exps[i] + b.exps[j]) * r2 - (a.cmax(i) * b.cmax(j)).ln());
+                let exponents: Vec<f64> = exponents.collect();
+                let n = exponents.iter().filter(|&&e| e < 23.0).count();
+                work += (n * ncart(a.l) * ncart(b.l)) as f64;
+                functions += if n > 0 { (a.nfunc() * b.nfunc()) as f64 } else { 0.0 };
+                let kept = exponents.iter().filter(|&&e| e <= super::recur::PAIR_CUTOFF).count();
+                hermite += kept as f64 * (super::recur::ncum(a.l + b.l + 1) as f64).powf(0.6);
+                all += (exponents.len() * ncart(a.l) * ncart(b.l)) as f64;
+            }
+        }
+        let sums = basis.pair_sums();
+        for (sum, loops) in
+            [(sums.work, work), (sums.functions, functions), (sums.hermite, hermite), (basis.pair_work(), all)]
+        {
+            assert!((sum / loops - 1.0).abs() < 1e-9, "{name}: {sum} {loops}");
+        }
+    }
+}

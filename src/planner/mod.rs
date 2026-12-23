@@ -17,7 +17,6 @@ use serde_json::{Value as Json, json};
 use crate::hf::ScfResult;
 use crate::input::{Molecule, Reference};
 use crate::integrals::Basis;
-use crate::integrals::eri_grid::CoarseGrid;
 
 pub use execute::RunCtx;
 pub use solve::{NoPlan, Outcome, Plan, PlanCtx, Planner, Step, Trace};
@@ -122,6 +121,8 @@ pub enum Shape {
         reference: Reference,
         /// Nuclear charge of every atom.
         charges: Vec<u32>,
+        /// Position of every atom (bohr).
+        atoms: Vec<[f64; 3]>,
     },
     /// Basis functions on the atoms; `pair_work` measures the cost of all two-electron
     /// integrals, `screened_pair_work` that of the significant ones.
@@ -135,12 +136,12 @@ pub enum Shape {
         pair_work: f64,
         screened_pair_work: f64,
         screened_pair_functions: f64,
-        /// Work measure of exact J without four-index integrals (`Basis::hermite_work`).
+        /// Work measure of exact J without four-index integrals (`PairSums::hermite`).
         hermite_work: f64,
         /// Per atom: how far its integration grid must extend (bohr, `Basis::reach`).
         reach: Vec<f64>,
-        /// The coarse grid of seminumerical exchange that fits the basis set.
-        coarse: CoarseGrid,
+        /// Per atom: its smallest exponent.
+        widest: Vec<f64>,
     },
     Mat {
         n: usize,
@@ -286,19 +287,23 @@ impl Value {
                 multiplicity: m.multiplicity,
                 reference: m.reference,
                 charges: m.charges(),
+                atoms: m.coords_bohr.clone(),
             },
-            Value::Basis(b) => Shape::Basis {
-                coarse: CoarseGrid::new(b),
-                reach: b.reach(),
-                nbf: b.nbf,
-                nshell: b.shells.len(),
-                lmax: b.lmax(),
-                work: b.work(),
-                pair_work: b.pair_work(),
-                screened_pair_work: b.screened_pair_work(),
-                screened_pair_functions: b.screened_pair_functions(),
-                hermite_work: b.hermite_work(),
-            },
+            Value::Basis(b) => {
+                let pairs = b.pair_sums();
+                Shape::Basis {
+                    widest: b.widest(),
+                    reach: b.reach(),
+                    nbf: b.nbf,
+                    nshell: b.shells.len(),
+                    lmax: b.lmax(),
+                    work: b.work(),
+                    pair_work: b.pair_work(),
+                    screened_pair_work: pairs.work,
+                    screened_pair_functions: pairs.functions,
+                    hermite_work: pairs.hermite,
+                }
+            }
             Value::Mat(m) => Shape::Mat { n: m.nrows() },
             Value::Eri(Eri::S8Packed(v)) => {
                 let npair = ((8 * v.len() + 1) as f64).sqrt() as usize / 2;

@@ -171,6 +171,11 @@ impl Shell {
         &self.coefs[c * self.exps.len()..(c + 1) * self.exps.len()]
     }
 
+    /// Whether two shells differ in nothing but their place.
+    fn same(&self, o: &Shell) -> bool {
+        (self.l, self.pure, self.nctr) == (o.l, o.pure, o.nctr) && self.exps == o.exps && self.coefs == o.coefs
+    }
+
     /// Largest coefficient magnitude of primitive i over the contractions.
     pub fn cmax(&self, i: usize) -> f64 {
         (0..self.nctr).map(|c| self.coef(c)[i].abs()).fold(0.0, f64::max)
@@ -189,28 +194,32 @@ impl Basis {
     pub fn new(mol: &Molecule, name: &str) -> Result<Self, String> {
         let (text, pure) = lookup(name)?;
         let name = name.to_string();
+        let mut elements: Vec<(&str, Vec<Shell>)> = Vec::new();
         let mut shells = Vec::new();
         let mut nbf = 0;
         for (atom, (symbol, center)) in mol.symbols.iter().zip(&mol.coords_bohr).enumerate() {
-            let raw = element_shells(text, symbol);
-            if raw.is_empty() {
+            let known = elements.iter().position(|(s, _)| s == symbol).unwrap_or_else(|| {
+                elements.push((symbol, atom_shells(text, symbol, pure)));
+                elements.len() - 1
+            });
+            if elements[known].1.is_empty() {
                 return Err(format!("basis set '{name}' has no functions for {symbol}"));
             }
-            for (l, exps, columns) in raw {
-                // Drop primitives that no contraction uses.
-                let used: Vec<usize> = (0..exps.len()).filter(|&i| columns.iter().any(|c| c[i] != 0.0)).collect();
-                let exps: Vec<f64> = used.iter().map(|&i| exps[i]).collect();
-                let mut coefs = Vec::with_capacity(exps.len() * columns.len());
-                for col in &columns {
-                    let col: Vec<f64> = used.iter().map(|&i| col[i]).collect();
-                    coefs.extend(normalize(l, &exps, &col));
-                }
-                let nctr = columns.len();
-                shells.push(Shell { l, atom, center: *center, exps, nctr, coefs, pure, start: nbf });
-                nbf += nctr * nfn(l, pure);
+            for shell in &elements[known].1 {
+                shells.push(Shell { atom, center: *center, start: nbf, ..shell.clone() });
+                nbf += shell.nfunc();
             }
         }
         Ok(Basis { name, shells, nbf })
+    }
+
+    /// Smallest exponent on each atom (infinite without functions).
+    pub fn widest(&self) -> Vec<f64> {
+        let mut widest = vec![f64::INFINITY; self.shells.iter().map(|s| s.atom + 1).max().unwrap_or(0)];
+        for s in &self.shells {
+            widest[s.atom] = s.exps.iter().copied().fold(widest[s.atom], f64::min);
+        }
+        widest
     }
 
     /// How far from each atom its integration grid must extend (bohr), from the exponents: to where
@@ -220,11 +229,9 @@ impl Basis {
         /// α r² at the end of the grid. 4 leaves grid errors of 1e-7 hartree per atom for exponents
         /// of 0.002 and 0.01, 2.4 leaves 5e-6 (H₄ and LiH, issue #15).
         const DECAY: f64 = 4.0;
-        let natm = self.shells.iter().map(|s| s.atom + 1).max().unwrap_or(0);
-        let mut own = vec![([0.0; 3], 0.0f64); natm];
+        let mut own: Vec<([f64; 3], f64)> = self.widest().iter().map(|e| ([0.0; 3], (DECAY / e).sqrt())).collect();
         for s in &self.shells {
-            let widest = s.exps.iter().copied().fold(f64::INFINITY, f64::min);
-            own[s.atom] = (s.center, own[s.atom].1.max((DECAY / widest).sqrt()));
+            own[s.atom].0 = s.center;
         }
         let near =
             |a: &[f64; 3], b: &[f64; 3], r: f64| (0..3).map(|k| (a[k] - b[k]).powi(2)).sum::<f64>() < 4.0 * r * r;
@@ -267,69 +274,141 @@ impl Basis {
     /// Work measure for two-electron integrals: Σ over shell pairs a ≥ b of primitive pairs times
     /// Cartesian function pairs. ERI cost grows with its square.
     pub fn pair_work(&self) -> f64 {
-        let w: Vec<f64> = self.shells.iter().map(|s| (s.nprim() * ncart(s.l)) as f64).collect();
-        let mut sum = 0.0;
-        for a in 0..w.len() {
-            for b in 0..=a {
-                sum += w[a] * w[b];
+        let squares: f64 = self.shells.iter().map(|s| ((s.nprim() * ncart(s.l)) as f64).powi(2)).sum();
+        0.5 * (self.work().powi(2) + squares)
+    }
+
+    /// Sums over the significant primitive pairs, for the cost estimates of the planner. They depend
+    /// only on the two elements and the distance of the atoms, so they are tabulated once per pair of
+    /// elements: planning must take no noticeable time (issue #28).
+    pub fn pair_sums(&self) -> PairSums {
+        let natm = self.shells.iter().map(|s| s.atom + 1).max().unwrap_or(0);
+        let mut on: Vec<Vec<&Shell>> = vec![Vec::new(); natm];
+        self.shells.iter().for_each(|s| on[s.atom].push(s));
+        // Atoms with the same functions.
+        let mut kinds: Vec<&[&Shell]> = Vec::new();
+        let mut atoms: Vec<(usize, [f64; 3])> = Vec::new();
+        for shells in on.iter().filter(|s| !s.is_empty()) {
+            let same = |k: &&[&Shell]| k.len() == shells.len() && k.iter().zip(shells).all(|(a, b)| a.same(b));
+            let kind = kinds.iter().position(same).unwrap_or_else(|| {
+                kinds.push(shells);
+                kinds.len() - 1
+            });
+            atoms.push((kind, shells[0].center));
+        }
+        let tables: Vec<Vec<PairTable>> =
+            (0..kinds.len()).map(|a| (0..=a).map(|b| PairTable::new(kinds[a], kinds[b])).collect()).collect();
+        let mut sum = [0.0; 3];
+        let mut add = |t: [f64; 3]| (0..3).for_each(|k| sum[k] += t[k]);
+        for (i, (a, x)) in atoms.iter().enumerate() {
+            for (b, y) in &atoms[..i] {
+                let r2 = (0..3).map(|k| (x[k] - y[k]).powi(2)).sum();
+                add(tables[*a.max(b)][*a.min(b)].at(r2));
             }
         }
-        sum
+        for (k, shells) in kinds.iter().enumerate() {
+            let count = atoms.iter().filter(|a| a.0 == k).count() as f64;
+            for (i, a) in shells.iter().enumerate() {
+                for b in &shells[..=i] {
+                    add(PairTable::new(&[a], &[b]).at(0.0).map(|t| t * count));
+                }
+            }
+        }
+        PairSums { work: sum[0], functions: sum[1], hermite: sum[2] }
+    }
+
+    /// [`PairSums::work`].
+    pub fn screened_pair_work(&self) -> f64 {
+        self.pair_sums().work
+    }
+
+    /// [`PairSums::functions`].
+    pub fn screened_pair_functions(&self) -> f64 {
+        self.pair_sums().functions
+    }
+
+    /// [`PairSums::hermite`].
+    pub fn hermite_work(&self) -> f64 {
+        self.pair_sums().hermite
     }
 }
 
-impl Basis {
+/// Sums over shell pairs a ≥ b, see [`Basis::pair_sums`].
+#[derive(Clone, Copy, Debug)]
+pub struct PairSums {
     /// Like [`Basis::pair_work`], over the primitive pairs whose Gaussian product prefactor
     /// exceeds 10⁻¹⁰: the pairs that survive integral screening.
-    pub fn screened_pair_work(&self) -> f64 {
-        self.screened_pairs().0
-    }
-
-    /// Function pairs (a ≥ b shells) of the shell pairs with a significant primitive pair.
-    pub fn screened_pair_functions(&self) -> f64 {
-        self.screened_pairs().1
-    }
-
-    /// Work measure of exact J in Hermite functions (`coulomb.rs`): Σ over primitive pairs of
-    /// (their Hermite functions)^0.6. Fitted to single builds, see
+    pub work: f64,
+    /// Function pairs of the shell pairs with such a primitive pair.
+    pub functions: f64,
+    /// Work measure of exact J in Hermite functions (`coulomb.rs`): Σ over the primitive pairs it
+    /// keeps of (their Hermite functions)^0.6. Fitted to single builds, see
     /// `hf/scf_grid_refined.rs`.
-    pub fn hermite_work(&self) -> f64 {
-        let mut sum = 0.0;
-        for (ia, a) in self.shells.iter().enumerate() {
-            for b in &self.shells[..=ia] {
-                let r2: f64 = (0..3).map(|k| (a.center[k] - b.center[k]).powi(2)).sum();
-                let pairs = (a.exps.iter().enumerate())
-                    .flat_map(|(i, &ea)| b.exps.iter().enumerate().map(move |(j, &eb)| (i, j, ea * eb / (ea + eb))))
-                    .filter(|&(i, j, mu)| mu * r2 - (a.cmax(i) * b.cmax(j)).ln() <= super::recur::PAIR_CUTOFF)
-                    .count();
-                sum += pairs as f64 * (super::recur::ncum(a.l + b.l + 1) as f64).powf(0.6);
-            }
-        }
-        sum
-    }
+    pub hermite: f64,
+}
 
-    fn screened_pairs(&self) -> (f64, f64) {
-        let mut sum = 0.0;
-        let mut functions = 0.0;
-        for (ia, a) in self.shells.iter().enumerate() {
-            for b in &self.shells[..=ia] {
-                let r2: f64 = (0..3).map(|k| (a.center[k] - b.center[k]).powi(2)).sum();
-                let mut n = 0usize;
-                for (i, &ea) in a.exps.iter().enumerate() {
-                    for (j, &eb) in b.exps.iter().enumerate() {
-                        if ea * eb / (ea + eb) * r2 - (a.cmax(i) * b.cmax(j)).ln() < 23.0 {
-                            n += 1;
-                        }
+/// The terms of [`PairSums`] of the shells of two atoms, as steps in their squared distance.
+struct PairTable {
+    /// (r², work, functions, Hermite work): ascending in r², the sums of all terms that end at this r² or
+    /// beyond it.
+    steps: Vec<(f64, [f64; 3])>,
+}
+
+impl PairTable {
+    fn new(a: &[&Shell], b: &[&Shell]) -> PairTable {
+        /// −ln of the smallest significant prefactor.
+        const SIGNIFICANT: f64 = 23.0;
+        let largest = |s: &Shell| (0..s.nprim()).map(|i| s.cmax(i).ln()).collect::<Vec<f64>>();
+        let b: Vec<(&Shell, Vec<f64>)> = b.iter().map(|s| (*s, largest(s))).collect();
+        let mut steps = Vec::new();
+        for a in a {
+            let la = largest(a);
+            for (b, lb) in &b {
+                let work = (ncart(a.l) * ncart(b.l)) as f64;
+                let hermite = (super::recur::ncum(a.l + b.l + 1) as f64).powf(0.6);
+                let mut last = f64::NEG_INFINITY;
+                for (ea, ca) in a.exps.iter().zip(&la) {
+                    for (eb, cb) in b.exps.iter().zip(lb) {
+                        // The pair counts up to the distance where μ r² − ln c reaches the cutoff.
+                        let (mu, ln) = (ea * eb / (ea + eb), ca + cb);
+                        let end = (SIGNIFICANT + ln) / mu;
+                        last = last.max(end);
+                        steps.push((end, [work, 0.0, 0.0]));
+                        steps.push(((super::recur::PAIR_CUTOFF + ln) / mu, [0.0, 0.0, hermite]));
                     }
                 }
-                sum += (n * ncart(a.l) * ncart(b.l)) as f64;
-                if n > 0 {
-                    functions += (a.nfunc() * b.nfunc()) as f64;
-                }
+                steps.push((last, [0.0, (a.nfunc() * b.nfunc()) as f64, 0.0]));
             }
         }
-        (sum, functions)
+        steps.sort_unstable_by(|x, y| x.0.total_cmp(&y.0));
+        let mut sum = [0.0; 3];
+        for (_, terms) in steps.iter_mut().rev() {
+            (0..3).for_each(|k| sum[k] += terms[k]);
+            *terms = sum;
+        }
+        PairTable { steps }
     }
+
+    /// The sums at the squared distance `r2`.
+    fn at(&self, r2: f64) -> [f64; 3] {
+        self.steps.get(self.steps.partition_point(|s| s.0 <= r2)).map_or([0.0; 3], |s| s.1)
+    }
+}
+
+/// The normalized shells of one element, not yet placed on an atom.
+fn atom_shells(text: &str, symbol: &str, pure: bool) -> Vec<Shell> {
+    let place = |(l, exps, columns): (usize, Vec<f64>, Vec<Vec<f64>>)| {
+        // Drop primitives that no contraction uses.
+        let used: Vec<usize> = (0..exps.len()).filter(|&i| columns.iter().any(|c| c[i] != 0.0)).collect();
+        let exps: Vec<f64> = used.iter().map(|&i| exps[i]).collect();
+        let mut coefs = Vec::with_capacity(exps.len() * columns.len());
+        for col in &columns {
+            let col: Vec<f64> = used.iter().map(|&i| col[i]).collect();
+            coefs.extend(normalize(l, &exps, &col));
+        }
+        Shell { l, atom: 0, center: [0.0; 3], exps, nctr: columns.len(), coefs, pure, start: 0 }
+    };
+    element_shells(text, symbol).into_iter().map(place).collect()
 }
 
 /// (l, exponents, coefficient columns) for one element.

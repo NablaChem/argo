@@ -102,11 +102,12 @@ impl DiskSpeed {
     }
 }
 
-/// Bytes the disk probe writes and reads back.
-const PROBE_BYTES: usize = 256 << 20;
+/// Bytes the disk probe writes and reads back. Eight times as many gave the same speed of writing and a
+/// quarter more of reading, but took 0.4 s: planning must be quick (issue #28).
+const PROBE_BYTES: usize = 32 << 20;
 
 /// How fast scratch files are read and written, measured by writing and reading back a scratch file
-/// of 256 MB (about 0.2 s on a fast SSD). Not kept: the planner measures when it offers the disk.
+/// of 32 MB (about 0.05 s on a fast SSD). Not kept: the planner measures when it offers the disk.
 pub fn disk_speed() -> Result<DiskSpeed, String> {
     // Values per piece: 8 MB, large enough for full-speed transfers; with the reader's two
     // pieces the probe holds 24 MB.
@@ -125,12 +126,12 @@ pub fn disk_speed() -> Result<DiskSpeed, String> {
     let read = t.elapsed().as_secs_f64();
     let b = PROBE_BYTES as f64;
     let (read_s_per_byte, write_s_per_byte) = (read / b, write / b);
-    // Separate writes of 16 kB, a strip per 1 MB, as rows of a matrix written a block of columns
+    // Separate writes of 16 kB, a strip per 128 kB, as rows of a matrix written a block of columns
     // at a time.
     let small = 2048;
     let t = std::time::Instant::now();
     for i in 0..LATENCY_WRITES {
-        f.write(i * (1 << 17), &data[..small])?;
+        f.write(i * (1 << 14), &data[..small])?;
     }
     let each = t.elapsed().as_secs_f64() / LATENCY_WRITES as f64;
     let write_latency_s = (each - (small * 8) as f64 * write_s_per_byte).max(0.0);

@@ -141,10 +141,8 @@ struct Costs {
 }
 
 fn costs(molecule: &Shape, basis: &Shape, ctx: &PlanCtx) -> Option<Costs> {
-    let (
-        Shape::Molecule { natm, charges, .. },
-        Shape::Basis { nbf, lmax, screened_pair_work, hermite_work, reach, coarse, .. },
-    ) = (molecule, basis)
+    let (Shape::Molecule { natm, .. }, Shape::Basis { nbf, lmax, screened_pair_work, hermite_work, .. }) =
+        (molecule, basis)
     else {
         return None;
     };
@@ -153,7 +151,7 @@ fn costs(molecule: &Shape, basis: &Shape, ctx: &PlanCtx) -> Option<Costs> {
         return None;
     }
     let (n, natm) = (*nbf as f64, *natm as f64);
-    let (points, setup) = coarse.points(GRID, charges, reach, ctx);
+    let (points, setup) = eri_grid::expected_points(GRID, molecule, basis)?;
     let [coarse, fine] = points.map(|p| {
         crate::par::wall_time(jk_snk::exchange_time(p as f64, n, natm, *screened_pair_work), cores, EFFICIENCY)
     });
