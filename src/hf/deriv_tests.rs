@@ -214,6 +214,7 @@ fn open_shell_hessians_take_at_most_twice_the_memory() {
 }
 
 #[test]
+#[cfg_attr(not(feature = "slow-tests"), ignore = "slow")]
 fn exact_derivatives_match_finite_differences() {
     for head in [RHF].into_iter().chain(OPEN) {
         check(head, Accuracy::Spectroscopic, &[], &[], &[], 1e-7, 1e-6);
@@ -223,6 +224,7 @@ fn exact_derivatives_match_finite_differences() {
 /// At chemical accuracy the SCF is converged less tightly: the energy is still exact to second
 /// order, analytic derivatives only to first (about 10⁻⁷ here).
 #[test]
+#[cfg_attr(not(feature = "slow-tests"), ignore = "slow")]
 fn fitted_derivatives_match_finite_differences() {
     check(RHF, Accuracy::Chemical, &["hf.jk.df"], &["hf.grad.df"], &["hf.hess.df"], 1e-6, 1e-5);
     for head in OPEN {

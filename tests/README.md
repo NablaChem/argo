@@ -1,9 +1,17 @@
 # Tests
 
+- `make test`: the fast tests, in seconds, on a build that is quick to make (profile `quick`).
+- `make test-full`: all tests, on the release build; about 26 minutes. Before a push that touches the numerics.
+- `make test-perf`: whether argo got slower than another commit (see below).
+
+A test of more than about 5 s is marked `#[cfg_attr(not(feature = "slow-tests"), ignore = "slow")]`, which
+leaves it to `make test-full`; a slow case of `external/` is named in `SLOW` in `external.rs`. Tests with a
+plain `#[ignore]` are measurements, run by hand only.
+
 - `cli.rs`: the command line (`argo run <input> <result.json>`, `argo plan [input]`, `argo estimate <input>`).
 - `memory.rs`: the peak memory of every gradient and Hessian route, on 1 and 8 cores, against what the planner was told.
 - `perf.rs`, `perf/`: end-to-end performance cases; run with `make perf` (see below).
-- `external.rs`, `external/<source>/<case>/`: Hartree-Fock (RHF, UHF, ROHF) numbers copied literally from the test suites of Psi4 and PySCF (`argo.inp`, `expected.json`; each source directory has its `LICENSE` and a `README.md` naming the origin). Run by `make test`. Only converged, exact-integral references are kept (see `missing.md` for what was left out and why).
+- `external.rs`, `external/<source>/<case>/`: Hartree-Fock (RHF, UHF, ROHF) numbers copied literally from the test suites of Psi4 and PySCF (`argo.inp`, `expected.json`; each source directory has its `LICENSE` and a `README.md` naming the origin). Run by `make test`, four slow ones by `make test-full`. Only converged, exact-integral references are kept (see `missing.md` for what was left out and why).
 - `<module>/<case>/`: reference values from other codes for the tests of `src/<module>`.
 
 ## Reference cases
@@ -39,6 +47,14 @@ every code, and the comparison is written to `target/references/<module>.jsonl`:
 and property, with the value from argo and from each code side by side. Tolerances per property
 are in `reference::tolerance`. Tests also check that the reference codes agree with each other and
 that case directories contain nothing but these small text files.
+
+## Performance regressions
+
+`make test-perf` builds another commit (`BASE=<commit>`; by default `HEAD` if there are uncommitted
+changes, else the commit before) and runs it and this code in turn on this machine: a selection of cases
+(`REGRESSION` in `perf.rs`), chemical accuracy, 1 and 8 cores. The fastest of three runs counts, of up to
+ten if this code looks slower. It fails if a run takes 10 % plus 20 ms longer, or fails. It neither reads
+nor writes `timings.jsonl`. The filters below select other cases.
 
 ## Performance
 

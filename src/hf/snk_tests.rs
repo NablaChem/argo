@@ -119,6 +119,7 @@ fn expected(dir: &Path) -> Option<f64> {
 /// and diffuse functions. Among them are solutions with modes the energy hardly depends on (B₂, C₂,
 /// stretched N₂, SH, ScH), where DIIS stalls and second-order steps finish.
 #[test]
+#[cfg_attr(not(feature = "slow-tests"), ignore = "slow")]
 fn small_molecules_match_exact_integrals() {
     let mut errors = Errors::default();
     for module in ["scf", "hf"] {
@@ -134,6 +135,7 @@ fn small_molecules_match_exact_integrals() {
 /// Numbers of the Psi4 and PySCF test suites: also atoms, anions, stretched bonds, Cr, and basis
 /// sets read from files.
 #[test]
+#[cfg_attr(not(feature = "slow-tests"), ignore = "slow")]
 fn external_references_are_matched() {
     /// Too slow for a unit test, and Cd, for which there is no fitting basis.
     const LEFT_OUT: [&str; 5] = [
@@ -172,6 +174,7 @@ fn check_directories(cases: &[(&str, Accuracy)]) {
 
 /// A peptide and a chain, large enough that pairs, points and distant atoms are left out.
 #[test]
+#[cfg_attr(not(feature = "slow-tests"), ignore = "slow")]
 fn larger_molecules_match_exact_integrals() {
     check_directories(&[
         ("perf/peptides/gly2-cc-pvdz-energy", Accuracy::Chemical),
@@ -181,7 +184,7 @@ fn larger_molecules_match_exact_integrals() {
 
 /// Aromatic systems, a triple-zeta basis, a radical, stacked molecules. Takes minutes.
 #[test]
-#[ignore = "slow"]
+#[cfg_attr(not(feature = "slow-tests"), ignore = "slow")]
 fn more_large_molecules_match_exact_integrals() {
     check_directories(&[
         ("external/pyscf/benzene-cc-pvtz-rhf", Accuracy::Chemical),
@@ -221,6 +224,7 @@ fn hydride(element: &str, multiplicity: u32, basis: &str) -> Request {
 /// Core functions of the fourth period need more radial points, their diffuse functions more
 /// directions, on the coarse grid too, whose errors add up over an SCF (issue #14).
 #[test]
+#[cfg_attr(not(feature = "slow-tests"), ignore = "slow")]
 fn fourth_period_matches_exact_integrals() {
     let mut errors = Errors::default();
     for (element, multiplicity, basis) in [
@@ -245,6 +249,7 @@ fn fourth_period_matches_exact_integrals() {
 /// Every route of the planner, taken from the list of edges, gives the energy of a heavy atom at every
 /// level it serves: the exact one, or that and the errors of its approximations.
 #[test]
+#[cfg_attr(not(feature = "slow-tests"), ignore = "slow")]
 fn heavy_atoms_by_every_route() {
     let mut errors = Errors::default();
     for (element, multiplicity) in [("Sc", 1), ("Br", 1)] {
@@ -275,7 +280,7 @@ fn heavy_atoms_by_every_route() {
 /// is refined (issue #19). Energies: PySCF, exact integrals. Takes minutes; that the grids fit is tested
 /// in `jk_snk.rs`.
 #[test]
-#[ignore = "slow"]
+#[cfg_attr(not(feature = "slow-tests"), ignore = "slow")]
 fn rings_in_triple_zeta_basis_sets_have_a_grid() {
     let mut errors = Errors::default();
     for (case, exact) in [("benzene", -230.78570999478612), ("naphthalene", -383.48818775769683)] {
@@ -296,6 +301,7 @@ fn case(module: &str, name: &str) -> (Request, f64) {
 /// The energy stays the exact one when the molecule is turned and moved, though the points of an
 /// atom's grid keep their directions in space.
 #[test]
+#[cfg_attr(not(feature = "slow-tests"), ignore = "slow")]
 fn turned_and_moved_molecule_keeps_the_exact_energy() {
     let mut errors = Errors::default();
     let (request, exact) = case("hf", "gly1-cc-pvdz");
@@ -335,6 +341,7 @@ fn distant_molecules_have_the_sum_of_their_exact_energies() {
 
 /// With little memory the integrals of J are partly or never kept: the energy is the same.
 #[test]
+#[cfg_attr(not(feature = "slow-tests"), ignore = "slow")]
 fn little_memory_keeps_the_exact_energy() {
     let mut errors = Errors::default();
     let (request, exact) = case("hf", "gly1-cc-pvdz");

@@ -89,16 +89,19 @@ fn check(reference: &str) {
 }
 
 #[test]
+#[cfg_attr(not(feature = "slow-tests"), ignore = "slow")]
 fn rhf_energies_and_derivatives_match_pyscf() {
     check("rhf");
 }
 
 #[test]
+#[cfg_attr(not(feature = "slow-tests"), ignore = "slow")]
 fn uhf_energies_and_derivatives_match_pyscf() {
     check("uhf");
 }
 
 #[test]
+#[cfg_attr(not(feature = "slow-tests"), ignore = "slow")]
 fn rohf_energies_and_derivatives_match_pyscf() {
     check("rohf");
 }

@@ -9,12 +9,23 @@ serde_json = "1"
 libc = "0.2"
 rayon = "1"
 
+[features]
+# `make test-full`: run the slow tests too (they are ignored otherwise).
+slow-tests = []
+
 [profile.release]
 opt-level = 3
 lto = "fat"
 codegen-units = 1
 
-# Performance: end-to-end timings of tests/perf/, run by `make perf` (its own main, no test harness).
+# `make test`: a little slower to run than release, much faster to build.
+[profile.quick]
+inherits = "release"
+lto = "off"
+codegen-units = 16
+incremental = true
+
+# Performance: end-to-end timings of tests/perf/, run by `make perf` and `make test-perf` (its own main, no test harness).
 [[test]]
 name = "perf"
 path = "tests/perf.rs"

@@ -261,6 +261,7 @@ fn rhf_matches_the_reference_codes() {
 /// the energy to well within chemical accuracy; for spectroscopic accuracy fitted J/K are never
 /// used. For every reference: the error is against the exact energy of the spectroscopic plan.
 #[test]
+#[cfg_attr(not(feature = "slow-tests"), ignore = "slow")]
 fn fitted_integrals_are_used_for_chemical_but_not_for_spectroscopic_accuracy() {
     for water in every_reference(&WATER.replace("cc-pvtz", "cc-pvqz")) {
         let request = crate::input::parse(&water).unwrap();

@@ -13,6 +13,10 @@
 //! temporary one. A run is slower when it takes 10 % (plus 20 ms) longer than argo's last line in
 //! the committed `timings.jsonl`.
 //!
+//! `make test-perf` (`ARGO_PERF_BASE=<commit>`) is another matter: a test for regressions. It builds
+//! that commit and runs both programs in turn on this machine, so it needs no committed timings and
+//! writes none (see [`compare`]).
+//!
 //! Filters (comma lists): `ARGO_PERF_TOPIC`, `ARGO_PERF_ACCURACY`, `ARGO_PERF_CORES`;
 //! `ARGO_PERF_ONLY=text` keeps cases whose name contains the text. `ARGO_PERF_REPORT=1` runs nothing.
 
@@ -33,6 +37,23 @@ const REPEAT_BELOW_S: f64 = 2.0;
 /// least `ESTIMATE_FROM_S` are judged (process start-up dominates shorter ones).
 const ESTIMATE_OFF: f64 = 2.0;
 const ESTIMATE_FROM_S: f64 = 1.0;
+
+/// The cases of `make test-perf` without a filter: every property, closed and open shells, small and
+/// larger molecules, at most 15 s each on one core (about six minutes in all).
+const REGRESSION: [&str; 9] = [
+    "water/water-cc-pvqz-energy",
+    "acenes/naphthalene-cc-pvtz-energy",
+    "alkanes/decane-cc-pvdz-energy",
+    "open-shells/benzyl-uhf-cc-pvdz-energy",
+    "open-shells/vinyl-rohf-cc-pvdz-energy",
+    "open-shells/vinyl-uhf-cc-pvdz-hessian",
+    "peptides/gly2-cc-pvdz-energy",
+    "peptides/gly2-cc-pvdz-forces",
+    "peptides/gly1-cc-pvdz-hessian",
+];
+/// Runs of each program: the fastest counts. As long as it looks slower, up to `MAX_ROUNDS`.
+const ROUNDS: usize = 3;
+const MAX_ROUNDS: usize = 10;
 
 struct Case {
     topic: String,
@@ -176,7 +197,14 @@ struct Run {
     record: Value,
 }
 
-fn run_once(case: &Case, accuracy: &str, cores: usize, memory_gb: usize, scratch: &Path) -> Result<Run, String> {
+fn run_once(
+    argo: &Path,
+    case: &Case,
+    accuracy: &str,
+    cores: usize,
+    memory_gb: usize,
+    scratch: &Path,
+) -> Result<Run, String> {
     let text = std::fs::read_to_string(case.dir.join("argo.inp")).unwrap();
     let mut lines: Vec<&str> = text.lines().collect();
     let header = format!("{} {accuracy}", lines[0].trim());
@@ -185,7 +213,7 @@ fn run_once(case: &Case, accuracy: &str, cores: usize, memory_gb: usize, scratch
     std::fs::create_dir_all(scratch).unwrap();
     std::fs::write(scratch.join("argo.inp"), lines.join("\n") + "\n").unwrap();
     let start = Instant::now();
-    let out = Command::new(env!("CARGO_BIN_EXE_argo"))
+    let out = Command::new(argo)
         .args([
             "run",
             "argo.inp",
@@ -264,12 +292,13 @@ fn measure(
         println!("{:<52} {accuracy:<13} {label:<7} skipped: estimated {}", case.label(), fmt_s(est));
         return false;
     }
-    let mut result = run_once(case, accuracy, cores, memory_gb, &scratch);
+    let argo = Path::new(env!("CARGO_BIN_EXE_argo"));
+    let mut result = run_once(argo, case, accuracy, cores, memory_gb, &scratch);
     if let Ok(first) = &result
         && first.wall_s < REPEAT_BELOW_S
     {
         for _ in 0..2 {
-            if let Ok(again) = run_once(case, accuracy, cores, memory_gb, &scratch)
+            if let Ok(again) = run_once(argo, case, accuracy, cores, memory_gb, &scratch)
                 && again.wall_s < result.as_ref().unwrap().wall_s
             {
                 result = Ok(again);
@@ -525,12 +554,109 @@ fn report(topic: &str, cases: &[&Case], accuracies: &[String], cores: &[usize]) 
     problems
 }
 
+/// The release build of commit `rev`, made once per commit: `target/perf/base/argo-<commit>`.
+fn base_binary(rev: &str) -> (String, PathBuf) {
+    let commit = format!("{rev}^{{commit}}");
+    let sha = git(&["rev-parse", "--short", "--verify", &commit]).unwrap_or_else(|| panic!("no commit '{rev}'"));
+    let dir = manifest().join("target/perf/base");
+    let binary = dir.join(format!("argo-{sha}"));
+    if !binary.exists() {
+        println!("building {sha}");
+        let source = dir.join("source");
+        let _ = std::fs::remove_dir_all(&source);
+        std::fs::create_dir_all(&source).unwrap();
+        let tar = dir.join("source.tar");
+        git(&["archive", "-o", tar.to_str().unwrap(), &sha]).expect("git archive");
+        // -m: files are as new as this build, or cargo would keep the program of a later commit.
+        let run = |c: &mut Command| assert!(c.status().unwrap().success(), "{c:?} failed");
+        run(Command::new("tar").arg("-xmf").arg(&tar).arg("-C").arg(&source));
+        run(Command::new("cargo")
+            .args(["build", "--release", "--quiet", "--bin", "argo", "--target-dir"])
+            .arg(dir.join("target"))
+            .current_dir(&source));
+        std::fs::copy(dir.join("target/release/argo"), &binary).unwrap();
+        let _ = std::fs::remove_dir_all(&source);
+        let _ = std::fs::remove_file(&tar);
+    }
+    (sha, binary)
+}
+
+/// `make test-perf`: times this code against commit `rev` ("auto": HEAD if the working tree differs
+/// from it, else the commit before), the two in turn, and returns how many runs got slower or fail
+/// now. A run that looks slower is repeated: noise only ever adds time, so the fastest of more runs
+/// tells it from a regression.
+fn compare(rev: &str, cases: &[Case], accuracies: &[String], cores: &[usize], cap_gb: usize) -> usize {
+    let rev = match rev {
+        "auto" if changed() => "HEAD",
+        "auto" => "HEAD~1",
+        rev => rev,
+    };
+    let (sha, base) = base_binary(rev);
+    let new = Path::new(env!("CARGO_BIN_EXE_argo"));
+    let scratch = manifest().join("target/perf/scratch");
+    println!("{:<44} {:<13} {:<4} {sha:>10} {:>10}", "", "", "", "now");
+    let mut problems = Vec::new();
+    for case in cases {
+        for &c in cores {
+            for accuracy in accuracies {
+                let memory_gb = (GB_PER_CORE * c).min(cap_gb);
+                let run = |argo: &Path| run_once(argo, case, accuracy, c, memory_gb, &scratch).map(|r| r.wall_s);
+                let at = format!("{:<44} {accuracy:<13} ×{c:<3}", case.label());
+                let (mut before, mut now) = (f64::INFINITY, f64::INFINITY);
+                let mut error = None;
+                for round in 0..MAX_ROUNDS {
+                    if round >= ROUNDS && now <= before * (1.0 + SLOWER) + SLACK_S {
+                        break;
+                    }
+                    match (run(&base), run(new)) {
+                        (Ok(b), Ok(n)) => (before, now) = (before.min(b), now.min(n)),
+                        (_, Err(e)) => error = Some(format!("FAILED: {e}")),
+                        // Nothing to compare with.
+                        (Err(_), Ok(_)) => error = Some(format!("{sha} fails, this code does not")),
+                    }
+                    if error.is_some() {
+                        break;
+                    }
+                }
+                let slow = now > before * (1.0 + SLOWER) + SLACK_S;
+                let line = match &error {
+                    Some(e) => format!("{at} {e}"),
+                    None => format!(
+                        "{at} {:>10} {:>10}  {:+.0}%{}",
+                        fmt_s(before),
+                        fmt_s(now),
+                        100.0 * (now / before - 1.0),
+                        if slow { "  SLOWER" } else { "" }
+                    ),
+                };
+                println!("{line}");
+                if error.map_or(slow, |e| e.starts_with("FAILED")) {
+                    problems.push(line);
+                }
+            }
+        }
+    }
+    let _ = std::fs::remove_dir_all(&scratch);
+    if problems.is_empty() {
+        println!("\nno run slower than {sha}");
+    } else {
+        println!("\nslower than {sha}, or failed:\n{}", problems.join("\n"));
+    }
+    problems.len()
+}
+
+/// Whether the working tree's program differs from the commit's.
+fn changed() -> bool {
+    !git(&["status", "--porcelain", "--", "src", "data", "Cargo.toml", "Cargo.lock"]).unwrap_or_default().is_empty()
+}
+
 fn machine_cores() -> usize {
     std::thread::available_parallelism().map_or(1, |n| n.get())
 }
 
 fn main() {
-    let cases = cases();
+    let mut cases = cases();
+    let base = std::env::var("ARGO_PERF_BASE").ok().filter(|s| !s.is_empty());
     let accuracies = list("ARGO_PERF_ACCURACY").unwrap_or_else(|| ACCURACIES.iter().map(|s| s.to_string()).collect());
     for a in &accuracies {
         assert!(ACCURACIES.contains(&a.as_str()), "unknown accuracy '{a}'");
@@ -541,11 +667,22 @@ fn main() {
         m.trim().trim_end_matches(['B', 'b']).trim_end_matches(['G', 'g']).parse().expect("ARGO_PERF_MEMORY: e.g. 32GB")
     });
 
+    if let Some(rev) = base {
+        let set = |var: &str| list(var).is_some();
+        if !set("ARGO_PERF_TOPIC") && !set("ARGO_PERF_ONLY") {
+            cases.retain(|c| REGRESSION.contains(&c.label().as_str()));
+            assert!(cases.len() == REGRESSION.len(), "a case of REGRESSION is missing");
+        }
+        let accuracies = if set("ARGO_PERF_ACCURACY") { accuracies } else { vec!["chemical".into()] };
+        let mut cores = if set("ARGO_PERF_CORES") { cores } else { vec![1, 8] };
+        cores.iter_mut().for_each(|c| *c = (*c).min(machine_cores()));
+        cores.dedup();
+        std::process::exit((compare(&rev, &cases, &accuracies, &cores, cap_gb) > 0) as i32);
+    }
+
     if std::env::var("ARGO_PERF_REPORT").map_or(true, |v| v.is_empty() || v == "0") {
         let sha = git(&["rev-parse", "--short", "HEAD"]).unwrap_or_else(|| "unknown".into());
-        let temporary = !git(&["status", "--porcelain", "--", "src", "data", "Cargo.toml", "Cargo.lock"])
-            .unwrap_or_default()
-            .is_empty();
+        let temporary = changed();
         println!(
             "argo {sha}{}: {} cases × {} accuracies × cores {cores:?} (this machine: {}), 4 GB per core up to {cap_gb} GB",
             if temporary { " (temporary: working tree differs)" } else { "" },

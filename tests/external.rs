@@ -1,15 +1,19 @@
 //! Hartree-Fock reference numbers taken literally from the test suites of other codes:
 //! `tests/external/<source>/<case>/{argo.inp,expected.json}` (see the README and LICENSE of each
-//! source directory). Every case is run; a case argo cannot set up or whose number differs fails.
+//! source directory). Every case is run, the [`SLOW`] ones by `make test-full` only; a case argo cannot set up or whose number differs fails.
 //!
 //! `expected.json` holds one JSON object per line: `property` (`energy`, `nuclear_repulsion_energy`
 //! or `iterations`), `value`, and for energies `tolerance` (absolute, Eh). Argo's iteration count
 //! must not exceed the reference's. The comparison of every case is written to
-//! `target/references/external.jsonl`.
+//! `target/references/external.jsonl` (`external-slow.jsonl`).
 
 use serde_json::{Value, json};
 use std::path::Path;
 use std::process::Command;
+
+/// Cases of more than a second.
+const SLOW: [&str; 4] =
+    ["cu3-cc-pvdz-rohf", "crco6-cc-pvtz-rhf", "scf-bz2-benzene-dimer-cc-pvdz-rhf", "benzene-cc-pvtz-rhf"];
 
 struct Case {
     source: String,
@@ -96,9 +100,23 @@ fn check(case: &Case, result: &Result<Value, String>) -> Vec<Value> {
 
 #[test]
 fn external_hartree_fock_references() {
-    let cases = cases();
+    references(false, "external");
+}
+
+#[test]
+#[cfg_attr(not(feature = "slow-tests"), ignore = "slow")]
+fn slow_external_hartree_fock_references() {
+    references(true, "external-slow");
+}
+
+fn references(slow: bool, name: &str) {
+    let mut cases = cases();
+    for s in SLOW {
+        assert!(cases.iter().any(|c| c.name == s), "no case {s}");
+    }
+    cases.retain(|c| SLOW.contains(&c.name.as_str()) == slow);
     assert!(!cases.is_empty(), "no cases in tests/external");
-    let scratch = std::env::temp_dir().join(format!("argo-external-{}", std::process::id()));
+    let scratch = std::env::temp_dir().join(format!("argo-{name}-{}", std::process::id()));
     let mut report = Vec::new();
     let mut failed = Vec::new();
     for case in &cases {
@@ -112,7 +130,7 @@ fn external_hartree_fock_references() {
     }
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("target/references");
     std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("external.jsonl"), report.join("\n") + "\n").unwrap();
+    std::fs::write(dir.join(format!("{name}.jsonl")), report.join("\n") + "\n").unwrap();
     let _ = std::fs::remove_dir_all(&scratch);
     assert!(
         failed.is_empty(),

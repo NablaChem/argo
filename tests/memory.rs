@@ -183,6 +183,7 @@ enum Memory {
 }
 
 #[test]
+#[cfg_attr(not(feature = "slow-tests"), ignore = "slow")]
 fn no_derivative_route_takes_more_memory_than_planned() {
     let mut failures = Vec::new();
     one_electron_derivatives(&mut failures);

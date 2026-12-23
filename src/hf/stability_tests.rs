@@ -43,6 +43,7 @@ fn run_along(
 }
 
 #[test]
+#[cfg_attr(not(feature = "slow-tests"), ignore = "slow")]
 fn zero_modes_are_found_on_every_route() {
     let mut failures = Vec::new();
     for edge in crate::edges().iter().filter(|e| [Kind::Jk, Kind::Scf].contains(&e.output())) {
@@ -74,6 +75,7 @@ fn zero_modes_are_found_on_every_route() {
 /// the first iteration the open shell of stretched triplet N₂ (ROHF) is chosen among degenerate
 /// orbitals, by rounding, so each orientation takes its own way past the saddle points.
 #[test]
+#[cfg_attr(not(feature = "slow-tests"), ignore = "slow")]
 fn solutions_do_not_depend_on_the_orientation_on_any_route() {
     let diagonal = 1.0 / 3.0f64.sqrt();
     let axes = [[0.0, 0.0, 1.0], [0.6, 0.0, 0.8], [diagonal; 3]];

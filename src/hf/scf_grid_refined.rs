@@ -456,7 +456,7 @@ mod tests {
     /// Diffuse functions on every atom of a ring: the coarse grid is refined, and the solution stays
     /// the exact one.
     #[test]
-    #[ignore = "slow"]
+    #[cfg_attr(not(feature = "slow-tests"), ignore = "slow")]
     fn refined_coarse_grids_keep_the_exact_energy() {
         let text = std::fs::read_to_string("tests/perf/acenes/benzene-cc-pvtz-energy/argo.inp").unwrap();
         let request = crate::input::parse(&text.replacen("cc-pvtz", "aug-cc-pvdz", 1)).unwrap();

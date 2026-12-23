@@ -102,6 +102,7 @@ fn check(kinds: &[Kind], target: Kind, tolerance: f64) {
 }
 
 #[test]
+#[cfg_attr(not(feature = "slow-tests"), ignore = "slow")]
 fn copies_of_functions_change_the_energy_by_no_route() {
     check(&[Kind::Orthogonalizer, Kind::Density, Kind::Eri, Kind::Jk, Kind::Scf], Kind::Scf, 1e-6);
 }
