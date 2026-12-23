@@ -52,6 +52,14 @@ impl Scratch {
             .map_err(|e| format!("scratch file {} write failed (disk full?): {e}", self.name))
     }
 
+    /// Wait until everything written is stored on the drive (not only in its cache) and drop it from
+    /// the operating system's file cache: reading it again reads the disk.
+    pub fn flush(&self) -> Result<(), String> {
+        self.file.sync_data().map_err(|e| format!("scratch file {} write failed (disk full?): {e}", self.name))?;
+        uncached(&self.file);
+        Ok(())
+    }
+
     /// Read `out.len()` values from position `at` on.
     pub fn read(&self, at: usize, out: &mut [f64]) -> Result<(), String> {
         assert!(at + out.len() <= self.len, "scratch read past the end");
@@ -93,7 +101,8 @@ impl Scratch {
     }
 }
 
-/// Bypass the operating system's file cache for `file`.
+/// Bypass the operating system's file cache for `file`. On Linux this only drops what is in the
+/// cache and already stored on the drive.
 fn uncached(file: &File) {
     use std::os::fd::AsRawFd;
     #[cfg(target_os = "macos")]

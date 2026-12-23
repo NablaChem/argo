@@ -1,5 +1,8 @@
 //! Resources of the machine we run on. No external programs are called.
 
+use std::sync::OnceLock;
+use std::time::Instant;
+
 /// Fraction of physical memory a plan may use; the rest stays with the operating system and
 /// other programs (a plan that fills all of it swaps and runs orders of magnitude slower).
 const USABLE_FRACTION: f64 = 0.75;
@@ -102,44 +105,106 @@ impl DiskSpeed {
     }
 }
 
-/// Bytes the disk probe writes and reads back. Eight times as many gave the same speed of writing and a
-/// quarter more of reading, but took 0.4 s: planning must be quick (issue #28).
-const PROBE_BYTES: usize = 32 << 20;
+/// Disks slower than this (bytes per second) are not used at all, so their speed need not be known:
+/// the probe gives up on them early. Local hard disks reach more than twice as much.
+const SLOWEST_DISK: f64 = 50e6;
 
-/// How fast scratch files are read and written, measured by writing and reading back a scratch file
-/// of 32 MB (about 0.05 s on a fast SSD). Not kept: the planner measures when it offers the disk.
+/// Seconds a transfer of the probe may take on top of its bytes at [`SLOWEST_DISK`]: a hard disk
+/// that has to spin up or finish other work is not a slow one.
+const PROBE_PATIENCE_S: f64 = 0.5;
+
+/// Bytes of the probe's last and largest write, the one that is timed. With the smaller ones before
+/// it, 511 MB are written: more than the caches of common drives (up to 256 MB) hold.
+const PROBE_BYTES: usize = 256 << 20;
+
+/// Bytes the probe reads back. They were written first, so the drive's cache has lost them again.
+const PROBE_READ_BYTES: usize = 128 << 20;
+
+/// Small writes the disk probe times.
+const LATENCY_WRITES: usize = 200;
+
+static DISK_SPEED: OnceLock<Result<DiskSpeed, String>> = OnceLock::new();
+
+/// How fast scratch files are read and written, or why the disk cannot be used (too slow, full).
+/// Measured the first time it is asked, which takes about 0.5 s on a fast SSD and 6 s on a hard
+/// disk: ask only if the calculation does not fit in memory.
 pub fn disk_speed() -> Result<DiskSpeed, String> {
-    // Values per piece: 8 MB, large enough for full-speed transfers; with the reader's two
-    // pieces the probe holds 24 MB.
+    DISK_SPEED.get_or_init(probe_disk).clone()
+}
+
+/// Why the disk cannot be used, if it was measured and cannot.
+pub fn disk_unusable() -> Option<&'static str> {
+    DISK_SPEED.get()?.as_ref().err().map(String::as_str)
+}
+
+/// Times the disk itself, not the caches in front of it: the data are random (some file systems and
+/// drives compress), every write is timed until the drive confirms that it is stored, and the
+/// operating system forgets the data before they are read back.
+fn probe_disk() -> Result<DiskSpeed, String> {
+    let check = |what: &str, bytes: usize, seconds: f64| {
+        if seconds > bytes as f64 / SLOWEST_DISK + PROBE_PATIENCE_S {
+            let (rate, least) = (bytes as f64 / seconds / 1e6, SLOWEST_DISK / 1e6);
+            return Err(format!(
+                "{what} scratch files at {rate:.1} MB/s is too slow to be useful (least: {least} MB/s)"
+            ));
+        }
+        Ok(())
+    };
+    // Values per piece: 8 MB, large enough for full-speed transfers.
     let piece = 1 << 20;
-    let n = PROBE_BYTES / 8;
-    let f = crate::scratch::Scratch::new(n)?;
-    let data: Vec<f64> = (0..piece).map(|i| i as f64 * 1.000001).collect();
-    let t = std::time::Instant::now();
-    for at in (0..n).step_by(piece) {
-        f.write(at, &data[..piece.min(n - at)])?;
+    let mut data = vec![0.0; piece];
+    let mut state = std::process::id() as u64;
+    let f = crate::scratch::Scratch::new(2 * PROBE_BYTES / 8)?;
+    // Writes of 1, 2, 4, ... MB: a very slow disk is found out after the first ones. The last one
+    // finds the caches full.
+    let (mut at, mut bytes, mut write) = (0, 1 << 20, 0.0);
+    while bytes <= PROBE_BYTES {
+        write = 0.0;
+        let end = at + bytes / 8;
+        while at < end {
+            let len = piece.min(end - at);
+            fill_random(&mut data[..len], &mut state);
+            let t = Instant::now();
+            f.write(at, &data[..len])?;
+            write += t.elapsed().as_secs_f64();
+            at += len;
+        }
+        let t = Instant::now();
+        f.flush()?;
+        write += t.elapsed().as_secs_f64();
+        check("writing", bytes, write)?;
+        bytes *= 2;
     }
-    let write = t.elapsed().as_secs_f64();
-    let pieces: Vec<(usize, usize)> = (0..n).step_by(piece).map(|at| (at, piece.min(n - at))).collect();
-    let t = std::time::Instant::now();
-    f.stream(&pieces, |_, _| -> Result<(), String> { Ok(()) })?;
-    let read = t.elapsed().as_secs_f64();
-    let b = PROBE_BYTES as f64;
-    let (read_s_per_byte, write_s_per_byte) = (read / b, write / b);
+    let write_s_per_byte = write / PROBE_BYTES as f64;
+
+    let pieces: Vec<(usize, usize)> = (0..PROBE_READ_BYTES / 8).step_by(piece).map(|at| (at, piece)).collect();
+    let t = Instant::now();
+    f.stream(&pieces, |i, _| check("reading", (i + 1) * piece * 8, t.elapsed().as_secs_f64()))?;
+    let read_s_per_byte = t.elapsed().as_secs_f64() / PROBE_READ_BYTES as f64;
+
     // Separate writes of 16 kB, a strip per 128 kB, as rows of a matrix written a block of columns
     // at a time.
     let small = 2048;
-    let t = std::time::Instant::now();
+    let t = Instant::now();
     for i in 0..LATENCY_WRITES {
         f.write(i * (1 << 14), &data[..small])?;
     }
+    f.flush()?;
     let each = t.elapsed().as_secs_f64() / LATENCY_WRITES as f64;
     let write_latency_s = (each - (small * 8) as f64 * write_s_per_byte).max(0.0);
     Ok(DiskSpeed { read_s_per_byte, write_s_per_byte, write_latency_s })
 }
 
-/// Small writes the disk probe times.
-const LATENCY_WRITES: usize = 200;
+/// Fill `out` with random bits (splitmix64), which cannot be compressed.
+fn fill_random(out: &mut [f64], state: &mut u64) {
+    for x in out {
+        *state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = *state;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        *x = f64::from_bits(z ^ (z >> 31));
+    }
+}
 
 /// A size in bytes: a number, optionally followed by kB, MB, GB or TB (powers of 1000; KiB, MiB,
 /// GiB, TiB for powers of 1024). The letters are not case sensitive and the B may be left out.

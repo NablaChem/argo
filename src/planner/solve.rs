@@ -7,8 +7,8 @@
 
 use std::cell::RefCell;
 use std::fmt;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, OnceLock};
 
 use serde_json::{Value as Json, json};
 
@@ -139,8 +139,6 @@ pub struct Planner<'a> {
     /// Whether edges are offered the disk at all: only once no plan does without it, since memory
     /// is faster (see [`Planner::solve`]).
     pub(super) disk_offered: AtomicBool,
-    /// How fast the disk is, measured the first time an edge offered the disk asks.
-    disk_speed: OnceLock<Option<DiskSpeed>>,
     /// Cores offered to every edge.
     pub(super) cores: usize,
     /// Thread pools by size, made when first needed.
@@ -201,12 +199,12 @@ impl PlanCtx<'_, '_> {
     }
 
     /// How fast the disk reads and writes scratch files, measured the first time it is asked
-    /// (`None` without disk space). Ask only when the edge considers the disk.
+    /// (`None` without disk space or if the disk is too slow). Ask only when the edge considers the disk.
     pub fn disk_speed(&self) -> Option<DiskSpeed> {
         if self.planner.disk() == 0 {
             return None;
         }
-        *self.planner.disk_speed.get_or_init(|| crate::machine::disk_speed().ok())
+        crate::machine::disk_speed().ok()
     }
 
     /// Cores the edge is offered. Its estimate is its wall time on these, or on fewer if it says so
@@ -301,7 +299,6 @@ impl<'a> Planner<'a> {
             memory_bytes,
             disk_bytes: 0,
             disk_offered: AtomicBool::new(false),
-            disk_speed: OnceLock::new(),
             cores: 1,
             pools: Mutex::new(Vec::new()),
             allowed,
@@ -327,9 +324,10 @@ impl<'a> Planner<'a> {
         self.cores
     }
 
-    /// Scratch space edges are offered on disk now.
+    /// Scratch space edges are offered on disk now (none on a disk found to be too slow).
     pub(super) fn disk(&self) -> u64 {
-        if self.disk_offered.load(Ordering::Relaxed) { self.disk_bytes } else { 0 }
+        let offered = self.disk_offered.load(Ordering::Relaxed) && crate::machine::disk_unusable().is_none();
+        if offered { self.disk_bytes } else { 0 }
     }
 
     /// Solve while recording every cost estimate.
@@ -374,9 +372,10 @@ impl<'a> Planner<'a> {
         }
         let plan = plan.ok_or_else(|| {
             let kinds: Vec<Kind> = given.iter().map(|g| g.0).collect();
+            let disk = crate::machine::disk_unusable().map_or(String::new(), |why| format!("; disk not used: {why}"));
             match self.least_memory(given, targets) {
                 Some(bytes) => NoPlan(format!(
-                    "cannot produce {targets:?} within {} of memory; the plan with the least memory needs {}",
+                    "cannot produce {targets:?} within {} of memory; the plan with the least memory needs {}{disk}",
                     super::graph::memory(self.memory_bytes),
                     super::graph::memory(bytes)
                 )),
@@ -398,7 +397,6 @@ impl<'a> Planner<'a> {
             memory_bytes,
             disk_bytes: self.disk_bytes,
             disk_offered: AtomicBool::new(self.disk_offered.load(Ordering::Relaxed)),
-            disk_speed: self.disk_speed.clone(),
             cores: self.cores,
             pools: Mutex::new(Vec::new()),
             allowed: self.allowed.clone(),

@@ -58,7 +58,9 @@ pair work), so every cost model sees the same numbers.
 
 **Planning takes less than 0.1 s, for any input.** Estimates only have to rank the routes and give a rough
 time. No probe may build or diagonalize a matrix of the basis size or evaluate a grid: what would need
-that is guessed from the geometry and the exponents (as `eri_grid::refined` does).
+that is guessed from the geometry and the exponents (as `eri_grid::refined` does). The one exception is the
+disk: only if nothing fits in memory, its speed is measured once (`machine::disk_speed`, about 0.5 s on an SSD
+and 6 s on a hard disk), since a shorter probe would time the caches. A disk below 50 MB/s is not used.
 
 **Only cost models are called.** The planner walks back from the target and calls `estimate` with
 predicted shapes. It never runs an algorithm to find out its cost.
