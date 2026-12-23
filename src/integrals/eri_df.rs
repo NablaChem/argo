@@ -218,10 +218,8 @@ impl Edge for EriDf {
             let disk_bytes = disk_values as u64 * 8;
             let rest = full.memory_bytes - disk_bytes;
             let stage = stage_bytes(disk_bytes, ctx.memory_bytes(), rest);
-            // A strip per row on disk and stage.
-            let writes = disk_bytes.div_ceil(stage) as f64 * (naux - mem_rows) as f64;
             let estimate = Estimate {
-                time_s: full.time_s + speed.write_s(disk_bytes as f64, writes),
+                time_s: full.time_s + disk_bytes as f64 * speed.write_s_per_byte,
                 memory_bytes: rest + stage,
                 disk_bytes,
             };

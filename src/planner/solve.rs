@@ -199,7 +199,7 @@ impl PlanCtx<'_, '_> {
     }
 
     /// How fast the disk reads and writes scratch files, measured the first time it is asked
-    /// (`None` without disk space or if the disk is too slow). Ask only when the edge considers the disk.
+    /// (`None` without disk space or if it cannot be written). Ask only when the edge considers the disk.
     pub fn disk_speed(&self) -> Option<DiskSpeed> {
         if self.planner.disk() == 0 {
             return None;
@@ -324,7 +324,7 @@ impl<'a> Planner<'a> {
         self.cores
     }
 
-    /// Scratch space edges are offered on disk now (none on a disk found to be too slow).
+    /// Scratch space edges are offered on disk now (none on a disk found not to be writable).
     pub(super) fn disk(&self) -> u64 {
         let offered = self.disk_offered.load(Ordering::Relaxed) && crate::machine::disk_unusable().is_none();
         if offered { self.disk_bytes } else { 0 }

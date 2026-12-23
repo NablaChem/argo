@@ -428,7 +428,7 @@ impl Edge for HessDfCphf {
         if l.disk {
             let speed = ctx.disk_speed()?;
             let bytes = l.disk_bytes as f64;
-            serial += speed.write_s(bytes, batches) + bytes * (batches - 1.0) / 2.0 * speed.read_s_per_byte;
+            serial += bytes * speed.write_s_per_byte + bytes * (batches - 1.0) / 2.0 * speed.read_s_per_byte;
         }
         let cost = Estimate {
             time_s: crate::par::wall_time(serial, ctx.cores(), 0.58),
