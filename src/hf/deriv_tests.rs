@@ -108,8 +108,8 @@ fn check(
 /// The iterative route to the exact Hessian (integrals the SCF kept, Fock derivatives a batch of
 /// atoms at a time, J/K a batch of densities at a time) gives the Hessian of the direct route, with
 /// ample memory and with so little that the batches are small. Open shells have only the
-/// iterative route: in little memory (their least is about four times the closed shell's) it gives
-/// what it gives in ample memory.
+/// iterative route: in little memory (at most twice the closed shell's) it gives what it gives in
+/// ample memory.
 #[test]
 fn exact_hessian_in_little_memory_equals_the_direct_one() {
     let hessian = |head, force: &[&str], memory| match compute_within(
@@ -130,7 +130,7 @@ fn exact_hessian_in_little_memory_equals_the_direct_one() {
     let work = super::grad::work_bytes(2, 2, 1) * 10 / 9;
     for (head, reference, little) in [(RHF, hessian(RHF, &["hf.hess.exact"], u64::MAX), work + 240_000)]
         .into_iter()
-        .chain(OPEN.map(|head| (head, hessian(head, &iterative, u64::MAX), work + 1_100_000)))
+        .chain(OPEN.map(|head| (head, hessian(head, &iterative, u64::MAX), work + 480_000)))
     {
         for memory in [u64::MAX, little] {
             let h = hessian(head, &iterative, memory);
@@ -171,6 +171,46 @@ fn fitted_hessian_in_little_memory_equals_the_direct_one() {
             assert!(err < 1e-6, "{head}: {atoms:?} atoms per pass, disk {disk}: largest difference {err}");
         }
     }
+}
+
+/// Open shells store per channel what closed shells store: every iterative Hessian is estimated to
+/// take more memory than for the closed shell of the same orbitals, but at most twice as much.
+#[test]
+fn open_shell_hessians_take_at_most_twice_the_memory() {
+    use crate::input::Reference;
+    let edges = crate::edges();
+    let waters: String = (0..6)
+        .map(|i| 6.0 * i as f64)
+        .map(|z| format!("O 0 0 {}\nH 0 0.7572 {}\nH 0 -0.7572 {}\n", z + 0.1173, z - 0.4692, z - 0.4692))
+        .collect();
+    let request = crate::input::parse(&format!("{RHF}\n{waters}")).unwrap();
+    let memory = |id: &str, reference: Reference| {
+        let mut given = request.given().unwrap();
+        for (_, v) in given.iter_mut() {
+            if let Value::Molecule(m) = v {
+                m.reference = reference;
+            }
+        }
+        let shapes: Vec<_> = given.iter().map(|(k, v)| (*k, v.shape())).collect();
+        let steering = Steering { force: vec![id.to_string()], ..Steering::default() };
+        let plan = Planner::new(&edges, Accuracy::Chemical, u64::MAX, &steering)
+            .unwrap()
+            .with_cores(1)
+            .solve(&shapes, &[Kind::Hessian])
+            .ok()?;
+        Some(plan.steps.iter().find(|s| s.id == id).unwrap().estimate.memory_bytes as f64)
+    };
+    let mut checked = 0;
+    for edge in edges.iter().filter(|e| e.output() == Kind::Hessian) {
+        let Some(closed) = memory(edge.id(), Reference::Restricted) else { continue };
+        for reference in [Reference::Unrestricted, Reference::RestrictedOpen] {
+            let Some(open) = memory(edge.id(), reference) else { continue };
+            let ratio = open / closed;
+            assert!(ratio > 1.0 && ratio <= 2.0, "{}: {reference:?}: {ratio:.2} times the closed shell", edge.id());
+            checked += 1;
+        }
+    }
+    assert!(checked >= 4, "only {checked} open-shell estimates");
 }
 
 #[test]

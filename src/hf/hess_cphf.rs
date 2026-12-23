@@ -50,37 +50,48 @@ struct Layout {
     memory_bytes: u64,
 }
 
+/// The channels of a reference: one for closed shells, one per spin for open shells. Each stores
+/// what the one of closed shells does.
+fn channels(reference: Reference) -> usize {
+    if reference == Reference::Restricted { 1 } else { 2 }
+}
+
 /// The largest batches that fit in `memory` next to the integrals the SCF kept and the work space
-/// of the derivative integrals (together `kept_bytes`).
+/// of the derivative integrals (together `kept_bytes`), for `channels` channels of at most `nocc`
+/// orbitals each (see [`channels`]).
+#[allow(clippy::too_many_arguments)]
 fn layout(
     natm: usize,
     n: usize,
     nmo: usize,
     nocc: usize,
+    channels: usize,
     kept_bytes: u64,
     memory: u64,
     cores: usize,
 ) -> Option<Layout> {
     let (n2, nx) = ((n * n * 8) as u64, 3 * natm as u64);
-    // Per coordinate: h1, s1, U_oo, its response, the right-hand side, U, v[U], r, z and p.
-    let resident = kept_bytes + 10 * nx * (nmo * nocc * 8) as u64 + 4 * n2;
+    // Per coordinate and channel: h1, s1, U_oo, its response, the right-hand side, U, v[U], r, z and p.
+    let resident = kept_bytes + 10 * nx * (channels * nmo * nocc * 8) as u64 + 4 * n2;
     // A tenth of the memory stays for the values other steps keep meanwhile.
     let free = (memory - memory / 10).checked_sub(resident)?;
     // The one-electron derivatives of all coordinates are made at once.
     if 2 * nx * n2 > free {
         return None;
     }
-    let c = cores as u64;
-    // Per atom: three coordinates with J and K buffers on every core, and the result.
-    let atoms = (free / (3 * n2 * (2 * c + 1))).min(natm as u64) as usize;
+    let (c, ch) = (cores as u64, channels as u64);
+    // Per atom: three coordinates with J and every channel's K on every core, and the results.
+    let per_atom = 3 * n2 * ((1 + ch) * c + ch);
+    let atoms = (free / per_atom).min(natm as u64) as usize;
     // Per density: J and K buffers on every core, the density, J and K.
     let densities = (free / (n2 * (2 * c + 3))).min(nx) as usize;
     // Passes of equal size: as many as needed, none smaller than the others.
     let densities = if densities == 0 { 0 } else { (nx as usize).div_ceil((nx as usize).div_ceil(densities)) };
-    if atoms == 0 || densities == 0 {
+    // (A pass takes the densities of every channel of a coordinate.)
+    if atoms == 0 || densities < channels {
         return None;
     }
-    let peak = (2 * nx * n2).max(3 * atoms as u64 * n2 * (2 * c + 1)).max(densities as u64 * n2 * (2 * c + 3));
+    let peak = (2 * nx * n2).max(atoms as u64 * per_atom).max(densities as u64 * n2 * (2 * c + 3));
     Some(Layout { atoms, densities, memory_bytes: resident + peak })
 }
 
@@ -113,12 +124,19 @@ impl Edge for HessExactCphf {
         if e.layout != EriLayout::Direct {
             return None;
         }
-        // Open shells: full nmo × nmo matrices per coordinate and set, two densities per
-        // coordinate, and about twice the work (see [`OPEN_FACTOR`]).
+        // Open shells: more work (see [`OPEN_FACTOR`]).
         let open = *reference != Reference::Restricted;
-        let nocc = if open { 2 * nmo } else { *nocc };
         let work = super::grad::work_bytes(*lmax, 2, ctx.cores());
-        let l = layout(*natm, *nbf, *nmo, nocc, eri.bytes() + work, ctx.memory_bytes(), ctx.cores())?;
+        let l = layout(
+            *natm,
+            *nbf,
+            *nmo,
+            *nocc,
+            channels(*reference),
+            eri.bytes() + work,
+            ctx.memory_bytes(),
+            ctx.cores(),
+        )?;
         let w2 = crate::integrals::SECONDS_PER_WORK2 * w * w / 2.0;
         let nx = 3 * natm;
         // Fock derivatives: a quartet is visited once per batch holding one of its atoms.
@@ -134,6 +152,8 @@ impl Edge for HessExactCphf {
         let values = spf * spf / 2.0;
         let passes = nx.div_ceil(l.densities) as f64;
         let build = passes * (1.0 - e.cached_fraction) * w2 + nx as f64 * values * SECONDS_PER_DIGEST;
+        // (The time of open shells was measured with 2 nmo for nocc here.)
+        let nocc = if open { 2 * nmo } else { *nocc };
         let dense = crate::integrals::SECONDS_PER_FLOP * (nx * nx * nmo * nocc * 2 + nx * 6 * nbf * nbf * nocc) as f64;
         let response = response_builds(ctx.accuracy()) * build + dense;
         let serial = ints + if open { OPEN_FACTOR * response } else { response };
@@ -150,10 +170,9 @@ impl Edge for HessExactCphf {
         let [mol, basis, Value::Scf(r), eri_value @ Value::Eri(Eri::Direct(eri))] = inputs else { unreachable!() };
         let (mol, basis) = (mol.molecule(), basis.basis());
         let (natm, n, nmo) = (mol.natm(), basis.nbf, r.mo_coeff.ncols());
-        let open = r.reference != Reference::Restricted;
         let lmax = basis.shells.iter().map(|s| s.l).max().unwrap_or(0);
         let kept = eri_value.shape().bytes() + super::grad::work_bytes(lmax, 2, ctx.cores());
-        let l = layout(natm, n, nmo, if open { 2 * nmo } else { r.nocc }, kept, ctx.memory_bytes(), ctx.cores())
+        let l = layout(natm, n, nmo, r.nocc, channels(r.reference), kept, ctx.memory_bytes(), ctx.cores())
             .ok_or("planner bug: the Hessian does not fit in memory")?;
         let threshold = ctx.accuracy().integral_threshold();
         let screen = super::grad::DERIV_SCREEN * threshold;
@@ -241,12 +260,12 @@ mod tests {
 
     #[test]
     fn batches_shrink_with_memory_and_vanish_when_nothing_fits() {
-        let big = layout(10, 100, 100, 10, 0, 1 << 30, 1).unwrap();
+        let big = layout(10, 100, 100, 10, 1, 0, 1 << 30, 1).unwrap();
         assert_eq!((big.atoms, big.densities), (10, 30));
-        let small = layout(10, 100, 100, 10, 0, 10_000_000, 1).unwrap();
+        let small = layout(10, 100, 100, 10, 1, 0, 10_000_000, 1).unwrap();
         assert!(small.atoms < 10 && small.densities < 30, "{small:?}");
         assert!(small.memory_bytes <= 10_000_000);
-        assert!(layout(10, 100, 100, 10, 0, 100_000, 1).is_none());
+        assert!(layout(10, 100, 100, 10, 1, 0, 100_000, 1).is_none());
     }
 }
 
@@ -263,20 +282,22 @@ struct FittedLayout {
     disk_bytes: u64,
 }
 
-/// Sizes of the fitted route: n, naux, nmo, nocc, the largest auxiliary shell, atoms, cores.
+/// Sizes of the fitted route: n, naux, nmo, nocc (the most of a channel), channels, atoms, cores.
 #[derive(Clone, Copy)]
 struct FittedSizes {
     n: u64,
     naux: u64,
     nmo: u64,
     nocc: u64,
+    channels: u64,
     natm: u64,
     cores: u64,
 }
 
 impl FittedSizes {
+    /// Pairs of occupied orbitals, of all channels.
     fn np(&self) -> u64 {
-        self.nocc * (self.nocc + 1) / 2
+        self.channels * self.nocc * (self.nocc + 1) / 2
     }
 
     /// Bytes of ŵ and û of one atom's coordinates.
@@ -294,31 +315,31 @@ fn fitted_layout(
     memory: u64,
     disk: Option<u64>,
 ) -> Option<FittedLayout> {
-    let FittedSizes { n, naux, nmo, nocc, natm, cores } = z;
-    let (nx, n2, po) = (3 * natm, n * n * 8, nmo * nocc * 8);
+    let FittedSizes { n, naux, nmo, nocc, channels, natm, cores } = z;
+    // (po, oo: of all channels.)
+    let (nx, n2, po, oo) = (3 * natm, n * n * 8, channels * nmo * nocc * 8, channels * nocc * nocc * 8);
     // B over (all, occupied) and Z over (occupied, occupied), the metric's factor and derivatives, the per-coordinate
     // vectors of the response, the one-electron derivatives of all coordinates, û of all.
-    let resident =
-        kept_bytes + naux * (po + nocc * nocc * 8) + 4 * naux * naux * 8 + 10 * nx * po + 2 * nx * n2 + nx * naux * 8;
+    let resident = kept_bytes + naux * (po + oo) + 4 * naux * naux * 8 + 10 * nx * po + 2 * nx * n2 + nx * naux * 8;
     let free = (memory - memory / 10).checked_sub(resident)?;
     // Per core in the derivative pass: R of an auxiliary shell (up to 11 functions, 3
     // directions), the Hessian, the occupied blocks of all atoms.
-    let per_core = 33 * n2 + nx * nx * 8 + natm * nocc * nocc * 8;
+    let per_core = 33 * n2 + nx * nx * 8 + natm * oo;
     let free = free.checked_sub(cores * per_core)?;
     // Per atom: ŵ and û (twice, with the batch it is paired with), GA on every core and G.
-    let per_atom = |copies: u64| copies * z.w_atom() + 3 * (cores + 1) * n * nocc * 8;
+    let per_atom = |copies: u64| copies * z.w_atom() + 3 * (cores + 1) * channels * n * nocc * 8;
     // (A single batch has no other to be paired with.)
     let single = natm * per_atom(1) <= free;
     let atom = per_atom(if single { 1 } else { 2 });
     let atoms = if single { natm } else { (free / atom).min(natm - 1) };
-    // Per response: X, and on every core v, Z and Cᵀ Z.
+    // Per response of a channel: X, and on every core v, Z and Cᵀ Z.
     let per_density = nocc * 8 * (n + cores * (2 * nmo + n));
     // (Rows of the fitted integrals on disk are read two pieces at a time.)
     let pieces = if rows_on_disk { 2 * crate::integrals::eri_df::PIECE_BYTES as u64 } else { 0 };
-    let fixed = cores * (n2 + (n + nmo) * nocc * 8) + pieces;
+    let fixed = cores * (n2 + channels * (n + nmo) * nocc * 8) + pieces;
     let densities = free.checked_sub(fixed)? / per_density;
     let densities = densities.min(nx);
-    if atoms == 0 || densities == 0 {
+    if atoms == 0 || densities < channels {
         return None;
     }
     let densities = nx.div_ceil(nx.div_ceil(densities));
@@ -374,6 +395,7 @@ impl Edge for HessDfCphf {
             naux: *naux as u64,
             nmo: *nmo as u64,
             nocc: *nocc as u64,
+            channels: channels(*reference) as u64,
             natm: *natm as u64,
             cores: ctx.cores() as u64,
         };
@@ -408,12 +430,9 @@ impl Edge for HessDfCphf {
             let bytes = l.disk_bytes as f64;
             serial += speed.write_s(bytes, batches) + bytes * (batches - 1.0) / 2.0 * speed.read_s_per_byte;
         }
-        // Open shells: both spins in every step, and per coordinate the nmo × nmo matrices of
-        // the response.
-        let (serial, extra) = if open { (serial, 10 * 3 * *natm as u64 * (nmo * nmo * 8) as u64) } else { (serial, 0) };
         let cost = Estimate {
             time_s: crate::par::wall_time(serial, ctx.cores(), 0.58),
-            memory_bytes: l.memory_bytes - eri.bytes() + extra,
+            memory_bytes: l.memory_bytes - eri.bytes(),
             disk_bytes: l.disk_bytes,
         };
         Some((cost, Shape::Hessian { natm: *natm, model: Model::Fitted }))
@@ -428,6 +447,7 @@ impl Edge for HessDfCphf {
             naux: aux.nbf as u64,
             nmo: r.mo_coeff.ncols() as u64,
             nocc: r.nocc as u64,
+            channels: channels(r.reference) as u64,
             natm: natm as u64,
             cores: ctx.cores() as u64,
         };
