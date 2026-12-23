@@ -27,7 +27,7 @@
 
 use faer::{Mat, Scale};
 
-use super::linalg::dot;
+use super::linalg::{dot, eigh};
 use super::orthogonalize;
 use crate::input::{Molecule, Reference};
 
@@ -80,6 +80,41 @@ impl Occupation {
         }
     }
 
+    /// Settles which of degenerate orbitals the first occupied ones of an open shell are, where the
+    /// α and the β electrons each fill only part of a degenerate level, and not of the same one
+    /// (stretched N₂, triplet: one of πu for β, one of πg for α). `solved` are orbitals of a Fock
+    /// matrix both spins share. Which orbitals of the β electrons' level are taken makes no
+    /// difference by symmetry, but those of the α electrons' level relative to them do: they led to
+    /// two minima 0.02 hartree apart, and rounding chose, differently for every orientation of the
+    /// molecule (issue #23).
+    ///
+    /// Taken are the orbitals of largest Coulomb repulsion with those of the β electrons, which
+    /// `coulomb` gives the potential of. It is a rule the orientation does not enter, not a search
+    /// for the lowest minimum: of 13 triplets (ROHF/def2-SVP; N₂ at 1.6–2.6 Å, P₂, As₂, O₂, B₂, Si₂)
+    /// it led lower than the smallest repulsion in 7 (by up to 0.04 hartree), to the same minimum in
+    /// 4, and higher in 2 (N₂ at 2.6 Å by 0.04, P₂ at 2.4 Å by 0.007).
+    pub fn align(
+        &self,
+        solved: &mut [Solved],
+        coulomb: impl FnOnce(&Mat<f64>) -> Result<Mat<f64>, String>,
+    ) -> Result<(), String> {
+        let &[na, nb] = self.nocc.as_slice() else { return Ok(()) };
+        let (Some(beta), Some(alpha)) = (cut_level(&solved[0].0, nb), cut_level(&solved[0].0, na)) else {
+            return Ok(());
+        };
+        if beta == alpha {
+            return Ok(());
+        }
+        let cb = solved[solved.len() - 1].1.subcols(beta.start, nb - beta.start);
+        let j = coulomb(&(cb * cb.transpose()))?;
+        let c = &mut solved[0].1;
+        let level = c.subcols(alpha.start, alpha.len()).to_owned();
+        // The largest first.
+        let (_, y) = eigh(&(level.transpose() * j * &level * Scale(-1.0)));
+        c.subcols_mut(alpha.start, alpha.len()).copy_from(level * y);
+        Ok(())
+    }
+
     /// Whether the matrices of [`Self::effective`] are derivatives of the energy, as ADIIS needs.
     pub fn variational(&self) -> bool {
         self.reference != Reference::RestrictedOpen
@@ -103,6 +138,21 @@ impl Occupation {
             _ => 0.25 * ((na - nb) * (na - nb + 2)) as f64,
         }
     }
+}
+
+/// Orbital energies closer than this (hartree) belong to one degenerate level (grids split them by
+/// about 1e-5).
+const DEGENERATE: f64 = 1e-4;
+
+/// The degenerate level of the energies `eps` (ascending) that `n` electrons fill only in part.
+fn cut_level(eps: &[f64], n: usize) -> Option<std::ops::Range<usize>> {
+    let same = |p: usize| eps[p] - eps[p - 1] < DEGENERATE;
+    if n == 0 || n >= eps.len() || !same(n) {
+        return None;
+    }
+    let start = (1..n).rev().find(|&p| !same(p)).unwrap_or(0);
+    let end = (n + 1..eps.len()).find(|&p| !same(p)).unwrap_or(eps.len());
+    Some(start..end)
 }
 
 /// Roothaan's effective Fock matrix (AO basis, see the module comment) for orbitals `c`, the

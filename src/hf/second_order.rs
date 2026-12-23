@@ -493,7 +493,7 @@ pub(super) fn stalled(history: &[(f64, f64)], enuc: f64) -> bool {
 const STALL_WINDOW: usize = 12;
 const OSCILLATION_WINDOW: usize = 10;
 const TURNS: usize = 4;
-const ENERGY_NOISE: f64 = 1e-6;
+pub(super) const ENERGY_NOISE: f64 = 1e-6;
 
 /// J and K of the whole densities `d`: on grids from known ones on, if there are any.
 fn build_all(

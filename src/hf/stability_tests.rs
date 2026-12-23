@@ -24,8 +24,20 @@ fn run(
     force: &[&str],
     target: Kind,
 ) -> Option<Result<Value, String>> {
+    run_along(case, [0.0, 0.0, 1.0], accuracy, force, target)
+}
+
+/// [`run`] with the bond along the unit vector `axis`.
+fn run_along(
+    case: (&str, &str, &str, f64),
+    axis: [f64; 3],
+    accuracy: Accuracy,
+    force: &[&str],
+    target: Kind,
+) -> Option<Result<Value, String>> {
     let (method, state, x, r) = case;
-    let request = crate::input::parse(&format!("{method}\n- energy\n{state}\n{x} 0 0 0\n{x} 0 0 {r}\n")).unwrap();
+    let [a, b, c] = axis.map(|u| r * u);
+    let request = crate::input::parse(&format!("{method}\n- energy\n{state}\n{x} 0 0 0\n{x} {a} {b} {c}\n")).unwrap();
     let route = Route { force, memory: 4 << 30, fitting: true, ..Route::at(accuracy) };
     Some(route.solve(&request, target)?.map(|solution| solution.value))
 }
@@ -53,6 +65,40 @@ fn zero_modes_are_found_on_every_route() {
         }
         if !applies {
             failures.push(format!("{}: applies to no case", edge.id()));
+        }
+    }
+    assert!(failures.is_empty(), "{} failures:\n{}", failures.len(), failures.join("\n"));
+}
+
+/// Issue #23: the solution does not depend on the orientation of the molecule, on any route. After
+/// the first iteration the open shell of stretched triplet N₂ (ROHF) is chosen among degenerate
+/// orbitals, by rounding, so each orientation takes its own way past the saddle points.
+#[test]
+fn solutions_do_not_depend_on_the_orientation_on_any_route() {
+    let diagonal = 1.0 / 3.0f64.sqrt();
+    let axes = [[0.0, 0.0, 1.0], [0.6, 0.0, 0.8], [diagonal; 3]];
+    // The lowest solution known, in any orientation.
+    let lowest = -108.41929;
+    let mut failures = Vec::new();
+    for edge in crate::edges().iter().filter(|e| [Kind::Jk, Kind::Scf].contains(&e.output())) {
+        for accuracy in [Accuracy::Spectroscopic, Accuracy::Chemical] {
+            for axis in axes {
+                // (Some routes are for closed shells only.)
+                let Some(out) = run_along(CASES[2], axis, accuracy, &[edge.id()], Kind::Scf) else { continue };
+                let (ok, found) = match out {
+                    // Fitting changes the energy by about 1e-4.
+                    Ok(Value::Scf(r)) => {
+                        ((r.energy - lowest).abs() < 1e-3 && r.soft, format!("soft={} E={:.8}", r.soft, r.energy))
+                    }
+                    Ok(_) => unreachable!(),
+                    Err(e) => (false, e),
+                };
+                let line = format!("{} {accuracy:?} {axis:.2?}: {found}", edge.id());
+                println!("RESULT {line}");
+                if !ok {
+                    failures.push(line);
+                }
+            }
         }
     }
     assert!(failures.is_empty(), "{} failures:\n{}", failures.len(), failures.join("\n"));

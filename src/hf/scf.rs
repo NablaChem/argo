@@ -19,7 +19,7 @@ use crate::planner::RunCtx;
 
 pub(super) const MAX_ITER: usize = 128;
 /// Stability analyses of converged solutions at most (each unstable one is left and the SCF goes
-/// on; the last one found is kept). Ozone's cation (ROHF) leaves three saddle points before its
+/// on; after the last it is an error). Ozone's cation (ROHF) leaves three saddle points before its
 /// minimum.
 pub(super) const MAX_STABILITY_CHECKS: usize = 8;
 /// J and K are built from the density change since the previous iteration (they are linear in
@@ -30,6 +30,10 @@ pub(super) const DIIS_SPACE: usize = 8;
 
 /// J and K may be built with an error of this share of the previous iteration's commutator.
 const TOLERANCE_SHARE: f64 = 0.01;
+
+/// DIIS that stalls with a commutator below this many times the threshold is close enough to a
+/// stationary point to ask whether it is a saddle point.
+const STALLED_CLOSE: f64 = 10.0;
 
 /// How the next J/K build of an SCF is made.
 struct Build {
@@ -119,6 +123,19 @@ enum Step {
     GiveUp,
 }
 
+/// How an SCF goes on from a converged solution with an unstable direction.
+#[derive(Debug, PartialEq)]
+enum Leave {
+    /// Down along the direction, then DIIS.
+    Diis,
+    /// Down along the direction, then second-order steps, which only go further down: DIIS came
+    /// back to a saddle point (stretched N₂, triplet ROHF, issue #23: again and again).
+    Newton,
+    /// Not at all: second-order steps found nothing lower either. It is a minimum with a zero mode,
+    /// whose curvature the errors of the grids make slightly negative.
+    Stay,
+}
+
 /// Decides how the SCF goes on, from the numbers of its iterations alone.
 struct Control {
     /// Threshold of the commutator.
@@ -131,13 +148,15 @@ struct Control {
     soft: bool,
     /// The threshold is that of soft minima already.
     tightened: bool,
+    /// Lowest energy of the saddle points left, and whether second-order steps followed the last.
+    left: Option<(f64, bool)>,
     /// Commutator and energy of every iteration since the last restart.
     history: Vec<(f64, f64)>,
 }
 
 impl Control {
     fn new(conv: f64, analyse: bool) -> Control {
-        Control { conv, analyse, checks: 0, soft: false, tightened: false, history: Vec::new() }
+        Control { conv, analyse, checks: 0, soft: false, tightened: false, left: None, history: Vec::new() }
     }
 
     /// Whether a converged solution with this gap ([`Occupation::gap`]) needs a stability analysis.
@@ -151,6 +170,19 @@ impl Control {
     fn minimum(&mut self, lowest: f64) {
         self.analyse = false;
         self.soft |= lowest < second_order::SOFT;
+    }
+
+    /// The solution of this energy has the negative curvature `lowest`.
+    fn unstable(&mut self, energy: f64, lowest: f64) -> Leave {
+        let leave = match self.left {
+            Some((left, newton)) if energy > left - second_order::ENERGY_NOISE => {
+                if newton && lowest > -second_order::SOFT { Leave::Stay } else { Leave::Newton }
+            }
+            _ => Leave::Diis,
+        };
+        let left = self.left.map_or(energy, |(left, _)| left.min(energy));
+        self.left = Some((left, leave == Leave::Newton));
+        leave
     }
 
     /// Whether a converged solution is final. If not, it is a soft minimum, and the threshold is
@@ -244,23 +276,31 @@ pub(super) fn iterate(
 
         // Set by a rotation or second-order steps: the orbitals the iteration starts again from.
         let mut restart = None;
+        // The orbitals second-order steps start from, if there are to be any.
+        let mut newton = None;
         if iter > 1 && (err_max < control.conv || settled) && build.accurate {
             let solved = occupation.orbitals(x, &effective, &f);
             if control.in_doubt(occupation.gap(&solved)) {
                 if control.checks == MAX_STABILITY_CHECKS {
-                    ctx.warn(&format!("stability not checked: {MAX_STABILITY_CHECKS} unstable solutions left already"));
-                } else {
-                    // A minimum, or the way down from a saddle point (see `second_order.rs`).
-                    control.checks += 1;
-                    let sets: Vec<&Mat<f64>> = solved.iter().map(|(_, c)| c).collect();
-                    let o = Orbitals::new(sets.clone(), nocc, &f);
-                    match second_order::instability(ctx, &o, ints, &mut jk)? {
-                        (_, Some(k)) => restart = Some(second_order::descend(ctx, &det, &sets, &k, &mut jk)?),
-                        (lowest, None) => control.minimum(lowest),
-                    }
+                    return Err(format!("SCF found no minimum: {MAX_STABILITY_CHECKS} solutions were saddle points"));
+                }
+                // A minimum, or the way down from a saddle point (see `second_order.rs`).
+                control.checks += 1;
+                let sets: Vec<&Mat<f64>> = solved.iter().map(|(_, c)| c).collect();
+                let o = Orbitals::new(sets.clone(), nocc, &f);
+                match second_order::instability(ctx, &o, ints, &mut jk)? {
+                    (lowest, None) => control.minimum(lowest),
+                    (lowest, Some(k)) => match control.unstable(e, lowest) {
+                        Leave::Stay => control.minimum(lowest),
+                        Leave::Diis => restart = Some(second_order::descend(ctx, &det, &sets, &k, &mut jk)?),
+                        Leave::Newton => {
+                            ctx.progress("  no lower than the saddle point left: second-order steps");
+                            newton = Some(second_order::descend(ctx, &det, &sets, &k, &mut jk)?);
+                        }
+                    },
                 }
             }
-            if restart.is_none() {
+            if restart.is_none() && newton.is_none() {
                 if control.finished() {
                     let energy = det.energy(&d, &f);
                     let mut r = ScfResult::new(&occupation, energy, det.enuc, solved, f, s, iter);
@@ -272,26 +312,46 @@ pub(super) fn iterate(
         }
         settled = false;
 
-        if restart.is_none() {
+        if restart.is_none() && newton.is_none() {
             match control.next(err_max, e, det.enuc) {
                 Step::GiveUp => break,
                 Step::Extrapolate => {}
                 Step::Newton => {
                     ctx.progress("  DIIS stalled: second-order steps");
-                    let cs = occupation.orbitals(x, &effective, &f).into_iter().map(|(_, c)| c).collect();
-                    let (c, known) = second_order::newton(ctx, &det, ints, cs, 0.1 * control.conv, &mut jk)?;
-                    if let Some(known) = known {
-                        builds.resume(&known.d);
-                        (built, settled) = (known, true);
+                    let solved = occupation.orbitals(x, &effective, &f);
+                    let sets: Vec<&Mat<f64>> = solved.iter().map(|(_, c)| c).collect();
+                    // Almost converged, on a saddle point perhaps: the steps would leave it in the
+                    // direction of what is left of the gradient, which is noise (N₂, triplet ROHF,
+                    // K on grids: to a higher minimum in one orientation than in others). They
+                    // start further down along the unstable direction instead.
+                    let close = err_max < STALLED_CLOSE * control.conv && control.checks < MAX_STABILITY_CHECKS;
+                    let mut down = None;
+                    if close && control.in_doubt(occupation.gap(&solved)) {
+                        control.checks += 1;
+                        let o = Orbitals::new(sets.clone(), nocc, &f);
+                        if let (lowest, Some(k)) = second_order::instability(ctx, &o, ints, &mut jk)?
+                            && lowest < -second_order::SOFT
+                        {
+                            control.unstable(e, lowest);
+                            down = Some(second_order::descend(ctx, &det, &sets, &k, &mut jk)?);
+                        }
                     }
-                    // The next build is of a converged solution: exact, not at the precision the
-                    // error before the second-order steps allowed (in single precision the
-                    // commutator of a doublet anion with diffuse functions came out at 2e-2 where
-                    // it was 5e-9, and DIIS left the solution again).
-                    err_max = 0.0;
-                    restart = Some(c);
+                    newton = Some(down.unwrap_or_else(|| sets.into_iter().cloned().collect()));
                 }
             }
+        }
+        if let Some(cs) = newton {
+            let (c, known) = second_order::newton(ctx, &det, ints, cs, 0.1 * control.conv, &mut jk)?;
+            if let Some(known) = known {
+                builds.resume(&known.d);
+                (built, settled) = (known, true);
+            }
+            // The next build is of a converged solution: exact, not at the precision the
+            // error before the second-order steps allowed (in single precision the
+            // commutator of a doublet anion with diffuse functions came out at 2e-2 where
+            // it was 5e-9, and DIIS left the solution again).
+            err_max = 0.0;
+            restart = Some(c);
         }
         let c = match restart {
             Some(c) => {
@@ -303,7 +363,11 @@ pub(super) fn iterate(
                 // ADIIS takes no guess density (see `diis.rs`): that of the first iteration only.
                 let dx = (iter > 1 && occupation.variational()).then(|| side_by_side(&d));
                 let extrapolated = diis.extrapolate(side_by_side(&effective), err, dx);
-                let solved = occupation.orbitals(x, &split(&extrapolated, effective.len()), &f);
+                let mut solved = occupation.orbitals(x, &split(&extrapolated, effective.len()), &f);
+                // The guess has the symmetry of the atoms, and its orbitals are degenerate.
+                if orbitals.is_none() && ints.known().is_none() {
+                    occupation.align(&mut solved, |d| Ok(jk(ctx, d)?.0))?;
+                }
                 solved.into_iter().map(|(_, c)| c).collect()
             }
         };
@@ -335,6 +399,24 @@ mod tests {
         control.minimum(1.0);
         assert!(!control.in_doubt(None) && !control.in_doubt(small));
         assert!(!Control::new(1e-6, false).in_doubt(None));
+    }
+
+    /// Where DIIS comes back to a saddle point left before, second-order steps follow; if they end
+    /// there too, almost without curvature, it is a minimum with a zero mode.
+    #[test]
+    fn a_saddle_point_found_again_is_left_by_second_order_steps() {
+        let mut control = Control::new(1e-6, true);
+        assert_eq!(control.unstable(-1.0, -0.3), Leave::Diis);
+        assert_eq!(control.unstable(-1.1, -5e-3), Leave::Diis);
+        assert_eq!(control.unstable(-1.1, -5e-3), Leave::Newton);
+        assert_eq!(control.unstable(-1.2, -2e-4), Leave::Diis);
+        assert_eq!(control.unstable(-1.2, -2e-4), Leave::Newton);
+        assert_eq!(control.unstable(-1.2, -2e-4), Leave::Stay);
+        // Of clear curvature, it is a saddle point still.
+        let mut control = Control::new(1e-6, true);
+        for leave in [Leave::Diis, Leave::Newton, Leave::Newton] {
+            assert_eq!(control.unstable(-1.0, -5e-3), leave);
+        }
     }
 
     /// A soft minimum is converged further, once; any other solution is final.
