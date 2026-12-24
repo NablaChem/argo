@@ -6,7 +6,7 @@
 use faer::linalg::solvers::Solve;
 use faer::{Mat, Scale, Side};
 
-use super::ao_values::{Extents, Work as AoWork, values};
+use super::ao_values::{Extents, Work as AoWork, derivatives, values};
 use super::eri::quartet;
 use super::potential::Pair;
 use super::{Basis, DfDirect, EriWork, SECONDS_PER_FLOP, SECONDS_PER_WORK3};
@@ -20,15 +20,24 @@ fn error_budget(accuracy: Accuracy) -> f64 {
     if accuracy == Accuracy::Screening { 3e-5 } else { 2e-6 }
 }
 
-/// The coarse and the fine grid of an accuracy level.
-pub fn specs(accuracy: Accuracy) -> [Spec; 2] {
+/// The coarse and the fine grid of an accuracy level; the fine one of energies only, or one that is
+/// good enough for their derivatives, too. The energy's error changes with the distances of the atoms: with
+/// 30 radial points its derivatives were off by 3e-4 hartree/bohr with C, N and O and by 1.5e-3 with S,
+/// whatever the directions; with 70 by at most 3e-5 up to Zn and Br (and with 40, for screening, by
+/// 3e-4; double and triple zeta).
+pub fn specs(accuracy: Accuracy, derivatives: bool) -> [Spec; 2] {
     let fine = match accuracy {
         // 110 directions in the last region left 5e-5 hartree per atom where the functions of K to Br
         // reach into it, on their neighbours' grids too (issue #14).
         Accuracy::Screening => [26, 50, 110, 194, 194],
         _ => [26, 110, 194, 302, 194],
     };
-    [Spec { radial: 25, angular: [14, 26, 50, 50, 26] }, Spec { radial: 30, angular: fine }]
+    let radial = match (derivatives, accuracy) {
+        (false, _) => 30,
+        (true, Accuracy::Screening) => 40,
+        (true, _) => 70,
+    };
+    [Spec { radial: 25, angular: [14, 26, 50, 50, 26] }, Spec { radial, angular: fine }]
 }
 
 /// Error (hartree per atom) of building K on the coarse grid for a change of the density, per unit
@@ -71,19 +80,36 @@ pub struct Values {
     pub shells: Vec<usize>,
     pub functions: Vec<usize>,
     pub x: Vec<f64>,
+    /// First derivatives along x, y and z, then second ones (xx, xy, xz, yy, yz, zz), as `x`.
+    pub dx: Vec<Vec<f64>>,
     work: AoWork,
 }
 
 impl Values {
-    pub fn fill(&mut self, basis: &Basis, extents: &Extents, batch: &Batch) {
+    fn list(&mut self, basis: &Basis, extents: &Extents, batch: &Batch) {
         self.shells = extents.shells(basis, batch);
         self.functions.clear();
         for &s in &self.shells {
             let s = &basis.shells[s];
             self.functions.extend(s.start..s.start + s.nfunc());
         }
+    }
+
+    pub fn fill(&mut self, basis: &Basis, extents: &Extents, batch: &Batch) {
+        self.list(basis, extents, batch);
         self.x.clear();
         values(basis, &self.shells, batch, &mut self.work, &mut self.x);
+    }
+
+    /// With the derivatives up to `order`.
+    pub fn fill_derivatives(&mut self, basis: &Basis, extents: &Extents, batch: &Batch, order: usize) {
+        self.list(basis, extents, batch);
+        let mut all = vec![std::mem::take(&mut self.x)];
+        all.append(&mut self.dx);
+        all.resize_with([1, 4, 10][order], Vec::new);
+        derivatives(basis, &self.shells, batch, order, &mut self.work, &mut all);
+        self.x = all.remove(0);
+        self.dx = all;
     }
 }
 
@@ -107,6 +133,8 @@ pub struct ExchangeGrid {
     pub change: f64,
     /// Expected builds of an SCF on the fine grid.
     pub fine_builds: usize,
+    /// The fine grid is good enough for derivatives of the energy.
+    pub derivatives: bool,
 }
 
 /// Shell pairs with all potential integrals below this are left out.
@@ -120,9 +148,11 @@ impl DfGrid {
         accuracy: Accuracy,
         store_values: usize,
         two_grids: bool,
+        derivatives: bool,
     ) -> Result<DfGrid, String> {
         let df = DfDirect::new(basis, aux, accuracy.integral_threshold());
-        let mut t = DfGrid { df, stored: Vec::new(), k: ExchangeGrid::new(mol, basis, accuracy, two_grids)? };
+        let k = ExchangeGrid::new(mol, basis, accuracy, two_grids, derivatives)?;
+        let mut t = DfGrid { df, stored: Vec::new(), k };
         // The shells that fit, from the first on.
         let mut left = store_values;
         let kept = (0..t.df.ap.len())
@@ -182,9 +212,11 @@ impl ExchangeGrid {
         basis: &Basis,
         accuracy: Accuracy,
         two_grids: bool,
+        derivatives: bool,
     ) -> Result<ExchangeGrid, String> {
-        let specs = &specs(accuracy)[if two_grids { 0 } else { 1 }..];
+        let specs = &specs(accuracy, derivatives)[if two_grids { 0 } else { 1 }..];
         let mut t = ExchangeGrid::on(mol, basis, specs, value_cutoff(accuracy))?;
+        t.derivatives = derivatives;
         if two_grids {
             t.change = error_budget(accuracy) / if heavy(&mol.charges()) { COARSE_ERROR_HEAVY } else { COARSE_ERROR };
         }
@@ -223,7 +255,16 @@ impl ExchangeGrid {
             .map(|&spec| fit_or_refine(atoms, &charges, spec, basis, &extents, &x)?.corrected(&s, &x))
             .collect::<Result<_, _>>()?;
         let fine_builds = fine_builds(&charges);
-        Ok(ExchangeGrid { basis: basis.clone(), extents, pairs, partners, grids, change: f64::INFINITY, fine_builds })
+        Ok(ExchangeGrid {
+            basis: basis.clone(),
+            extents,
+            pairs,
+            partners,
+            grids,
+            change: f64::INFINITY,
+            fine_builds,
+            derivatives: false,
+        })
     }
 
     /// The grid for a build: the coarse one, if there are two, or the fine one.
@@ -371,11 +412,16 @@ fn refined(charges: &[u32], atoms: &[[f64; 3]], widest: &[f64]) -> bool {
 
 /// Expected points of the coarse and of the fine grid of an accuracy level, and of all grids tried
 /// to set them up. The shapes are those of the molecule and its orbital basis.
-pub fn expected_points(accuracy: Accuracy, molecule: &Shape, basis: &Shape) -> Option<([usize; 2], usize)> {
+pub fn expected_points(
+    accuracy: Accuracy,
+    derivatives: bool,
+    molecule: &Shape,
+    basis: &Shape,
+) -> Option<([usize; 2], usize)> {
     let (Shape::Molecule { charges, atoms, .. }, Shape::Basis { reach, widest, .. }) = (molecule, basis) else {
         return None;
     };
-    let [first, fine] = specs(accuracy);
+    let [first, fine] = specs(accuracy, derivatives);
     let fine = points(&fine, charges, reach);
     let mut coarse = points(&first, charges, reach);
     let mut tried = coarse;
@@ -398,6 +444,13 @@ pub fn weighted(x: &[f64], w: &[f64], out: &mut Vec<f64>) {
 pub fn grid_time(points: usize, n: f64, natm: f64) -> f64 {
     let (points, local) = (points as f64, n * near(natm) / natm);
     SECONDS_PER_FLOP * (6.0 * n * n * n + 2.0 * points * local * local) + SECONDS_PER_VALUE * points * local
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Plan with the fine grid for every build only (tests that need energies without the errors of
+    /// the coarse one).
+    pub(crate) static SINGLE_GRID: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 pub struct EriDfGrid;
@@ -463,11 +516,19 @@ impl Edge for EriDfGrid {
             return Vec::new();
         }
         let (n, na) = (*nbf as f64, *naux as f64);
-        let Some((grids, setup)) = expected_points(ctx.accuracy(), molecule, basis) else { return Vec::new() };
         let total = (screened_pair_functions * na) as usize;
         let mut out: Vec<(Estimate, Shape)> = Vec::new();
-        // Two grids, or the fine one for every build; the J/K builder's estimate tells them apart.
-        for (points, setup) in [(grids, setup), ([grids[1]; 2], grids[1])] {
+        // Two grids, or the fine one for every build; the J/K builder's estimate tells them apart. The
+        // finer grid only pays where derivatives ask for it.
+        let mut choices = Vec::new();
+        for derivatives in [false, true] {
+            let Some((grids, setup)) = expected_points(ctx.accuracy(), derivatives, molecule, basis) else { continue };
+            choices.push((grids, setup, derivatives));
+            choices.push(([grids[1]; 2], grids[1], derivatives));
+        }
+        #[cfg(test)]
+        choices.retain(|(points, ..)| !SINGLE_GRID.get() || points[0] == points[1]);
+        for (points, setup, derivatives) in choices {
             for share in BUDGET_SHARES {
                 let kept = total.min((share * ctx.memory_bytes() as f64 / 8.0) as usize);
                 let values = kept + fixed(*nbf, *naux);
@@ -494,6 +555,7 @@ impl Edge for EriDfGrid {
                     aux_work: *aux_work,
                     points,
                     fine_builds: fine_builds(charges),
+                    derivatives,
                     natm: *natm,
                 };
                 out.push((cost, Shape::Eri(shape)));
@@ -503,12 +565,12 @@ impl Edge for EriDfGrid {
     }
 
     fn run(&self, inputs: &[&Value], ctx: &mut RunCtx) -> Result<Value, String> {
-        let (store, two_grids) = match ctx.shape() {
-            Shape::Eri(e) => (e.values.saturating_sub(fixed(e.nbf, e.aux)), e.points[0] != e.points[1]),
-            _ => (0, true),
+        let (store, two_grids, derivatives) = match ctx.shape() {
+            Shape::Eri(e) => (e.values.saturating_sub(fixed(e.nbf, e.aux)), e.points[0] != e.points[1], e.derivatives),
+            _ => (0, true, false),
         };
         let [mol, basis, aux] = inputs else { unreachable!() };
-        let t = DfGrid::new(mol.molecule(), basis.basis(), aux.basis(), ctx.accuracy(), store, two_grids)?;
+        let t = DfGrid::new(mol.molecule(), basis.basis(), aux.basis(), ctx.accuracy(), store, two_grids, derivatives)?;
         ctx.progress(&format!(
             "  {} auxiliary functions, {:.2} GB three-index integrals in memory, K on {} and {} points",
             t.df.naux,

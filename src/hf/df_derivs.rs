@@ -26,7 +26,7 @@
 use super::orbitals::Channel;
 use faer::linalg::matmul::matmul;
 use faer::linalg::triangular_solve::{solve_lower_triangular_in_place, solve_upper_triangular_in_place};
-use faer::{Accum, Mat, MatMut, MatRef, Par};
+use faer::{Accum, Mat, MatMut, MatRef, Par, Scale};
 
 use super::derivs::add_hessian;
 pub use crate::integrals::DfDirect as Fitting;
@@ -45,12 +45,20 @@ pub struct Fitted {
     /// B = L⁻¹ (P|pq) for p all MOs (occupied only for the gradient), q occupied: naux × nmo·nocc
     /// column-major, column p·nocc + q.
     pub bpo: Vec<f64>,
-    /// Z = V⁻¹ (P|ij), occupied block only, same layout.
+    /// Z = V⁻¹ (P|ij), occupied block only, same layout. Empty, as `bpo`: Coulomb alone
+    /// ([`Fitting::coulomb_part`]).
     zpo: Vec<f64>,
     /// L⁻¹ (P|ab) over virtual orbitals: naux × nvir², column a·nvir + b (Hessian only).
     pub bvv: Vec<f64>,
     /// c = V⁻¹ d for the density of all channels.
     c: Vec<f64>,
+}
+
+impl Fitted {
+    /// The occupied pairs that exchange needs.
+    fn pairs(&self) -> Vec<(usize, usize, f64)> {
+        packed(if self.zpo.is_empty() { 0 } else { self.nocc })
+    }
 }
 
 /// What [`Fitting::hessian_part`] gives for a batch of atoms.
@@ -97,7 +105,7 @@ fn packed(nocc: usize) -> Vec<(usize, usize, f64)> {
 impl Fitting {
     /// Packed occupied pairs of all channels (the columns of ŵ per coordinate).
     pub fn packed_pairs(fs: &[Fitted]) -> usize {
-        fs.iter().map(|f| f.nocc * (f.nocc + 1) / 2).sum()
+        fs.iter().map(|f| f.pairs().len()).sum()
     }
 
     /// The MO quantities of the fitted energy for every channel: (P|pq) for p over all MOs with
@@ -206,7 +214,7 @@ impl Fitting {
             .map(|k| {
                 let pf = self.astart[p] + k;
                 let mut g = Mat::from_fn(n, n, |a, b| fs[0].c[pf] * d[(a, b)]);
-                for (f, cmat) in fs.iter().zip(cmats) {
+                for (f, cmat) in fs.iter().zip(cmats).filter(|(f, _)| !f.zpo.is_empty()) {
                     let (nocc, co) = (f.nocc, cmat.subcols(0, f.nocc));
                     let z = Mat::from_fn(nocc, nocc, |i, j| f.zpo[(i * nocc + j) * naux + pf]);
                     let mut cz = Mat::<f64>::zeros(n, nocc);
@@ -242,7 +250,7 @@ impl Fitting {
     fn gamma2(&self, fs: &[Fitted]) -> Mat<f64> {
         let naux = self.naux;
         let mut g = Mat::from_fn(naux, naux, |p, q| -0.5 * fs[0].c[p] * fs[0].c[q]);
-        for f in fs {
+        for f in fs.iter().filter(|f| !f.zpo.is_empty()) {
             let zoo = view(&f.zpo[..naux * f.nocc * f.nocc], naux, f.nocc * f.nocc);
             matmul(g.as_mut(), Accum::Add, zoo, zoo.transpose(), 0.5 * f.weight, faer::get_global_parallelism());
         }
@@ -264,6 +272,13 @@ impl Fitting {
     /// orbitals `cmats` and the total density `d`.
     pub fn gradient(&self, fs: &[Fitted], cmats: &[&Mat<f64>], d: &Mat<f64>, natm: usize, threshold: f64) -> Vec<f64> {
         self.gradient_with(natm, threshold, |p| self.gamma3(p, fs, cmats, d), &self.gamma2(fs))
+    }
+
+    /// The gradient of the fitted Coulomb energy ½ dᵀ V⁻¹ d alone, from c = V⁻¹ d.
+    pub fn coulomb_gradient(&self, c: &[f64], d: &Mat<f64>, natm: usize, threshold: f64) -> Vec<f64> {
+        let gamma3 = |p: usize| (0..self.nf(p)).map(|k| d * Scale(c[self.astart[p] + k])).collect();
+        let g2 = Mat::from_fn(self.naux, self.naux, |p, q| -0.5 * c[p] * c[q]);
+        self.gradient_with(natm, threshold, gamma3, &g2)
     }
 
     /// The gradient from Γ3 (per auxiliary shell, `gamma3`) and Γ2 (`g2`).
@@ -352,10 +367,38 @@ impl Fitting {
         second: bool,
         threshold: f64,
     ) -> HessianPart {
-        let pks: Vec<Vec<(usize, usize, f64)>> = fs.iter().map(|f| packed(f.nocc)).collect();
+        let pks: Vec<Vec<(usize, usize, f64)>> = fs.iter().map(Fitted::pairs).collect();
         let off = pks.iter().scan(0, |at, pk| Some(std::mem::replace(at, *at + pk.len()))).collect();
         let batch = HessianBatch { fit: self, fs, cmats, d, natm, atoms, threshold, pks, off };
         batch.part(second)
+    }
+
+    /// [`Self::hessian_part`] of the Coulomb energy ½ dᵀ V⁻¹ d alone, from c = V⁻¹ d: its û belong into
+    /// the Fock derivatives as well, which here lack (μν|P) L⁻ᵀ û.
+    #[allow(clippy::too_many_arguments)]
+    pub fn coulomb_part(
+        &self,
+        c: &[f64],
+        cs: &[Channel],
+        d: &Mat<f64>,
+        natm: usize,
+        atoms: std::ops::Range<usize>,
+        second: bool,
+        threshold: f64,
+    ) -> HessianPart {
+        let weight = super::orbitals::weight(cs.len());
+        let of = |&(m, nocc): &Channel| Fitted {
+            nmo: m.ncols(),
+            nocc,
+            weight,
+            bpo: Vec::new(),
+            zpo: Vec::new(),
+            bvv: Vec::new(),
+            c: c.to_vec(),
+        };
+        let fs: Vec<Fitted> = cs.iter().map(of).collect();
+        let cmats: Vec<&Mat<f64>> = cs.iter().map(|x| x.0).collect();
+        self.hessian_part(&fs, &cmats, d, natm, atoms, second, threshold)
     }
 }
 
@@ -527,11 +570,10 @@ impl HessianBatch<'_> {
                 .iter()
                 .map(|f| {
                     let nocc = f.nocc;
-                    Mat::from_fn(
-                        nocc,
-                        nocc,
-                        |i, j| if i == j { c[pg] } else { 0.0 } - f.zpo[(i * nocc + j) * naux + pg],
-                    )
+                    Mat::from_fn(nocc, nocc, |i, j| {
+                        let z = if f.zpo.is_empty() { 0.0 } else { f.zpo[(i * nocc + j) * naux + pg] };
+                        if i == j { c[pg] - z } else { -z }
+                    })
                 })
                 .collect();
             for k in 0..3 {
@@ -702,7 +744,7 @@ impl HessianBatch<'_> {
     fn add_fock(&self, g: &mut [Mat<f64>], u: MatRef<f64>, tx: &[f64]) {
         let (fs, naux, mb, np) = (self.fs, self.fit.naux, u.ncols(), Fitting::packed_pairs(self.fs));
         let par = faer::get_global_parallelism();
-        for (hc, f) in fs.iter().enumerate() {
+        for (hc, f) in fs.iter().enumerate().filter(|(_, f)| !f.bpo.is_empty()) {
             let (nocc, nmo, pk) = (f.nocc, f.nmo, &self.pks[hc]);
             let b = view(&f.bpo, naux, nmo * nocc);
             let mut bu = Mat::<f64>::zeros(nmo * nocc, mb);

@@ -20,9 +20,11 @@
 //! | `hf.grad.exact`      | Molecule, Basis, Scf                          | Gradient        | `grad.rs`          |
 //! | `hf.hess.exact`      | Molecule, Basis, Scf                          | Hessian         | `grad.rs`          |
 //! | `hf.grad.df`         | Molecule, Basis, AuxBasis, Scf                | Gradient        | `grad.rs`          |
+//! | `hf.grad.snk`        | Molecule, Basis, Scf, Eri                     | Gradient        | `grad.rs`          |
 //! | `hf.hess.df`         | Molecule, Basis, AuxBasis, Scf                | Hessian         | `grad.rs`          |
 //! | `hf.hess.exact.cphf` | Molecule, Basis, Scf, Eri                     | Hessian         | `hess_cphf.rs`     |
 //! | `hf.hess.df.cphf`    | Molecule, Basis, AuxBasis, Scf, Eri           | Hessian         | `hess_cphf.rs`     |
+//! | `hf.hess.snk`        | Molecule, Basis, Scf, Eri                     | Hessian         | `hess_snk.rs`      |
 //!
 //! `hf.scf` is a composite edge: its J/K builds are a sub-problem (Eri + Density → Jk) that the
 //! planner solves with whichever J/K edge is cheapest for the given integral shape, so screening or
@@ -50,6 +52,7 @@ mod grad;
 mod guess_core;
 mod guess_sad;
 mod hess_cphf;
+mod hess_snk;
 mod jk_df;
 mod jk_df_direct;
 mod jk_direct;
@@ -69,6 +72,8 @@ mod scf;
 mod scf_df_refined;
 mod scf_grid_refined;
 mod second_order;
+mod snk_derivs;
+mod snk_second;
 #[cfg(test)]
 mod snk_tests;
 #[cfg(test)]
@@ -106,8 +111,10 @@ pub fn edges() -> Vec<Box<dyn Edge>> {
         Box::new(grad::HessExact),
         Box::new(grad::GradDf),
         Box::new(grad::HessDf),
+        Box::new(grad::GradSnk),
         Box::new(hess_cphf::HessExactCphf),
         Box::new(hess_cphf::HessDfCphf),
+        Box::new(hess_snk::HessSnk),
     ]
 }
 
@@ -226,16 +233,6 @@ pub(crate) fn dense_time(n: usize, cores: usize) -> f64 {
     SECONDS_PER_N3 * n.powi(3) / (1.0 + 0.7 * (capacity - 1.0)) + SECONDS_PER_N2 * n * n + (cores - 1) as f64 * 1e-4
 }
 
-/// The energy model of an SCF on integrals of this layout.
-fn model(layout: crate::planner::EriLayout) -> Model {
-    use crate::planner::EriLayout::*;
-    match layout {
-        S8Packed | Direct => Model::Exact,
-        Df | DfDirect => Model::Fitted,
-        DfGrid => Model::Seminumerical,
-    }
-}
-
 /// The SCF iteration: DIIS on the orthogonalized commutator Xᵀ(FDS − SDF)X, incremental J/K.
 ///
 /// Converged when the largest commutator element is below the orbital-gradient threshold of the
@@ -307,7 +304,7 @@ impl Edge for Scf {
         let dense = |c: usize| scf_iterations as f64 * dense_time(*nbf, c);
         let (cores, _) = crate::par::best_cores(ctx.cores(), |c| dense(c) + likely * ways(c)[0].1);
         ctx.use_cores(cores);
-        let model = model(eri.layout);
+        let model = eri.layout.model();
         let variant = |(kept, time, bytes): (Kept, f64, u64)| {
             let own = Estimate {
                 disk_bytes: 0,
@@ -355,7 +352,7 @@ impl Edge for Scf {
         let mol = mol.molecule();
         let mut r = scf::iterate(ctx, mol, s.mat(), h.mat(), x, d0.mat(), conv, ints, scf::Analysis::Run, jk)?;
         let Shape::Eri(shape) = eri.shape() else { unreachable!() };
-        r.model = model(shape.layout);
+        r.model = shape.layout.model();
         Ok(Value::Scf(Box::new(r)))
     }
 }

@@ -6,8 +6,10 @@
 //! | `hf.hess.exact`  | Molecule, Basis, Scf  | Hessian  |
 //! | `hf.grad.df`     | Molecule, Basis, AuxBasis, Scf | Gradient |
 //! | `hf.hess.df`     | Molecule, Basis, AuxBasis, Scf | Hessian  |
+//! | `hf.grad.snk`    | Molecule, Basis, Scf, Eri | Gradient |
 //!
-//! The exact edges apply to the exact energy only, the fitted ones to the fitted energy only (the
+//! The exact edges apply to the exact energy only, the fitted ones to the fitted energy only,
+//! `hf.grad.snk` to that of `hf.jk.snk` only (the
 //! planner pairs models, see [`crate::planner::Model`]). The gradients serve every reference: for
 //! open shells the two-particle density has the exchange of each spin (see `derivs.rs`), and the
 //! energy-weighted density is W = Σ_σ Dσ Fσ Dσ: Σ_σ C_σ ε_σ C_σᵀ for UHF; for ROHF, whose spin Fock
@@ -21,7 +23,7 @@ use super::linalg::dot;
 use super::{ScfResult, mo_ints, response};
 use crate::input::{Molecule, Reference};
 use crate::integrals::{Basis, one_deriv};
-use crate::planner::{Edge, Estimate, Kind, Model, PlanCtx, RunCtx, Shape, Value};
+use crate::planner::{Edge, Eri, EriLayout, Estimate, Kind, Model, PlanCtx, RunCtx, Shape, Value};
 
 /// Derivative contributions below this share of the integral threshold are skipped.
 pub(super) const DERIV_SCREEN: f64 = 1e-2;
@@ -37,7 +39,7 @@ const SECONDS_SETUP: [f64; 2] = [1e-2, 4e-2];
 
 /// Shares of every further core put to use: exact and fitted derivatives.
 pub(super) const EFFICIENCY: f64 = 0.74;
-const EFFICIENCY_FITTED: f64 = 0.6;
+pub(super) const EFFICIENCY_FITTED: f64 = 0.6;
 
 /// Bytes of the one-electron derivatives: ∂S and ∂h for every coordinate. Making them takes no more
 /// (`one_deriv::first` has no copies per core).
@@ -334,6 +336,86 @@ impl Edge for HessDf {
         hess += response::hessian_response(c, &r.mo_energy, nocc, &h1mo, &s1, matrices, &response::Modes::of(r))?;
         ctx.progress(&format!("  response {:.2} s", t.elapsed().as_secs_f64()));
         Ok(Value::Hessian { energy: r.energy, hessian: hess, model: Model::Fitted })
+    }
+}
+
+/// Time of `hf.grad.snk`'s pass over the potential integrals and their derivatives, relative to a K
+/// build on the same grid.
+const FIRST_FACTOR_GRID: f64 = 3.5;
+const EFFICIENCY_GRID: f64 = 0.88;
+
+/// `hf.grad.snk`: gradients of the seminumerical energy, of every reference: J from the derivatives
+/// of the three-index integrals, K on the fine grid of the SCF, which the points' and the weights'
+/// derivatives belong to (see `snk_derivs.rs`).
+pub struct GradSnk;
+
+impl Edge for GradSnk {
+    fn id(&self) -> &'static str {
+        "hf.grad.snk"
+    }
+
+    fn inputs(&self) -> &'static [Kind] {
+        &[Kind::Molecule, Kind::Basis, Kind::Scf, Kind::Eri]
+    }
+
+    fn output(&self) -> Kind {
+        Kind::Gradient
+    }
+
+    fn estimate(&self, inputs: &[&Shape], ctx: &mut PlanCtx) -> Option<(Estimate, Shape)> {
+        let [
+            Shape::Molecule { natm, .. },
+            Shape::Basis { nbf, screened_pair_work: w, .. },
+            Shape::Scf { model: Model::Seminumerical, reference, .. },
+            Shape::Eri(e),
+        ] = inputs
+        else {
+            return None;
+        };
+        if e.layout != EriLayout::DfGrid || !e.derivatives {
+            return None;
+        }
+        let channels = if *reference == Reference::Restricted { 1 } else { 2 };
+        let (n, n2) = (*nbf as f64, (nbf * nbf * 8) as u64);
+        let k = FIRST_FACTOR_GRID * super::jk_snk::exchange_time(e.points[1] as f64, n, *natm as f64, *w);
+        let j = (FIRST_FACTOR + 1.0) * crate::integrals::SECONDS_PER_WORK3 * w * e.aux_work;
+        // Per core K̃ of every channel, or Γ3 of an auxiliary shell (up to 9 functions); the
+        // one-electron derivatives, S, R, D Q, K̃ and helpers, Γ2, and the pairs of derived shells.
+        let fixed = one_electron_bytes(*natm, *nbf)
+            + (8 + 4 * channels) * n2
+            + (e.aux * e.aux * 8) as u64
+            + super::snk_derivs::pair_bytes(*w, 1);
+        let (cores, memory_bytes) = cores_within(ctx, |c| {
+            fixed + c as u64 * (9 * n2).max(channels * n2 + super::snk_derivs::batch_bytes(*nbf, *natm, 1, 1))
+        });
+        let cost = Estimate {
+            disk_bytes: 0,
+            time_s: SECONDS_SETUP[0]
+                + crate::par::wall_time(j, cores, EFFICIENCY_FITTED)
+                + crate::par::wall_time(channels as f64 * k, cores, EFFICIENCY_GRID),
+            memory_bytes,
+        };
+        Some((cost, Shape::Gradient { natm: *natm, model: Model::Seminumerical }))
+    }
+
+    fn run(&self, inputs: &[&Value], ctx: &mut RunCtx) -> Result<Value, String> {
+        let [mol, basis, Value::Scf(r), Value::Eri(Eri::DfGrid(t))] = inputs else { unreachable!() };
+        let (mol, basis) = (mol.molecule(), basis.basis());
+        let natm = mol.natm();
+        let start = std::time::Instant::now();
+        let (d, w, _) = all_densities(r);
+        let (s1, h1) = one_deriv::first(mol, basis);
+        let c = super::jk_snk::fit_densities(t, &[&d]);
+        let threshold = DERIV_SCREEN * ctx.accuracy().integral_threshold();
+        let mut two = t.df.coulomb_gradient(c.col_as_slice(0), &d, natm, threshold);
+        ctx.progress(&format!("  one-electron and Coulomb derivatives {:.2} s", start.elapsed().as_secs_f64()));
+        let start = std::time::Instant::now();
+        let k = super::snk_derivs::Exchange::new(&t.k, super::jk_snk::threshold(ctx.accuracy()))
+            .gradient(&r.channels(), natm);
+        crate::par::add_into(&mut two, &k.gradient);
+        ctx.progress(&format!("  exchange derivatives {:.2} s", start.elapsed().as_secs_f64()));
+        let gradient = with_one_electron(mol, &d, &(w + k.energy_weighted), &s1, &h1, &two);
+        Ok(Value::Gradient { energy: r.energy, gradient, model: Model::Seminumerical })
     }
 }
 

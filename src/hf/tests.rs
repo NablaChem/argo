@@ -303,9 +303,12 @@ fn seminumerical_exchange_gives_energies_of_chemical_accuracy_only() {
                 .solve(&shapes, &[Kind::Scf])
                 .is_err()
         );
-        let planner = Planner::new(&edges, Accuracy::Chemical, u64::MAX, &steering).unwrap();
-        for derivative in [Kind::Gradient, Kind::Hessian] {
-            assert!(planner.solve(&shapes, &[derivative]).is_err(), "{water}: {derivative:?}");
+        // Derivatives from these integrals are those of this energy, and refused where it is.
+        for (derivative, id) in [(Kind::Gradient, "hf.grad.snk"), (Kind::Hessian, "hf.hess.snk")] {
+            let plan =
+                |accuracy| Planner::new(&edges, accuracy, u64::MAX, &steering).unwrap().solve(&shapes, &[derivative]);
+            assert!(plan(Accuracy::Chemical).unwrap().ids().contains(&id), "{water}: {derivative:?}");
+            assert!(plan(Accuracy::Spectroscopic).is_err(), "{water}: {derivative:?}");
         }
     }
 }

@@ -7,7 +7,10 @@
 //! - partition: Stratmann, Scuseria, Frisch, Chem. Phys. Lett. 257, 213 (1996), whose cell
 //!   functions are exactly 0 or 1 away from the boundary, so only atoms near a point matter.
 
+mod derivs;
 mod lebedev;
+
+pub use derivs::WeightDerivatives;
 
 use std::f64::consts::{LN_2, PI};
 
@@ -76,6 +79,8 @@ pub const GROUP: usize = 8;
 pub struct Batch {
     pub x: [Vec<f64>; 3],
     pub w: Vec<f64>,
+    /// The atom each point belongs to and moves with.
+    pub atom: Vec<u32>,
     /// Corners of the box around the points.
     pub lo: [f64; 3],
     pub hi: [f64; 3],
@@ -90,6 +95,18 @@ impl Batch {
         self.w.is_empty()
     }
 
+    /// The atoms whose points these are, each with the range of its points.
+    pub fn parents(&self) -> Vec<(usize, std::ops::Range<usize>)> {
+        let mut out: Vec<(usize, std::ops::Range<usize>)> = Vec::new();
+        for (i, &a) in self.atom.iter().enumerate() {
+            match out.last_mut() {
+                Some((b, range)) if *b == a as usize => range.end = i + 1,
+                _ => out.push((a as usize, i..i + 1)),
+            }
+        }
+        out
+    }
+
     /// Smallest distance of `c` from the box around the points.
     pub fn distance(&self, c: &[f64; 3]) -> f64 {
         (0..3).map(|k| (self.lo[k] - c[k]).max(c[k] - self.hi[k]).max(0.0).powi(2)).sum::<f64>().sqrt()
@@ -100,7 +117,11 @@ impl Batch {
 pub struct Grid {
     pub batches: Vec<Batch>,
     pub points: usize,
+    cells: Neighbours,
 }
+
+/// Position and weight of a point, and its atom.
+type Point = ([f64; 4], u32);
 
 /// Points with a smaller weight are left out.
 const WEIGHT_CUTOFF: f64 = 1e-14;
@@ -118,7 +139,7 @@ impl Grid {
     /// The same for nuclei of `charges` at `atoms`.
     pub fn around(atoms: &[[f64; 3]], charges: &[u32], spec: Spec, reach: &[f64]) -> Grid {
         let near = Neighbours::new(atoms);
-        let mut points: Vec<[f64; 4]> = crate::par::map(atoms.len(), |a| {
+        let mut points: Vec<Point> = crate::par::map(atoms.len(), |a| {
             let z = charges[a] as usize;
             let radial = stretched(spec.radial_points(z), scale(z), reach[a]);
             let mut out = Vec::new();
@@ -127,7 +148,7 @@ impl Grid {
                     let p: [f64; 3] = std::array::from_fn(|k| atoms[a][k] + r * u[k]);
                     let w = 4.0 * PI * wr * wu * near.share(a, &p);
                     if w > WEIGHT_CUTOFF {
-                        out.push([p[0], p[1], p[2], w]);
+                        out.push(([p[0], p[1], p[2], w], a as u32));
                     }
                 }
             }
@@ -137,29 +158,32 @@ impl Grid {
         let n = points.len();
         let mut batches = Vec::with_capacity(n / BATCH + 1);
         split(&mut points, &mut batches);
-        Grid { batches, points: n }
+        Grid { batches, points: n, cells: near }
     }
 }
 
 /// Halve the points along the longest edge of their box (at a whole number of batches) until they
 /// fit a batch.
-fn split(points: &mut [[f64; 4]], out: &mut Vec<Batch>) {
+fn split(points: &mut [Point], out: &mut Vec<Batch>) {
     if points.is_empty() {
         return;
     }
-    let lo: [f64; 3] = std::array::from_fn(|k| points.iter().map(|p| p[k]).fold(f64::INFINITY, f64::min));
-    let hi: [f64; 3] = std::array::from_fn(|k| points.iter().map(|p| p[k]).fold(f64::NEG_INFINITY, f64::max));
+    let lo: [f64; 3] = std::array::from_fn(|k| points.iter().map(|p| p.0[k]).fold(f64::INFINITY, f64::min));
+    let hi: [f64; 3] = std::array::from_fn(|k| points.iter().map(|p| p.0[k]).fold(f64::NEG_INFINITY, f64::max));
     if points.len() <= BATCH {
+        // The points of an atom next to each other.
+        points.sort_by_key(|p| p.1);
         let full = points.len().next_multiple_of(GROUP);
-        let filled = |k: usize| (0..full).map(|i| points[i.min(points.len() - 1)][k]).collect();
-        let mut b = Batch { x: std::array::from_fn(filled), w: filled(3), lo, hi };
+        let filled = |k: usize| (0..full).map(|i| points[i.min(points.len() - 1)].0[k]).collect();
+        let atom = (0..full).map(|i| points[i.min(points.len() - 1)].1).collect();
+        let mut b = Batch { x: std::array::from_fn(filled), w: filled(3), atom, lo, hi };
         b.w[points.len()..].fill(0.0);
         out.push(b);
         return;
     }
     let k = (0..3).max_by(|&a, &b| (hi[a] - lo[a]).total_cmp(&(hi[b] - lo[b]))).expect("three axes");
     let mid = points.len().div_ceil(BATCH).div_ceil(2) * BATCH;
-    points.select_nth_unstable_by(mid, |a, b| a[k].total_cmp(&b[k]));
+    points.select_nth_unstable_by(mid, |a, b| a.0[k].total_cmp(&b.0[k]));
     let (a, b) = points.split_at_mut(mid);
     split(a, out);
     split(b, out);
@@ -212,27 +236,33 @@ fn bragg(z: usize) -> f64 {
 }
 
 /// The atoms around every atom, nearest first (itself left out).
-struct Neighbours<'a> {
-    atoms: &'a [[f64; 3]],
+struct Neighbours {
+    atoms: Vec<[f64; 3]>,
     near: Vec<Vec<(f64, usize)>>,
 }
 
 /// Width of the boundary between two cells: s(μ) = 1 for μ ≤ −A and 0 for μ ≥ A.
 const A: f64 = 0.64;
 
+/// s at m = μ/A within the boundary, ½ (1 − m (35 − 35m² + 21m⁴ − 5m⁶)/16), factored: it stays positive
+/// up to the edge m = 1, where its derivatives divide by it.
+fn boundary(m: f64) -> f64 {
+    (1.0 - m).powi(4) * (16.0 + m * (29.0 + m * (20.0 + m * 5.0))) / 32.0
+}
+
 fn distance(a: &[f64; 3], b: &[f64; 3]) -> f64 {
     ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt()
 }
 
-impl<'a> Neighbours<'a> {
-    fn new(atoms: &'a [[f64; 3]]) -> Self {
+impl Neighbours {
+    fn new(atoms: &[[f64; 3]]) -> Self {
         let near = crate::par::map(atoms.len(), |a| {
             let mut v: Vec<(f64, usize)> =
                 (0..atoms.len()).filter(|&b| b != a).map(|b| (distance(&atoms[a], &atoms[b]), b)).collect();
             v.sort_by(|x, y| x.0.total_cmp(&y.0));
             v
         });
-        Neighbours { atoms, near }
+        Neighbours { atoms: atoms.to_vec(), near }
     }
 
     /// Unnormalized cell function of atom `a` at `p`: Π_b s((r_a − r_b)/R_ab). An atom b takes
@@ -249,9 +279,7 @@ impl<'a> Neighbours<'a> {
                 return 0.0;
             }
             if mu > -A {
-                let m = mu / A;
-                let m2 = m * m;
-                c *= 0.5 * (1.0 - m * (35.0 - 35.0 * m2 + 21.0 * m2 * m2 - 5.0 * m2 * m2 * m2) / 16.0);
+                c *= boundary(mu / A);
             }
         }
         c

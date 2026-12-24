@@ -112,7 +112,7 @@ pub(super) struct CoulombGrid {
 }
 
 fn grids(mol: &crate::input::Molecule, basis: &crate::integrals::Basis) -> Result<CoulombGrid, String> {
-    Ok(CoulombGrid { j: Coulomb::new(basis), k: ExchangeGrid::new(mol, basis, GRID, true)? })
+    Ok(CoulombGrid { j: Coulomb::new(basis), k: ExchangeGrid::new(mol, basis, GRID, true, false)? })
 }
 
 /// Seconds of J on one core per (`Basis::hermite_work`)^[`J_POWER`]: single builds with converged
@@ -151,7 +151,7 @@ fn costs(molecule: &Shape, basis: &Shape, ctx: &PlanCtx) -> Option<Costs> {
         return None;
     }
     let (n, natm) = (*nbf as f64, *natm as f64);
-    let (points, setup) = eri_grid::expected_points(GRID, molecule, basis)?;
+    let (points, setup) = eri_grid::expected_points(GRID, false, molecule, basis)?;
     let [coarse, fine] = points.map(|p| {
         crate::par::wall_time(jk_snk::exchange_time(p as f64, n, natm, *screened_pair_work), cores, EFFICIENCY)
     });
@@ -255,7 +255,7 @@ impl Edge for GridRefined {
         };
         let Shape::Density { nocc, .. } = **density else { return None };
         let model = crate::planner::Model::Exact;
-        if super::model(eri.layout) != model {
+        if eri.layout.model() != model {
             return None;
         }
         // Open shells: both spins, about half as many iterations again, and always a stability

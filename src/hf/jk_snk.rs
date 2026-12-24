@@ -15,8 +15,8 @@ use faer::linalg::matmul::matmul;
 use faer::{Accum, Mat, MatMut, MatRef, Par, Scale};
 
 use crate::integrals::eri_grid::{DfGrid, ExchangeGrid, Fitted, Values, near, weighted};
-use crate::integrals::potential::{Lanes, NOWHERE, Work, from_primitives, lanes, primitives, to_primitives};
-use crate::integrals::{EriWork, SECONDS_PER_FLOP, SECONDS_PER_WORK3};
+use crate::integrals::potential::{BlockWork, Lanes, NOWHERE, Work, from_primitives, lanes, primitives, to_primitives};
+use crate::integrals::{Basis, EriWork, SECONDS_PER_FLOP, SECONDS_PER_WORK3};
 use crate::planner::{Accuracy, Edge, Eri, EriLayout, Estimate, Kind, PlanCtx, RunCtx, Shape, Value};
 
 /// Tolerance from which on the coarse grid is used.
@@ -116,65 +116,148 @@ fn share(d: &Mat<f64>) -> f64 {
 /// J of a symmetric density: d_P = Σ (P|μν) D_μν, J_μν = Σ_P (μν|P) (V⁻¹ d)_P, over the
 /// significant shell pairs.
 pub fn coulomb(t: &DfGrid, d: &Mat<f64>) -> Mat<f64> {
-    let df = &t.df;
-    let infos = df.orbital.pairs();
+    fitted_coulomb(t, &fit_densities(t, &[d])).remove(0)
+}
+
+/// Where the functions of every kept orbital shell pair start, one pair after the other.
+fn pair_starts(t: &DfGrid) -> Vec<usize> {
+    let sizes = t.df.orbital.pairs().iter().scan(0, |at, p| {
+        *at += p.nfa * p.nfb;
+        Some(*at)
+    });
+    std::iter::once(0).chain(sizes).collect()
+}
+
+/// V⁻¹ d (auxiliary functions × densities) of symmetric densities, in one pass over the integrals.
+pub fn fit_densities(t: &DfGrid, ds: &[&Mat<f64>]) -> Mat<f64> {
+    let (df, start) = (&t.df, pair_starts(t));
     // Every pair's functions one after the other, D doubled for pairs of different shells.
-    let mut start = vec![0; infos.len() + 1];
-    let mut dp = Vec::new();
-    for (ib, p) in infos.iter().enumerate() {
-        let f = if p.a == p.b { 1.0 } else { 2.0 };
-        for i in 0..p.nfa {
-            dp.extend((0..p.nfb).map(|j| f * d[(p.start_a + i, p.start_b + j)]));
+    let dps: Vec<Vec<f64>> = crate::par::map(ds.len(), |x| {
+        let mut dp = Vec::with_capacity(start[start.len() - 1]);
+        for p in df.orbital.pairs() {
+            let f = if p.a == p.b { 1.0 } else { 2.0 };
+            for i in 0..p.nfa {
+                dp.extend((0..p.nfb).map(|j| f * ds[x][(p.start_a + i, p.start_b + j)]));
+            }
         }
-        start[ib + 1] = dp.len();
-    }
-    let nshell = df.ap.len();
-    let parts = crate::par::map(nshell, |p| {
+        dp
+    });
+    let parts = crate::par::map(df.ap.len(), |p| {
         let (mut w, mut block, mut out) = (EriWork::default(), Vec::new(), Vec::new());
         let ints = t.three_index(p, &mut w, &mut block, &mut out);
         let fp = df.nf(p);
-        let mut dv = vec![0.0; fp];
-        let mut at = 0;
-        for ib in df.kept(p) {
-            for &x in &dp[start[ib]..start[ib + 1]] {
-                for (s, v) in dv.iter_mut().zip(&ints[at..at + fp]) {
-                    *s = x.mul_add(*v, *s);
-                }
-                at += fp;
-            }
-        }
-        dv
-    });
-    let dv = parts.concat();
-    let mut c = Mat::from_fn(df.naux, 1, |p, _| dv[p]);
-    df.solve_metric(c.as_mut());
-    let (jp, ..) = crate::par::accumulate(
-        nshell,
-        || (vec![0.0; dp.len()], EriWork::default(), Vec::new(), Vec::new()),
-        |(jp, w, block, out), p| {
-            let ints = t.three_index(p, w, block, out);
-            let c = &c.col_as_slice(0)[df.astart[p]..][..df.nf(p)];
+        let mut dvs = vec![0.0; fp * ds.len()];
+        for (dv, dp) in dvs.chunks_exact_mut(fp).zip(&dps) {
             let mut at = 0;
             for ib in df.kept(p) {
-                for j in &mut jp[start[ib]..start[ib + 1]] {
-                    *j += c.iter().zip(&ints[at..]).map(|(c, v)| c * v).sum::<f64>();
-                    at += c.len();
+                for &x in &dp[start[ib]..start[ib + 1]] {
+                    for (s, v) in dv.iter_mut().zip(&ints[at..at + fp]) {
+                        *s = x.mul_add(*v, *s);
+                    }
+                    at += fp;
+                }
+            }
+        }
+        dvs
+    });
+    let mut c = Mat::zeros(df.naux, ds.len());
+    for (p, dvs) in parts.iter().enumerate() {
+        let fp = df.nf(p);
+        for (x, dv) in dvs.chunks_exact(fp).enumerate() {
+            c.col_as_slice_mut(x)[df.astart[p]..][..fp].copy_from_slice(dv);
+        }
+    }
+    df.solve_metric(c.as_mut());
+    c
+}
+
+/// Σ_P (μν|P) c_P for every column c, in one pass over the integrals.
+pub fn fitted_coulomb(t: &DfGrid, c: &Mat<f64>) -> Vec<Mat<f64>> {
+    let (df, start) = (&t.df, pair_starts(t));
+    let (size, nd) = (start[start.len() - 1], c.ncols());
+    let (jp, ..) = crate::par::accumulate(
+        df.ap.len(),
+        || (vec![0.0; size * nd], EriWork::default(), Vec::new(), Vec::new()),
+        |(jp, w, block, out), p| {
+            let ints = t.three_index(p, w, block, out);
+            for (x, jp) in jp.chunks_exact_mut(size).enumerate() {
+                let c = &c.col_as_slice(x)[df.astart[p]..][..df.nf(p)];
+                let mut at = 0;
+                for ib in df.kept(p) {
+                    for j in &mut jp[start[ib]..start[ib + 1]] {
+                        *j += c.iter().zip(&ints[at..]).map(|(c, v)| c * v).sum::<f64>();
+                        at += c.len();
+                    }
                 }
             }
         },
         |a, b| crate::par::add_into(&mut a.0, &b.0),
     );
-    let mut j = Mat::zeros(d.nrows(), d.nrows());
-    for (ib, p) in infos.iter().enumerate() {
-        for i in 0..p.nfa {
-            for k in 0..p.nfb {
-                let v = jp[start[ib] + i * p.nfb + k];
-                j[(p.start_a + i, p.start_b + k)] = v;
-                j[(p.start_b + k, p.start_a + i)] = v;
+    let n = t.k.basis.nbf;
+    let matrix = |jp: &[f64]| {
+        let mut j = Mat::zeros(n, n);
+        for (ib, p) in df.orbital.pairs().iter().enumerate() {
+            for i in 0..p.nfa {
+                for k in 0..p.nfb {
+                    let v = jp[start[ib] + i * p.nfb + k];
+                    j[(p.start_a + i, p.start_b + k)] = v;
+                    j[(p.start_b + k, p.start_a + i)] = v;
+                }
             }
         }
+        j
+    };
+    crate::par::map(nd, |x| matrix(&jp[x * size..][..size]))
+}
+
+/// Values of the functions of some shells at the points of a batch: each shell's functions together,
+/// point by point within a function.
+#[derive(Default)]
+pub(super) struct OnBatch {
+    pub shells: Vec<usize>,
+    /// Per shell of the basis: its first function here, or [`NOWHERE`].
+    pub place: Vec<usize>,
+    pub functions: usize,
+    pub x: Vec<f64>,
+}
+
+impl OnBatch {
+    pub fn clear(&mut self, shells: usize) {
+        self.shells.clear();
+        self.place.clear();
+        self.place.resize(shells, NOWHERE);
+        self.functions = 0;
     }
-    j
+
+    pub fn push(&mut self, basis: &Basis, s: usize) {
+        self.place[s] = self.functions;
+        self.shells.push(s);
+        self.functions += basis.shells[s].nfunc();
+    }
+
+    /// The values as points × functions.
+    /// The functions of density `d` of several.
+    pub fn of(&self, d: usize, points: usize) -> MatRef<'_, f64> {
+        let size = points * self.functions;
+        MatRef::from_column_major_slice(&self.x[d * size..][..size], points, self.functions)
+    }
+
+    pub fn view(&self, points: usize) -> MatRef<'_, f64> {
+        MatRef::from_column_major_slice(&self.x[..points * self.functions], points, self.functions)
+    }
+}
+
+/// Scratch space of [`potential`]: F and G over the shells' Cartesian primitives.
+#[derive(Default)]
+pub(super) struct Primitives {
+    pub f: Vec<Lanes>,
+    g: Vec<Lanes>,
+    /// Per shell: its first primitive function in `f`, in `g`, or [`NOWHERE`].
+    pub fplace: Vec<usize>,
+    slot: Vec<usize>,
+    /// Per shell: the largest F.
+    pub fmax: Vec<f64>,
+    pub work: Work,
 }
 
 /// Per core: scratch space of a batch.
@@ -182,45 +265,51 @@ pub fn coulomb(t: &DfGrid, d: &Mat<f64>) -> Mat<f64> {
 struct Local {
     v: Values,
     xw: Vec<f64>,
-    /// F and G of the shells that take part, each shell's functions together, point by point
-    /// within a function.
-    f: Vec<f64>,
-    g: Vec<f64>,
+    f: OnBatch,
+    g: OnBatch,
     d: Vec<f64>,
-    /// The same over the shells' Cartesian primitives.
-    fp: Vec<Lanes>,
-    gp: Vec<Lanes>,
-    pot: Work,
+    p: Primitives,
     k: Vec<f64>,
 }
 
-/// K of a symmetric density on `grid`; shell pairs bounded by `threshold` on a batch are left out.
-pub fn exchange(t: &ExchangeGrid, grid: &Fitted, d: &Mat<f64>, threshold: f64) -> Mat<f64> {
-    let basis = &t.basis;
-    let (n, ns) = (basis.nbf, basis.shells.len());
-    let par = faer::get_global_parallelism();
-    let mut dq = Mat::<f64>::zeros(n, n);
-    matmul(dq.as_mut(), Accum::Replace, d, &grid.q, 1.0, par);
-    // Largest element per shell pair of D Q.
-    let dmax = Mat::from_fn(ns, ns, |a, b| {
+/// Largest element of every pair of shells of `d`.
+pub(super) fn largest_of_shells(basis: &Basis, d: &Mat<f64>) -> Mat<f64> {
+    let ns = basis.shells.len();
+    Mat::from_fn(ns, ns, |a, b| {
         let (a, b) = (&basis.shells[a], &basis.shells[b]);
         let mut m = 0.0f64;
         for j in b.start..b.start + b.nfunc() {
             for i in a.start..a.start + a.nfunc() {
-                m = m.max(dq[(i, j)].abs());
+                m = m.max(d[(i, j)].abs());
             }
         }
         m
-    });
+    })
+}
+
+/// K of a symmetric density on `grid`; shell pairs bounded by `threshold` on a batch are left out.
+pub fn exchange(t: &ExchangeGrid, grid: &Fitted, d: &Mat<f64>, threshold: f64) -> Mat<f64> {
+    let k = one_sided(t, grid, d, threshold);
+    let mut out = Mat::<f64>::zeros(k.nrows(), k.nrows());
+    matmul(out.as_mut(), Accum::Replace, &grid.q, &k, 1.0, faer::get_global_parallelism());
+    (&out + out.transpose()) * Scale(0.5)
+}
+
+/// K̃ = Σ_g w φ Gᵀ, K before the correction Q of φ and before it is made symmetric.
+pub(super) fn one_sided(t: &ExchangeGrid, grid: &Fitted, d: &Mat<f64>, threshold: f64) -> Mat<f64> {
+    let basis = &t.basis;
+    let n = basis.nbf;
+    let par = faer::get_global_parallelism();
+    let mut dq = Mat::<f64>::zeros(n, n);
+    matmul(dq.as_mut(), Accum::Replace, d, &grid.q, 1.0, par);
+    let dmax = largest_of_shells(basis, &dq);
     let (k, _) = crate::par::accumulate(
         grid.grid.batches.len(),
         || (Mat::<f64>::zeros(n, n), Local::default()),
         |(k, w), i| batch(t, &grid.grid.batches[i], &dq, &dmax, threshold, w, k),
         |a, b| a.0 += &b.0,
     );
-    let mut out = Mat::<f64>::zeros(n, n);
-    matmul(out.as_mut(), Accum::Replace, &grid.q, &k, 1.0, par);
-    (&out + out.transpose()) * Scale(0.5)
+    k
 }
 
 /// Adds the batch's share of K before the correction and symmetrization.
@@ -234,132 +323,390 @@ fn batch(
     k: &mut Mat<f64>,
 ) {
     let basis = &t.basis;
-    let (m, ns) = (b.len(), basis.shells.len());
     w.v.fill(basis, &t.extents, b);
-    let nmu = w.v.functions.len();
-    if nmu == 0 {
+    if w.v.functions.is_empty() {
         return;
     }
     weighted(&w.v.x, &b.w, &mut w.xw);
-    // Any error e of G at every point changes K by at most e · reach.
-    let reach = w.xw.chunks_exact(m).map(|x| x.iter().map(|v| v.abs()).sum::<f64>()).fold(0.0, f64::max);
+    let need = threshold / reach(&w.xw, b.len());
+    density(t, b.len(), (&w.v.shells, &w.v.functions, &w.v.x), dq, dmax, need, &mut w.d, &mut w.f);
+    potential(t, b, &w.f, need, &mut w.p, &mut w.g);
+    add_exchange(basis, b.len(), &w.v.functions, &w.xw, &w.g, &mut w.k, k);
+}
+
+/// The most that an error of 1 of G at every point changes an element of K by, from the functions
+/// times weights `xw` at the `m` points of a batch.
+pub(super) fn reach(xw: &[f64], m: usize) -> f64 {
+    xw.chunks_exact(m).map(|x| x.iter().map(|v| v.abs()).sum::<f64>()).fold(0.0, f64::max)
+}
+
+/// F = X `dq`ᵀ over the shells λ for which it matters with their strongest partner to G within
+/// `need`; X are the values `x` of `functions` of `shells` at the batch's `m` points and `dmax` is
+/// [`largest_of_shells`] of `dq`.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn density(
+    t: &ExchangeGrid,
+    m: usize,
+    (shells, functions, x): (&[usize], &[usize], &[f64]),
+    dq: &Mat<f64>,
+    dmax: &Mat<f64>,
+    need: f64,
+    d: &mut Vec<f64>,
+    f: &mut OnBatch,
+) {
+    let basis = &t.basis;
     // Largest value of each shell on the batch, for the bound of F.
     let mut at = 0;
-    let xmax: Vec<f64> =
-        w.v.shells
-            .iter()
-            .map(|&s| {
-                let len = basis.shells[s].nfunc() * m;
-                let x = w.v.x[at..at + len].iter().fold(0.0f64, |a, v| a.max(v.abs()));
-                at += len;
-                x
-            })
-            .collect();
-    // Shells λ whose F may matter with their strongest partner.
-    let mut place = vec![NOWHERE; ns];
-    let (mut lambdas, mut nl) = (Vec::new(), 0);
-    for l in 0..ns {
+    let xmax: Vec<f64> = shells
+        .iter()
+        .map(|&s| {
+            let len = basis.shells[s].nfunc() * m;
+            let largest = x[at..at + len].iter().fold(0.0f64, |a, v| a.max(v.abs()));
+            at += len;
+            largest
+        })
+        .collect();
+    f.clear(basis.shells.len());
+    for l in 0..basis.shells.len() {
         let Some(&(top, ..)) = t.partners[l].first() else { continue };
-        let f: f64 = w.v.shells.iter().zip(&xmax).map(|(&s, x)| dmax[(l, s)] * x).sum();
-        if f * top * reach > threshold {
-            place[l] = nl;
-            lambdas.push(l);
-            nl += basis.shells[l].nfunc();
+        let bound: f64 = shells.iter().zip(&xmax).map(|(&s, x)| dmax[(l, s)] * x).sum();
+        if bound * top > need {
+            f.push(basis, l);
         }
     }
-    if nl == 0 {
-        return;
-    }
-    // F = X (D Q)ᵀ over those λ.
-    w.d.clear();
-    for &l in &lambdas {
+    d.clear();
+    for &l in &f.shells {
         let s = &basis.shells[l];
         for i in s.start..s.start + s.nfunc() {
-            w.d.extend(w.v.functions.iter().map(|&j| dq[(i, j)]));
+            d.extend(functions.iter().map(|&j| dq[(i, j)]));
         }
     }
-    w.f.resize(m * nl, 0.0);
+    f.x.resize(m * f.functions, 0.0);
     matmul(
-        MatMut::from_column_major_slice_mut(&mut w.f[..m * nl], m, nl),
+        MatMut::from_column_major_slice_mut(&mut f.x, m, f.functions),
         Accum::Replace,
-        MatRef::from_column_major_slice(&w.v.x, m, nmu),
-        MatRef::from_column_major_slice(&w.d, nmu, nl),
+        MatRef::from_column_major_slice(x, m, functions.len()),
+        MatRef::from_column_major_slice(d, functions.len(), f.functions),
         1.0,
         Par::Seq,
     );
-    let mut fmax = vec![0.0; ns];
-    for &l in &lambdas {
-        let len = basis.shells[l].nfunc() * m;
-        fmax[l] = w.f[place[l] * m..][..len].iter().fold(0.0f64, |a, v| a.max(v.abs()));
-    }
+}
+
+/// The points of a batch in groups.
+pub(super) fn points(b: &crate::grid::Batch) -> [&[Lanes]; 3] {
+    [lanes(&b.x[0]), lanes(&b.x[1]), lanes(&b.x[2])]
+}
+
+/// G_ν = Σ_λ A_νλ F_λ, without the shell pairs that change it by less than `need`.
+pub(super) fn potential(
+    t: &ExchangeGrid,
+    b: &crate::grid::Batch,
+    f: &OnBatch,
+    need: f64,
+    w: &mut Primitives,
+    g: &mut OnBatch,
+) {
+    let (basis, m) = (&t.basis, b.len());
+    let ns = basis.shells.len();
+    g.clear(ns);
+    w.fmax.clear();
+    w.fmax.resize(ns, 0.0);
     // Over primitives, in groups of points.
     let groups = m / crate::grid::GROUP;
-    let mut fplace = vec![NOWHERE; ns];
-    w.fp.clear();
-    for &l in &lambdas {
+    w.fplace.clear();
+    w.fplace.resize(ns, NOWHERE);
+    w.f.clear();
+    for &l in &f.shells {
         let shell = &basis.shells[l];
-        fplace[l] = w.fp.len();
-        w.fp.resize(w.fp.len() + primitives(shell) * groups, [0.0; crate::grid::GROUP]);
-        to_primitives(shell, lanes(&w.f[place[l] * m..][..shell.nfunc() * m]), groups, &mut w.fp[fplace[l]..]);
+        let x = &f.x[f.place[l] * m..][..shell.nfunc() * m];
+        w.fmax[l] = x.iter().fold(0.0f64, |a, v| a.max(v.abs()));
+        w.fplace[l] = w.f.len();
+        w.f.resize(w.f.len() + primitives(shell) * groups, [0.0; crate::grid::GROUP]);
+        to_primitives(shell, lanes(x), groups, &mut w.f[w.fplace[l]..]);
     }
-    let x = [lanes(&b.x[0]), lanes(&b.x[1]), lanes(&b.x[2])];
-    // G_ν = Σ_λ A_νλ F_λ. A pair is met from both its shells; it is worked on, in both
-    // directions, when met from the first shell (by index) for which it matters.
-    let mut slot = vec![NOWHERE; ns];
-    let mut touched: Vec<usize> = Vec::new();
-    w.gp.clear();
-    for &l in &lambdas {
-        let need = threshold / (reach * fmax[l]);
+    let x = points(b);
+    // A pair is met from both its shells; it is worked on, in both directions, when met from the
+    // first shell (by index) for which it matters.
+    w.slot.clear();
+    w.slot.resize(ns, NOWHERE);
+    w.g.clear();
+    for &l in &f.shells {
+        let need_l = need / w.fmax[l];
         for &(bound, o, pair) in &t.partners[l] {
-            if bound <= need {
+            if bound <= need_l {
                 break;
             }
             let (o, pair) = (o as usize, &t.pairs[pair as usize]);
             let at = pair.bound_at(b);
-            if at <= need || (o < l && at * fmax[o] * reach > threshold) {
+            if at <= need_l || (o < l && at * w.fmax[o] > need) {
                 continue;
             }
             for s in [l, o] {
-                if slot[s] == NOWHERE {
-                    slot[s] = w.gp.len();
-                    touched.push(s);
-                    w.gp.resize(w.gp.len() + primitives(&basis.shells[s]) * groups, [0.0; crate::grid::GROUP]);
+                if w.slot[s] == NOWHERE {
+                    w.slot[s] = w.g.len();
+                    g.push(basis, s);
+                    w.g.resize(w.g.len() + primitives(&basis.shells[s]) * groups, [0.0; crate::grid::GROUP]);
                 }
             }
-            let cutoff = 0.1 * threshold / (reach * fmax[l].max(fmax[o]));
-            let (from, to) = ([fplace[pair.a], fplace[pair.b]], [slot[pair.a], slot[pair.b]]);
-            pair.apply(x, &w.fp, from, &mut w.gp, to, cutoff, &mut w.pot);
+            let cutoff = 0.1 * need / w.fmax[l].max(w.fmax[o]);
+            let (from, to) = ([w.fplace[pair.a], w.fplace[pair.b]], [w.slot[pair.a], w.slot[pair.b]]);
+            pair.apply(x, &w.f, from, &mut w.g, to, cutoff, &mut w.work);
         }
     }
-    let ng: usize = touched.iter().map(|&s| basis.shells[s].nfunc()).sum();
+    g.x.clear();
+    g.x.resize(g.functions * m, 0.0);
+    let (out, _) = g.x.as_chunks_mut();
+    for &s in &g.shells {
+        from_primitives(&basis.shells[s], &w.g[w.slot[s]..], groups, &mut out[g.place[s] * groups..]);
+    }
+}
+
+/// Densities whose potentials are made together, on every core.
+pub(super) const TOGETHER: usize = 24;
+
+/// Scratch space of [`potentials`].
+#[derive(Default)]
+pub(super) struct Blocks {
+    work: BlockWork,
+    ints: Vec<Lanes>,
+    /// Largest F per shell of every density, and of all.
+    fmax: Vec<f64>,
+    largest: Vec<f64>,
+    /// Pairs that matter, with their bound on the batch and the cutoff of their primitives.
+    pairs: Vec<(u32, f64, f64)>,
+}
+
+/// [`potential`] of `nd` densities, with the integrals made once: F and G hold the functions of all
+/// shells for one density after the other.
+pub(super) fn potentials(
+    t: &ExchangeGrid,
+    b: &crate::grid::Batch,
+    f: &OnBatch,
+    nd: usize,
+    need: f64,
+    w: &mut Blocks,
+    g: &mut OnBatch,
+) {
+    let (basis, m, ns) = (&t.basis, b.len(), t.basis.shells.len());
+    g.clear(ns);
+    w.fmax.clear();
+    w.fmax.resize(nd * ns, 0.0);
+    w.largest.clear();
+    w.largest.resize(ns, 0.0);
+    for (x, fmax) in w.fmax.chunks_exact_mut(ns).enumerate() {
+        for &l in &f.shells {
+            let f = &f.x[(x * f.functions + f.place[l]) * m..][..basis.shells[l].nfunc() * m];
+            fmax[l] = f.iter().fold(0.0f64, |a, v| a.max(v.abs()));
+            w.largest[l] = w.largest[l].max(fmax[l]);
+        }
+    }
+    w.pairs.clear();
+    for &l in &f.shells {
+        let need_l = need / w.largest[l];
+        for &(bound, o, pair) in &t.partners[l] {
+            if bound <= need_l {
+                break;
+            }
+            let (o, at) = (o as usize, t.pairs[pair as usize].bound_at(b));
+            if at <= need_l || (o < l && at * w.largest[o] > need) {
+                continue;
+            }
+            for s in [l, o] {
+                if g.place[s] == NOWHERE {
+                    g.push(basis, s);
+                }
+            }
+            w.pairs.push((pair, at, 0.1 * need / w.largest[l].max(w.largest[o])));
+        }
+    }
+    let (nf, ng) = (f.functions, g.functions);
+    g.x.clear();
+    g.x.resize(nd * ng * m, 0.0);
+    let x = points(b);
+    for &(pair, at, cutoff) in &w.pairs {
+        let pair = &t.pairs[pair as usize];
+        pair.integrals(basis, x, cutoff, &mut w.work, &mut w.ints);
+        let (a, b) = (pair.a, pair.b);
+        let (na, nb) = (basis.shells[a].nfunc(), basis.shells[b].nfunc());
+        let ints = w.ints.as_flattened();
+        for d in 0..nd {
+            for (from, to, transposed) in [(b, a, false), (a, b, true)] {
+                if (transposed && a == b) || at * w.fmax[d * ns + from] <= need {
+                    continue;
+                }
+                let f = &f.x[(d * nf + f.place[from]) * m..];
+                let g = &mut g.x[(d * ng + g.place[to]) * m..];
+                for (ab, ints) in ints.chunks_exact(m).enumerate().take(na * nb) {
+                    let (i, j) = (ab / nb, ab % nb);
+                    let (i, j) = if transposed { (j, i) } else { (i, j) };
+                    for ((g, f), v) in g[i * m..][..m].iter_mut().zip(&f[j * m..][..m]).zip(ints) {
+                        *g = f.mul_add(*v, *g);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Size of the largest row of `m` in every shell.
+pub(super) fn largest_rows(basis: &Basis, m: &Mat<f64>) -> Vec<f64> {
+    let row = |i: usize| (0..m.ncols()).map(|j| m[(i, j)] * m[(i, j)]).sum::<f64>().sqrt();
+    basis.shells.iter().map(|s| (s.start..s.start + s.nfunc()).map(row).fold(0.0, f64::max)).collect()
+}
+
+/// Size of the largest row of `m`.
+pub(super) fn largest_row(m: &Mat<f64>) -> f64 {
+    (0..m.nrows()).map(|i| (0..m.ncols()).map(|j| m[(i, j)] * m[(i, j)]).sum::<f64>()).fold(0.0, f64::max).sqrt()
+}
+
+/// The rows of `m` of the functions of `shells`.
+pub(super) fn rows(basis: &Basis, m: &Mat<f64>, shells: &[usize]) -> Mat<f64> {
+    let list = functions(basis, shells);
+    Mat::from_fn(list.len(), m.ncols(), |i, j| m[(list[i], j)])
+}
+
+pub(super) fn functions(basis: &Basis, shells: &[usize]) -> Vec<usize> {
+    shells.iter().flat_map(|&s| basis.shells[s].start..basis.shells[s].start + basis.shells[s].nfunc()).collect()
+}
+
+/// Adds a matrix over `functions` to one over all.
+pub(super) fn scatter(out: &mut Mat<f64>, functions: &[usize], local: &Mat<f64>) {
+    for j in 0..local.ncols() {
+        let column = out.col_as_slice_mut(j);
+        for (&mu, v) in functions.iter().zip(local.col_as_slice(j)) {
+            column[mu] += v;
+        }
+    }
+}
+
+/// K\[X Cᵀ + C Xᵀ\] C for every X, C and X functions × occupied orbitals: [`exchange`] for the
+/// densities of an orbital response, of which only these columns are needed. Neither the densities nor
+/// their K are formed, and the integrals of a batch serve [`TOGETHER`] densities.
+pub fn exchange_columns(
+    t: &ExchangeGrid,
+    grid: &Fitted,
+    c: &Mat<f64>,
+    xs: &[Mat<f64>],
+    threshold: f64,
+) -> Vec<Mat<f64>> {
+    let (basis, n, no) = (&t.basis, t.basis.nbf, c.ncols());
+    if no == 0 {
+        return xs.iter().map(|_| Mat::zeros(n, 0)).collect();
+    }
+    let par = faer::get_global_parallelism();
+    let mul = |a: MatRef<f64>, b: &Mat<f64>| {
+        let mut out = Mat::<f64>::zeros(a.nrows(), b.ncols());
+        matmul(out.as_mut(), Accum::Replace, a, b, 1.0, par);
+        out
+    };
+    let (qc, cmax) = (mul(grid.q.transpose(), c), largest_rows(basis, c));
+    let qxs: Vec<Mat<f64>> = xs.iter().map(|x| mul(grid.q.transpose(), x)).collect();
+    let xmax: Vec<Vec<f64>> = xs.iter().map(|x| largest_rows(basis, x)).collect();
+    // Per X: K̃ C and K̃ᵀ Qᵀ C.
+    let zero = || -> Vec<[Mat<f64>; 2]> { xs.iter().map(|_| [Mat::zeros(n, no), Mat::zeros(n, no)]).collect() };
+    let (sums, ..) = crate::par::accumulate(
+        grid.grid.batches.len(),
+        || (zero(), Values::default(), Vec::new(), Blocks::default(), [OnBatch::default(), OnBatch::default()]),
+        |(sums, v, xw, work, [f, g]), i| {
+            let b = &grid.grid.batches[i];
+            let m = b.len();
+            v.fill(basis, &t.extents, b);
+            if v.functions.is_empty() {
+                return;
+            }
+            weighted(&v.x, &b.w, xw);
+            let need = threshold / reach(xw, m);
+            let phi = MatRef::from_column_major_slice(&v.x, m, v.functions.len());
+            let phiw = MatRef::from_column_major_slice(&xw[..], m, v.functions.len());
+            let on_points = |a: MatRef<f64>, b: &Mat<f64>| {
+                let mut out = Mat::<f64>::zeros(m, no);
+                matmul(out.as_mut(), Accum::Replace, a, b, 1.0, Par::Seq);
+                out
+            };
+            let qloc = rows(basis, &qc, &v.shells);
+            let (q, wq) = (on_points(phi, &qloc), on_points(phiw, &qloc));
+            let qsize = largest_row(&q);
+            for first in (0..xs.len()).step_by(TOGETHER) {
+                let nd = TOGETHER.min(xs.len() - first);
+                // F = q Xᵀ + r Cᵀ, r = φᵀ Qᵀ X.
+                let r: Vec<Mat<f64>> =
+                    qxs[first..first + nd].iter().map(|qx| on_points(phi, &rows(basis, qx, &v.shells))).collect();
+                let rsize: Vec<f64> = r.iter().map(largest_row).collect();
+                f.clear(basis.shells.len());
+                for s in 0..basis.shells.len() {
+                    let Some(&(top, ..)) = t.partners[s].first() else { continue };
+                    let bound = |d: usize| qsize * xmax[first + d][s] + rsize[d] * cmax[s];
+                    if (0..nd).map(bound).fold(0.0, f64::max) * top > need {
+                        f.push(basis, s);
+                    }
+                }
+                if f.functions == 0 {
+                    continue;
+                }
+                let size = m * f.functions;
+                f.x.resize(nd * size, 0.0);
+                let cloc = rows(basis, c, &f.shells);
+                for (d, out) in f.x.chunks_exact_mut(size).enumerate() {
+                    let mut out = MatMut::from_column_major_slice_mut(out, m, size / m);
+                    let xloc = rows(basis, &xs[first + d], &f.shells);
+                    matmul(out.as_mut(), Accum::Replace, &q, xloc.transpose(), 1.0, Par::Seq);
+                    matmul(out, Accum::Add, &r[d], cloc.transpose(), 1.0, Par::Seq);
+                }
+                potentials(t, b, f, nd, need, work, g);
+                if g.functions == 0 {
+                    continue;
+                }
+                let (cg, list) = (rows(basis, c, &g.shells), functions(basis, &g.shells));
+                for (d, [kc, kq]) in sums[first..first + nd].iter_mut().enumerate() {
+                    let g = g.of(d, m);
+                    let h = on_points(g, &cg);
+                    let mut local = Mat::<f64>::zeros(v.functions.len(), no);
+                    matmul(local.as_mut(), Accum::Replace, phiw.transpose(), &h, 1.0, Par::Seq);
+                    scatter(kc, &v.functions, &local);
+                    let mut local = Mat::<f64>::zeros(list.len(), no);
+                    matmul(local.as_mut(), Accum::Replace, g.transpose(), &wq, 1.0, Par::Seq);
+                    scatter(kq, &list, &local);
+                }
+            }
+        },
+        |a, b| {
+            for (a, b) in a.0.iter_mut().flatten().zip(b.0.iter().flatten()) {
+                *a += b;
+            }
+        },
+    );
+    sums.into_iter().map(|[kc, kq]| (mul(grid.q.as_ref(), &kc) + kq) * Scale(0.5)).collect()
+}
+
+/// K_μν += Σ_g w φ_μ G_ν, with the functions times weights `xw`.
+pub(super) fn add_exchange(
+    basis: &Basis,
+    m: usize,
+    functions: &[usize],
+    xw: &[f64],
+    g: &OnBatch,
+    local: &mut Vec<f64>,
+    k: &mut Mat<f64>,
+) {
+    let (nmu, ng) = (functions.len(), g.functions);
     if ng == 0 {
         return;
     }
-    w.g.clear();
-    w.g.resize(ng * m, 0.0);
-    let (g, _) = w.g.as_chunks_mut();
-    let mut at = 0;
-    for &s in &touched {
-        let shell = &basis.shells[s];
-        from_primitives(shell, &w.gp[slot[s]..], groups, &mut g[at..]);
-        at += shell.nfunc() * groups;
-    }
-    // K_μν += Σ_g w φ_μ G_ν.
-    w.k.resize(nmu * ng, 0.0);
+    local.resize(nmu * ng, 0.0);
     matmul(
-        MatMut::from_column_major_slice_mut(&mut w.k[..nmu * ng], nmu, ng),
+        MatMut::from_column_major_slice_mut(&mut local[..nmu * ng], nmu, ng),
         Accum::Replace,
-        MatRef::from_column_major_slice(&w.xw, m, nmu).transpose(),
-        MatRef::from_column_major_slice(&w.g, m, ng),
+        MatRef::from_column_major_slice(xw, m, nmu).transpose(),
+        g.view(m),
         1.0,
         Par::Seq,
     );
     let mut column = 0;
-    for &s in &touched {
+    for &s in &g.shells {
         let s = &basis.shells[s];
         for nu in s.start..s.start + s.nfunc() {
             let out = k.col_as_slice_mut(nu);
-            for (&mu, v) in w.v.functions.iter().zip(&w.k[column * nmu..][..nmu]) {
+            for (&mu, v) in functions.iter().zip(&local[column * nmu..][..nmu]) {
                 out[mu] += v;
             }
             column += 1;
@@ -372,7 +719,7 @@ mod tests {
     use super::*;
     use crate::grid::Spec;
     use crate::integrals::eri_grid::{specs, value_cutoff};
-    use crate::integrals::{Basis, DfDirect, JKFIT};
+    use crate::integrals::{DfDirect, JKFIT};
 
     const WATER: &str = "O 0 0 0.1173\nH 0 0.7572 -0.4692\nH 0 -0.7572 -0.4692\n";
 
@@ -427,7 +774,7 @@ mod tests {
                 let [coarse, fine] = rayon::ThreadPoolBuilder::new()
                     .build()
                     .unwrap()
-                    .install(|| ExchangeGrid::new(&mol, &basis, accuracy, true).unwrap().points());
+                    .install(|| ExchangeGrid::new(&mol, &basis, accuracy, true, false).unwrap().points());
                 assert!(coarse < fine, "{name} {accuracy:?}: {coarse} {fine}");
             }
         }
@@ -475,8 +822,8 @@ mod tests {
                 let two_grids = eri.points[0] != eri.points[1];
                 let b = Basis::new(&request.molecule, basis).unwrap();
                 let pool = rayon::ThreadPoolBuilder::new().build().unwrap();
-                let built =
-                    pool.install(|| ExchangeGrid::new(&request.molecule, &b, accuracy, two_grids).unwrap().points());
+                let built = pool
+                    .install(|| ExchangeGrid::new(&request.molecule, &b, accuracy, two_grids, false).unwrap().points());
                 for (planned, built) in eri.points.iter().zip(built) {
                     let ratio = *planned as f64 / built as f64;
                     assert!((0.85..1.15).contains(&ratio), "{name} {accuracy:?}: planned {planned}, built {built}");
@@ -499,12 +846,29 @@ mod tests {
         assert!(super::super::linalg::max_abs(&(minus + &k * Scale(0.5))) < 1e-10);
     }
 
+    /// The columns of K of response densities, several together, are those of K of each.
+    #[test]
+    fn exchange_columns_are_those_of_exchange() {
+        let (mol, basis, c, _) = case(WATER, "cc-pvdz");
+        let t = on_grids(&mol, &basis, &[Spec { radial: 20, angular: [50; 5] }], 1e-14);
+        let n = basis.nbf;
+        let co = c.subcols(0, 5).to_owned();
+        let xs: Vec<Mat<f64>> = (0..TOGETHER + 2)
+            .map(|x| Mat::from_fn(n, 5, |i, j| ((3 * i + 7 * j + x * (i + 1)) as f64).sin()))
+            .collect();
+        for (x, k) in xs.iter().zip(exchange_columns(&t, t.grid(false), &co, &xs, 1e-12)) {
+            let d = x * co.transpose() + &co * x.transpose();
+            let worst = (exchange(&t, t.grid(false), &d, 1e-12) * &co - k).norm_max();
+            assert!(worst < 1e-7, "{worst:e}");
+        }
+    }
+
     /// K of a change of the density is as many times smaller as the change, however small it is.
     #[test]
     fn exchange_of_a_change_is_linear_in_it() {
         let (mol, basis, d, _) = case(WATER, "cc-pvdz");
         for accuracy in [Accuracy::Chemical, Accuracy::Screening] {
-            let t = on_grids(&mol, &basis, &specs(accuracy), value_cutoff(accuracy));
+            let t = on_grids(&mol, &basis, &specs(accuracy, false), value_cutoff(accuracy));
             let d = &d * Scale(1.0 / super::super::linalg::max_abs(&d));
             let k = |d: &Mat<f64>| exchange(&t, &t.grids[0], d, threshold(accuracy) * share(d));
             let whole = k(&d);
@@ -523,7 +887,7 @@ mod tests {
         for name in ["cc-pvdz", "cc-pvtz"] {
             let (mol, basis, d, exact) = case(WATER, name);
             for (accuracy, budget) in [(Accuracy::Chemical, 1e-5), (Accuracy::Screening, 1e-4)] {
-                let t = on_grids(&mol, &basis, &specs(accuracy), value_cutoff(accuracy));
+                let t = on_grids(&mol, &basis, &specs(accuracy, false), value_cutoff(accuracy));
                 let e = [0, 1].map(|g| error(&exchange(&t, &t.grids[g], &d, threshold(accuracy)), &exact, &d) / 3.0);
                 assert!(e[1].abs() < budget, "{name} {accuracy:?}: {e:?}");
                 assert!(e[0].abs() < 1e-3, "{name} {accuracy:?}: {e:?}");
@@ -538,7 +902,7 @@ mod tests {
         let aux = Basis::new(&mol, JKFIT).unwrap();
         let (exact, _) = super::super::jk_df_direct::jk_df_direct(&DfDirect::new(&basis, &aux, 1e-11), &d, 1 << 30);
         for store in [0, 20_000, usize::MAX] {
-            let t = DfGrid::new(&mol, &basis, &aux, Accuracy::Chemical, store, false).unwrap();
+            let t = DfGrid::new(&mol, &basis, &aux, Accuracy::Chemical, store, false, false).unwrap();
             assert!(super::super::linalg::max_abs(&(coulomb(&t, &d) - &exact)) < 1e-8, "{store}");
         }
     }
@@ -576,7 +940,8 @@ mod tests {
                 start.elapsed().as_secs_f64()
             };
             let mut t = None;
-            let setup = timed(&mut || t = Some(DfGrid::new(&mol, &basis, &aux, Accuracy::Chemical, 0, true).unwrap()));
+            let setup =
+                timed(&mut || t = Some(DfGrid::new(&mol, &basis, &aux, Accuracy::Chemical, 0, true, false).unwrap()));
             let t = t.unwrap();
             let mut e = [0.0; 2];
             let k = [0, 1].map(|g| {
@@ -605,7 +970,7 @@ mod tests {
             drop(t);
             let mut t = None;
             let kept = timed(&mut || {
-                t = Some(DfGrid::new(&mol, &basis, &aux, Accuracy::Chemical, 2_500_000_000, true).unwrap())
+                t = Some(DfGrid::new(&mol, &basis, &aux, Accuracy::Chemical, 2_500_000_000, true, false).unwrap())
             }) - setup;
             let t = t.unwrap();
             let j2 = timed(&mut || drop(coulomb(&t, &d)));

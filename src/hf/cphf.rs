@@ -33,7 +33,14 @@
 
 use faer::Mat;
 
-use super::orbitals::{Orbitals, axpy, dot, largest, over};
+use super::orbitals::{Orbitals, antisym, axpy, dot, largest, over};
+
+/// How accurate a response has to be (see [`hessian_response`]).
+#[derive(Clone, Copy, PartialEq)]
+pub enum Quality {
+    Full,
+    Iteration,
+}
 
 /// The response part of the Hessian (3N × 3N).
 ///
@@ -43,29 +50,34 @@ use super::orbitals::{Orbitals, axpy, dot, largest, over};
 /// nmo × n_c) into v_c[U] in the same layout, for at most `batch` coordinates at once. The equations
 /// are solved until the largest residual per electron of a pair is below `tol`. Returns the Hessian
 /// part and the number of times all unsolved coordinates went through `vresp`.
+///
+/// With `approximate`, `vresp` may be cheaper and less accurate for [`Quality::Iteration`], which all
+/// calls but the last are. That one makes the response of the solution in full, and with it the residual,
+/// so the error of the Hessian is quadratic in that of the iterations' response.
 pub fn hessian_response(
     o: &Orbitals,
     f1: &[Vec<Mat<f64>>],
     s1: &[Vec<Mat<f64>>],
     tol: f64,
     batch: usize,
-    mut vresp: impl FnMut(&[Vec<Mat<f64>>]) -> Result<Vec<Vec<Mat<f64>>>, String>,
+    approximate: bool,
+    mut vresp: impl FnMut(&[Vec<Mat<f64>>], Quality) -> Result<Vec<Vec<Mat<f64>>>, String>,
 ) -> Result<(Mat<f64>, usize), String> {
     let nx = f1.len();
     let nsets = o.sets.len();
     let tol = tol * o.weight;
     let mut calls = 0;
-    let mut response = |us: Vec<Vec<Mat<f64>>>| -> Result<Vec<Vec<Mat<f64>>>, String> {
+    let mut response = |us: Vec<Vec<Mat<f64>>>, quality: Quality| -> Result<Vec<Vec<Mat<f64>>>, String> {
         calls += 1;
         let mut out = Vec::with_capacity(us.len());
         for us in us.chunks(batch) {
-            out.extend(vresp(us)?);
+            out.extend(vresp(us, quality)?);
         }
         Ok(out)
     };
     // Ū (made when needed: nmo × nmo), its response, and the right-hand sides.
     let ubar = |x: usize| -> Vec<Mat<f64>> { (0..nsets).map(|s| o.ubar(s, &s1[x][s])).collect() };
-    let mut v = response((0..nx).map(|x| o.columns(&ubar(x))).collect())?;
+    let mut v = response((0..nx).map(|x| o.columns(&ubar(x))).collect(), Quality::Iteration)?;
     let rhs = (0..nx).map(|x| -> Vec<Mat<f64>> {
         ubar(x).iter().enumerate().map(|(s, u)| -o.conditions(s, u, &v[x], Some(&f1[x]))).collect()
     });
@@ -73,7 +85,7 @@ pub fn hessian_response(
     let m = o.preconditioner();
     // Start from the uncoupled solution.
     let mut k: Vec<Vec<Mat<f64>>> = r.iter().map(|r| over(r, &m)).collect();
-    let vk = response(k.iter().map(|k| o.rotation_columns(k)).collect())?;
+    let vk = response(k.iter().map(|k| o.rotation_columns(k)).collect(), Quality::Iteration)?;
     for x in 0..nx {
         r[x] = axpy(&r[x], -1.0, &o.hessian(&k[x], &vk[x]));
         v[x] = axpy(&v[x], 1.0, &vk[x]);
@@ -88,7 +100,7 @@ pub fn hessian_response(
         if iterations > 100 {
             return Err("coupled-perturbed equations did not converge in 100 iterations".to_string());
         }
-        let vp = response(active.iter().map(|&x| o.rotation_columns(&p[x])).collect())?;
+        let vp = response(active.iter().map(|&x| o.rotation_columns(&p[x])).collect(), Quality::Iteration)?;
         for (&x, vp) in active.iter().zip(&vp) {
             let ap = o.hessian(&p[x], vp);
             let alpha = rz[x] / dot(&p[x], &ap);
@@ -106,6 +118,16 @@ pub fn hessian_response(
     // The Hessian from U = Ū + κ − κᵀ and v = v[U].
     let nc = f1.first().map_or(0, Vec::len);
     let u: Vec<Vec<Mat<f64>>> = (0..nx).map(|x| axpy(&o.columns(&ubar(x)), 1.0, &o.rotation_columns(&k[x]))).collect();
+    if approximate {
+        v = response(u.clone(), Quality::Full)?;
+        for x in 0..nx {
+            r[x] = ubar(x)
+                .iter()
+                .enumerate()
+                .map(|(s, ubar)| -o.conditions(s, &(ubar + antisym(&k[x][s])), &v[x], Some(&f1[x])))
+                .collect();
+        }
+    }
     let y: Vec<Vec<Mat<f64>>> =
         (0..nx).map(|x| (0..nc).map(|c| o.energy_weighted(c, &f1[x][c], &s1[x])).collect()).collect();
     let h = Mat::from_fn(nx, nx, |a, b| {

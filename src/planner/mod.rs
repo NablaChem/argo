@@ -51,7 +51,7 @@ pub enum Model {
     Exact,
     /// Density-fitted J and K with the Coulomb metric (auxiliary basis `JKFIT`).
     Fitted,
-    /// Density-fitted J, K with one electron on a grid. Its derivatives are not implemented.
+    /// Density-fitted J, K with one electron on a grid.
     Seminumerical,
 }
 
@@ -70,6 +70,17 @@ pub enum EriLayout {
     /// Density fitting for J (`cached_fraction` of the three-index integrals kept) and grids for
     /// seminumerical K.
     DfGrid,
+}
+
+impl EriLayout {
+    /// The energy model of J and K from such integrals.
+    pub fn model(self) -> Model {
+        match self {
+            EriLayout::S8Packed | EriLayout::Direct => Model::Exact,
+            EriLayout::Df | EriLayout::DfDirect => Model::Fitted,
+            EriLayout::DfGrid => Model::Seminumerical,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -95,6 +106,8 @@ pub struct EriShape {
     pub points: [usize; 2],
     /// Builds of an SCF on the fine grid (layout DfGrid), else 0.
     pub fine_builds: usize,
+    /// The fine grid is good enough for derivatives of the energy (layout DfGrid), else false.
+    pub derivatives: bool,
     /// Atoms of the molecule (layout DfGrid), else 0.
     pub natm: usize,
 }
@@ -207,9 +220,11 @@ impl Shape {
         }
     }
 
-    /// The energy model of information that belongs to one (SCF solutions and derivatives).
+    /// The energy model of information that belongs to one (two-electron integrals, SCF solutions and
+    /// derivatives).
     pub fn model(&self) -> Option<Model> {
         match self {
+            Shape::Eri(e) => Some(e.layout.model()),
             Shape::Scf { model, .. } | Shape::Gradient { model, .. } | Shape::Hessian { model, .. } => Some(*model),
             _ => None,
         }
@@ -279,6 +294,18 @@ impl Value {
     }
 
     /// Shape of a value that is given rather than planned.
+    /// The energy model of a computed value that belongs to one (see [`Shape::model`]).
+    pub fn model(&self) -> Option<Model> {
+        match self {
+            Value::Eri(Eri::S8Packed(_) | Eri::Direct(_)) => Some(Model::Exact),
+            Value::Eri(Eri::Df(_) | Eri::DfDirect(_)) => Some(Model::Fitted),
+            Value::Eri(Eri::DfGrid(_)) => Some(Model::Seminumerical),
+            Value::Scf(r) => Some(r.model),
+            Value::Gradient { model, .. } | Value::Hessian { model, .. } => Some(*model),
+            _ => None,
+        }
+    }
+
     pub fn shape(&self) -> Shape {
         match self {
             Value::Molecule(m) => Shape::Molecule {
@@ -319,6 +346,7 @@ impl Value {
                     aux_work: 0.0,
                     points: [0; 2],
                     fine_builds: 0,
+                    derivatives: false,
                     natm: 0,
                 })
             }
@@ -333,6 +361,7 @@ impl Value {
                 aux_work: 0.0,
                 points: [0; 2],
                 fine_builds: 0,
+                derivatives: false,
                 natm: 0,
             }),
             Value::Eri(Eri::DfGrid(t)) => Shape::Eri(EriShape {
@@ -340,6 +369,7 @@ impl Value {
                 values: t.stored_values() + t.df.naux * t.df.naux + 2 * t.df.basis.nbf * t.df.basis.nbf,
                 points: t.k.points(),
                 fine_builds: t.k.fine_builds,
+                derivatives: t.k.derivatives,
                 ..crate::integrals::eri_df_direct_shape(t.df.basis.nbf, t.df.naux, 0.0, 0.0)
             }),
             Value::Eri(Eri::DfDirect(t)) => {

@@ -145,6 +145,12 @@ impl Planner<'_> {
                 faer::set_global_parallelism(outer);
                 value?
             };
+            // The plan pairs energy models by the shapes the edges promise: a value of another model
+            // must not reach a later step.
+            if value.model() != step.shape.model() {
+                let (got, planned) = (value.model(), step.shape.model());
+                return Err(format!("{}: a result of model {got:?}, planned {planned:?}", step.id));
+            }
             let elapsed = t.elapsed().as_secs_f64();
             if path.is_empty() {
                 println!("  {:<20} {elapsed:>9.3} s", step.id);

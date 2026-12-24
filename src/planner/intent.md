@@ -37,6 +37,13 @@ request (see *Inspecting the graph*); `argo estimate <input>` prints only the ch
 **Multiple inputs.** Edges may need several inputs (a Fock build needs integrals and a density), so
 the graph is a hypergraph. Shared nodes count once in the cost of a plan.
 
+**One energy model per plan.** J/K builds define the energy: exact, fitted, or seminumerical (fitted J, K
+on a grid). Integrals, J/K and the SCF result carry it (`Shape::model`), and a derivative edge takes only
+the results of its own model, so no plan pairs the derivatives of one energy with the orbitals of another.
+The executor checks that every value has the model that was planned. Derivatives of the seminumerical
+energy also need the SCF on a finer grid (`EriShape::derivatives`): a variant of `ints.eri.df.grid`, which
+their edges ask for, and which then costs the SCF of that plan more.
+
 **Search by enumeration.** The graph is small (tens of nodes, a few edges per node). The planner
 enumerates all plans for the target by depth-first search, evaluates the exact
 cost of each with shared nodes counted once, and keeps the cheapest that fits in memory. Should this

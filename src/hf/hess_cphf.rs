@@ -22,7 +22,7 @@ use crate::planner::{Accuracy, Edge, Eri, EriLayout, Estimate, Kind, Model, Plan
 /// J/K builds of the response, expected: the occupied block, the start and the iterations to the
 /// residual the accuracy asks for (measured on closed shells of 3 to 32 atoms: 8 to 10
 /// builds at spectroscopic accuracy, 6 to 8 at chemical).
-fn response_builds(accuracy: Accuracy) -> f64 {
+pub(super) fn response_builds(accuracy: Accuracy) -> f64 {
     match accuracy {
         Accuracy::Spectroscopic => 10.0,
         Accuracy::Chemical => 8.0,
@@ -33,7 +33,7 @@ fn response_builds(accuracy: Accuracy) -> f64 {
 /// Response of an open shell against a closed shell of the same size: two densities per coordinate
 /// in every J/K build, and more iterations (radicals and anions of 5 to 14 atoms). The derivative
 /// integrals take the same time.
-const OPEN_FACTOR: f64 = 3.0;
+pub(super) const OPEN_FACTOR: f64 = 3.0;
 
 /// Seconds per integral value added into J and K of one more density.
 /// (Ryzen 5 3600.)
@@ -52,7 +52,7 @@ struct Layout {
 
 /// The channels of a reference: one for closed shells, one per spin for open shells. Each stores
 /// what the one of closed shells does.
-fn channels(reference: Reference) -> usize {
+pub(super) fn channels(reference: Reference) -> usize {
     if reference == Reference::Restricted { 1 } else { 2 }
 }
 
@@ -211,14 +211,14 @@ impl Edge for HessExactCphf {
         let t = std::time::Instant::now();
         let channels = f1[0].len();
         let batch = (l.densities / channels).max(1);
-        let vresp = |us: &[Vec<Mat<f64>>]| -> Result<Vec<Vec<Mat<f64>>>, String> {
+        let vresp = |us: &[Vec<Mat<f64>>], _| -> Result<Vec<Vec<Mat<f64>>>, String> {
             let ds: Vec<Vec<Option<Mat<f64>>>> = us.iter().map(|u| o.densities(u)).collect();
             let refs: Vec<&Mat<f64>> = ds.iter().flatten().flatten().collect();
             let mut jk = jk_direct_many(eri, &refs, threshold).into_iter();
             let mut next = |d: &Option<Mat<f64>>| d.as_ref().map(|_| jk.next().expect("one J/K per density"));
             Ok(ds.iter().map(|d| o.response(d.iter().map(&mut next).collect())).collect())
         };
-        let (response, builds) = hessian_response(&o, &f1, &s1, residual(ctx), batch, vresp)?;
+        let (response, builds) = hessian_response(&o, &f1, &s1, residual(ctx), batch, false, vresp)?;
         hess += response;
         ctx.progress(&format!(
             "  response {:.2} s ({builds} J/K builds of {} densities in passes of {})",
@@ -250,7 +250,7 @@ fn one_electron(
 }
 
 /// The residual the response is solved to: the Hessian's error is quadratic in it.
-fn residual(ctx: &RunCtx) -> f64 {
+pub(super) fn residual(ctx: &RunCtx) -> f64 {
     0.1 * ctx.accuracy().scf_gradient().sqrt()
 }
 
@@ -540,8 +540,8 @@ impl Edge for HessDfCphf {
 
         let t0 = std::time::Instant::now();
         let batch = (l.densities / cs.len()).max(1);
-        let vresp = |us: &[Vec<Mat<f64>>]| super::jk_df::response_df(t, &cs, None, us, false);
-        let (response, builds) = hessian_response(&o, &f1, &s1, residual(ctx), batch, vresp)?;
+        let vresp = |us: &[Vec<Mat<f64>>], _| super::jk_df::response_df(t, &cs, None, us, false);
+        let (response, builds) = hessian_response(&o, &f1, &s1, residual(ctx), batch, false, vresp)?;
         hess += response;
         ctx.progress(&format!(
             "  response {:.2} s ({builds} passes over the fitted integrals for {m} responses in batches of {batch})",

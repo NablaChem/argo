@@ -1,0 +1,282 @@
+//! `hf.hess.snk`: Hessians of the seminumerical energy, of every reference.
+//!
+//! The derivatives at fixed orbitals are those of the energy on the SCF's fine grid, as in the gradient:
+//! J from the derivatives of the three-index integrals (`df_derivs.rs`), K with the points and the
+//! weights moving (`snk_second.rs`). The orbital response is solved iteratively (`cphf.rs`), each
+//! iteration a J and K build per coordinate as in the SCF, of many densities in a pass over the
+//! three-index integrals and over the coarse grid. The response of the
+//! solution is made on the fine grid, which leaves an error quadratic in the difference of the grids. Nothing
+//! larger than functions × occupied orbitals is kept per coordinate, apart from the overlap's
+//! derivatives; the passes are as large as the memory allows.
+
+use faer::linalg::matmul::matmul;
+use faer::linalg::triangular_solve::solve_upper_triangular_in_place;
+use faer::{Accum, Mat, MatRef, Scale};
+
+use super::cphf::{Quality, hessian_response};
+use super::hess_cphf::{OPEN_FACTOR, channels, residual, response_builds};
+use super::jk_snk;
+use super::orbitals::Orbitals;
+use super::snk_derivs::Exchange;
+use super::snk_second::Second;
+use crate::input::Reference;
+use crate::integrals::eri_grid::near;
+use crate::integrals::one_deriv;
+use crate::planner::{Edge, Eri, EriLayout, Estimate, Kind, Model, PlanCtx, RunCtx, Shape, Value};
+
+/// Times relative to a K build of one density on the same grid (water to benzene, ZnCl₂; double and triple
+/// zeta): at fixed orbitals once per channel, again for every further pass over the atoms, and per
+/// coordinate for a molecule in which all atoms are near each other; and K of one of the many densities
+/// of a response.
+const SECOND_FACTOR: f64 = 36.0;
+const PASS_FACTOR: f64 = 15.0;
+const COORDINATE_FACTOR: f64 = 0.4;
+const RESPONSE_FACTOR: f64 = 0.36;
+const EFFICIENCY: f64 = 0.88;
+
+/// How the work is split to fit in memory.
+#[derive(Debug, PartialEq)]
+struct Layout {
+    /// Atoms whose Fock derivatives are made in one pass over the points and over the integrals.
+    atoms: usize,
+    /// Coordinates whose J is made in one pass over the integrals.
+    coordinates: usize,
+    memory_bytes: u64,
+}
+
+#[derive(Clone, Copy)]
+struct Sizes {
+    n: u64,
+    naux: u64,
+    nmo: u64,
+    nocc: u64,
+    channels: u64,
+    natm: u64,
+    cores: u64,
+    /// Of the pairs of derived shells.
+    pairs: u64,
+}
+
+/// The largest passes that fit in `memory` next to the integrals (`kept`).
+fn layout(z: Sizes, kept: u64, memory: u64) -> Option<Layout> {
+    let Sizes { n, naux, nmo, nocc, channels, natm, cores, pairs } = z;
+    let (nx, n2) = (3 * natm, n * n * 8);
+    let (po, no) = (channels * nmo * nocc * 8, channels * n * nocc * 8);
+    let batch = super::snk_derivs::batch_bytes(n as usize, natm as usize, 2, jk_snk::TOGETHER);
+    let limit = (memory - memory / 10).checked_sub(kept)?;
+    // The one-electron derivatives; later those of the overlap, and h1 and s1 over the orbitals.
+    let one = 2 * nx * n2 + 2 * nx * po;
+    let fixed = nx * n2 + 2 * nx * po;
+    // Exchange: B, W and the result; K̃, D Q and helpers; per core the sums of a pass.
+    let k = fixed + 3 * nx * no + (8 + 5 * channels) * n2 + pairs + cores * (nx * nx * 8 + batch);
+    let k_atom = 9 * no * (cores + 1);
+    // Coulomb: per core the derivatives of an auxiliary shell and the occupied blocks of all atoms.
+    let per_core = 33 * n2 + nx * nx * 8 + natm * channels * nocc * nocc * 8;
+    let j = fixed + 5 * naux * naux * 8 + nx * naux * 8 + cores * per_core;
+    let j_atom = 3 * no * (cores + 1);
+    let atoms = (limit.checked_sub(k)? / k_atom).min(limit.checked_sub(j)? / j_atom).min(natm);
+    // Response: the solver's vectors; per coordinate its densities, J and K, and J on every core.
+    let response = 12 * nx * po + 4 * n2 + cores * (n2 + batch);
+    let coordinate = n2 * (channels + 2) + n2 * (cores + 1) / 2;
+    let coordinates = (limit.checked_sub(response)? / coordinate).min(nx);
+    if one > limit || atoms == 0 || coordinates == 0 {
+        return None;
+    }
+    // Passes of equal size.
+    let equal = |all: u64, most: u64| all.div_ceil(all.div_ceil(most));
+    let (atoms, coordinates) = (equal(natm, atoms), equal(nx, coordinates));
+    // (The second part of J's Fock derivatives is made in passes of the response's size.)
+    let peak = one.max(k + atoms * k_atom).max(j + atoms * j_atom).max(response + coordinates * coordinate);
+    Some(Layout { atoms: atoms as usize, coordinates: coordinates as usize, memory_bytes: kept + peak })
+}
+
+pub struct HessSnk;
+
+impl Edge for HessSnk {
+    fn id(&self) -> &'static str {
+        "hf.hess.snk"
+    }
+
+    fn inputs(&self) -> &'static [Kind] {
+        &[Kind::Molecule, Kind::Basis, Kind::Scf, Kind::Eri]
+    }
+
+    fn output(&self) -> Kind {
+        Kind::Hessian
+    }
+
+    fn estimate(&self, inputs: &[&Shape], ctx: &mut PlanCtx) -> Option<(Estimate, Shape)> {
+        let [
+            Shape::Molecule { natm, .. },
+            Shape::Basis { nbf, screened_pair_work: w, .. },
+            Shape::Scf { nmo, nocc, model: Model::Seminumerical, reference, .. },
+            eri @ Shape::Eri(e),
+        ] = inputs
+        else {
+            return None;
+        };
+        if e.layout != EriLayout::DfGrid || !e.derivatives {
+            return None;
+        }
+        let ch = channels(*reference);
+        let z = Sizes {
+            n: *nbf as u64,
+            naux: e.aux as u64,
+            nmo: *nmo as u64,
+            nocc: *nocc as u64,
+            channels: ch as u64,
+            natm: *natm as u64,
+            cores: ctx.cores() as u64,
+            pairs: super::snk_derivs::pair_bytes(*w, 2),
+        };
+        let l = layout(z, eri.bytes(), ctx.memory_bytes())?;
+        let (n, na, no, atoms) = (*nbf as f64, e.aux as f64, *nocc as f64, *natm as f64);
+        let (nx, passes) = (3.0 * atoms, natm.div_ceil(l.atoms) as f64);
+        let [coarse, fine] = e.points.map(|p| jk_snk::exchange_time(p as f64, n, atoms, *w));
+        let w3 = crate::integrals::SECONDS_PER_WORK3 * w * e.aux_work;
+        let near = near(atoms) / atoms;
+        let k = ch as f64 * fine * (SECOND_FACTOR + PASS_FACTOR * (passes - 1.0) + COORDINATE_FACTOR * nx * near);
+        let j = (super::grad::SECOND_FACTOR_FITTED + super::grad::FIRST_FACTOR * passes) * w3
+            + crate::integrals::SECONDS_PER_FLOP * passes * na * 6.0 * n * n * no * ch as f64;
+        // Of the builds of the response the last is on the fine grid. (The iterations of open shells: more.)
+        let open = if *reference == Reference::Restricted { 1.0 } else { OPEN_FACTOR / 2.0 };
+        let iterations = open * (response_builds(ctx.accuracy()) - 1.0);
+        let jpasses = (3 * natm).div_ceil(l.coordinates) as f64;
+        let build = 2.0 * jpasses * w3 * (1.0 - e.cached_fraction);
+        let response = RESPONSE_FACTOR * nx * ch as f64 * (iterations * coarse + fine) + (iterations + 1.0) * build;
+        let cost = Estimate {
+            time_s: crate::par::wall_time(k + response, ctx.cores(), EFFICIENCY)
+                + crate::par::wall_time(j, ctx.cores(), super::grad::EFFICIENCY_FITTED),
+            memory_bytes: l.memory_bytes - eri.bytes(),
+            disk_bytes: 0,
+        };
+        Some((cost, Shape::Hessian { natm: *natm, model: Model::Seminumerical }))
+    }
+
+    fn run(&self, inputs: &[&Value], ctx: &mut RunCtx) -> Result<Value, String> {
+        let [mol, basis, Value::Scf(r), eri @ Value::Eri(Eri::DfGrid(t))] = inputs else { unreachable!() };
+        let (mol, basis) = (mol.molecule(), basis.basis());
+        let (natm, nx) = (mol.natm(), 3 * mol.natm());
+        let z = Sizes {
+            n: basis.nbf as u64,
+            naux: t.df.naux as u64,
+            nmo: r.mo_coeff.ncols() as u64,
+            nocc: r.nocc as u64,
+            channels: channels(r.reference) as u64,
+            natm: natm as u64,
+            cores: ctx.cores() as u64,
+            pairs: super::snk_derivs::pair_bytes(basis.screened_pair_work(), 2),
+        };
+        #[cfg_attr(not(test), allow(unused_mut))]
+        let mut l = layout(z, eri.shape().bytes(), ctx.memory_bytes())
+            .ok_or("planner bug: the seminumerical Hessian does not fit in memory")?;
+        #[cfg(test)]
+        if let atoms @ 1.. = super::hess_cphf::TEST_ATOMS_PER_PASS.load(std::sync::atomic::Ordering::Relaxed) {
+            l.atoms = atoms;
+            l.coordinates = 2 * atoms;
+        }
+        let o = Orbitals::of(r);
+        let cs = o.channels();
+        let par = faer::get_global_parallelism();
+        let start = std::time::Instant::now();
+        let (d, w, _) = super::grad::all_densities(r);
+        let (s1, h1) = one_deriv::first(mol, basis);
+        // F_c^(x) = h^x + J^x − K^x[D_c] on the occupied columns of every channel.
+        let mut f1: Vec<Vec<Mat<f64>>> =
+            h1.into_iter().map(|h| (0..cs.len()).map(|c| o.occupied_columns(c, &h)).collect()).collect();
+
+        let screen = super::grad::DERIV_SCREEN * ctx.accuracy().integral_threshold();
+        let c = jk_snk::fit_densities(t, &[&d]);
+        let mut hess = Mat::<f64>::zeros(nx, nx);
+        let mut u = Mat::<f64>::zeros(t.df.naux, nx);
+        for a0 in (0..natm).step_by(l.atoms) {
+            let atoms = a0..(a0 + l.atoms).min(natm);
+            let (x0, m) = (3 * a0, 3 * atoms.len());
+            let part = t.df.coulomb_part(c.col_as_slice(0), &cs, &d, natm, atoms, a0 == 0, screen);
+            hess += part.hess;
+            for (i, g) in part.g.into_iter().enumerate() {
+                f1[x0 + i % m][i / m] += g;
+            }
+            u.as_mut().subcols_mut(x0, m).copy_from(MatRef::from_column_major_slice(&part.u, t.df.naux, m));
+        }
+        matmul(hess.as_mut(), Accum::Add, u.transpose(), &u, 1.0, par);
+        solve_upper_triangular_in_place(t.df.l.transpose(), u.as_mut(), par);
+        for x0 in (0..nx).step_by(l.coordinates) {
+            let part = u.subcols(x0, l.coordinates.min(nx - x0)).to_owned();
+            for (x, j) in jk_snk::fitted_coulomb(t, &part).iter().enumerate() {
+                for (c, f1) in f1[x0 + x].iter_mut().enumerate() {
+                    *f1 += o.occupied_columns(c, j);
+                }
+            }
+        }
+        drop(u);
+        ctx.progress(&format!("  one-electron and Coulomb derivatives {:.2} s", start.elapsed().as_secs_f64()));
+
+        let start = std::time::Instant::now();
+        let threshold = jk_snk::threshold(ctx.accuracy());
+        let Second { hessian, energy_weighted, fock } = Exchange::new(&t.k, threshold).second(&cs, &s1, l.atoms);
+        hess += hessian + super::grad::one_electron_hessian(mol, basis, &d, &(w + energy_weighted));
+        for (f1, k) in f1.iter_mut().zip(fock) {
+            for ((f1, k), (c, _)) in f1.iter_mut().zip(k).zip(&cs) {
+                *f1 -= c.transpose() * k;
+            }
+        }
+        let s1: Vec<Vec<Mat<f64>>> = s1.into_iter().map(|s| o.overlap(&s)).collect();
+        ctx.progress(&format!(
+            "  exchange derivatives {:.2} s ({} atoms per pass)",
+            start.elapsed().as_secs_f64(),
+            l.atoms
+        ));
+
+        let start = std::time::Instant::now();
+        let vresp = |us: &[Vec<Mat<f64>>], quality: Quality| -> Result<Vec<Vec<Mat<f64>>>, String> {
+            let grid = t.k.grid(quality == Quality::Iteration);
+            let ds: Vec<Vec<Option<Mat<f64>>>> = us.iter().map(|u| o.densities(u)).collect();
+            let total = |ds: &Vec<Option<Mat<f64>>>| {
+                let mut d = Mat::<f64>::zeros(basis.nbf, basis.nbf);
+                ds.iter().flatten().for_each(|x| d += x * Scale(o.weight));
+                d
+            };
+            let totals: Vec<Mat<f64>> = ds.iter().map(total).collect();
+            let c = jk_snk::fit_densities(t, &totals.iter().collect::<Vec<_>>());
+            drop(totals);
+            let js = jk_snk::fitted_coulomb(t, &c);
+            let mut out: Vec<Vec<Mat<f64>>> =
+                js.iter().map(|j| (0..cs.len()).map(|c| o.occupied_columns(c, j)).collect()).collect();
+            drop((ds, js));
+            for (ic, &(c, no)) in cs.iter().enumerate() {
+                let xs: Vec<Mat<f64>> = us.iter().map(|u| c * &u[ic]).collect();
+                let co = c.subcols(0, no).to_owned();
+                let ks = jk_snk::exchange_columns(&t.k, grid, &co, &xs, threshold);
+                out.iter_mut().zip(ks).for_each(|(out, k)| out[ic] -= c.transpose() * k);
+            }
+            Ok(out)
+        };
+        let two_grids = t.k.grids.len() > 1;
+        let (response, builds) = hessian_response(&o, &f1, &s1, residual(ctx), l.coordinates, two_grids, vresp)?;
+        hess += response;
+        ctx.progress(&format!(
+            "  response {:.2} s ({builds} J/K builds, grids {:?}, for {nx} coordinates in passes of {})",
+            start.elapsed().as_secs_f64(),
+            t.k.points(),
+            l.coordinates
+        ));
+        Ok(Value::Hessian { energy: r.energy, hessian: hess, model: Model::Seminumerical })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn passes_shrink_with_memory_and_vanish_when_nothing_fits() {
+        let z = Sizes { n: 200, naux: 800, nmo: 200, nocc: 20, channels: 1, natm: 20, cores: 4, pairs: 0 };
+        let ample = layout(z, 0, 1 << 34).unwrap();
+        assert_eq!((ample.atoms, ample.coordinates), (20, 60));
+        let least = (1..200).map(|i| i * 10_000_000).find(|&m| layout(z, 0, m).is_some()).unwrap();
+        let small = layout(z, 0, least).unwrap();
+        assert!(small.atoms < 20 && small.memory_bytes <= least, "{small:?}");
+        assert!(small.memory_bytes < ample.memory_bytes);
+    }
+}

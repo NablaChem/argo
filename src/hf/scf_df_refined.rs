@@ -89,7 +89,7 @@ pub(super) fn variants(inputs: &[&Shape], ctx: &mut PlanCtx, builds: usize) -> O
     }
     // The refinement's builds must be exact: on fitted integrals they would give the fitted
     // energy under the exact model's name.
-    if super::model(eri.layout) != crate::planner::Model::Exact {
+    if eri.layout.model() != crate::planner::Model::Exact {
         return None;
     }
     let nocc = nelec / 2;

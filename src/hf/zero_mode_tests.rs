@@ -10,7 +10,6 @@ use faer::{Mat, Scale};
 use super::ScfResult;
 use super::linalg::max_abs;
 use super::orbitals::antisym;
-use super::routes::Route;
 use crate::input::Request;
 use crate::planner::{Accuracy, Edge, Kind, Planner, Steering, Value};
 
@@ -69,6 +68,30 @@ fn hessian(request: &Request, edge: &dyn Edge, accuracy: Accuracy, r: &ScfResult
     }))
 }
 
+/// The SCF of a plan for the Hessian by the route `edge`: of its energy model and on its grid.
+fn solution(request: &Request, edge: &dyn Edge, accuracy: Accuracy) -> Option<Box<ScfResult>> {
+    let jk = match edge.id() {
+        "hf.hess.snk" => "hf.jk.snk",
+        _ if edge.inputs().contains(&Kind::AuxBasis) => "hf.jk.df",
+        _ => "hf.jk.s8",
+    };
+    let target = if jk == "hf.jk.snk" { vec![Kind::Scf, Kind::Hessian] } else { vec![Kind::Scf] };
+    let edges = crate::edges();
+    let force = if target.len() == 2 { vec![jk.to_string(), edge.id().to_string()] } else { vec![jk.to_string()] };
+    let planner = Planner::new(&edges, accuracy, 4 << 30, &Steering { force, forbid: Vec::new() }).unwrap();
+    let mut given = request.given().unwrap();
+    if !given.iter().any(|(k, _)| *k == Kind::AuxBasis) {
+        let aux = crate::integrals::Basis::new(&request.molecule, crate::integrals::JKFIT).unwrap();
+        given.push((Kind::AuxBasis, Value::Basis(aux)));
+    }
+    let shapes: Vec<_> = given.iter().map(|(k, v)| (*k, v.shape())).collect();
+    let plan = planner.solve(&shapes, &target).ok()?;
+    planner.execute(&plan, given).unwrap().into_iter().find_map(|(_, v)| match v {
+        Value::Scf(r) => Some(r),
+        _ => None,
+    })
+}
+
 /// Every Hessian route, in every case it applies to, with orbitals `size` times the threshold of the
 /// SCF off and the zero mode shifted by `shifts`; `fault` finds fault with a result, given the
 /// largest difference from the reference.
@@ -80,12 +103,8 @@ fn check(size: f64, shifts: &[f64], fault: impl Fn(&Result<f64, String>, &dyn Ed
             CASES.iter().flat_map(|&c| [Accuracy::Spectroscopic, Accuracy::Chemical].map(|a| (c, a)))
         {
             let request = request(case);
-            let fitted = edge.inputs().contains(&Kind::AuxBasis);
-            let force: &[&str] = if fitted { &["hf.jk.df"] } else { &["hf.jk.s8"] };
-            let route = Route { force, memory: 4 << 30, fitting: true, ..Route::at(accuracy) };
-            // (No fitted routes at spectroscopic accuracy.)
-            let Some(solution) = route.solve(&request, Kind::Scf) else { continue };
-            let Value::Scf(solution) = solution.unwrap().value else { unreachable!() };
+            // (No fitted or seminumerical routes at spectroscopic accuracy.)
+            let Some(solution) = solution(&request, edge.as_ref(), accuracy) else { continue };
             if !solution.soft {
                 // (UHF finds another minimum, without a zero mode, at spectroscopic accuracy.)
                 continue;
@@ -133,6 +152,6 @@ fn missed_zero_modes_of_either_sign_do_no_harm_on_any_hessian_route() {
 fn clearly_negative_modes_are_an_error_where_the_matrix_is_known() {
     check(1.0, &[-1e-3], |out, edge, _| match out {
         Err(e) => !e.contains("unstable"),
-        Ok(_) => !edge.id().ends_with(".cphf"),
+        Ok(_) => !edge.id().ends_with(".cphf") && edge.id() != "hf.hess.snk",
     });
 }

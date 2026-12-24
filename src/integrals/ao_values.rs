@@ -76,11 +76,122 @@ pub fn values(basis: &Basis, shells: &[usize], batch: &Batch, w: &mut Work, out:
     }
 }
 
+/// Values of the functions of `shells` as [`values`], then their first derivatives along x, y, z and,
+/// for `order` 2, the second ones xx, xy, xz, yy, yz, zz (with respect to the point), each replacing
+/// what is in its vector of `out`.
+pub fn derivatives(basis: &Basis, shells: &[usize], batch: &Batch, order: usize, w: &mut Work, out: &mut [Vec<f64>]) {
+    let (m, t) = (batch.len(), tables());
+    let count = [1, 4, 10][order];
+    out[..count].iter_mut().for_each(Vec::clear);
+    let mut cart = vec![Vec::new(); count];
+    let mut radial = [vec![0.0; m], vec![0.0; m], vec![0.0; m]];
+    for &s in shells {
+        let s = &basis.shells[s];
+        for k in 0..3 {
+            w.d[k].clear();
+            w.d[k].extend(batch.x[k].iter().map(|x| x - s.center[k]));
+        }
+        cart.iter_mut().for_each(Vec::clear);
+        for c in 0..s.nctr {
+            // The contracted Gaussian and its derivatives with respect to r²/2.
+            radial.iter_mut().for_each(|r| r.fill(0.0));
+            for (&a, &coef) in s.exps.iter().zip(s.coef(c)) {
+                for g in 0..m {
+                    let e = coef * (-a * (0..3).map(|k| w.d[k][g] * w.d[k][g]).sum::<f64>()).exp();
+                    radial[0][g] += e;
+                    radial[1][g] -= 2.0 * a * e;
+                    radial[2][g] += 4.0 * a * a * e;
+                }
+            }
+            for x in 0..ncart(s.l) {
+                let n = t.comp[ncum(s.l) + x].map(i32::from);
+                for g in 0..m {
+                    let d: [f64; 3] = std::array::from_fn(|k| w.d[k][g]);
+                    let r = [radial[0][g], radial[1][g], radial[2][g]];
+                    // x^n and its derivatives along each axis.
+                    let power = |k: usize, less: i32| match n[k] - less {
+                        p if p < 0 => 0.0,
+                        p => (0..less).map(|i| (n[k] - i) as f64).product::<f64>() * d[k].powi(p),
+                    };
+                    let p: [[f64; 3]; 3] = std::array::from_fn(|k| std::array::from_fn(|less| power(k, less as i32)));
+                    let mono = |a: [usize; 3]| p[0][a[0]] * p[1][a[1]] * p[2][a[2]];
+                    let one = |k: usize| std::array::from_fn(|i| (i == k) as usize);
+                    let v = mono([0; 3]);
+                    cart[0].push(v * r[0]);
+                    let first: [f64; 3] = std::array::from_fn(|k| mono(one(k)));
+                    for k in 0..3 {
+                        cart[1 + k].push(first[k] * r[0] + v * d[k] * r[1]);
+                    }
+                    if order == 2 {
+                        let mut at = 4;
+                        for k in 0..3 {
+                            for l in k..3 {
+                                let both: [usize; 3] = std::array::from_fn(|i| (i == k) as usize + (i == l) as usize);
+                                let same = if k == l { v } else { 0.0 };
+                                cart[at].push(
+                                    mono(both) * r[0]
+                                        + (first[k] * d[l] + first[l] * d[k] + same) * r[1]
+                                        + v * d[k] * d[l] * r[2],
+                                );
+                                at += 1;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        for (cart, out) in cart.iter().zip(out.iter_mut()) {
+            sph(cart, s.l, s.pure, s.nctr, m, &mut w.out);
+            out.extend_from_slice(&w.out);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::grid::{Grid, Spec};
     use crate::input::Molecule;
+
+    /// Derivatives of the functions are those of finite differences, up to f functions, spherical and
+    /// Cartesian.
+    #[test]
+    fn derivatives_match_finite_differences() {
+        for name in ["cc-pvtz", "cc-pvdz:cart"] {
+            let mol = Molecule::new(vec!["O".into()], vec![[0.1, -0.2, 0.3]], 0, 1, name.into()).unwrap();
+            let basis = Basis::new(&mol, name).unwrap();
+            let shells: Vec<usize> = (0..basis.shells.len()).collect();
+            let at = |shift: [f64; 3]| {
+                let x: [Vec<f64>; 3] =
+                    std::array::from_fn(|k| (0..8).map(|g| ((3 * g + k) as f64).sin() + shift[k]).collect());
+                Batch { x, w: vec![1.0; 8], atom: vec![0; 8], lo: [-1.0; 3], hi: [1.0; 3] }
+            };
+            let all = |b: &Batch| {
+                let mut out = vec![Vec::new(); 10];
+                derivatives(&basis, &shells, b, 2, &mut Work::default(), &mut out);
+                out
+            };
+            let d = all(&at([0.0; 3]));
+            let mut plain = Vec::new();
+            values(&basis, &shells, &at([0.0; 3]), &mut Work::default(), &mut plain);
+            assert!(plain.iter().zip(&d[0]).all(|(a, b)| (a - b).abs() < 1e-12));
+            let h = 1e-4;
+            for k in 0..3 {
+                let [up, down] = [h, -h].map(|h| all(&at(std::array::from_fn(|i| if i == k { h } else { 0.0 }))));
+                let check = |of: usize, is: usize| {
+                    for (i, v) in d[is].iter().enumerate() {
+                        let fd = (up[of][i] - down[of][i]) / (2.0 * h);
+                        assert!((fd - v).abs() < 1e-5 * (1.0 + v.abs()), "{name} {is} {i}: {fd} {v}");
+                    }
+                };
+                check(0, 1 + k);
+                for l in 0..3 {
+                    let (a, b) = (k.min(l), k.max(l));
+                    check(1 + l, 4 + [0, 3, 5][a] + b - a);
+                }
+            }
+        }
+    }
 
     /// The overlap matrix on a fine grid is the analytic one, also for f functions and general
     /// contractions, spherical and Cartesian.

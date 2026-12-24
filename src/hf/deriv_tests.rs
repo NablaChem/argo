@@ -232,6 +232,65 @@ fn fitted_derivatives_match_finite_differences() {
     }
 }
 
+/// Seminumerical J and K on a single grid (with two, small changes of the density stay on the coarse
+/// one, and the energy differs by as much as the level's error budget): the gradient of every reference
+/// is the derivative of the energy.
+#[test]
+#[cfg_attr(not(feature = "slow-tests"), ignore = "slow")]
+fn seminumerical_gradients_match_finite_differences() {
+    for head in [RHF].into_iter().chain(OPEN) {
+        // (An SCF for its energy alone has a smaller grid.)
+        let at = |shift| match compute(head, Kind::Gradient, Accuracy::Chemical, &["hf.jk.snk", "hf.grad.snk"], shift) {
+            Value::Gradient { energy, gradient, .. } => (energy, gradient.concat()),
+            _ => unreachable!(),
+        };
+        crate::integrals::eri_grid::SINGLE_GRID.set(true);
+        let g = at(None).1;
+        for x in [1, 5, 6] {
+            let fd = five_point(|h| vec![at(Some((x / 3, x % 3, h))).0], 2e-2)[0];
+            assert!((fd - g[x]).abs() < 2e-6, "{head}: gradient {x}: analytic {} finite differences {fd}", g[x]);
+        }
+        crate::integrals::eri_grid::SINGLE_GRID.set(false);
+        // Within the grid's error of the exact gradient.
+        let exact = gradient(&compute(head, Kind::Gradient, Accuracy::Spectroscopic, &["hf.grad.exact"], None));
+        let worst = g.iter().zip(&exact).map(|(a, b)| (a - b).abs()).fold(0.0, f64::max);
+        assert!(worst < 1e-4, "{head}: {worst:e} from the exact gradient");
+    }
+}
+
+/// The seminumerical Hessian of every reference is the derivative of the gradient, on a single grid
+/// (as above); with two grids, where the iterations of the response are on the coarse one, and with
+/// its work in small passes, it is the same within the level's accuracy.
+#[test]
+#[cfg_attr(not(feature = "slow-tests"), ignore = "slow")]
+fn seminumerical_hessians_match_finite_differences() {
+    let hessian = |head| match compute(head, Kind::Hessian, Accuracy::Chemical, &["hf.jk.snk", "hf.hess.snk"], None) {
+        Value::Hessian { hessian, .. } => hessian,
+        _ => unreachable!(),
+    };
+    for head in [RHF].into_iter().chain(OPEN) {
+        crate::integrals::eri_grid::SINGLE_GRID.set(true);
+        let h = hessian(head);
+        let force = ["hf.jk.snk", "hf.grad.snk"];
+        for x in [1, 5, 6] {
+            let at = |d| gradient(&compute(head, Kind::Gradient, Accuracy::Chemical, &force, Some((x / 3, x % 3, d))));
+            let fd = five_point(at, 1e-2);
+            for y in 0..9 {
+                let (a, b) = (h[(x, y)], fd[y]);
+                assert!((a - b).abs() < 1e-5, "{head}: Hessian ({x}, {y}): analytic {a} finite differences {b}");
+            }
+        }
+        crate::integrals::eri_grid::SINGLE_GRID.set(false);
+        let set = |a: usize| super::hess_cphf::TEST_ATOMS_PER_PASS.store(a, std::sync::atomic::Ordering::Relaxed);
+        let two = hessian(head);
+        set(1);
+        let passes = hessian(head);
+        set(0);
+        let differences = [(&two - &h).norm_max(), (&passes - &two).norm_max()];
+        assert!(differences[0] < 2e-5 && differences[1] < 1e-6, "{head}: two grids, passes: {differences:?}");
+    }
+}
+
 /// The fitted energy only gives fitted derivatives and the exact energy exact ones: an SCF on
 /// fitted J/K with an exact Hessian has no plan, and forcing either Hessian brings an energy of
 /// its model (the exact one may still use fitted J/K on the way, refined to the exact energy).
@@ -261,5 +320,84 @@ fn derivatives_use_the_model_of_their_energy() {
         assert!(has(&fitted, "hf.scf") && has(&fitted, "hf.jk.df"), "{head}: {fitted:?}");
         let exact = plan(&[exact_id]).unwrap();
         assert!(!(has(&exact, "hf.scf") && has(&exact, "hf.jk.df")), "{head}: {exact:?}");
+    }
+}
+
+/// Measurements, not a test: gradients (ARGO_DERIV_HESS: Hessians) by every edge of an input file
+/// (ARGO_DERIV_CASES: comma list of basis:file[:force+force]) against the first one, with times and
+/// memory against the estimates. ARGO_DERIV_CORES, ARGO_DERIV_ACCURACY.
+#[test]
+#[ignore]
+fn derivative_routes() {
+    let var = |name: &str, default: &str| std::env::var(name).unwrap_or(default.into());
+    let hess = std::env::var("ARGO_DERIV_HESS").is_ok();
+    let target = if hess { Kind::Hessian } else { Kind::Gradient };
+    let routes = var(
+        "ARGO_DERIV_ROUTES",
+        if hess { "hf.hess.df.cphf,hf.hess.snk" } else { "hf.grad.exact,hf.grad.df,hf.grad.snk" },
+    );
+    let edges = crate::edges();
+    for case in var("ARGO_DERIV_CASES", "").split(',') {
+        let (basis, file) = case.split_once(':').unwrap();
+        let text = std::fs::read_to_string(file).unwrap();
+        let xyz: Vec<&str> = text.lines().filter(|l| l.split_whitespace().count() == 4).collect();
+        let request = crate::input::parse(&format!("hf/{basis}\n- energy\n0 1\n{}\n", xyz.join("\n"))).unwrap();
+        let mut first: Option<Vec<f64>> = None;
+        for route in routes.split(',') {
+            let accuracy = match var("ARGO_DERIV_ACCURACY", "chemical").as_str() {
+                "screening" => Accuracy::Screening,
+                _ if route.contains("exact") => Accuracy::Spectroscopic,
+                _ => Accuracy::Chemical,
+            };
+            let steering = Steering { force: vec![route.into()], ..Steering::default() };
+            let cores = var("ARGO_DERIV_CORES", "6").parse().unwrap();
+            let planner = Planner::new(&edges, accuracy, 40_000_000_000, &steering).unwrap().with_cores(cores);
+            let given = request.given().unwrap();
+            let shapes: Vec<_> = given.iter().map(|(k, v)| (*k, v.shape())).collect();
+            let plan = planner.solve(&shapes, &[target]).unwrap();
+            let step = plan.steps.iter().find(|s| s.id == route).unwrap().clone();
+            let value = planner.execute(&plan, given).unwrap().remove(0).1;
+            let values = match value {
+                Value::Hessian { hessian: h, .. } => (0..h.ncols()).flat_map(|j| h.col_as_slice(j).to_vec()).collect(),
+                v => gradient(&v),
+            };
+            let time = planner.timings().iter().find(|t| t.0 == [route]).unwrap().1;
+            let e = first.get_or_insert_with(|| values.clone()).iter().zip(&values).map(|(a, b)| (a - b).abs());
+            let (max, rms) = e.fold((0.0f64, 0.0), |(m, s), e| (m.max(e), s + e * e));
+            println!(
+                "ROUTE {basis} {} {route} {cores} cores: {time:.2} s (expected {:.2}), {:.2} GB expected; from the first: max {max:.1e} rms {:.1e}",
+                file.split('/').rev().nth(1).unwrap(),
+                step.estimate.time_s,
+                step.estimate.memory_bytes as f64 * 1e-9,
+                (rms / values.len() as f64).sqrt(),
+            );
+        }
+    }
+}
+
+/// Whatever is forced, no plan mixes energy models: every derivative edge with every edge that makes
+/// integrals, J and K or an SCF solution has either no plan or one of a single model, for every
+/// reference; and every derivative edge has a plan of its own model.
+#[test]
+fn no_plan_mixes_energy_models() {
+    let edges = crate::edges();
+    for head in [RHF].into_iter().chain(OPEN) {
+        let xyz = "O 0 0 0.1173\nH 0 0.7572 -0.4692\nH 0 -0.7572 -0.4692\n";
+        let given = crate::input::parse(&format!("{head}\n{xyz}")).unwrap().given().unwrap();
+        let shapes: Vec<_> = given.iter().map(|(k, v)| (*k, v.shape())).collect();
+        let plan = |force: &[&str], target| {
+            let steering = Steering { force: force.iter().map(|s| s.to_string()).collect(), ..Steering::default() };
+            Planner::new(&edges, Accuracy::Chemical, 64 << 30, &steering).unwrap().solve(&shapes, &[target]).ok()
+        };
+        for d in edges.iter().filter(|e| [Kind::Gradient, Kind::Hessian].contains(&e.output())) {
+            let alone = plan(&[d.id()], d.output());
+            assert!(alone.is_some() || head != RHF, "{head}: no plan with {}", d.id());
+            let with = edges.iter().filter(|e| [Kind::Eri, Kind::Jk, Kind::Scf].contains(&e.output()));
+            let pairs = with.filter_map(|e| plan(&[d.id(), e.id()], d.output()).map(|p| (e.id(), p)));
+            for (other, p) in pairs.chain(alone.map(|p| ("nothing", p))) {
+                let models: Vec<_> = p.steps.iter().filter_map(|s| s.shape.model()).collect();
+                assert!(models.windows(2).all(|m| m[0] == m[1]), "{head}: {} with {other}: {:?}", d.id(), p.ids());
+            }
+        }
     }
 }

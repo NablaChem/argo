@@ -290,6 +290,7 @@ pub fn shape(nbf: usize, naux: usize, pairs: usize, screened_pair_work: f64, aux
         aux_work,
         points: [0; 2],
         fine_builds: 0,
+        derivatives: false,
         natm: 0,
     }
 }

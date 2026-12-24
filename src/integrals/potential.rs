@@ -20,7 +20,7 @@ use std::sync::OnceLock;
 pub use super::lanes::{LANES, Lanes};
 use super::lanes::{Real, Row, V, boys};
 use super::potential_gen::{self, classes};
-use super::recur::{PAIR_CUTOFF, index, ncart, ncum, recurrence, sph_rows, tables};
+use super::recur::{PAIR_CUTOFF, Recurrence, index, ncart, ncum, recurrence, sph_rows, tables};
 use super::{Basis, Shell};
 
 struct Prim {
@@ -104,6 +104,12 @@ impl Pair {
         }
     }
 
+    /// Bytes on the heap.
+    pub fn heap_bytes(&self) -> usize {
+        self.prims.capacity() * std::mem::size_of::<Prim>()
+            + self.shift.capacity() * std::mem::size_of::<(usize, usize, f64)>()
+    }
+
     /// Bound of every integral of the pair at any point.
     pub fn bound(&self) -> f64 {
         self.near
@@ -157,7 +163,7 @@ fn shift(l: usize, ab: [f64; 3]) -> Vec<(usize, usize, f64)> {
     out
 }
 
-/// Highest la + lb.
+/// Highest la + lb (second derivatives of h functions).
 const L_PAIR: usize = 12;
 
 /// Primitive pairs bounded by the cutoff times this go in single precision. Measured (benzene and
@@ -213,27 +219,33 @@ impl Class for Any {
     ) {
         let r = recurrence(self.0 + self.1);
         v.resize(v.len().max(r.size), V::default());
-        v[..f.len()].copy_from_slice(f);
-        // [e+1_i]^(n) = PA_i [e]^(n) − PC_i [e]^(n+1) + e_i/(2p) ([e−1_i]^(n) − [e−1_i]^(n+1)).
-        for s in &r.steps {
-            let (done, rest) = v.split_at_mut(s.to);
-            let from = &done[s.from..][..s.orders + 1];
-            let (pa, cp) = (pa[s.axis], cp[s.axis]);
-            for (o, w) in rest[..s.orders].iter_mut().zip(from.windows(2)) {
-                *o = cp.fma(w[1], pa * w[0]);
-            }
-            if s.count != 0.0 {
-                let c = h * V::splat(T::of(s.count));
-                for (o, l) in rest[..s.orders].iter_mut().zip(done[s.low..].windows(2)) {
-                    *o = c.fma(l[0] - l[1], *o);
-                }
-            }
-        }
+        vertical(r, f, pa, cp, h, v);
         for ((sums, fa), ga) in sums(self.0, self.1).chunks_exact(fc.len()).zip(fa).zip(ga) {
             for ((&e, fc), gc) in sums.iter().zip(fc).zip(gc.iter_mut()) {
                 let v = v[r.at[e as usize]];
                 *ga = v.fma(*fc, *ga);
                 *gc = v.fma(*fa, *gc);
+            }
+        }
+    }
+}
+
+/// All [e] with |e| ≤ `r.l` for one primitive pair, in `v` (see [`Class::eval`]).
+#[inline(always)]
+fn vertical<T: Real>(r: &Recurrence, f: &[V<T>], pa: [V<T>; 3], cp: [V<T>; 3], h: V<T>, v: &mut [V<T>]) {
+    v[..f.len()].copy_from_slice(f);
+    // [e+1_i]^(n) = PA_i [e]^(n) − PC_i [e]^(n+1) + e_i/(2p) ([e−1_i]^(n) − [e−1_i]^(n+1)).
+    for s in &r.steps {
+        let (done, rest) = v.split_at_mut(s.to);
+        let from = &done[s.from..][..s.orders + 1];
+        let (pa, cp) = (pa[s.axis], cp[s.axis]);
+        for (o, w) in rest[..s.orders].iter_mut().zip(from.windows(2)) {
+            *o = cp.fma(w[1], pa * w[0]);
+        }
+        if s.count != 0.0 {
+            let c = h * V::splat(T::of(s.count));
+            for (o, l) in rest[..s.orders].iter_mut().zip(done[s.low..].windows(2)) {
+                *o = c.fma(l[0] - l[1], *o);
             }
         }
     }
@@ -420,10 +432,102 @@ impl Pair {
     }
 }
 
+/// Scratch space of [`Pair::integrals`].
+#[derive(Default)]
+pub struct BlockWork {
+    double: BlockScratch<f64>,
+    single: BlockScratch<f32>,
+    /// (function pair, contraction pair · components + component e, coefficient).
+    terms: Vec<(usize, usize, f64)>,
+}
+
+#[derive(Default)]
+struct BlockScratch<T> {
+    v: Vec<V<T>>,
+    e: Vec<V<T>>,
+}
+
+impl Pair {
+    /// The integrals themselves, for potentials of many densities: A of (functions of a, functions
+    /// of b) at the points `x`, each pair's groups of points together. Primitive pairs bounded by
+    /// `cutoff` are left out.
+    pub fn integrals(&self, basis: &Basis, x: [&[Lanes]; 3], cutoff: f64, w: &mut BlockWork, out: &mut Vec<Lanes>) {
+        let (sa, sb) = (&basis.shells[self.a], &basis.shells[self.b]);
+        let (nfa, nfb, m) = (sa.nfunc(), sb.nfunc(), x[0].len());
+        out.clear();
+        out.resize(nfa * nfb * m, [0.0; LANES]);
+        let nc = ncum(self.lb + 1);
+        let (first, ne) = (ncum(self.la), ncum(self.la + self.lb + 1) - ncum(self.la));
+        let sums = sums(self.la, self.lb);
+        w.terms.clear();
+        for (s, a, wa) in components(sa) {
+            for (r, b, wb) in components(sb) {
+                for &(_, c, t) in self.shift.iter().filter(|s| s.0 == b) {
+                    let e = sums[a * nc + c] as usize - first;
+                    for ca in 0..sa.nctr {
+                        for cb in 0..sb.nctr {
+                            let (fa, fb) = (ca * sa.ncomp() + s, cb * sb.ncomp() + r);
+                            w.terms.push((fa * nfb + fb, (ca * sb.nctr + cb) * ne + e, wa * wb * t));
+                        }
+                    }
+                }
+            }
+        }
+        let double = self.prims.partition_point(|p| p.bound >= SINGLE * cutoff);
+        let all = self.prims.partition_point(|p| p.bound >= cutoff);
+        self.block(basis, &self.prims[..double], x, &w.terms, &mut w.double, out);
+        self.block(basis, &self.prims[double..all], x, &w.terms, &mut w.single, out);
+    }
+
+    fn block<T: Real>(
+        &self,
+        basis: &Basis,
+        prims: &[Prim],
+        x: [&[Lanes]; 3],
+        terms: &[(usize, usize, f64)],
+        w: &mut BlockScratch<T>,
+        out: &mut [Lanes],
+    ) {
+        if prims.is_empty() {
+            return;
+        }
+        let (sa, sb) = (&basis.shells[self.a], &basis.shells[self.b]);
+        let (l, m) = (self.la + self.lb, x[0].len());
+        let (first, ne) = (ncum(self.la), ncum(l + 1) - ncum(self.la));
+        let (r, table) = (recurrence(l), T::table(l));
+        let mut f = [V::default(); L_PAIR + 1];
+        w.v.resize(w.v.len().max(r.size), V::default());
+        for q in 0..m {
+            w.e.clear();
+            w.e.resize(sa.nctr * sb.nctr * ne, V::default());
+            for p in prims {
+                let cp: [V<T>; 3] = std::array::from_fn(|i| V::from_fn(|k| T::of(x[i][q][k] - p.center[i])));
+                let t = V::splat(T::of(p.p)) * cp[2].fma(cp[2], cp[1].fma(cp[1], cp[0] * cp[0]));
+                boys(l, table, t, T::of(p.k), &mut f);
+                vertical(r, &f[..l + 1], p.pa.map(|x| V::splat(T::of(x))), cp, V::splat(T::of(0.5 / p.p)), &mut w.v);
+                let blocks = w.e.chunks_exact_mut(ne);
+                let pairs = (0..sa.nctr).flat_map(|ca| (0..sb.nctr).map(move |cb| (ca, cb)));
+                for ((ca, cb), e) in pairs.zip(blocks) {
+                    let c = sa.coef(ca)[p.i] * sb.coef(cb)[p.j];
+                    if c != 0.0 {
+                        let c = V::splat(T::of(c));
+                        for (e, &at) in e.iter_mut().zip(&r.at[first..]) {
+                            *e = c.fma(w.v[at], *e);
+                        }
+                    }
+                }
+            }
+            for &(at, e, t) in terms {
+                (V::splat(T::of(t)) * w.e[e]).add_to(&mut out[at * m + q]);
+            }
+        }
+    }
+}
+
 /// Global indices of a + c, [a in level la][c up to level lb].
 fn sums(la: usize, lb: usize) -> &'static [u32] {
     static S: OnceLock<Vec<Vec<u32>>> = OnceLock::new();
-    const N: usize = L_PAIR / 2 + 1;
+    const N: usize = L_PAIR / 2 + 2;
     &S.get_or_init(|| {
         let t = tables();
         let sum = |a: usize, c: usize| index(std::array::from_fn(|k| (t.comp[a][k] + t.comp[c][k]) as usize)) as u32;
@@ -515,7 +619,7 @@ mod tests {
             // The three nuclei, and the first again to fill the group.
             let x: [[Lanes; 1]; 3] =
                 std::array::from_fn(|k| [std::array::from_fn(|g| xyz[if g < 3 { g } else { 0 }][k])]);
-            let single = |r: &[f64; 3]| Batch { x: r.map(|c| vec![c]), w: vec![1.0], lo: *r, hi: *r };
+            let single = |r: &[f64; 3]| Batch { x: r.map(|c| vec![c]), w: vec![1.0], atom: vec![0], lo: *r, hi: *r };
             let h = crate::integrals::hcore(&mol, &basis);
             let t = crate::integrals::kinetic(&basis);
             let mut w = Work::default();
@@ -593,6 +697,46 @@ mod tests {
                     let worst =
                         g.iter().flatten().zip(double.iter().flatten()).fold(0.0f64, |m, (x, y)| m.max((x - y).abs()));
                     assert!(worst < 1e-5 * scale, "({} {}): {worst:e} of {scale:e}", p.la, p.lb);
+                }
+            }
+        }
+    }
+
+    /// The integrals of a block are those applied to F, in both directions.
+    #[test]
+    fn blocks_of_integrals_are_those_applied() {
+        for name in ["cc-pvtz", "6-31g*:cart"] {
+            let xyz = vec![[0.0, 0.0, 0.0], [0.4, -0.3, 2.6]];
+            let mol = Molecule::new(vec!["C".into(), "C".into()], xyz, 0, 1, name.into()).unwrap();
+            let basis = Basis::new(&mol, name).unwrap();
+            let x: [[Lanes; 2]; 3] = std::array::from_fn(|i| {
+                std::array::from_fn(|q| std::array::from_fn(|k| 0.7 * (k * (i + 1) + q) as f64 - 2.0))
+            });
+            let points = [&x[0][..], &x[1], &x[2]];
+            let (mut w, mut block, mut out) = (Work::default(), BlockWork::default(), Vec::new());
+            for a in 0..basis.shells.len() {
+                for b in 0..=a {
+                    let p = Pair::new(&basis, a, b);
+                    let (sa, sb) = (&basis.shells[p.a], &basis.shells[p.b]);
+                    for (cutoff, tol) in [(0.0, 1e-10), (1e-9, 1e-6)] {
+                        p.integrals(&basis, points, cutoff, &mut block, &mut out);
+                        for j in 0..sb.nfunc() {
+                            let mut f = vec![[0.0; LANES]; 2 * sb.nfunc()];
+                            f[2 * j..2 * j + 2].fill([1.0; LANES]);
+                            let mut fp = vec![[0.0; LANES]; 2 * primitives(sb)];
+                            to_primitives(sb, &f, 2, &mut fp);
+                            let mut gp = vec![[0.0; LANES]; 2 * primitives(sa)];
+                            p.apply(points, &fp, [NOWHERE, 0], &mut gp, [0, NOWHERE], 0.0, &mut w);
+                            let mut g = vec![[0.0; LANES]; 2 * sa.nfunc()];
+                            from_primitives(sa, &gp, 2, &mut g);
+                            for i in 0..sa.nfunc() {
+                                let ours = out[(i * sb.nfunc() + j) * 2..][..2].as_flattened();
+                                for (x, y) in ours.iter().zip(g[2 * i..][..2].as_flattened()) {
+                                    assert!((x - y).abs() < tol, "{name} ({a} {b}) {i} {j}: {x} {y}");
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }

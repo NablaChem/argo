@@ -74,6 +74,7 @@ impl Edge for EriDirect {
                 aux_work: 0.0,
                 points: [0; 2],
                 fine_builds: 0,
+                derivatives: false,
                 natm: 0,
             };
             out.push((cost, Shape::Eri(shape)));
