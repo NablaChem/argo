@@ -5,7 +5,9 @@
 //! weights moving (`snk_second.rs`). The orbital response is solved iteratively (`cphf.rs`), each
 //! iteration a J and K build per coordinate as in the SCF, of many densities in a pass over the
 //! three-index integrals and over the coarse grid. The response of the
-//! solution is made on the fine grid, which leaves an error quadratic in the difference of the grids. Nothing
+//! solution is made on the fine grid of energies, which leaves an error quadratic in the difference of the two.
+//! (It is not differentiated along with the grid, so the finer grid of the derivatives, with more than twice the
+//! points, changes the Hessian by only 5e-6: glycine and diglycine, cc-pVDZ.) Nothing
 //! larger than functions × occupied orbitals is kept per coordinate, apart from the overlap's
 //! derivatives; the passes are as large as the memory allows.
 
@@ -20,7 +22,7 @@ use super::orbitals::Orbitals;
 use super::snk_derivs::Exchange;
 use super::snk_second::Second;
 use crate::input::Reference;
-use crate::integrals::eri_grid::near;
+use crate::integrals::eri_grid::{expected_points, grid_time, near};
 use crate::integrals::one_deriv;
 use crate::planner::{Edge, Eri, EriLayout, Estimate, Kind, Model, PlanCtx, RunCtx, Shape, Value};
 
@@ -76,7 +78,8 @@ fn layout(z: Sizes, kept: u64, memory: u64) -> Option<Layout> {
     let j_atom = 3 * no * (cores + 1);
     let atoms = (limit.checked_sub(k)? / k_atom).min(limit.checked_sub(j)? / j_atom).min(natm);
     // Response: the solver's vectors; per coordinate its densities, J and K, and J on every core.
-    let response = 12 * nx * po + 4 * n2 + cores * (n2 + batch);
+    // (And the correction Q of the grid of the last one.)
+    let response = 12 * nx * po + 5 * n2 + cores * (n2 + batch);
     let coordinate = n2 * (channels + 2) + n2 * (cores + 1) / 2;
     let coordinates = (limit.checked_sub(response)? / coordinate).min(nx);
     if one > limit || atoms == 0 || coordinates == 0 {
@@ -107,8 +110,8 @@ impl Edge for HessSnk {
 
     fn estimate(&self, inputs: &[&Shape], ctx: &mut PlanCtx) -> Option<(Estimate, Shape)> {
         let [
-            Shape::Molecule { natm, .. },
-            Shape::Basis { nbf, screened_pair_work: w, .. },
+            molecule @ Shape::Molecule { natm, .. },
+            basis @ Shape::Basis { nbf, screened_pair_work: w, .. },
             Shape::Scf { nmo, nocc, model: Model::Seminumerical, reference, .. },
             eri @ Shape::Eri(e),
         ] = inputs
@@ -138,12 +141,20 @@ impl Edge for HessSnk {
         let k = ch as f64 * fine * (SECOND_FACTOR + PASS_FACTOR * (passes - 1.0) + COORDINATE_FACTOR * nx * near);
         let j = (super::grad::SECOND_FACTOR_FITTED + super::grad::FIRST_FACTOR * passes) * w3
             + crate::integrals::SECONDS_PER_FLOP * passes * na * 6.0 * n * n * no * ch as f64;
-        // Of the builds of the response the last is on the fine grid. (The iterations of open shells: more.)
+        // Of the builds of the response the last is on the fine grid of energies, which is set up for it, if there
+        // is a coarse one. (The iterations of open shells: more.)
         let open = if *reference == Reference::Restricted { 1.0 } else { OPEN_FACTOR / 2.0 };
         let iterations = open * (response_builds(ctx.accuracy()) - 1.0);
         let jpasses = (3 * natm).div_ceil(l.coordinates) as f64;
         let build = 2.0 * jpasses * w3 * (1.0 - e.cached_fraction);
-        let response = RESPONSE_FACTOR * nx * ch as f64 * (iterations * coarse + fine) + (iterations + 1.0) * build;
+        let (last, setup) = if e.points[0] == e.points[1] {
+            (fine, 0.0)
+        } else {
+            let ([_, points], _) = expected_points(ctx.accuracy(), false, molecule, basis)?;
+            (jk_snk::exchange_time(points as f64, n, atoms, *w), grid_time(points, n, atoms))
+        };
+        let response =
+            RESPONSE_FACTOR * nx * ch as f64 * (iterations * coarse + last) + (iterations + 1.0) * build + setup;
         let cost = Estimate {
             time_s: crate::par::wall_time(k + response, ctx.cores(), EFFICIENCY)
                 + crate::par::wall_time(j, ctx.cores(), super::grad::EFFICIENCY_FITTED),
@@ -229,8 +240,11 @@ impl Edge for HessSnk {
         ));
 
         let start = std::time::Instant::now();
+        let two_grids = t.k.grids.len() > 1;
+        let of_energies = if two_grids { t.k.of_energies(mol, ctx.accuracy()) } else { None };
+        let last = of_energies.as_ref().unwrap_or(t.k.grid(false));
         let vresp = |us: &[Vec<Mat<f64>>], quality: Quality| -> Result<Vec<Vec<Mat<f64>>>, String> {
-            let grid = t.k.grid(quality == Quality::Iteration);
+            let grid = if quality == Quality::Iteration { t.k.grid(true) } else { last };
             let ds: Vec<Vec<Option<Mat<f64>>>> = us.iter().map(|u| o.densities(u)).collect();
             let total = |ds: &Vec<Option<Mat<f64>>>| {
                 let mut d = Mat::<f64>::zeros(basis.nbf, basis.nbf);
@@ -252,13 +266,12 @@ impl Edge for HessSnk {
             }
             Ok(out)
         };
-        let two_grids = t.k.grids.len() > 1;
         let (response, builds) = hessian_response(&o, &f1, &s1, residual(ctx), l.coordinates, two_grids, vresp)?;
         hess += response;
         ctx.progress(&format!(
             "  response {:.2} s ({builds} J/K builds, grids {:?}, for {nx} coordinates in passes of {})",
             start.elapsed().as_secs_f64(),
-            t.k.points(),
+            [t.k.points()[0], last.grid.points],
             l.coordinates
         ));
         Ok(Value::Hessian { energy: r.energy, hessian: hess, model: Model::Seminumerical })

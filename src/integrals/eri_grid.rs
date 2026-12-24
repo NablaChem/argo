@@ -272,6 +272,23 @@ impl ExchangeGrid {
         &self.grids[if coarse { 0 } else { self.grids.len() - 1 }]
     }
 
+    /// The fine grid of energies, where that of derivatives is the finer one: for K of a molecule's many response
+    /// densities, which are not differentiated along with the grid. `None` if it has no fewer points or does not
+    /// fit the basis set.
+    pub fn of_energies(&self, mol: &crate::input::Molecule, accuracy: Accuracy) -> Option<Fitted> {
+        if !self.derivatives {
+            return None;
+        }
+        let s = super::overlap(&self.basis);
+        let x = super::independent(&s);
+        let [_, spec] = specs(accuracy, false);
+        let fitted = fit_or_refine(&mol.coords_bohr, &mol.charges(), spec, &self.basis, &self.extents, &x).ok()?;
+        if fitted.grid.points >= self.points()[1] {
+            return None;
+        }
+        fitted.corrected(&s, &x).ok()
+    }
+
     /// Points of the coarse and the fine grid.
     pub fn points(&self) -> [usize; 2] {
         [true, false].map(|c| self.grid(c).grid.points)

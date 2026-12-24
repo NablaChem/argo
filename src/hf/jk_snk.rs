@@ -863,6 +863,49 @@ mod tests {
         }
     }
 
+    /// Second-order energies of response densities on the energy's fine grid are those on the finer one of the
+    /// derivatives, far within the error of the Hessian (about 1e-4), at about half the points or fewer.
+    #[test]
+    fn response_on_the_grid_of_energies_is_that_on_the_grid_of_derivatives() {
+        let in_pool = |f: &(dyn Fn() + Sync)| rayon::ThreadPoolBuilder::new().build().unwrap().install(f);
+        in_pool(&|| {
+            for name in ["cc-pvdz", "cc-pvtz"] {
+                let (mol, basis, ..) = case(WATER, name);
+                let x = crate::integrals::independent(&crate::integrals::overlap(&basis));
+                let h = x.transpose() * crate::integrals::hcore(&mol, &basis) * &x;
+                let c = &x * h.self_adjoint_eigen(faer::Side::Lower).unwrap().U();
+                let co = c.subcols(0, 5).to_owned();
+                // Rotations of the occupied orbitals into the lowest others, of norm 1.
+                let rotation = |x: usize| {
+                    let u = Mat::from_fn(8, 5, |i, j| ((3 * i + 7 * j + x * (i + 1)) as f64).sin());
+                    c.subcols(5, 8) * &u * Scale(1.0 / u.norm_l2())
+                };
+                let xs: Vec<Mat<f64>> = (0..6).map(rotation).collect();
+                for (accuracy, points) in [(Accuracy::Chemical, 0.5), (Accuracy::Screening, 0.8)] {
+                    let t = ExchangeGrid::new(&mol, &basis, accuracy, true, true).unwrap();
+                    let grid = t.of_energies(&mol, accuracy).expect("a smaller grid");
+                    assert!((grid.grid.points as f64) < points * t.points()[1] as f64, "{name} {accuracy:?}");
+                    // Largest difference from the grid of the derivatives.
+                    let fine = exchange_columns(&t, t.grid(false), &co, &xs, threshold(accuracy));
+                    let off = |g: &Fitted| {
+                        let ks = exchange_columns(&t, g, &co, &xs, threshold(accuracy));
+                        let of = |x: &Mat<f64>| {
+                            let off =
+                                |(k, fine): (&Mat<f64>, &Mat<f64>)| super::super::linalg::dot(x, &(k - fine)).abs();
+                            ks.iter().zip(&fine).map(off).fold(0.0, f64::max)
+                        };
+                        xs.iter().map(of).fold(0.0, f64::max)
+                    };
+                    let (energies, coarse) = (off(&grid), off(t.grid(true)));
+                    assert!(energies < 2e-5 && energies < 0.1 * coarse, "{name} {accuracy:?}: {energies:e} {coarse:e}");
+                    // The grid of energies alone has no other.
+                    let t = ExchangeGrid::new(&mol, &basis, accuracy, true, false).unwrap();
+                    assert!(t.of_energies(&mol, accuracy).is_none());
+                }
+            }
+        });
+    }
+
     /// K of a change of the density is as many times smaller as the change, however small it is.
     #[test]
     fn exchange_of_a_change_is_linear_in_it() {
