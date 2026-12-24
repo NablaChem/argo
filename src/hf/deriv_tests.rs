@@ -360,7 +360,7 @@ fn derivative_routes() {
     let routes = var(
         "ARGO_DERIV_ROUTES",
         if hess {
-            "hf.hess.df.cphf,hf.hess.snk,hf.hess.snk.fused"
+            "hf.hess.df.cphf,hf.hess.df.block,hf.hess.snk,hf.hess.snk.fused,hf.hess.snk.block"
         } else {
             "hf.grad.exact,hf.grad.df,hf.grad.snk,hf.grad.snk.fused"
         },

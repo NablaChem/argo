@@ -24,9 +24,12 @@
 //! | `hf.grad.snk.fused`  | Molecule, Basis, Scf, Eri                     | Gradient        | `grad.rs`          |
 //! | `hf.hess.df`         | Molecule, Basis, AuxBasis, Scf                | Hessian         | `grad.rs`          |
 //! | `hf.hess.exact.cphf` | Molecule, Basis, Scf, Eri                     | Hessian         | `hess_cphf.rs`     |
+//! | `hf.hess.exact.block` | Molecule, Basis, Scf, Eri                    | Hessian         | `hess_cphf.rs`     |
 //! | `hf.hess.df.cphf`    | Molecule, Basis, AuxBasis, Scf, Eri           | Hessian         | `hess_cphf.rs`     |
+//! | `hf.hess.df.block`   | Molecule, Basis, AuxBasis, Scf, Eri           | Hessian         | `hess_cphf.rs`     |
 //! | `hf.hess.snk`        | Molecule, Basis, Scf, Eri                     | Hessian         | `hess_snk.rs`      |
 //! | `hf.hess.snk.fused`  | Molecule, Basis, Scf, Eri                     | Hessian         | `hess_snk.rs`      |
+//! | `hf.hess.snk.block`  | Molecule, Basis, Scf, Eri                     | Hessian         | `hess_snk.rs`      |
 //!
 //! `hf.scf` is a composite edge: its J/K builds are a sub-problem (Eri + Density → Jk) that the
 //! planner solves with whichever J/K edge is cheapest for the given integral shape, so screening or
@@ -42,6 +45,7 @@
 //! the module below and add it to [`edges`].
 
 mod cphf;
+mod cphf_block;
 #[cfg(test)]
 mod dependent_tests;
 #[cfg(test)]
@@ -77,6 +81,7 @@ mod second_order;
 mod snk_derivs;
 mod snk_fused;
 mod snk_fused_second;
+mod snk_points;
 mod snk_second;
 mod snk_stacked;
 #[cfg(test)]
@@ -118,10 +123,13 @@ pub fn edges() -> Vec<Box<dyn Edge>> {
         Box::new(grad::HessDf),
         Box::new(grad::GradSnk { fused: false }),
         Box::new(grad::GradSnk { fused: true }),
-        Box::new(hess_cphf::HessExactCphf),
-        Box::new(hess_cphf::HessDfCphf),
-        Box::new(hess_snk::HessSnk { fused: false }),
-        Box::new(hess_snk::HessSnk { fused: true }),
+        Box::new(hess_cphf::HessExactCphf { block: false }),
+        Box::new(hess_cphf::HessExactCphf { block: true }),
+        Box::new(hess_cphf::HessDfCphf { block: false }),
+        Box::new(hess_cphf::HessDfCphf { block: true }),
+        Box::new(hess_snk::HessSnk { fused: false, block: false }),
+        Box::new(hess_snk::HessSnk { fused: true, block: false }),
+        Box::new(hess_snk::HessSnk { fused: true, block: true }),
     ]
 }
 

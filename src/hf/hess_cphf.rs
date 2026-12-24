@@ -8,10 +8,14 @@
 //! a few nmo × nocc matrices, plus what the batches of atoms and densities take, which are as large
 //! as the plan's memory allows. MO integrals and the orbital Hessian matrix are never formed.
 //! Open shells (UHF, ROHF) need the Fock derivatives and response densities of both spins.
+//!
+//! `hf.hess.exact.block` and, for the fitted energy, `hf.hess.df.block` solve the response of all coordinates
+//! together (`cphf_block.rs`): fewer builds, for some more vectors per coordinate.
 
 use faer::Mat;
 
 use super::cphf::hessian_response;
+use super::cphf_block::{self, Last};
 use super::derivs::{eri_fock_derivatives, eri_hessian, eri_hessian_and_fock};
 use super::jk_direct::jk_direct_many;
 use super::orbitals::Orbitals;
@@ -30,10 +34,34 @@ pub(super) fn response_builds(accuracy: Accuracy) -> f64 {
     }
 }
 
+/// The same with all coordinates solved together, in builds for all of them (glycine and diglycine).
+pub(super) fn block_builds(accuracy: Accuracy) -> f64 {
+    match accuracy {
+        Accuracy::Spectroscopic => 5.2,
+        Accuracy::Chemical => 4.2,
+        _ => 3.5,
+    }
+}
+
+/// Vectors of nmo × nocc per coordinate the response needs, with h1 and s1, of either solver.
+pub(super) fn vectors(block: bool) -> u64 {
+    if block { 13 } else { 10 }
+}
+
 /// Response of an open shell against a closed shell of the same size: two densities per coordinate
 /// in every J/K build, and more iterations (radicals and anions of 5 to 14 atoms). The derivative
 /// integrals take the same time.
 pub(super) const OPEN_FACTOR: f64 = 3.0;
+
+/// The same with all coordinates solved together: the iterations are about as many.
+pub(super) const OPEN_FACTOR_BLOCK: f64 = 2.2;
+
+/// Builds of a response, with those of an open shell counted as the closed shell's.
+fn builds(accuracy: Accuracy, block: bool, open: bool) -> f64 {
+    let (builds, factor) =
+        if block { (block_builds(accuracy), OPEN_FACTOR_BLOCK) } else { (response_builds(accuracy), OPEN_FACTOR) };
+    if open { factor * builds } else { builds }
+}
 
 /// Seconds per integral value added into J and K of one more density.
 /// (Ryzen 5 3600.)
@@ -66,13 +94,15 @@ fn layout(
     nmo: usize,
     nocc: usize,
     channels: usize,
+    vectors: u64,
     kept_bytes: u64,
     memory: u64,
     cores: usize,
 ) -> Option<Layout> {
     let (n2, nx) = ((n * n * 8) as u64, 3 * natm as u64);
-    // Per coordinate and channel: h1, s1, U_oo, its response, the right-hand side, U, v[U], r, z and p.
-    let resident = kept_bytes + 10 * nx * (channels * nmo * nocc * 8) as u64 + 4 * n2;
+    // Per coordinate and channel: h1, s1, and the vectors of the solver (each: U_oo, its response, the right-hand
+    // side, U, v[U], r, z and p; together: κ, v[U], r, p, v[p] and A p of two steps, and what goes through a build).
+    let resident = kept_bytes + vectors * nx * (channels * nmo * nocc * 8) as u64 + 4 * n2;
     // A tenth of the memory stays for the values other steps keep meanwhile.
     let free = (memory - memory / 10).checked_sub(resident)?;
     // The one-electron derivatives of all coordinates are made at once.
@@ -95,12 +125,14 @@ fn layout(
     Some(Layout { atoms, densities, memory_bytes: resident + peak })
 }
 
-/// `hf.hess.exact.cphf` (see the module documentation).
-pub struct HessExactCphf;
+/// `hf.hess.exact.cphf` and `hf.hess.exact.block` (see the module documentation).
+pub struct HessExactCphf {
+    pub block: bool,
+}
 
 impl Edge for HessExactCphf {
     fn id(&self) -> &'static str {
-        "hf.hess.exact.cphf"
+        if self.block { "hf.hess.exact.block" } else { "hf.hess.exact.cphf" }
     }
 
     fn inputs(&self) -> &'static [Kind] {
@@ -133,6 +165,7 @@ impl Edge for HessExactCphf {
             *nmo,
             *nocc,
             channels(*reference),
+            vectors(self.block),
             eri.bytes() + work,
             ctx.memory_bytes(),
             ctx.cores(),
@@ -155,8 +188,8 @@ impl Edge for HessExactCphf {
         // (The time of open shells was measured with 2 nmo for nocc here.)
         let nocc = if open { 2 * nmo } else { *nocc };
         let dense = crate::integrals::SECONDS_PER_FLOP * (nx * nx * nmo * nocc * 2 + nx * 6 * nbf * nbf * nocc) as f64;
-        let response = response_builds(ctx.accuracy()) * build + dense;
-        let serial = ints + if open { OPEN_FACTOR * response } else { response };
+        let count = builds(ctx.accuracy(), self.block, open);
+        let serial = ints + count * build + count / response_builds(ctx.accuracy()) * dense;
         let memory_bytes = l.memory_bytes - eri.bytes();
         let cost = Estimate {
             time_s: crate::par::wall_time(serial, ctx.cores(), super::grad::EFFICIENCY),
@@ -172,8 +205,18 @@ impl Edge for HessExactCphf {
         let (natm, n, nmo) = (mol.natm(), basis.nbf, r.mo_coeff.ncols());
         let lmax = basis.shells.iter().map(|s| s.l).max().unwrap_or(0);
         let kept = eri_value.shape().bytes() + super::grad::work_bytes(lmax, 2, ctx.cores());
-        let l = layout(natm, n, nmo, r.nocc, channels(r.reference), kept, ctx.memory_bytes(), ctx.cores())
-            .ok_or("planner bug: the Hessian does not fit in memory")?;
+        let l = layout(
+            natm,
+            n,
+            nmo,
+            r.nocc,
+            channels(r.reference),
+            vectors(self.block),
+            kept,
+            ctx.memory_bytes(),
+            ctx.cores(),
+        )
+        .ok_or("planner bug: the Hessian does not fit in memory")?;
         let threshold = ctx.accuracy().integral_threshold();
         let screen = super::grad::DERIV_SCREEN * threshold;
         let t = std::time::Instant::now();
@@ -218,10 +261,15 @@ impl Edge for HessExactCphf {
             let mut next = |d: &Option<Mat<f64>>| d.as_ref().map(|_| jk.next().expect("one J/K per density"));
             Ok(ds.iter().map(|d| o.response(d.iter().map(&mut next).collect())).collect())
         };
-        let (response, builds) = hessian_response(&o, &f1, &s1, residual(ctx), batch, false, vresp)?;
+        let (response, builds) = if self.block {
+            cphf_block::hessian_response(&o, &f1, &s1, residual(ctx), batch, Last::Kept, vresp)?
+        } else {
+            let (response, builds) = hessian_response(&o, &f1, &s1, residual(ctx), batch, false, vresp)?;
+            (response, builds as f64)
+        };
         hess += response;
         ctx.progress(&format!(
-            "  response {:.2} s ({builds} J/K builds of {} densities in passes of {})",
+            "  response {:.2} s ({builds:.1} J/K builds of {} densities in passes of {})",
             t.elapsed().as_secs_f64(),
             channels * f1.len(),
             channels * batch
@@ -260,12 +308,12 @@ mod tests {
 
     #[test]
     fn batches_shrink_with_memory_and_vanish_when_nothing_fits() {
-        let big = layout(10, 100, 100, 10, 1, 0, 1 << 30, 1).unwrap();
+        let big = layout(10, 100, 100, 10, 1, 10, 0, 1 << 30, 1).unwrap();
         assert_eq!((big.atoms, big.densities), (10, 30));
-        let small = layout(10, 100, 100, 10, 1, 0, 10_000_000, 1).unwrap();
+        let small = layout(10, 100, 100, 10, 1, 10, 0, 10_000_000, 1).unwrap();
         assert!(small.atoms < 10 && small.densities < 30, "{small:?}");
         assert!(small.memory_bytes <= 10_000_000);
-        assert!(layout(10, 100, 100, 10, 1, 0, 100_000, 1).is_none());
+        assert!(layout(10, 100, 100, 10, 1, 10, 0, 100_000, 1).is_none());
     }
 }
 
@@ -292,6 +340,8 @@ struct FittedSizes {
     channels: u64,
     natm: u64,
     cores: u64,
+    /// Of the response, per coordinate (see [`vectors`]).
+    vectors: u64,
 }
 
 impl FittedSizes {
@@ -315,12 +365,13 @@ fn fitted_layout(
     memory: u64,
     disk: Option<u64>,
 ) -> Option<FittedLayout> {
-    let FittedSizes { n, naux, nmo, nocc, channels, natm, cores } = z;
+    let FittedSizes { n, naux, nmo, nocc, channels, natm, cores, vectors } = z;
     // (po, oo: of all channels.)
     let (nx, n2, po, oo) = (3 * natm, n * n * 8, channels * nmo * nocc * 8, channels * nocc * nocc * 8);
     // B over (all, occupied) and Z over (occupied, occupied), the metric's factor and derivatives, the per-coordinate
     // vectors of the response, the one-electron derivatives of all coordinates, û of all.
-    let resident = kept_bytes + naux * (po + oo) + 4 * naux * naux * 8 + 10 * nx * po + 2 * nx * n2 + nx * naux * 8;
+    let resident =
+        kept_bytes + naux * (po + oo) + 4 * naux * naux * 8 + vectors * nx * po + 2 * nx * n2 + nx * naux * 8;
     let free = (memory - memory / 10).checked_sub(resident)?;
     // Per core in the derivative pass: R of an auxiliary shell (up to 11 functions, 3
     // directions), the Hessian, the occupied blocks of all atoms.
@@ -360,11 +411,14 @@ pub static TEST_ATOMS_PER_PASS: std::sync::atomic::AtomicUsize = std::sync::atom
 
 /// `hf.hess.df.cphf`: fitted Hessians of every reference, the response solved iteratively with
 /// passes over the fitted integrals (open shells: both spins in each, see `jk_df::response_df`).
-pub struct HessDfCphf;
+pub struct HessDfCphf {
+    /// `hf.hess.df.block`: all coordinates solved together.
+    pub block: bool,
+}
 
 impl Edge for HessDfCphf {
     fn id(&self) -> &'static str {
-        "hf.hess.df.cphf"
+        if self.block { "hf.hess.df.block" } else { "hf.hess.df.cphf" }
     }
 
     fn inputs(&self) -> &'static [Kind] {
@@ -398,6 +452,7 @@ impl Edge for HessDfCphf {
             channels: channels(*reference) as u64,
             natm: *natm as u64,
             cores: ctx.cores() as u64,
+            vectors: vectors(self.block),
         };
         let disk = ctx.disk_speed().map(|_| ctx.disk_bytes());
         let l = fitted_layout(z, eri.bytes(), e.disk_values > 0, ctx.memory_bytes(), disk)?;
@@ -422,9 +477,8 @@ impl Edge for HessDfCphf {
             let read = e.disk_values as f64 * 8.0 * ctx.disk_speed()?.read_s_per_byte;
             build = build.max(rpasses * read);
         }
-        let mut serial = ints
-            + crate::integrals::SECONDS_PER_FLOP * skeleton
-            + response_builds(ctx.accuracy()) * if open { OPEN_FACTOR * build } else { build };
+        let mut serial =
+            ints + crate::integrals::SECONDS_PER_FLOP * skeleton + builds(ctx.accuracy(), self.block, open) * build;
         if l.disk {
             let speed = ctx.disk_speed()?;
             let bytes = l.disk_bytes as f64;
@@ -450,6 +504,7 @@ impl Edge for HessDfCphf {
             channels: channels(r.reference) as u64,
             natm: natm as u64,
             cores: ctx.cores() as u64,
+            vectors: vectors(self.block),
         };
         let disk = Some(ctx.disk_bytes()).filter(|&d| d > 0);
         #[cfg_attr(not(test), allow(unused_mut))]
@@ -541,10 +596,15 @@ impl Edge for HessDfCphf {
         let t0 = std::time::Instant::now();
         let batch = (l.densities / cs.len()).max(1);
         let vresp = |us: &[Vec<Mat<f64>>], _| super::jk_df::response_df(t, &cs, None, us, false);
-        let (response, builds) = hessian_response(&o, &f1, &s1, residual(ctx), batch, false, vresp)?;
+        let (response, builds) = if self.block {
+            cphf_block::hessian_response(&o, &f1, &s1, residual(ctx), batch, Last::Kept, vresp)?
+        } else {
+            let (response, builds) = hessian_response(&o, &f1, &s1, residual(ctx), batch, false, vresp)?;
+            (response, builds as f64)
+        };
         hess += response;
         ctx.progress(&format!(
-            "  response {:.2} s ({builds} passes over the fitted integrals for {m} responses in batches of {batch})",
+            "  response {:.2} s ({builds:.1} passes over the fitted integrals for {m} responses in batches of {batch})",
             t0.elapsed().as_secs_f64()
         ));
         Ok(Value::Hessian { energy: r.energy, hessian: hess, model: Model::Fitted })

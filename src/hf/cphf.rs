@@ -116,7 +116,6 @@ pub fn hessian_response(
     }
     drop(p);
     // The Hessian from U = Ū + κ − κᵀ and v = v[U].
-    let nc = f1.first().map_or(0, Vec::len);
     let u: Vec<Vec<Mat<f64>>> = (0..nx).map(|x| axpy(&o.columns(&ubar(x)), 1.0, &o.rotation_columns(&k[x]))).collect();
     if approximate {
         v = response(u.clone(), Quality::Full)?;
@@ -128,6 +127,21 @@ pub fn hessian_response(
                 .collect();
         }
     }
+    Ok((second_order(o, f1, s1, &u, &k, &v, &r), calls))
+}
+
+/// The response part of the Hessian from the solutions κ, the occupied columns of U = Ū + κ − κᵀ, their response v
+/// and what they leave of the right-hand sides, r.
+pub(super) fn second_order(
+    o: &Orbitals,
+    f1: &[Vec<Mat<f64>>],
+    s1: &[Vec<Mat<f64>>],
+    u: &[Vec<Mat<f64>>],
+    k: &[Vec<Mat<f64>>],
+    v: &[Vec<Mat<f64>>],
+    r: &[Vec<Mat<f64>>],
+) -> Mat<f64> {
+    let (nx, nc) = (f1.len(), f1.first().map_or(0, Vec::len));
     let y: Vec<Vec<Mat<f64>>> =
         (0..nx).map(|x| (0..nc).map(|c| o.energy_weighted(c, &f1[x][c], &s1[x])).collect()).collect();
     let h = Mat::from_fn(nx, nx, |a, b| {
@@ -143,7 +157,7 @@ pub fn hessian_response(
         };
         o.weight * (0..nc).map(of_channel).sum::<f64>() - 2.0 * dot(&k[a], &r[b])
     });
-    Ok((Mat::from_fn(nx, nx, |a, b| 0.5 * (h[(a, b)] + h[(b, a)])), calls))
+    Mat::from_fn(nx, nx, |a, b| 0.5 * (h[(a, b)] + h[(b, a)]))
 }
 
 #[cfg(test)]

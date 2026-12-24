@@ -10,17 +10,22 @@
 //! points, changes the Hessian by only 5e-6: glycine and diglycine, cc-pVDZ.) Nothing
 //! larger than functions × occupied orbitals is kept per coordinate, apart from the overlap's
 //! derivatives; the passes are as large as the memory allows.
+//!
+//! `hf.hess.snk.block` has the derivatives at fixed orbitals of `hf.hess.snk.fused` and another response: solved for
+//! all coordinates together (`cphf_block.rs`), with exchange of all densities at once (`snk_points.rs`), and on the
+//! fine grid only its products with the solutions, if memory holds all coordinates in one pass.
 
 use faer::linalg::matmul::matmul;
 use faer::linalg::triangular_solve::solve_upper_triangular_in_place;
 use faer::{Accum, Mat, MatRef, Scale};
 
 use super::cphf::{Quality, hessian_response};
-use super::hess_cphf::{OPEN_FACTOR, channels, residual, response_builds};
+use super::cphf_block::{self, Last};
+use super::hess_cphf::{OPEN_FACTOR, OPEN_FACTOR_BLOCK, block_builds, channels, residual, response_builds, vectors};
 use super::jk_snk;
 use super::orbitals::Orbitals;
 use super::snk_second::Second;
-use super::{snk_derivs, snk_fused, snk_fused_second};
+use super::{snk_derivs, snk_fused, snk_fused_second, snk_points};
 use crate::input::Reference;
 use crate::integrals::eri_grid::{expected_points, grid_time, near};
 use crate::integrals::one_deriv;
@@ -36,6 +41,8 @@ const COORDINATE_FACTOR: f64 = 0.4;
 /// The first three for `hf.hess.snk.fused` (glycine to tetraglycine).
 const FUSED: [f64; 3] = [25.0, 9.0, 0.3];
 const RESPONSE_FACTOR: f64 = 0.36;
+/// The last for `hf.hess.snk.block`: K, and its products with the densities (glycine to tetraglycine).
+const BLOCK: [f64; 2] = [0.2, 0.1];
 const EFFICIENCY: f64 = 0.88;
 
 /// How the work is split to fit in memory.
@@ -61,11 +68,13 @@ struct Sizes {
     pairs: u64,
     /// Of a batch of points on a core.
     batch: u64,
+    /// Whether the response is solved for all coordinates together.
+    block: bool,
 }
 
 /// The largest passes that fit in `memory` next to the integrals (`kept`).
 fn layout(z: Sizes, kept: u64, memory: u64) -> Option<Layout> {
-    let Sizes { n, naux, nmo, nocc, channels, natm, cores, pairs, batch } = z;
+    let Sizes { n, naux, nmo, nocc, channels, natm, cores, pairs, batch, block } = z;
     let (nx, n2) = (3 * natm, n * n * 8);
     let (po, no) = (channels * nmo * nocc * 8, channels * n * nocc * 8);
     let limit = (memory - memory / 10).checked_sub(kept)?;
@@ -82,8 +91,13 @@ fn layout(z: Sizes, kept: u64, memory: u64) -> Option<Layout> {
     let atoms = (limit.checked_sub(k)? / k_atom).min(limit.checked_sub(j)? / j_atom).min(natm);
     // Response: the solver's vectors; per coordinate its densities, J and K, and J on every core.
     // (And the correction Q of the grid of the last one.)
-    let response = 12 * nx * po + 5 * n2 + cores * (n2 + batch);
-    let coordinate = n2 * (channels + 2) + n2 * (cores + 1) / 2;
+    let each = if block { vectors(true) + 2 } else { 12 };
+    let forms = if block { cores * nx * nx * 12 } else { 0 };
+    let response = each * nx * po + 5 * n2 + cores * (n2 + batch) + forms;
+    let coulomb = n2 * (channels + 2) + n2 * (cores + 1) / 2;
+    // (Together: X, Qᵀ X, both in single precision, too, and the K of every channel; on every core its sums.)
+    let together = (4 + channels) * no / channels + cores * snk_points::bytes_per_density(n, nocc);
+    let coordinate = if block { coulomb.max(together) } else { coulomb };
     let coordinates = (limit.checked_sub(response)? / coordinate).min(nx);
     if one > limit || atoms == 0 || coordinates == 0 {
         return None;
@@ -101,19 +115,29 @@ pub struct HessSnk {
     /// `hf.hess.snk.fused`: by `snk_fused_second.rs`, not `snk_second.rs`, and the response is solved for
     /// all atoms but the last.
     pub fused: bool,
+    /// `hf.hess.snk.block`: as `fused`, with the response solved for all coordinates together.
+    pub block: bool,
 }
 
 impl HessSnk {
+    fn fused(&self) -> bool {
+        self.fused || self.block
+    }
+
     fn batch_bytes(&self, n: usize, natm: usize) -> u64 {
         // For z^y of all atoms, and F and G in single precision.
-        let more = if self.fused { near(natm as f64) as usize / 2 + jk_snk::TOGETHER } else { 0 };
+        let more = if self.fused() { near(natm as f64) as usize / 2 + jk_snk::TOGETHER } else { 0 };
         snk_derivs::batch_bytes(n, natm, 2, jk_snk::TOGETHER + more)
     }
 }
 
 impl Edge for HessSnk {
     fn id(&self) -> &'static str {
-        if self.fused { "hf.hess.snk.fused" } else { "hf.hess.snk" }
+        match (self.block, self.fused) {
+            (true, _) => "hf.hess.snk.block",
+            (_, true) => "hf.hess.snk.fused",
+            _ => "hf.hess.snk",
+        }
     }
 
     fn inputs(&self) -> &'static [Kind] {
@@ -148,6 +172,7 @@ impl Edge for HessSnk {
             cores: ctx.cores() as u64,
             pairs: super::snk_derivs::pair_bytes(*w, 2),
             batch: self.batch_bytes(*nbf, *natm),
+            block: self.block,
         };
         let l = layout(z, eri.bytes(), ctx.memory_bytes())?;
         let (n, na, no, atoms) = (*nbf as f64, e.aux as f64, *nocc as f64, *natm as f64);
@@ -155,16 +180,20 @@ impl Edge for HessSnk {
         let [coarse, fine] = e.points.map(|p| jk_snk::exchange_time(p as f64, n, atoms, *w));
         let w3 = crate::integrals::SECONDS_PER_WORK3 * w * e.aux_work;
         let near = near(atoms) / atoms;
-        let solved = if self.fused { nx - 3.0 } else { nx };
+        let solved = if self.fused() { nx - 3.0 } else { nx };
         let [second, pass, coordinate] =
-            if self.fused { FUSED } else { [SECOND_FACTOR, PASS_FACTOR, COORDINATE_FACTOR] };
+            if self.fused() { FUSED } else { [SECOND_FACTOR, PASS_FACTOR, COORDINATE_FACTOR] };
         let k = ch as f64 * fine * (second + pass * (passes - 1.0) + coordinate * nx * near);
         let j = (super::grad::SECOND_FACTOR_FITTED + super::grad::FIRST_FACTOR * passes) * w3
             + crate::integrals::SECONDS_PER_FLOP * passes * na * 6.0 * n * n * no * ch as f64;
         // Of the builds of the response the last is on the fine grid of energies, which is set up for it, if there
         // is a coarse one. (The iterations of open shells: more.)
-        let open = if *reference == Reference::Restricted { 1.0 } else { OPEN_FACTOR / 2.0 };
-        let iterations = open * (response_builds(ctx.accuracy()) - 1.0);
+        let open = |factor: f64| if *reference == Reference::Restricted { 1.0 } else { factor / 2.0 };
+        let iterations = if self.block {
+            open(OPEN_FACTOR_BLOCK) * block_builds(ctx.accuracy())
+        } else {
+            open(OPEN_FACTOR) * (response_builds(ctx.accuracy()) - 1.0)
+        };
         let jpasses = (3 * natm).div_ceil(l.coordinates) as f64;
         let build = 2.0 * jpasses * w3 * (1.0 - e.cached_fraction);
         let (last, setup) = if e.points[0] == e.points[1] {
@@ -173,8 +202,13 @@ impl Edge for HessSnk {
             let ([_, points], _) = expected_points(ctx.accuracy(), false, molecule, basis)?;
             (jk_snk::exchange_time(points as f64, n, atoms, *w), grid_time(points, n, atoms))
         };
+        let [columns, of_last] = match (self.block, l.coordinates >= solved as usize) {
+            (true, true) => BLOCK,
+            (true, false) => [BLOCK[0]; 2],
+            _ => [RESPONSE_FACTOR; 2],
+        };
         let response =
-            RESPONSE_FACTOR * solved * ch as f64 * (iterations * coarse + last) + (iterations + 1.0) * build + setup;
+            solved * ch as f64 * (iterations * columns * coarse + of_last * last) + (iterations + 1.0) * build + setup;
         let cost = Estimate {
             time_s: crate::par::wall_time(k + response, ctx.cores(), EFFICIENCY)
                 + crate::par::wall_time(j, ctx.cores(), super::grad::EFFICIENCY_FITTED),
@@ -198,6 +232,7 @@ impl Edge for HessSnk {
             cores: ctx.cores() as u64,
             pairs: super::snk_derivs::pair_bytes(basis.screened_pair_work(), 2),
             batch: self.batch_bytes(basis.nbf, natm),
+            block: self.block,
         };
         #[cfg_attr(not(test), allow(unused_mut))]
         let mut l = layout(z, eri.shape().bytes(), ctx.memory_bytes())
@@ -246,7 +281,7 @@ impl Edge for HessSnk {
 
         let start = std::time::Instant::now();
         let threshold = jk_snk::threshold(ctx.accuracy());
-        let Second { hessian, energy_weighted, fock } = if self.fused {
+        let Second { hessian, energy_weighted, fock } = if self.fused() {
             snk_fused::Exchange::new(&t.k, threshold).second(&cs, &s1, l.atoms)
         } else {
             snk_derivs::Exchange::new(&t.k, threshold).second(&cs, &s1, l.atoms)
@@ -286,23 +321,52 @@ impl Edge for HessSnk {
             for (ic, &(c, no)) in cs.iter().enumerate() {
                 let xs: Vec<Mat<f64>> = us.iter().map(|u| c * &u[ic]).collect();
                 let co = c.subcols(0, no).to_owned();
-                let ks = jk_snk::exchange_columns(&t.k, grid, &co, &xs, threshold);
+                let columns = if self.block { snk_points::exchange_columns } else { jk_snk::exchange_columns };
+                let ks = columns(&t.k, grid, &co, &xs, threshold);
                 out.iter_mut().zip(ks).for_each(|(out, k)| out[ic] -= c.transpose() * k);
             }
             Ok(out)
         };
         // The molecule moved as a whole responds to nothing: the last atom's response is minus the others'.
-        let solved = if self.fused { nx - 3 } else { nx };
+        let solved = if self.fused() { nx - 3 } else { nx };
         let (f1, s1) = (&f1[..solved], &s1[..solved]);
-        let (response, builds) = hessian_response(&o, f1, s1, residual(ctx), l.coordinates, two_grids, vresp)?;
-        hess += if self.fused {
+        // w Σ_c 2 U_c · v_c[U'] = ⟨D|J|D'⟩ − w Σ_c ⟨D_c|K|D'_c⟩, D of both spins.
+        let mut forms = |us: &[Vec<Mat<f64>>]| -> Result<Mat<f64>, String> {
+            let total = |u: &Vec<Mat<f64>>| {
+                let mut d = Mat::<f64>::zeros(basis.nbf, basis.nbf);
+                o.densities(u).iter().flatten().for_each(|x| d += x * Scale(o.weight));
+                d
+            };
+            let totals: Vec<Mat<f64>> = us.iter().map(total).collect();
+            let mut out = snk_points::coulomb_forms(t, &totals.iter().collect::<Vec<_>>());
+            drop(totals);
+            for (ic, &(c, no)) in cs.iter().enumerate() {
+                let xs: Vec<Mat<f64>> = us.iter().map(|u| c * &u[ic]).collect();
+                let co = c.subcols(0, no).to_owned();
+                out -= snk_points::exchange_forms(&t.k, last, &co, &xs, threshold) * Scale(o.weight);
+            }
+            Ok(out)
+        };
+        let (response, builds) = if self.block {
+            let last = match (two_grids, l.coordinates >= solved) {
+                (false, _) => Last::Kept,
+                (true, true) => Last::Forms(&mut forms),
+                (true, false) => Last::Again,
+            };
+            cphf_block::hessian_response(&o, f1, s1, residual(ctx), l.coordinates, last, vresp)?
+        } else {
+            let tol = residual(ctx);
+            let (response, builds) = hessian_response(&o, f1, s1, tol, l.coordinates, two_grids, vresp)?;
+            (response, builds as f64)
+        };
+        hess += if self.fused() {
             let part = |x: usize, y: usize| if x.max(y) < solved { response[(x, y)] } else { 0.0 };
             snk_fused_second::with_last_atom(&Mat::from_fn(nx, nx, part))
         } else {
             response
         };
         ctx.progress(&format!(
-            "  response {:.2} s ({builds} J/K builds, grids {:?}, for {solved} coordinates in passes of {})",
+            "  response {:.2} s ({builds:.1} J/K builds, grids {:?}, for {solved} coordinates in passes of {})",
             start.elapsed().as_secs_f64(),
             [t.k.points()[0], last.grid.points],
             l.coordinates
@@ -317,8 +381,18 @@ mod tests {
 
     #[test]
     fn passes_shrink_with_memory_and_vanish_when_nothing_fits() {
-        let z =
-            Sizes { n: 200, naux: 800, nmo: 200, nocc: 20, channels: 1, natm: 20, cores: 4, pairs: 0, batch: 1 << 24 };
+        let z = Sizes {
+            n: 200,
+            naux: 800,
+            nmo: 200,
+            nocc: 20,
+            channels: 1,
+            natm: 20,
+            cores: 4,
+            pairs: 0,
+            batch: 1 << 24,
+            block: false,
+        };
         let ample = layout(z, 0, 1 << 34).unwrap();
         assert_eq!((ample.atoms, ample.coordinates), (20, 60));
         let least = (1..200).map(|i| i * 10_000_000).find(|&m| layout(z, 0, m).is_some()).unwrap();
