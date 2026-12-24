@@ -43,10 +43,90 @@ pub trait Real:
     unsafe fn int(self) -> i32;
     /// Table rows for highest order `n`, one per 1/[`PER_UNIT`] up to T_LARGE.
     fn table(n: usize) -> &'static [Row<Self>];
+    /// Element by element: a + b, a − b, a · b and a · b + c.
+    fn add_lanes(a: [Self; LANES], b: [Self; LANES]) -> [Self; LANES];
+    fn sub_lanes(a: [Self; LANES], b: [Self; LANES]) -> [Self; LANES];
+    fn mul_lanes(a: [Self; LANES], b: [Self; LANES]) -> [Self; LANES];
+    fn fma_lanes(a: [Self; LANES], b: [Self; LANES], c: [Self; LANES]) -> [Self; LANES];
+}
+
+/// The operations on lanes as vector instructions: in long straight-line code (`potential_fused_gen.rs`) the
+/// compiler does not find them in loops over the lanes any more, and is up to ten times slower.
+#[cfg(target_arch = "x86_64")]
+macro_rules! lane_operations {
+    ($t:ident, $v:ident, $n:literal, $add:ident, $sub:ident, $mul:ident, $fma:ident) => {
+        lane_operations!(@ $t, $v, $n, $add, add_lanes, a, b);
+        lane_operations!(@ $t, $v, $n, $sub, sub_lanes, a, b);
+        lane_operations!(@ $t, $v, $n, $mul, mul_lanes, a, b);
+        lane_operations!(@ $t, $v, $n, $fma, fma_lanes, a, b, c);
+    };
+    (@ $t:ident, $v:ident, $n:literal, $op:ident, $f:ident, $($x:ident),*) => {
+        #[inline(always)]
+        fn $f($($x: [$t; LANES]),*) -> [$t; LANES] {
+            use std::arch::x86_64::{$v, $op};
+            // SAFETY: arrays and vectors of the same size, for any value; argo is built for processors with
+            // AVX2 and FMA only (`.cargo/config.toml`).
+            unsafe {
+                $(let $x: [$v; $n] = std::mem::transmute($x);)*
+                let o: [$v; $n] = std::array::from_fn(|k| $op($($x[k]),*));
+                std::mem::transmute(o)
+            }
+        }
+    };
+}
+/// The same for ARM, whose vectors are half as long.
+#[cfg(target_arch = "aarch64")]
+macro_rules! lane_operations {
+    (f32, $($x86:tt)*) => {
+        lane_operations!(@ f32, float32x4_t, 2, vaddq_f32, vsubq_f32, vmulq_f32, vfmaq_f32);
+    };
+    (f64, $($x86:tt)*) => {
+        lane_operations!(@ f64, float64x2_t, 4, vaddq_f64, vsubq_f64, vmulq_f64, vfmaq_f64);
+    };
+    (@ $t:ident, $v:ident, $n:literal, $add:ident, $sub:ident, $mul:ident, $fma:ident) => {
+        lane_operations!(@@ $t, $v, $n, add_lanes(a, b), $add(a, b));
+        lane_operations!(@@ $t, $v, $n, sub_lanes(a, b), $sub(a, b));
+        lane_operations!(@@ $t, $v, $n, mul_lanes(a, b), $mul(a, b));
+        // (The addend comes first.)
+        lane_operations!(@@ $t, $v, $n, fma_lanes(a, b, c), $fma(c, a, b));
+    };
+    (@@ $t:ident, $v:ident, $n:literal, $f:ident($($x:ident),*), $op:ident($($y:ident),*)) => {
+        #[inline(always)]
+        fn $f($($x: [$t; LANES]),*) -> [$t; LANES] {
+            use std::arch::aarch64::{$v, $op};
+            // SAFETY: arrays and vectors of the same size, for any value; every aarch64 processor has them.
+            unsafe {
+                $(let $x: [$v; $n] = std::mem::transmute($x);)*
+                let o: [$v; $n] = std::array::from_fn(|k| $op($($y[k]),*));
+                std::mem::transmute(o)
+            }
+        }
+    };
+}
+#[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+macro_rules! lane_operations {
+    ($t:ident, $($vector:tt)*) => {
+        #[inline(always)]
+        fn add_lanes(a: [$t; LANES], b: [$t; LANES]) -> [$t; LANES] {
+            std::array::from_fn(|k| a[k] + b[k])
+        }
+        #[inline(always)]
+        fn sub_lanes(a: [$t; LANES], b: [$t; LANES]) -> [$t; LANES] {
+            std::array::from_fn(|k| a[k] - b[k])
+        }
+        #[inline(always)]
+        fn mul_lanes(a: [$t; LANES], b: [$t; LANES]) -> [$t; LANES] {
+            std::array::from_fn(|k| a[k] * b[k])
+        }
+        #[inline(always)]
+        fn fma_lanes(a: [$t; LANES], b: [$t; LANES], c: [$t; LANES]) -> [$t; LANES] {
+            std::array::from_fn(|k| a[k].mul_add(b[k], c[k]))
+        }
+    };
 }
 
 macro_rules! real {
-    ($t:ident, $large:literal, $terms:literal) => {
+    ($t:ident, $large:literal, $terms:literal, $($vector:tt)*) => {
         impl Real for $t {
             const T_LARGE: usize = $large;
             const TERMS: usize = $terms;
@@ -83,11 +163,12 @@ macro_rules! real {
                 static T: [OnceLock<Vec<Row<$t>>>; NMAX + 1] = [const { OnceLock::new() }; NMAX + 1];
                 T[n].get_or_init(|| rows(n))
             }
+            lane_operations!($t, $($vector)*);
         }
     };
 }
-real!(f32, 20, 4);
-real!(f64, 36, 7);
+real!(f32, 20, 4, __m256, 1, _mm256_add_ps, _mm256_sub_ps, _mm256_mul_ps, _mm256_fmadd_ps);
+real!(f64, 36, 7, __m256d, 2, _mm256_add_pd, _mm256_sub_pd, _mm256_mul_pd, _mm256_fmadd_pd);
 
 fn rows<T: Real>(n: usize) -> Vec<Row<T>> {
     let mut f = [0.0; NMAX + 8];
@@ -137,7 +218,7 @@ impl<T: Real> V<T> {
     /// self · b + c.
     #[inline(always)]
     pub fn fma(self, b: V<T>, c: V<T>) -> V<T> {
-        V::from_fn(|k| self.0[k].fma(b.0[k], c.0[k]))
+        V(T::fma_lanes(self.0, b.0, c.0))
     }
 
     #[inline(always)]
@@ -149,19 +230,19 @@ impl<T: Real> V<T> {
 }
 
 macro_rules! op {
-    ($op:ident, $f:ident, $s:tt) => {
+    ($op:ident, $f:ident, $lanes:ident) => {
         impl<T: Real> $op for V<T> {
             type Output = V<T>;
             #[inline(always)]
             fn $f(self, b: V<T>) -> V<T> {
-                V::from_fn(|k| self.0[k] $s b.0[k])
+                V(T::$lanes(self.0, b.0))
             }
         }
     };
 }
-op!(Add, add, +);
-op!(Sub, sub, -);
-op!(Mul, mul, *);
+op!(Add, add, add_lanes);
+op!(Sub, sub, sub_lanes);
+op!(Mul, mul, mul_lanes);
 
 impl<T: Real> AddAssign for V<T> {
     #[inline(always)]

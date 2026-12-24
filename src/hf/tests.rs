@@ -307,7 +307,10 @@ fn seminumerical_exchange_gives_energies_of_chemical_accuracy_only() {
         for (derivative, id) in [(Kind::Gradient, "hf.grad.snk"), (Kind::Hessian, "hf.hess.snk")] {
             let plan =
                 |accuracy| Planner::new(&edges, accuracy, u64::MAX, &steering).unwrap().solve(&shapes, &[derivative]);
-            assert!(plan(Accuracy::Chemical).unwrap().ids().contains(&id), "{water}: {derivative:?}");
+            assert!(
+                plan(Accuracy::Chemical).unwrap().ids().iter().any(|i| i.starts_with(id)),
+                "{water}: {derivative:?}"
+            );
             assert!(plan(Accuracy::Spectroscopic).is_err(), "{water}: {derivative:?}");
         }
     }

@@ -342,16 +342,23 @@ impl Edge for HessDf {
 /// Time of `hf.grad.snk`'s pass over the potential integrals and their derivatives, relative to a K
 /// build on the same grid.
 const FIRST_FACTOR_GRID: f64 = 3.5;
+/// The same for `hf.grad.snk.fused` (diglycine, cc-pVDZ and cc-pVTZ, and tetraglycine: 0.69 to 0.84 of it).
+const FIRST_FACTOR_FUSED: f64 = 2.7;
 const EFFICIENCY_GRID: f64 = 0.88;
 
 /// `hf.grad.snk`: gradients of the seminumerical energy, of every reference: J from the derivatives
 /// of the three-index integrals, K on the fine grid of the SCF, which the points' and the weights'
 /// derivatives belong to (see `snk_derivs.rs`).
-pub struct GradSnk;
+///
+/// Two edges that differ in how the exchange is made; the derivatives are the same.
+pub struct GradSnk {
+    /// `hf.grad.snk.fused`: by `snk_fused.rs`, not `snk_derivs.rs`.
+    pub fused: bool,
+}
 
 impl Edge for GradSnk {
     fn id(&self) -> &'static str {
-        "hf.grad.snk"
+        if self.fused { "hf.grad.snk.fused" } else { "hf.grad.snk" }
     }
 
     fn inputs(&self) -> &'static [Kind] {
@@ -377,7 +384,8 @@ impl Edge for GradSnk {
         }
         let channels = if *reference == Reference::Restricted { 1 } else { 2 };
         let (n, n2) = (*nbf as f64, (nbf * nbf * 8) as u64);
-        let k = FIRST_FACTOR_GRID * super::jk_snk::exchange_time(e.points[1] as f64, n, *natm as f64, *w);
+        let factor = if self.fused { FIRST_FACTOR_FUSED } else { FIRST_FACTOR_GRID };
+        let k = factor * super::jk_snk::exchange_time(e.points[1] as f64, n, *natm as f64, *w);
         let j = (FIRST_FACTOR + 1.0) * crate::integrals::SECONDS_PER_WORK3 * w * e.aux_work;
         // Per core K̃ of every channel, or Γ3 of an auxiliary shell (up to 9 functions); the
         // one-electron derivatives, S, R, D Q, K̃ and helpers, Γ2, and the pairs of derived shells.
@@ -410,8 +418,12 @@ impl Edge for GradSnk {
         let mut two = t.df.coulomb_gradient(c.col_as_slice(0), &d, natm, threshold);
         ctx.progress(&format!("  one-electron and Coulomb derivatives {:.2} s", start.elapsed().as_secs_f64()));
         let start = std::time::Instant::now();
-        let k = super::snk_derivs::Exchange::new(&t.k, super::jk_snk::threshold(ctx.accuracy()))
-            .gradient(&r.channels(), natm);
+        let threshold = super::jk_snk::threshold(ctx.accuracy());
+        let k = if self.fused {
+            super::snk_fused::Exchange::new(&t.k, threshold).gradient(&r.channels(), natm)
+        } else {
+            super::snk_derivs::Exchange::new(&t.k, threshold).gradient(&r.channels(), natm)
+        };
         crate::par::add_into(&mut two, &k.gradient);
         ctx.progress(&format!("  exchange derivatives {:.2} s", start.elapsed().as_secs_f64()));
         let gradient = with_one_electron(mol, &d, &(w + k.energy_weighted), &s1, &h1, &two);

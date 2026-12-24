@@ -406,6 +406,32 @@ pub(super) fn potential(
     w: &mut Primitives,
     g: &mut OnBatch,
 ) {
+    potential_and(t, b, f, need, w, g, |_, _| false);
+}
+
+/// F and G of a pair of shells in [`potential`], over primitives.
+pub(super) struct PairOnBatch<'a> {
+    /// Index of the pair, and the largest F per shell.
+    pub pair: u32,
+    pub fmax: &'a [f64],
+    /// F of all shells, and where the two are ([`NOWHERE`]: negligible); the same for G.
+    pub f: &'a [Lanes],
+    pub from: [usize; 2],
+    pub to: [usize; 2],
+    pub cutoff: f64,
+}
+
+/// [`potential`], for which `other` may add a pair's contribution to G instead: it says whether it did.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn potential_and(
+    t: &ExchangeGrid,
+    b: &crate::grid::Batch,
+    f: &OnBatch,
+    need: f64,
+    w: &mut Primitives,
+    g: &mut OnBatch,
+    mut other: impl FnMut(PairOnBatch, &mut [Lanes]) -> bool,
+) {
     let (basis, m) = (&t.basis, b.len());
     let ns = basis.shells.len();
     g.clear(ns);
@@ -436,7 +462,7 @@ pub(super) fn potential(
             if bound <= need_l {
                 break;
             }
-            let (o, pair) = (o as usize, &t.pairs[pair as usize]);
+            let (o, index, pair) = (o as usize, pair, &t.pairs[pair as usize]);
             let at = pair.bound_at(b);
             if at <= need_l || (o < l && at * w.fmax[o] > need) {
                 continue;
@@ -450,7 +476,9 @@ pub(super) fn potential(
             }
             let cutoff = 0.1 * need / w.fmax[l].max(w.fmax[o]);
             let (from, to) = ([w.fplace[pair.a], w.fplace[pair.b]], [w.slot[pair.a], w.slot[pair.b]]);
-            pair.apply(x, &w.f, from, &mut w.g, to, cutoff, &mut w.work);
+            if !other(PairOnBatch { pair: index, fmax: &w.fmax, f: &w.f, from, to, cutoff }, &mut w.g) {
+                pair.apply(x, &w.f, from, &mut w.g, to, cutoff, &mut w.work);
+            }
         }
     }
     g.x.clear();
@@ -467,13 +495,45 @@ pub(super) const TOGETHER: usize = 24;
 /// Scratch space of [`potentials`].
 #[derive(Default)]
 pub(super) struct Blocks {
-    work: BlockWork,
-    ints: Vec<Lanes>,
+    pub(super) work: BlockWork,
+    pub(super) ints: Vec<Lanes>,
     /// Largest F per shell of every density, and of all.
-    fmax: Vec<f64>,
+    pub(super) fmax: Vec<f64>,
     largest: Vec<f64>,
     /// Pairs that matter, with their bound on the batch and the cutoff of their primitives.
-    pairs: Vec<(u32, f64, f64)>,
+    pub(super) pairs: Vec<(u32, f64, f64)>,
+}
+
+impl Blocks {
+    /// Finds the pairs that matter for `fmax`, and the shells of G they lead to.
+    pub(super) fn select(&mut self, t: &ExchangeGrid, b: &crate::grid::Batch, f: &OnBatch, need: f64, g: &mut OnBatch) {
+        let ns = t.basis.shells.len();
+        g.clear(ns);
+        self.largest.clear();
+        self.largest.resize(ns, 0.0);
+        for fmax in self.fmax.chunks_exact(ns) {
+            self.largest.iter_mut().zip(fmax).for_each(|(a, b)| *a = a.max(*b));
+        }
+        self.pairs.clear();
+        for &l in &f.shells {
+            let need_l = need / self.largest[l];
+            for &(bound, o, pair) in &t.partners[l] {
+                if bound <= need_l {
+                    break;
+                }
+                let (o, at) = (o as usize, t.pairs[pair as usize].bound_at(b));
+                if at <= need_l || (o < l && at * self.largest[o] > need) {
+                    continue;
+                }
+                for s in [l, o] {
+                    if g.place[s] == NOWHERE {
+                        g.push(&t.basis, s);
+                    }
+                }
+                self.pairs.push((pair, at, 0.1 * need / self.largest[l].max(self.largest[o])));
+            }
+        }
+    }
 }
 
 /// [`potential`] of `nd` densities, with the integrals made once: F and G hold the functions of all
@@ -488,37 +548,15 @@ pub(super) fn potentials(
     g: &mut OnBatch,
 ) {
     let (basis, m, ns) = (&t.basis, b.len(), t.basis.shells.len());
-    g.clear(ns);
     w.fmax.clear();
     w.fmax.resize(nd * ns, 0.0);
-    w.largest.clear();
-    w.largest.resize(ns, 0.0);
     for (x, fmax) in w.fmax.chunks_exact_mut(ns).enumerate() {
         for &l in &f.shells {
             let f = &f.x[(x * f.functions + f.place[l]) * m..][..basis.shells[l].nfunc() * m];
             fmax[l] = f.iter().fold(0.0f64, |a, v| a.max(v.abs()));
-            w.largest[l] = w.largest[l].max(fmax[l]);
         }
     }
-    w.pairs.clear();
-    for &l in &f.shells {
-        let need_l = need / w.largest[l];
-        for &(bound, o, pair) in &t.partners[l] {
-            if bound <= need_l {
-                break;
-            }
-            let (o, at) = (o as usize, t.pairs[pair as usize].bound_at(b));
-            if at <= need_l || (o < l && at * w.largest[o] > need) {
-                continue;
-            }
-            for s in [l, o] {
-                if g.place[s] == NOWHERE {
-                    g.push(basis, s);
-                }
-            }
-            w.pairs.push((pair, at, 0.1 * need / w.largest[l].max(w.largest[o])));
-        }
-    }
+    w.select(t, b, f, need, g);
     let (nf, ng) = (f.functions, g.functions);
     g.x.clear();
     g.x.resize(nd * ng * m, 0.0);

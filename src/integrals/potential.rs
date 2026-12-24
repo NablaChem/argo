@@ -17,35 +17,36 @@ use std::f64::consts::PI;
 
 use std::sync::OnceLock;
 
-pub use super::lanes::{LANES, Lanes};
-use super::lanes::{Real, Row, V, boys};
+pub use super::lanes::{LANES, Lanes, Real, V};
+use super::lanes::{Row, boys};
+use super::potential_fused::{self, Integrals, W, WIDE, level};
 use super::potential_gen::{self, classes};
 use super::recur::{PAIR_CUTOFF, Recurrence, index, ncart, ncum, recurrence, sph_rows, tables};
 use super::{Basis, Shell};
 
-struct Prim {
+pub(super) struct Prim {
     /// Primitives of a and b.
-    i: usize,
-    j: usize,
-    p: f64,
-    center: [f64; 3],
-    pa: [f64; 3],
+    pub(super) i: usize,
+    pub(super) j: usize,
+    pub(super) p: f64,
+    pub(super) center: [f64; 3],
+    pub(super) pa: [f64; 3],
     /// 2π/p · exp(−μ R²).
-    k: f64,
+    pub(super) k: f64,
     /// Bound of its contribution to any integral.
-    bound: f64,
+    pub(super) bound: f64,
 }
 
 /// A shell pair with la ≥ lb, set up for potential integrals.
 pub struct Pair {
     pub a: usize,
     pub b: usize,
-    la: usize,
-    lb: usize,
+    pub(super) la: usize,
+    pub(super) lb: usize,
     /// Largest bound first.
-    prims: Vec<Prim>,
+    pub(super) prims: Vec<Prim>,
     /// (x − B)^b = Σ_c t (x − A)^c: (b within its level, c, t).
-    shift: Vec<(usize, usize, f64)>,
+    pub(super) shift: Vec<(usize, usize, f64)>,
     /// |A| ≤ min(near, charge / distance) with the distance from the segment between the centres.
     near: f64,
     charge: f64,
@@ -55,6 +56,12 @@ pub struct Pair {
 
 impl Pair {
     pub fn new(basis: &Basis, a: usize, b: usize) -> Pair {
+        Pair::with_bounds_of(basis, a, b, 0)
+    }
+
+    /// The pair with bounds (of primitive pairs and of all) that hold for its integrals' derivatives of
+    /// `order` with respect to the centres, summed over both.
+    pub fn with_bounds_of(basis: &Basis, a: usize, b: usize, order: usize) -> Pair {
         let (a, b) = if basis.shells[a].l >= basis.shells[b].l { (a, b) } else { (b, a) };
         let (sa, sb): (&Shell, &Shell) = (&basis.shells[a], &basis.shells[b]);
         let ab: [f64; 3] = std::array::from_fn(|k| sa.center[k] - sb.center[k]);
@@ -74,7 +81,7 @@ impl Pair {
                 // this spherical distribution is largest at P, and at most its charge over the
                 // distance from P.
                 let (da, db) = (eb / p * r2.sqrt(), ea / p * r2.sqrt());
-                let [mean, all] = spherical(sa.l, sb.l, da, db, p);
+                let [mean, all] = derived([sa.l, sb.l], [ea, eb], [da, db], order);
                 let bound = c * e * mean;
                 near += bound;
                 charge += c * e * all;
@@ -122,6 +129,27 @@ impl Pair {
     }
 }
 
+/// [`spherical`] of a primitive pair's derivatives: ∂ of x^l exp(−αx²) is 2α x^{l+1} − l x^{l−1}.
+fn derived([la, lb]: [usize; 2], e: [f64; 2], d: [f64; 2], order: usize) -> [f64; 2] {
+    if order == 0 {
+        return spherical(la, lb, d[0], d[1], e[0] + e[1]);
+    }
+    let mut out = [0.0; 2];
+    let mut add = |c: f64, l: [usize; 2]| {
+        let b = derived(l, e, d, order - 1);
+        (0..2).for_each(|k| out[k] += c * b[k]);
+    };
+    add(2.0 * e[0], [la + 1, lb]);
+    add(2.0 * e[1], [la, lb + 1]);
+    if la > 0 {
+        add(la as f64, [la - 1, lb]);
+    }
+    if lb > 0 {
+        add(lb as f64, [la, lb - 1]);
+    }
+    out
+}
+
 /// 4π ∫ rⁿ (r + da)^la (r + db)^lb exp(−p r²) dr for n = 1 and 2.
 fn spherical(la: usize, lb: usize, da: f64, db: f64, p: f64) -> [f64; 2] {
     let mut poly = vec![1.0];
@@ -164,12 +192,12 @@ fn shift(l: usize, ab: [f64; 3]) -> Vec<(usize, usize, f64)> {
 }
 
 /// Highest la + lb (second derivatives of h functions).
-const L_PAIR: usize = 12;
+pub(super) const L_PAIR: usize = 12;
 
 /// Primitive pairs bounded by the cutoff times this go in single precision. Measured (benzene and
 /// decane, cc-pVDZ and cc-pVTZ): 1e6 changes the exchange energy by at most 3e-8 hartree per atom;
 /// 1e7 by six times as much for 3% less time.
-const SINGLE: f64 = 1e6;
+pub const SINGLE: f64 = 1e6;
 
 /// How a class of shell pairs evaluates the integrals of a primitive pair.
 pub trait Class {
@@ -232,7 +260,7 @@ impl Class for Any {
 
 /// All [e] with |e| ≤ `r.l` for one primitive pair, in `v` (see [`Class::eval`]).
 #[inline(always)]
-fn vertical<T: Real>(r: &Recurrence, f: &[V<T>], pa: [V<T>; 3], cp: [V<T>; 3], h: V<T>, v: &mut [V<T>]) {
+pub(super) fn vertical<T: Real>(r: &Recurrence, f: &[V<T>], pa: [V<T>; 3], cp: [V<T>; 3], h: V<T>, v: &mut [V<T>]) {
     v[..f.len()].copy_from_slice(f);
     // [e+1_i]^(n) = PA_i [e]^(n) − PC_i [e]^(n+1) + e_i/(2p) ([e−1_i]^(n) − [e−1_i]^(n+1)).
     for s in &r.steps {
@@ -326,7 +354,7 @@ fn single(la: usize, lb: usize) -> Run<f32> {
 }
 
 /// Place of `x` in `list`, put there if it is new.
-fn place(list: &mut Vec<usize>, x: usize) -> usize {
+pub(super) fn place(list: &mut Vec<usize>, x: usize) -> usize {
     list.iter().position(|&y| y == x).unwrap_or_else(|| {
         list.push(x);
         list.len() - 1
@@ -442,9 +470,9 @@ pub struct BlockWork {
 }
 
 #[derive(Default)]
-struct BlockScratch<T> {
-    v: Vec<V<T>>,
-    e: Vec<V<T>>,
+struct BlockScratch<T: Real> {
+    v: Integrals<T>,
+    e: Vec<W<T>>,
 }
 
 impl Pair {
@@ -494,38 +522,36 @@ impl Pair {
         let (sa, sb) = (&basis.shells[self.a], &basis.shells[self.b]);
         let (l, m) = (self.la + self.lb, x[0].len());
         let (first, ne) = (ncum(self.la), ncum(l + 1) - ncum(self.la));
-        let (r, table) = (recurrence(l), T::table(l));
-        let mut f = [V::default(); L_PAIR + 1];
-        w.v.resize(w.v.len().max(r.size), V::default());
-        for q in 0..m {
-            w.e.clear();
-            w.e.resize(sa.nctr * sb.nctr * ne, V::default());
-            for p in prims {
-                let cp: [V<T>; 3] = std::array::from_fn(|i| V::from_fn(|k| T::of(x[i][q][k] - p.center[i])));
-                let t = V::splat(T::of(p.p)) * cp[2].fma(cp[2], cp[1].fma(cp[1], cp[0] * cp[0]));
-                boys(l, table, t, T::of(p.k), &mut f);
-                vertical(r, &f[..l + 1], p.pa.map(|x| V::splat(T::of(x))), cp, V::splat(T::of(0.5 / p.p)), &mut w.v);
-                let blocks = w.e.chunks_exact_mut(ne);
+        let (table, (make, large)) = (T::table(l), level::<T>(l));
+        // With the coefficients of every pair of contracted functions.
+        let prims: Vec<(potential_fused::Constants<T>, Vec<(usize, W<T>)>)> = prims
+            .iter()
+            .map(|p| {
                 let pairs = (0..sa.nctr).flat_map(|ca| (0..sb.nctr).map(move |cb| (ca, cb)));
-                for ((ca, cb), e) in pairs.zip(blocks) {
-                    let c = sa.coef(ca)[p.i] * sb.coef(cb)[p.j];
-                    if c != 0.0 {
-                        let c = V::splat(T::of(c));
-                        for (e, &at) in e.iter_mut().zip(&r.at[first..]) {
-                            *e = c.fma(w.v[at], *e);
-                        }
-                    }
+                let of = |(at, (ca, cb))| (at, sa.coef(ca)[p.i] * sb.coef(cb)[p.j]);
+                let coefs = pairs.enumerate().map(of).filter(|c| c.1 != 0.0).map(|c| (c.0, W::splat(T::of(c.1))));
+                (potential_fused::Constants::of(p, 0.0, 0, 0), coefs.collect())
+            })
+            .collect();
+        for q in (0..m).step_by(WIDE) {
+            w.e.clear();
+            w.e.resize(sa.nctr * sb.nctr * ne, W::default());
+            for (p, coefs) in &prims {
+                make(p, table, x, q, &mut w.v);
+                let v = &w.v.get(large)[first..first + ne];
+                for &(at, c) in coefs {
+                    w.e[at * ne..][..ne].iter_mut().zip(v).for_each(|(e, v)| *e = c.fma(*v, *e));
                 }
             }
             for &(at, e, t) in terms {
-                (V::splat(T::of(t)) * w.e[e]).add_to(&mut out[at * m + q]);
+                (W::splat(T::of(t)) * w.e[e]).add_to(&mut out[at * m + q..(at + 1) * m]);
             }
         }
     }
 }
 
 /// Global indices of a + c, [a in level la][c up to level lb].
-fn sums(la: usize, lb: usize) -> &'static [u32] {
+pub(super) fn sums(la: usize, lb: usize) -> &'static [u32] {
     static S: OnceLock<Vec<Vec<u32>>> = OnceLock::new();
     const N: usize = L_PAIR / 2 + 2;
     &S.get_or_init(|| {

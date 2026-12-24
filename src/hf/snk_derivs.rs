@@ -118,15 +118,21 @@ fn dot(a: &[f64], b: &[f64]) -> f64 {
     s.iter().sum::<f64>() + ar.iter().zip(br).map(|(a, b)| a * b).sum::<f64>()
 }
 
+/// The overlap S, and R.
+pub(super) fn grid_fit(t: &ExchangeGrid, grid: &Fitted) -> (Mat<f64>, Mat<f64>) {
+    let (basis, s) = (&t.basis, crate::integrals::overlap(&t.basis));
+    let x = crate::integrals::independent(&s);
+    let p = &grid.q * Scale(2.0) - Mat::<f64>::identity(basis.nbf, basis.nbf);
+    // P = S R, and X Xᵀ S is the projection on the independent functions, which R stays within.
+    let r = symmetric(&mul(&x, &mul(&x.transpose().to_owned(), &p)));
+    (s, r)
+}
+
 impl<'a> Exchange<'a> {
     /// For the fine grid of `t`. `threshold` is that of its K builds.
     pub fn new(t: &'a ExchangeGrid, threshold: f64) -> Exchange<'a> {
         let (basis, grid) = (&t.basis, t.grid(false));
-        let s = crate::integrals::overlap(basis);
-        let x = crate::integrals::independent(&s);
-        let p = &grid.q * Scale(2.0) - Mat::<f64>::identity(basis.nbf, basis.nbf);
-        // P = S R, and X Xᵀ S is the projection on the independent functions, which R stays within.
-        let r = symmetric(&mul(&x, &mul(&x.transpose().to_owned(), &p)));
+        let (s, r) = grid_fit(t, grid);
         let derived = Derived::new(basis);
         let pairs = crate::par::map(t.pairs.len(), |i| {
             let (a, b) = (t.pairs[i].a, t.pairs[i].b);
@@ -354,7 +360,7 @@ impl<'a> Exchange<'a> {
 /// Contributions to the energy's derivatives bounded by this share of the threshold of K are left
 /// out. (Benzene, naphthalene, hexane, def2-TZVP: a tenth changes the gradient by less than 1e-5
 /// against a hundredth, and all of it by 1e-4.)
-const ENERGY_SHARE: f64 = 1e-1;
+pub(super) const ENERGY_SHARE: f64 = 1e-1;
 
 /// Adds F·G at every point to `e`.
 pub(super) fn add_energy(basis: &Basis, f: &OnBatch, g: &OnBatch, m: usize, e: &mut [f64]) {
@@ -434,8 +440,11 @@ pub(super) mod tests {
     }
 
     pub fn grid(basis: &str, shift: Option<(usize, f64)>) -> (Molecule, ExchangeGrid) {
-        let mol = molecule(basis, shift);
-        let b = Basis::new(&mol, basis).unwrap();
+        grid_of(molecule(basis, shift))
+    }
+
+    pub fn grid_of(mol: Molecule) -> (Molecule, ExchangeGrid) {
+        let b = Basis::new(&mol, &mol.basis).unwrap();
         let t = ExchangeGrid::on(&mol, &b, &[SPEC], 1e-13).unwrap();
         (mol, t)
     }

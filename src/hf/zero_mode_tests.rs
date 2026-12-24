@@ -71,7 +71,7 @@ fn hessian(request: &Request, edge: &dyn Edge, accuracy: Accuracy, r: &ScfResult
 /// The SCF of a plan for the Hessian by the route `edge`: of its energy model and on its grid.
 fn solution(request: &Request, edge: &dyn Edge, accuracy: Accuracy) -> Option<Box<ScfResult>> {
     let jk = match edge.id() {
-        "hf.hess.snk" => "hf.jk.snk",
+        "hf.hess.snk" | "hf.hess.snk.fused" => "hf.jk.snk",
         _ if edge.inputs().contains(&Kind::AuxBasis) => "hf.jk.df",
         _ => "hf.jk.s8",
     };
@@ -152,6 +152,6 @@ fn missed_zero_modes_of_either_sign_do_no_harm_on_any_hessian_route() {
 fn clearly_negative_modes_are_an_error_where_the_matrix_is_known() {
     check(1.0, &[-1e-3], |out, edge, _| match out {
         Err(e) => !e.contains("unstable"),
-        Ok(_) => !edge.id().ends_with(".cphf") && edge.id() != "hf.hess.snk",
+        Ok(_) => !edge.id().ends_with(".cphf") && !edge.id().starts_with("hf.hess.snk"),
     });
 }

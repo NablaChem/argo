@@ -4,7 +4,7 @@
 
 use faer::Mat;
 
-use crate::planner::{Accuracy, Kind, Planner, Steering, Value};
+use crate::planner::{Accuracy, Edge, Kind, Planner, Steering, Value};
 
 /// Water without symmetry (one hydrogen moved off the plane), Ångström.
 const ATOMS: [(&str, [f64; 3]); 3] =
@@ -232,62 +232,87 @@ fn fitted_derivatives_match_finite_differences() {
     }
 }
 
+/// The edges for derivatives of the seminumerical energy.
+fn seminumerical(output: Kind) -> Vec<&'static str> {
+    let of = |e: &Box<dyn Edge>| (e.output() == output && e.id().contains(".snk")).then(|| e.id());
+    let ids: Vec<_> = crate::edges().iter().filter_map(of).collect();
+    assert!(!ids.is_empty());
+    ids
+}
+
 /// Seminumerical J and K on a single grid (with two, small changes of the density stay on the coarse
 /// one, and the energy differs by as much as the level's error budget): the gradient of every reference
-/// is the derivative of the energy.
+/// by every route is the derivative of the energy.
 #[test]
 #[cfg_attr(not(feature = "slow-tests"), ignore = "slow")]
 fn seminumerical_gradients_match_finite_differences() {
     for head in [RHF].into_iter().chain(OPEN) {
         // (An SCF for its energy alone has a smaller grid.)
-        let at = |shift| match compute(head, Kind::Gradient, Accuracy::Chemical, &["hf.jk.snk", "hf.grad.snk"], shift) {
+        let at = |route, shift| match compute(head, Kind::Gradient, Accuracy::Chemical, &["hf.jk.snk", route], shift) {
             Value::Gradient { energy, gradient, .. } => (energy, gradient.concat()),
             _ => unreachable!(),
         };
+        let routes = seminumerical(Kind::Gradient);
         crate::integrals::eri_grid::SINGLE_GRID.set(true);
-        let g = at(None).1;
+        let gs: Vec<_> = routes.iter().map(|r| at(r, None).1).collect();
         for x in [1, 5, 6] {
-            let fd = five_point(|h| vec![at(Some((x / 3, x % 3, h))).0], 2e-2)[0];
-            assert!((fd - g[x]).abs() < 2e-6, "{head}: gradient {x}: analytic {} finite differences {fd}", g[x]);
+            let fd = five_point(|h| vec![at(routes[0], Some((x / 3, x % 3, h))).0], 2e-2)[0];
+            for (route, g) in routes.iter().zip(&gs) {
+                let g = g[x];
+                assert!((fd - g).abs() < 2e-6, "{head}, {route}: gradient {x}: analytic {g} finite differences {fd}");
+            }
         }
         crate::integrals::eri_grid::SINGLE_GRID.set(false);
         // Within the grid's error of the exact gradient.
         let exact = gradient(&compute(head, Kind::Gradient, Accuracy::Spectroscopic, &["hf.grad.exact"], None));
-        let worst = g.iter().zip(&exact).map(|(a, b)| (a - b).abs()).fold(0.0, f64::max);
-        assert!(worst < 1e-4, "{head}: {worst:e} from the exact gradient");
+        for (route, g) in routes.iter().zip(&gs) {
+            let worst = g.iter().zip(&exact).map(|(a, b)| (a - b).abs()).fold(0.0, f64::max);
+            assert!(worst < 1e-4, "{head}, {route}: {worst:e} from the exact gradient");
+        }
     }
 }
 
-/// The seminumerical Hessian of every reference is the derivative of the gradient, on a single grid
-/// (as above); with two grids, where the iterations of the response are on the coarse one, and with
-/// its work in small passes, it is the same within the level's accuracy.
+/// The seminumerical Hessian of every reference by every route is the derivative of the gradient (by every
+/// route that of the energy, see above), on a single grid (as above); with two grids, where the iterations of
+/// the response are on the coarse one, and with its work in small passes, it is the same within the level's
+/// accuracy.
 #[test]
 #[cfg_attr(not(feature = "slow-tests"), ignore = "slow")]
 fn seminumerical_hessians_match_finite_differences() {
-    let hessian = |head| match compute(head, Kind::Hessian, Accuracy::Chemical, &["hf.jk.snk", "hf.hess.snk"], None) {
+    let hessian = |head, route| match compute(head, Kind::Hessian, Accuracy::Chemical, &["hf.jk.snk", route], None) {
         Value::Hessian { hessian, .. } => hessian,
         _ => unreachable!(),
     };
+    let routes = seminumerical(Kind::Hessian);
     for head in [RHF].into_iter().chain(OPEN) {
         crate::integrals::eri_grid::SINGLE_GRID.set(true);
-        let h = hessian(head);
-        let force = ["hf.jk.snk", "hf.grad.snk"];
-        for x in [1, 5, 6] {
+        let hs: Vec<_> = routes.iter().map(|r| hessian(head, r)).collect();
+        for (i, x) in [1, 5, 6].into_iter().enumerate() {
+            let gradients = seminumerical(Kind::Gradient);
+            let force = ["hf.jk.snk", gradients[i % gradients.len()]];
             let at = |d| gradient(&compute(head, Kind::Gradient, Accuracy::Chemical, &force, Some((x / 3, x % 3, d))));
             let fd = five_point(at, 1e-2);
-            for y in 0..9 {
-                let (a, b) = (h[(x, y)], fd[y]);
-                assert!((a - b).abs() < 1e-5, "{head}: Hessian ({x}, {y}): analytic {a} finite differences {b}");
+            for (route, h) in routes.iter().zip(&hs) {
+                for y in 0..9 {
+                    let (a, b) = (h[(x, y)], fd[y]);
+                    let what = format!("{head}, {route}: Hessian ({x}, {y})");
+                    assert!((a - b).abs() < 1e-5, "{what}: analytic {a} finite differences {b}");
+                }
             }
         }
         crate::integrals::eri_grid::SINGLE_GRID.set(false);
         let set = |a: usize| super::hess_cphf::TEST_ATOMS_PER_PASS.store(a, std::sync::atomic::Ordering::Relaxed);
-        let two = hessian(head);
-        set(1);
-        let passes = hessian(head);
-        set(0);
-        let differences = [(&two - &h).norm_max(), (&passes - &two).norm_max()];
-        assert!(differences[0] < 2e-5 && differences[1] < 1e-6, "{head}: two grids, passes: {differences:?}");
+        for (route, h) in routes.iter().zip(&hs) {
+            let two = hessian(head, route);
+            set(1);
+            let passes = hessian(head, route);
+            set(0);
+            let differences = [(&two - h).norm_max(), (&passes - &two).norm_max()];
+            assert!(
+                differences[0] < 2e-5 && differences[1] < 1e-6,
+                "{head}, {route}: two grids, passes: {differences:?}"
+            );
+        }
     }
 }
 
@@ -334,7 +359,11 @@ fn derivative_routes() {
     let target = if hess { Kind::Hessian } else { Kind::Gradient };
     let routes = var(
         "ARGO_DERIV_ROUTES",
-        if hess { "hf.hess.df.cphf,hf.hess.snk" } else { "hf.grad.exact,hf.grad.df,hf.grad.snk" },
+        if hess {
+            "hf.hess.df.cphf,hf.hess.snk,hf.hess.snk.fused"
+        } else {
+            "hf.grad.exact,hf.grad.df,hf.grad.snk,hf.grad.snk.fused"
+        },
     );
     let edges = crate::edges();
     for case in var("ARGO_DERIV_CASES", "").split(',') {

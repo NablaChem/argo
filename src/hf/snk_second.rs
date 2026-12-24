@@ -33,7 +33,8 @@ use super::jk_snk::{self, Blocks, OnBatch, Primitives, TOGETHER, functions, larg
 use super::orbitals::{Channel, weight};
 use super::snk_derivs::{Exchange, add_energy, add_functions, mul, symmetric, times_functions};
 use crate::grid::{Batch, GROUP, WeightDerivatives};
-use crate::integrals::eri_grid::{Values, weighted};
+use crate::integrals::Basis;
+use crate::integrals::eri_grid::{Fitted, Values, weighted};
 use crate::integrals::potential::{Lanes, NOWHERE, from_primitives, primitives};
 use crate::integrals::potential_deriv::{DerivedPair, LEVELS, second};
 
@@ -83,12 +84,12 @@ struct Sums {
 }
 
 /// T2 of the shells λ of an atom: x of `on` holds the three directions one after the other.
-struct OfAtom {
-    atom: usize,
-    on: OnBatch,
+pub(super) struct OfAtom {
+    pub atom: usize,
+    pub on: OnBatch,
 }
 
-fn view(x: &[f64], rows: usize, cols: usize) -> MatRef<'_, f64> {
+pub(super) fn view(x: &[f64], rows: usize, cols: usize) -> MatRef<'_, f64> {
     MatRef::from_column_major_slice(&x[..rows * cols], rows, cols)
 }
 
@@ -106,12 +107,12 @@ fn product(a: MatRef<f64>, b: &Mat<f64>) -> Mat<f64> {
 }
 
 /// Every row times its factor.
-fn scale_rows(m: MatRef<f64>, w: &[f64]) -> Mat<f64> {
+pub(super) fn scale_rows(m: MatRef<f64>, w: &[f64]) -> Mat<f64> {
     Mat::from_fn(m.nrows(), m.ncols(), |i, j| m[(i, j)] * w[i])
 }
 
 /// The functions of each atom on a batch: (atom, range in the batch's functions).
-fn atoms_on(basis: &crate::integrals::Basis, shells: &[usize]) -> Vec<(usize, Range<usize>)> {
+pub(super) fn atoms_on(basis: &Basis, shells: &[usize]) -> Vec<(usize, Range<usize>)> {
     let (mut out, mut at): (Vec<(usize, Range<usize>)>, _) = (Vec::new(), 0);
     for &s in shells {
         let (a, n) = (basis.shells[s].atom, basis.shells[s].nfunc());
@@ -125,33 +126,33 @@ fn atoms_on(basis: &crate::integrals::Basis, shells: &[usize]) -> Vec<(usize, Ra
 }
 
 /// A batch as all its coordinates see it.
-struct OnGrid<'a> {
-    b: &'a Batch,
-    v: &'a Values,
-    parents: &'a [(usize, Range<usize>)],
+pub(super) struct OnGrid<'a> {
+    pub b: &'a Batch,
+    pub v: &'a Values,
+    pub parents: &'a [(usize, Range<usize>)],
     /// Functions of every atom.
-    of_atoms: &'a [(usize, Range<usize>)],
+    pub of_atoms: &'a [(usize, Range<usize>)],
 }
 
 impl OnGrid<'_> {
-    fn m(&self) -> usize {
+    pub fn m(&self) -> usize {
         self.b.len()
     }
 
-    fn x(&self) -> MatRef<'_, f64> {
+    pub fn x(&self) -> MatRef<'_, f64> {
         view(&self.v.x, self.m(), self.v.functions.len())
     }
 
-    fn dx(&self, k: usize) -> MatRef<'_, f64> {
+    pub fn dx(&self, k: usize) -> MatRef<'_, f64> {
         view(&self.v.dx[k], self.m(), self.v.functions.len())
     }
 
     /// The points of atom `a`.
-    fn points_of(&self, a: usize) -> impl Iterator<Item = Range<usize>> + '_ {
+    pub fn points_of(&self, a: usize) -> impl Iterator<Item = Range<usize>> + '_ {
         self.parents.iter().filter(move |p| p.0 == a).map(|p| p.1.clone())
     }
 
-    fn functions_of(&self, a: usize) -> impl Iterator<Item = Range<usize>> + '_ {
+    pub fn functions_of(&self, a: usize) -> impl Iterator<Item = Range<usize>> + '_ {
         self.of_atoms.iter().filter(move |p| p.0 == a).map(|p| p.1.clone())
     }
 
@@ -211,7 +212,7 @@ impl Exchange<'_> {
                 }
                 let (parents, of_atoms) = (b.parents(), atoms_on(basis, &v.shells));
                 let on = OnGrid { b, v, parents: &parents, of_atoms: &of_atoms };
-                let weights = self.weights(b, wd);
+                let weights = weights(self.grid, b, wd);
                 for (im, m) in ms.iter().enumerate() {
                     let local = rows(basis, m, &v.shells);
                     let f = product(on.x(), &local);
@@ -242,22 +243,6 @@ impl Exchange<'_> {
                 }
             },
         );
-        out
-    }
-
-    /// w^y of the batch's points: per atom, for its three directions.
-    fn weights(&self, b: &Batch, wd: &mut WeightDerivatives) -> Vec<(usize, [Vec<f64>; 3])> {
-        let mut out: Vec<(usize, [Vec<f64>; 3])> = Vec::new();
-        for i in (0..b.len()).filter(|&i| b.w[i] != 0.0) {
-            self.grid.grid.weight_derivatives(b, i, false, wd);
-            for (&a, f) in wd.atoms.iter().zip(wd.first.chunks_exact(3)) {
-                let at = out.iter().position(|w| w.0 == a).unwrap_or_else(|| {
-                    out.push((a, std::array::from_fn(|_| vec![0.0; b.len()])));
-                    out.len() - 1
-                });
-                (0..3).for_each(|k| out[at].1[k][i] = b.w[i] * f[k]);
-            }
-        }
         out
     }
 
@@ -388,7 +373,7 @@ impl Exchange<'_> {
         let need = self.threshold / jk_snk::reach(&w.xw, m);
         let (parents, of_atoms) = (b.parents(), atoms_on(basis, &v.shells));
         let on = OnGrid { b, v: &v, parents: &parents, of_atoms: &of_atoms };
-        let weights = self.weights(b, &mut w.weights);
+        let weights = weights(self.grid, b, &mut w.weights);
         // Of the terms Σ_c: e, u, and u·φ^y + Fᵀ A^y F for the atoms of functions (the points' atoms have
         // minus the sum of all).
         let mut e = vec![0.0; m];
@@ -449,10 +434,10 @@ impl Exchange<'_> {
             }
         }
         if once {
-            self.weight_terms(&on, &e, &change, &mut w.weights, nx, h);
+            weight_terms(self.grid, &on, &e, &change, &mut w.weights, nx, h);
             second_functions(&on, &w.u, nx, h);
         }
-        self.overlap_terms(&on, z, atoms, nx, h);
+        overlap_terms(basis, &on, z, atoms, nx, h);
         w.v = v;
     }
 
@@ -578,18 +563,7 @@ impl Exchange<'_> {
             }
             out
         });
-        let total = std::array::from_fn(|k| {
-            let mut out = t1[k].clone();
-            for a in &of_atom {
-                let x = &a.on.x[k * a.on.functions * m..];
-                for &s in &a.on.shells {
-                    let len = basis.shells[s].nfunc() * m;
-                    let from = &x[a.on.place[s] * m..][..len];
-                    out[all.place[s] * m..][..len].iter_mut().zip(from).for_each(|(o, x)| *o += x);
-                }
-            }
-            out
-        });
+        let total = total(basis, m, &all, &t1, &of_atom);
         w.fd = fd;
         w.fslot = fslot;
         Moved { all, t1, total, of_atom }
@@ -799,66 +773,98 @@ impl Exchange<'_> {
             }
         }
     }
+}
 
-    /// Adds Σ_g [w^xy e + 2 w^x (u·φ^y + Fᵀ A^y F)], with the brackets for the atoms of functions in
-    /// `change`.
-    fn weight_terms(
-        &self,
-        on: &OnGrid,
-        e: &[f64],
-        change: &[Option<[Vec<f64>; 3]>],
-        wd: &mut WeightDerivatives,
-        nx: usize,
-        h: &mut [f64],
-    ) {
-        let b = on.b;
-        for i in (0..b.len()).filter(|&i| b.w[i] != 0.0) {
-            self.grid.grid.weight_derivatives(b, i, true, wd);
-            let n = wd.first.len();
-            let at = |x: usize| 3 * wd.atoms[x / 3] + x % 3;
-            for x in 0..n {
-                for y in 0..n {
-                    h[at(y) * nx + at(x)] += b.w[i] * e[i] * wd.second[y * n + x];
-                }
-                let wx = 2.0 * b.w[i] * wd.first[x];
-                for (a, of) in change.iter().enumerate() {
-                    let Some(of) = of else { continue };
-                    for k in 0..3 {
-                        h[(3 * a + k) * nx + at(x)] += wx * of[k][i];
-                        h[(3 * b.atom[i] as usize + k) * nx + at(x)] -= wx * of[k][i];
-                    }
-                }
-            }
+/// w^y of the batch's points: per atom, for its three directions.
+pub(super) fn weights(grid: &Fitted, b: &Batch, wd: &mut WeightDerivatives) -> Vec<(usize, [Vec<f64>; 3])> {
+    let mut out: Vec<(usize, [Vec<f64>; 3])> = Vec::new();
+    for i in (0..b.len()).filter(|&i| b.w[i] != 0.0) {
+        grid.grid.weight_derivatives(b, i, false, wd);
+        for (&a, f) in wd.atoms.iter().zip(wd.first.chunks_exact(3)) {
+            let at = out.iter().position(|w| w.0 == a).unwrap_or_else(|| {
+                out.push((a, std::array::from_fn(|_| vec![0.0; b.len()])));
+                out.len() - 1
+            });
+            (0..3).for_each(|k| out[at].1[k][i] = b.w[i] * f[k]);
         }
     }
+    out
+}
 
-    /// Adds −2 Σ_g w φ^xᵀ Z φ^y for the coordinates y of `atoms`.
-    fn overlap_terms(&self, on: &OnGrid, z: &Mat<f64>, atoms: &Range<usize>, nx: usize, h: &mut [f64]) {
-        let list = &on.v.functions;
-        let zloc = Mat::from_fn(list.len(), list.len(), |i, j| z[(list[i], list[j])]);
-        let dz: [Mat<f64>; 3] = std::array::from_fn(|k| product(on.dx(k), &zloc));
-        for a in atoms.clone() {
-            if on.points_of(a).next().is_none() && on.functions_of(a).next().is_none() {
-                continue;
+/// Adds Σ_g [w^xy e + 2 w^x (u·φ^y + Fᵀ A^y F)], with the brackets for the atoms of functions in
+/// `change`.
+pub(super) fn weight_terms(
+    grid: &Fitted,
+    on: &OnGrid,
+    e: &[f64],
+    change: &[Option<[Vec<f64>; 3]>],
+    wd: &mut WeightDerivatives,
+    nx: usize,
+    h: &mut [f64],
+) {
+    let b = on.b;
+    for i in (0..b.len()).filter(|&i| b.w[i] != 0.0) {
+        grid.grid.weight_derivatives(b, i, true, wd);
+        let n = wd.first.len();
+        let at = |x: usize| 3 * wd.atoms[x / 3] + x % 3;
+        for x in 0..n {
+            for y in 0..n {
+                h[at(y) * nx + at(x)] += b.w[i] * e[i] * wd.second[y * n + x];
             }
-            for k in 0..3 {
-                let u = on.moved(a, k, &zloc, &dz[k]) * Scale(-2.0);
-                let u: Vec<f64> = (0..u.ncols()).flat_map(|j| u.col_as_slice(j)).copied().collect();
-                let y = 3 * a + k;
-                add_functions(&self.t.basis, on.b, on.v, &u, &mut h[y * nx..(y + 1) * nx]);
+            let wx = 2.0 * b.w[i] * wd.first[x];
+            for (a, of) in change.iter().enumerate() {
+                let Some(of) = of else { continue };
+                for k in 0..3 {
+                    h[(3 * a + k) * nx + at(x)] += wx * of[k][i];
+                    h[(3 * b.atom[i] as usize + k) * nx + at(x)] -= wx * of[k][i];
+                }
             }
         }
     }
 }
 
+/// Adds −2 Σ_g w φ^xᵀ Z φ^y for the coordinates y of `atoms`.
+pub(super) fn overlap_terms(basis: &Basis, on: &OnGrid, z: &Mat<f64>, atoms: &Range<usize>, nx: usize, h: &mut [f64]) {
+    let list = &on.v.functions;
+    let zloc = Mat::from_fn(list.len(), list.len(), |i, j| z[(list[i], list[j])]);
+    let dz: [Mat<f64>; 3] = std::array::from_fn(|k| product(on.dx(k), &zloc));
+    for a in atoms.clone() {
+        if on.points_of(a).next().is_none() && on.functions_of(a).next().is_none() {
+            continue;
+        }
+        for k in 0..3 {
+            let u = on.moved(a, k, &zloc, &dz[k]) * Scale(-2.0);
+            let u: Vec<f64> = (0..u.ncols()).flat_map(|j| u.col_as_slice(j)).copied().collect();
+            let y = 3 * a + k;
+            add_functions(basis, on.b, on.v, &u, &mut h[y * nx..(y + 1) * nx]);
+        }
+    }
+}
+
 /// T1 and T2 of a batch (see the module documentation).
-struct Moved {
+pub(super) struct Moved {
     /// The shells of T1 and of the sums.
-    all: OnBatch,
-    t1: [Vec<f64>; 3],
+    pub all: OnBatch,
+    pub t1: [Vec<f64>; 3],
     /// T1 + Σ_a T2_a.
-    total: [Vec<f64>; 3],
-    of_atom: Vec<OfAtom>,
+    pub total: [Vec<f64>; 3],
+    pub of_atom: Vec<OfAtom>,
+}
+
+/// T1 + Σ_a T2_a over the shells of `all`.
+pub(super) fn total(basis: &Basis, m: usize, all: &OnBatch, t1: &[Vec<f64>; 3], of_atom: &[OfAtom]) -> [Vec<f64>; 3] {
+    std::array::from_fn(|k| {
+        let mut out = t1[k].clone();
+        for a in of_atom {
+            let x = &a.on.x[k * a.on.functions * m..];
+            for &s in &a.on.shells {
+                let len = basis.shells[s].nfunc() * m;
+                let from = &x[a.on.place[s] * m..][..len];
+                out[all.place[s] * m..][..len].iter_mut().zip(from).for_each(|(o, x)| *o += x);
+            }
+        }
+        out
+    })
 }
 
 /// Per core: scratch space of a batch.
@@ -895,7 +901,7 @@ fn add_moved_transposed(on: &OnGrid, a: usize, k: usize, m: &Mat<f64>, out: &mut
 
 /// Adds a second derivative with respect to the centres a (direction k) and b (l), `v` at each
 /// point: ∂_a ∂_b, where the point moves the other way.
-fn add_block(
+pub(super) fn add_block(
     parents: &[(usize, Range<usize>)],
     v: impl Fn(usize) -> f64,
     [(a, k), (b, l)]: [(usize, usize); 2],
@@ -913,7 +919,7 @@ fn add_block(
 }
 
 /// Adds Σ_g w u·φ^xy.
-fn second_functions(on: &OnGrid, u: &[f64], nx: usize, h: &mut [f64]) {
+pub(super) fn second_functions(on: &OnGrid, u: &[f64], nx: usize, h: &mut [f64]) {
     let m = on.m();
     for (a, f) in on.of_atoms {
         for k in 0..3 {
