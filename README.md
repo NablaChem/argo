@@ -85,6 +85,28 @@ target/release/argo run water.inp water.json  0.16s user 0.03s system 61% cpu 0.
 Energy, forces and Hessian land in `water.json`. The energy, −76.026772053392 Eh, is PySCF's
 (−76.026772053393) to 12 digits.
 
+## Geometries
+
+`- geometry` first moves the atoms to the minimum nearest to the given geometry; energy, forces and Hessian
+are those there. Coordinates can be held, or driven to a value (atoms count from 1, Ångström and degrees):
+
+```
+hf/cc-pvdz
+- geometry.tight
+- fix dihedral 1 2 3 4 = 60
+- fix distance 2 3
+0 1
+H   0.900000   0.800000   0.500000
+O   0.000000   0.700000   0.000000
+O   0.000000  -0.700000   0.000000
+H  -0.900000  -0.800000   0.500000
+```
+
+`loose`, `tight` (the default) and `verytight` say how well the geometry converges; take the last one before
+second derivatives. The minimum lands in the result file, all geometries on the way next to it as `.xyz`.
+Argo checks that it is a minimum and leaves saddle points. The method and its sources:
+[src/opt/intent.md](src/opt/intent.md).
+
 ## The plan
 
 `target/release/argo plan water.inp` prints every algorithm argo considered, with its estimated

@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde_json::{Value as Json, json};
 
-use super::{Accuracy, Edge, Estimate, Kind, Shape, Steering};
+use super::{Accuracy, Edge, Estimate, Kind, Model, Shape, Steering};
 use crate::machine::DiskSpeed;
 
 /// One edge of a plan.
@@ -143,6 +143,10 @@ pub struct Planner<'a> {
     pub(super) cores: usize,
     /// Thread pools by size, made when first needed.
     pub(super) pools: Mutex<Vec<(usize, std::sync::Arc<rayon::ThreadPool>)>>,
+    /// The one energy model plans may use (any if `None`): several calculations on one surface.
+    pub(super) model: Option<Model>,
+    /// No progress lines from the steps.
+    pub(super) quiet: bool,
     pub(super) allowed: Vec<bool>,
     forced: Vec<&'static str>,
     /// When set, every cost estimate made while solving is recorded here.
@@ -301,6 +305,8 @@ impl<'a> Planner<'a> {
             disk_offered: AtomicBool::new(false),
             cores: 1,
             pools: Mutex::new(Vec::new()),
+            model: None,
+            quiet: false,
             allowed,
             forced,
             trace: Mutex::new(None),
@@ -322,6 +328,22 @@ impl<'a> Planner<'a> {
 
     pub fn cores(&self) -> usize {
         self.cores
+    }
+
+    pub fn accuracy(&self) -> Accuracy {
+        self.accuracy
+    }
+
+    /// Allow only plans of the energy model `model`.
+    pub fn with_model(mut self, model: Model) -> Self {
+        self.model = Some(model);
+        self
+    }
+
+    /// Leave out the progress lines of the steps (warnings stay).
+    pub fn with_quiet(mut self) -> Self {
+        self.quiet = true;
+        self
     }
 
     /// Scratch space edges are offered on disk now (none on a disk found not to be writable).
@@ -399,6 +421,8 @@ impl<'a> Planner<'a> {
             disk_offered: AtomicBool::new(self.disk_offered.load(Ordering::Relaxed)),
             cores: self.cores,
             pools: Mutex::new(Vec::new()),
+            model: self.model,
+            quiet: self.quiet,
             allowed: self.allowed.clone(),
             forced: self.forced.clone(),
             trace: Mutex::new(None),
@@ -442,6 +466,10 @@ impl<'a> Planner<'a> {
         )
     }
 
+    fn allows(&self, shape: &Shape) -> bool {
+        self.model.is_none() || shape.model().is_none() || shape.model() == self.model
+    }
+
     fn missing(&self, plan: &Plan) -> Vec<&'static str> {
         let ids = plan.ids();
         self.forced.iter().copied().filter(|f| !ids.contains(f)).collect()
@@ -474,8 +502,11 @@ impl<'a> Planner<'a> {
                     .map(|k| p.steps.iter().find(|s| s.kind == *k).map_or_else(|| outer_producer(*k), |s| s.id))
                     .collect();
                 let mut ctx = PlanCtx { planner: self, owner: idx, via: via.clone(), sub: Vec::new(), use_cores: None };
-                let variants: Vec<(Estimate, Shape)> =
-                    edge.variants(&shapes, &mut ctx).into_iter().filter(|(_, out)| consistent(&shapes, out)).collect();
+                let variants: Vec<(Estimate, Shape)> = edge
+                    .variants(&shapes, &mut ctx)
+                    .into_iter()
+                    .filter(|(_, out)| consistent(&shapes, out) && self.allows(out))
+                    .collect();
                 let once = |k: Kind| ctx.sub.iter().filter(|s| s.0 == k).count() == 1;
                 assert!(ctx.sub.iter().all(|s| once(s.0)), "edge {}: two inner plans for one kind", edge.id());
                 if variants.is_empty() {

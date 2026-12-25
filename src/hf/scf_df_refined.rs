@@ -19,7 +19,7 @@ use super::determinant::{Determinant, Known};
 use super::jk_df::{self, jk_df};
 use super::linalg::max_abs;
 use super::reference::Occupation;
-use super::scf::{Analysis, MAX_ITER, REBUILD, commutator, iterate};
+use super::scf::{Analysis, First, MAX_ITER, REBUILD, commutator, iterate};
 use super::scf_grid_refined::{self, CoulombGrid, GRID_SHARE};
 use super::second_order::{self, Integrals, Sizes};
 use super::{ScfResult, density, guess_sad};
@@ -46,7 +46,16 @@ impl Edge for DfRefined {
     }
 
     fn inputs(&self) -> &'static [Kind] {
-        &[Kind::Molecule, Kind::Basis, Kind::AuxBasis, Kind::Overlap, Kind::Hcore, Kind::Eri, Kind::Orthogonalizer]
+        &[
+            Kind::Molecule,
+            Kind::Basis,
+            Kind::AuxBasis,
+            Kind::Overlap,
+            Kind::Hcore,
+            Kind::Eri,
+            Kind::Orthogonalizer,
+            Kind::Density,
+        ]
     }
 
     fn output(&self) -> Kind {
@@ -73,13 +82,14 @@ impl Edge for DfRefined {
 /// The fitted SCFs and `builds` exact ones, by what is kept for the stability analysis.
 pub(super) fn variants(inputs: &[&Shape], ctx: &mut PlanCtx, builds: usize) -> Option<Vec<(Estimate, Shape)>> {
     let [
-        Shape::Molecule { natm, nelec, multiplicity, reference: crate::input::Reference::Restricted, charges, .. },
+        Shape::Molecule { natm, nelec, multiplicity, reference: crate::input::Reference::Restricted, .. },
         Shape::Basis { nbf, screened_pair_work, screened_pair_functions, .. },
         Shape::Basis { nbf: naux, work: aux_work, .. },
         _,
         _,
         Shape::Eri(eri),
         Shape::Orthogonalizer { nmo, .. },
+        Shape::Density { rank, scf_iterations, .. },
     ] = inputs
     else {
         return None;
@@ -95,8 +105,9 @@ pub(super) fn variants(inputs: &[&Shape], ctx: &mut PlanCtx, builds: usize) -> O
     let nocc = nelec / 2;
     let density = Shape::Density { nbf: *nbf, nocc, rank: nocc, scf_iterations: builds };
     let exact = ctx.subplan(Kind::Jk, &[(Kind::Eri, Shape::Eri(eri.clone())), (Kind::Density, density)], builds)?;
-    // The fitted SCF starts from atomic densities.
-    let rank = super::guess_sad::rank(charges).min(*nbf);
+    // The fitted SCF takes fewer iterations from a better density.
+    let rank = *rank;
+    let iterations = (DF_ITERATIONS * scf_iterations).div_ceil(guess_sad::scf_iterations(ctx.accuracy()));
     // The fitted part runs on this step's cores: as many as make it fastest.
     // The first fitted SCF analyses the stability of a solution with a small gap.
     let sizes = Sizes { nbf: *nbf, nmo: *nmo, nocc, channels: 1 };
@@ -106,7 +117,7 @@ pub(super) fn variants(inputs: &[&Shape], ctx: &mut PlanCtx, builds: usize) -> O
     let fitted = |c: usize| {
         let dense = Estimate { disk_bytes: 0, time_s: super::dense_time(*nbf, c), memory_bytes: 0 };
         eri_df::cost(*naux as f64, *screened_pair_work, *aux_work, *screened_pair_functions, c)
-            .then(jk_df::cost(*nbf, *naux, nocc, rank, c).then(dense).times(DF_ITERATIONS))
+            .then(jk_df::cost(*nbf, *naux, nocc, rank, c).then(dense).times(iterations))
     };
     let (cores, _) = crate::par::best_cores(ctx.cores(), |c| fitted(c).then(analysis(ways(c)[0].1)).time_s);
     ctx.use_cores(cores);
@@ -127,7 +138,7 @@ pub(super) fn variants(inputs: &[&Shape], ctx: &mut PlanCtx, builds: usize) -> O
 
 /// The refinement. With `grid`, builds of small changes of the density are made there.
 pub(super) fn refine(inputs: &[&Value], ctx: &mut RunCtx, grid: Option<&CoulombGrid>) -> Result<Value, String> {
-    let [mol, basis, aux, s, h, eri, x] = inputs else { unreachable!() };
+    let [mol, basis, aux, s, h, eri, x, d0] = inputs else { unreachable!() };
     let (mol, basis, s, h, x) = (mol.molecule(), basis.basis(), s.mat(), h.mat(), x.mat());
     let conv = ctx.accuracy().scf_gradient();
     let t = eri_df::build(basis, aux.basis(), ctx.accuracy().integral_threshold(), 1.0, 0)?;
@@ -135,8 +146,9 @@ pub(super) fn refine(inputs: &[&Value], ctx: &mut RunCtx, grid: Option<&CoulombG
     let occupation = Occupation::of(mol);
     let Shape::Scf { kept, .. } = *ctx.shape() else { unreachable!() };
     let det = Determinant { h, enuc: mol.nuclear_repulsion(), nocc: &occupation.nocc };
-    let mut d = guess_sad::sad(mol, basis)?;
-    let n = d.nrows();
+    let guess = First::of(d0);
+    let mut d = Mat::zeros(0, 0);
+    let n = basis.nbf;
     let zero = || Mat::<f64>::zeros(n, n);
     let (mut dj, mut dk) = (zero(), zero());
     let (mut d_built, mut j, mut k) = (zero(), zero(), zero());
@@ -146,8 +158,14 @@ pub(super) fn refine(inputs: &[&Value], ctx: &mut RunCtx, grid: Option<&CoulombG
     // error away: they do so again only if it was soft.
     let mut soft = false;
     for build in 0..MAX_ITER {
-        let analysis = if build == 0 || soft { Analysis::Run } else { Analysis::Skip };
-        let r = iterate(ctx, mol, s, h, x, &d, inner, Integrals::Fitted { t: &t, kept }, analysis, |ctx, dd| {
+        let analysis = match build {
+            0 => guess.analysis(),
+            _ if soft => Analysis::Run,
+            _ => Analysis::Skip,
+        };
+        let refined = First::Total(&d);
+        let first = if build == 0 { &guess } else { &refined };
+        let r = iterate(ctx, mol, s, h, x, first, inner, Integrals::Fitted { t: &t, kept }, analysis, |ctx, dd| {
             let (jf, kf) = jk_df(&t, dd, ctx.tolerance() >= jk_df::SINGLE_TOLERANCE)?;
             Ok((jf + &dj, kf + &dk))
         })?;

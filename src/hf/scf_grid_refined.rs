@@ -179,7 +179,7 @@ impl Edge for DfGridRefined {
     }
 
     fn inputs(&self) -> &'static [Kind] {
-        &[Kind::Molecule, Kind::Basis, Kind::AuxBasis, Kind::Overlap, Kind::Hcore, Kind::Eri, Kind::Orthogonalizer]
+        scf_df_refined::DfRefined.inputs()
     }
 
     fn output(&self) -> Kind {
@@ -253,7 +253,7 @@ impl Edge for GridRefined {
         else {
             return None;
         };
-        let Shape::Density { nocc, .. } = **density else { return None };
+        let Shape::Density { nocc, scf_iterations, .. } = **density else { return None };
         let model = crate::planner::Model::Exact;
         if eri.layout.model() != model {
             return None;
@@ -265,7 +265,9 @@ impl Edge for GridRefined {
         let shape = Shape::Density { nbf: *nbf, nocc, rank: nocc, scf_iterations: spins };
         let mut cost = ctx.subplan(Kind::Jk, &[(Kind::Eri, Shape::Eri(eri.clone())), (Kind::Density, shape)], spins)?;
         let c = costs(inputs[0], inputs[1], ctx)?;
-        let more = if open { 1.5 } else { 1.0 };
+        // (Fewer from the solutions at other geometries.)
+        let guess = (scf_iterations as f64 / super::guess_sad::scf_iterations(ctx.accuracy()) as f64).min(1.0);
+        let more = if open { 1.5 } else { 1.0 } * guess;
         let builds =
             CHANGE_SHARE * more * (COARSE_BUILDS as f64 * (c.j + c.coarse) + FINE_BUILDS as f64 * (c.j + c.fine));
         let analysis = if open { second_order::BUILDS } else { second_order::expected_builds(*natm, eri.layout) };
@@ -290,7 +292,7 @@ impl Edge for GridRefined {
             ctx.warn(&format!("all builds from four-index integrals: {e}"));
             let [mol, _, s, h, eri, x, d0] = inputs else { unreachable!() };
             let conv = ctx.accuracy().scf_gradient();
-            iterate(ctx, [mol, s, h, x, d0], conv, Integrals::Exact, Analysis::Run, |ctx, d| {
+            iterate(ctx, [mol, s, h, x, d0], conv, Integrals::Exact, scf::First::of(d0).analysis(), |ctx, d| {
                 four_index(ctx, eri, d.clone())
             })
         })?;
@@ -307,7 +309,7 @@ fn iterate(
     analysis: Analysis,
     jk: impl FnMut(&mut RunCtx, &Mat<f64>) -> Result<(Mat<f64>, Mat<f64>), String>,
 ) -> Result<ScfResult, String> {
-    scf::iterate(ctx, mol.molecule(), s.mat(), h.mat(), x.mat(), d0.mat(), conv, ints, analysis, jk)
+    scf::iterate(ctx, mol.molecule(), s.mat(), h.mat(), x.mat(), &scf::First::of(d0), conv, ints, analysis, jk)
 }
 
 fn on_grids(inputs: &[&Value], ctx: &mut RunCtx) -> Result<ScfResult, String> {
@@ -341,7 +343,7 @@ fn on_grids(inputs: &[&Value], ctx: &mut RunCtx) -> Result<ScfResult, String> {
         let whole = if refinement == 0 { rough } else { conv };
         let ints = Integrals::Seminumerical { change: coarse_change(conv), fine: false, whole, start };
         let analysis = match refinement {
-            0 => Analysis::Run,
+            0 => scf::First::of(d0).analysis(),
             _ if soft => Analysis::Soft(r.energy),
             _ => Analysis::Skip,
         };

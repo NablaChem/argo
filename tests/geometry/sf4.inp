@@ -1,0 +1,9 @@
+hf/sto-3g chemical
+# optking tests/test_sf4_quasilinear.py: F-S-F exactly linear at the start, bent at the minimum
+- geometry
+0 1
+S      0.000000    -0.000000    -0.306183
+F     -1.506884    -0.000000     0.563817
+F      0.000000    -1.740000    -0.306183
+F     -0.000000     1.740000    -0.306183
+F      1.506884     0.000000     0.563817

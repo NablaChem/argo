@@ -1,8 +1,9 @@
 # Tests
 
 - `make test`: the fast tests, in seconds, on a build that is quick to make (profile `quick`).
-- `make test-full`: all tests, on the release build; about 26 minutes. Before a push that touches the numerics.
+- `make test-full`: all tests, on the release build; about 35 minutes. Before a push that touches the numerics.
 - `make test-perf`: whether argo got slower than another commit (see below).
+- `make test-geoopt`: geometry optimizations of whole sets of molecules, in hours; goes on where it was stopped.
 
 A test of more than about 5 s is marked `#[cfg_attr(not(feature = "slow-tests"), ignore = "slow")]`, which
 leaves it to `make test-full`; a slow case of `external/` is named in `SLOW` in `external.rs`. Tests with a
@@ -11,6 +12,8 @@ plain `#[ignore]` are measurements, run by hand only.
 - `cli.rs`: the command line (`argo run <input> <result.json>`, `argo plan [input]`, `argo estimate <input>`).
 - `memory.rs`: the peak memory of every SCF, gradient and Hessian route, on 1 and 8 cores, against what the planner was told.
 - `perf.rs`, `perf/`: end-to-end performance cases; run with `make perf` (see below).
+- `geoopt.rs`: Hartree-Fock geometry optimizations: a few small ones against optking (`make test-full`), and whole sets of molecules (`make test-geoopt`, hours: run it after changes of the optimizer, the SCF restarts or the gradients).
+- `geometry/`: the start geometries, their sources and the numbers recorded for them (see its `README.md`); also used by the tests of `src/opt`.
 - `external.rs`, `external/<source>/<case>/`: Hartree-Fock (RHF, UHF, ROHF) numbers copied literally from the test suites of Psi4 and PySCF (`argo.inp`, `expected.json`; each source directory has its `LICENSE` and a `README.md` naming the origin). Run by `make test`, four slow ones by `make test-full`. Only converged, exact-integral references are kept (see `missing.md` for what was left out and why).
 - `<module>/<case>/`: reference values from other codes for the tests of `src/<module>`.
 

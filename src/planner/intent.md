@@ -43,6 +43,12 @@ the results of its own model, so no plan pairs the derivatives of one energy wit
 The executor checks that every value has the model that was planned. Derivatives of the seminumerical
 energy also need the SCF on a finer grid (`EriShape::derivatives`): a variant of `ints.eri.df.grid`, which
 their edges ask for, and which then costs the SCF of that plan more.
+Calculations at several geometries that make one surface fix the model (`Planner::with_model`); the
+algorithms are still chosen anew at every geometry.
+
+**Densities as given nodes.** An SCF starts from a Density. A walk over geometries gives one made from
+earlier solutions (`src/hf/restart.rs`), whose shape promises fewer iterations: the planner then weighs the
+routes for a short SCF, where an expensive setup pays off less.
 
 **Search by enumeration.** The graph is small (tens of nodes, a few edges per node). The planner
 enumerates all plans for the target by depth-first search, evaluates the exact

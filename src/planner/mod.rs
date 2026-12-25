@@ -245,6 +245,8 @@ pub enum Value {
     Basis(Basis),
     Mat(Mat<f64>),
     Eri(Eri),
+    /// First densities of an SCF, from solutions at other geometries.
+    Guess(crate::hf::Guess),
     Jk {
         j: Mat<f64>,
         k: Mat<f64>,
@@ -380,6 +382,12 @@ impl Value {
                 disk_values: t.disk.as_ref().map_or(0, |d| d.len()),
                 ..crate::integrals::eri_df_shape(t.nbf, t.naux, t.pairs.len(), 0.0, 0.0)
             }),
+            Value::Guess(g) => Shape::Density {
+                nbf: g.densities[0].nrows(),
+                nocc: g.nocc,
+                rank: g.nocc,
+                scf_iterations: crate::hf::RESTARTED_ITERATIONS,
+            },
             Value::Jk { j, .. } => Shape::Jk { nbf: j.nrows() },
             Value::Scf(r) => Shape::Scf {
                 nbf: r.mo_coeff.nrows(),
@@ -443,6 +451,7 @@ impl Value {
             Value::Basis(_) => "Basis",
             Value::Mat(_) => "Mat",
             Value::Eri(_) => "Eri",
+            Value::Guess(_) => "Density",
             Value::Jk { .. } => "Jk",
             Value::Scf(_) => "Scf",
             Value::Gradient { .. } => "Gradient",

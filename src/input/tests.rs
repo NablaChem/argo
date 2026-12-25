@@ -1,6 +1,7 @@
 //! Input format behaviour pinned by tests (see `intent.md` and docs/specs.md, rule 15).
 
 use super::*;
+use crate::opt::Internal;
 use crate::planner::Accuracy;
 
 const WATER: &str = "\
@@ -190,4 +191,67 @@ fn a_malformed_basis_set_file_is_reported_with_its_line() {
     std::fs::write(&input, WATER.replace("hf/cc-pvdz", "hf/missing.nw")).unwrap();
     let Err(e) = read(&input).unwrap().given() else { panic!("accepted") };
     assert!(e.contains("cannot read basis set file"), "{e}");
+}
+
+const PEROXIDE: &str = "0 1\nH 0.9 0.8 0.4\nO 0 0.7 0\nO 0 -0.7 0\nH -0.9 -0.8 0.4\n";
+
+fn geometry(lines: &str) -> Result<Option<Geometry>, String> {
+    parse(&format!("hf/sto-3g\n{lines}\n{PEROXIDE}")).map(|r| r.geometry)
+}
+
+#[test]
+fn geometry_asks_for_an_optimization() {
+    assert_eq!(geometry("- energy").unwrap(), None);
+    for (line, convergence) in [
+        ("- geometry", Convergence::Tight),
+        ("- geometry.loose", Convergence::Loose),
+        ("- geometry.tight", Convergence::Tight),
+        ("- Geometry.VeryTight", Convergence::VeryTight),
+    ] {
+        assert_eq!(geometry(line).unwrap(), Some(Geometry { convergence, constraints: vec![] }));
+    }
+    // It is not a property of the plan; the energy is still there.
+    let r = parse(&format!("hf/sto-3g\n- geometry\n- forces\n{PEROXIDE}")).unwrap();
+    assert_eq!(r.properties.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["energy", "forces"]);
+    assert!(geometry("- geometry.sloppy").unwrap_err().contains("known: loose, tight, verytight"));
+    assert!(
+        geometry("- geometry\n- geometry.loose").unwrap_err().contains("line 3: property 'geometry.loose' given twice")
+    );
+}
+
+/// Atoms count from 1; a value after `=` is a target in Ångström or degrees.
+#[test]
+fn coordinates_can_be_fixed_or_driven() {
+    let fix = |lines: &str| Ok::<_, String>(geometry(&format!("- geometry\n{lines}"))?.unwrap().constraints);
+    let hold = |what| Constraint { what, target: None };
+    let drive = |what, target| Constraint { what, target: Some(target) };
+    let bohr = |r: f64| r / ANGSTROM_PER_BOHR;
+    let cases = [
+        ("- fix distance 1 2", hold(Internal::Distance(0, 1))),
+        ("- fix distance 2 3 = 1.5", drive(Internal::Distance(1, 2), bohr(1.5))),
+        ("- fix angle 1 2 3 = 100", drive(Internal::Angle(0, 1, 2), 100f64.to_radians())),
+        ("- fix dihedral 1 2 3 4 = -60", drive(Internal::Dihedral(0, 1, 2, 3), (-60f64).to_radians())),
+        ("- fix z 4 = 0.5", drive(Internal::Component(3, 2), bohr(0.5))),
+        ("- FIX x 1", hold(Internal::Component(0, 0))),
+    ];
+    for (line, expected) in cases {
+        assert_eq!(fix(line).unwrap(), [expected], "{line}");
+    }
+    assert_eq!(fix("- fix xyz 2").unwrap(), [0, 1, 2].map(|d| hold(Internal::Component(1, d))));
+    assert_eq!(fix("- fix x 1\n- fix distance 1 2").unwrap().len(), 2);
+    for (line, message) in [
+        ("- fix distance 1", "line 3: expected 'fix distance i j"),
+        ("- fix distance 1 5", "line 3: there is no atom 5"),
+        ("- fix distance 0 1", "line 3: atoms count from 1"),
+        ("- fix angle 1 2 1", "line 3: atom 1 twice"),
+        ("- fix distance 1 2 = long", "line 3: 'long' is not a number"),
+        ("- fix distance 1 2 = -1", "line 3: a distance is positive"),
+        ("- fix angle 1 2 3 = 200", "line 3: an angle is between 0 and 180 degrees"),
+        ("- fix xyz 1 = 2", "line 3: 'fix xyz' takes no value"),
+        ("- fix colour 1", "line 3: unknown coordinate 'colour'; known: distance, angle, dihedral, x, y, z, xyz"),
+    ] {
+        let e = fix(line).unwrap_err();
+        assert!(e.contains(message), "{line}: {e}");
+    }
+    assert!(geometry("- fix x 1").unwrap_err().contains("line 2: 'fix' needs '- geometry'"));
 }

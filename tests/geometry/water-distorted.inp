@@ -1,0 +1,7 @@
+hf/sto-3g chemical
+# constructed: long and short bond, narrow angle
+- geometry
+0 1
+O      0.000000     0.000000     0.000000
+H      1.400000     0.000000     0.000000
+H      0.200000     0.750000     0.000000

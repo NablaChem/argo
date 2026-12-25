@@ -1,0 +1,859 @@
+{"case":"acetylene-cis","geometries":14,"task":"free"}
+{"case":"allene","geometries":8,"task":"free"}
+{"case":"allene-bent","geometries":12,"task":"free"}
+{"case":"ammonia-planar","geometries":2,"task":"free"}
+{"case":"argon13","geometries":12,"task":"free"}
+{"case":"benzene-puckered","geometries":9,"task":"free"}
+{"case":"benzene-water","geometries":40,"task":"free"}
+{"case":"bf3-pyramidal","geometries":5,"task":"free"}
+{"case":"bicyclo222octane","geometries":6,"task":"free"}
+{"case":"butadiyne-zigzag","geometries":14,"task":"free"}
+{"case":"butyne","geometries":12,"task":"free"}
+{"case":"cholesterol","geometries":23,"task":"free"}
+{"case":"co2-bent","geometries":11,"task":"free"}
+{"case":"cubane","geometries":7,"task":"free"}
+{"case":"ethane-eclipsed","geometries":4,"task":"free"}
+{"case":"ethane-short","geometries":8,"task":"free"}
+{"case":"ethylene-twisted","geometries":8,"task":"free"}
+{"case":"fenestradiene","geometries":102,"task":"free"}
+{"case":"formaldehyde-pyramidal","geometries":8,"task":"free"}
+{"case":"h2","geometries":6,"task":"free"}
+{"case":"hcn-bent","geometries":10,"task":"free"}
+{"case":"hcn-linear","geometries":6,"task":"free"}
+{"case":"hcn-tsguess","geometries":8,"task":"free"}
+{"case":"helium","geometries":1,"task":"free"}
+{"case":"hooh","geometries":6,"task":"free"}
+{"case":"menthone","geometries":21,"task":"free"}
+{"case":"methimazole","geometries":23,"task":"free"}
+{"case":"methylthiophene-tyrosine","geometries":95,"task":"free"}
+{"case":"phenylacetylene","geometries":13,"task":"free"}
+{"case":"porphin","geometries":10,"task":"free"}
+{"case":"sf4","geometries":12,"task":"free"}
+{"case":"tetradecane","geometries":14,"task":"free"}
+{"case":"tetrahedrane","geometries":5,"task":"free"}
+{"case":"water-dimer","geometries":26,"task":"free"}
+{"case":"water-distorted","geometries":11,"task":"free"}
+{"case":"water-hexamer","geometries":18,"task":"free"}
+{"case":"water-linear","geometries":3,"task":"free"}
+{"case":"water12","geometries":121,"task":"free"}
+{"case":"water5","geometries":80,"task":"free"}
+{"case":"baker/135trifluorobenzene","geometries":5,"task":"free"}
+{"case":"baker/135trisilacyclohexane","geometries":6,"task":"free"}
+{"case":"baker/13difluorobenzene","geometries":5,"task":"free"}
+{"case":"baker/15difluoronaphthalene","geometries":7,"task":"free"}
+{"case":"baker/2hydroxybicyclopentane","geometries":8,"task":"free"}
+{"case":"baker/acanil01","geometries":10,"task":"free"}
+{"case":"baker/acetone","geometries":7,"task":"free"}
+{"case":"baker/acetylene","geometries":7,"task":"free"}
+{"case":"baker/achtar10","geometries":31,"task":"free"}
+{"case":"baker/allene","geometries":6,"task":"free"}
+{"case":"baker/ammonia","geometries":5,"task":"free"}
+{"case":"baker/benzaldehyde","geometries":8,"task":"free"}
+{"case":"baker/benzene","geometries":5,"task":"free"}
+{"case":"baker/benzidine","geometries":14,"task":"free"}
+{"case":"baker/caffeine","geometries":10,"task":"free"}
+{"case":"baker/difuropyrazine","geometries":10,"task":"free"}
+{"case":"baker/dimethylpentane","geometries":15,"task":"free"}
+{"case":"baker/disilylether","geometries":10,"task":"free"}
+{"case":"baker/ethane","geometries":4,"task":"free"}
+{"case":"baker/ethanol","geometries":6,"task":"free"}
+{"case":"baker/furan","geometries":8,"task":"free"}
+{"case":"baker/histidine","geometries":49,"task":"free"}
+{"case":"baker/hydroxysulphane","geometries":8,"task":"free"}
+{"case":"baker/menthone","geometries":21,"task":"free"}
+{"case":"baker/mesityloxide","geometries":8,"task":"free"}
+{"case":"baker/methylamine","geometries":7,"task":"free"}
+{"case":"baker/naphthalene","geometries":7,"task":"free"}
+{"case":"baker/neopentane","geometries":5,"task":"free"}
+{"case":"baker/pterin","geometries":9,"task":"free"}
+{"case":"baker/water","geometries":5,"task":"free"}
+{"case":"birkholz/artemisin","geometries":43,"task":"free"}
+{"case":"birkholz/aspartame","geometries":38,"task":"free"}
+{"case":"birkholz/avobenzone","geometries":38,"task":"free"}
+{"case":"birkholz/bisphenol-a","geometries":27,"task":"free"}
+{"case":"birkholz/cetirizine","geometries":63,"task":"free"}
+{"case":"birkholz/codeine","geometries":18,"task":"free"}
+{"case":"birkholz/diisobutyl-phthalate","geometries":44,"task":"free"}
+{"case":"birkholz/easc","geometries":71,"task":"free"}
+{"case":"birkholz/estradiol","geometries":52,"task":"free"}
+{"case":"birkholz/inosine","geometries":35,"task":"free"}
+{"case":"birkholz/maltose","geometries":35,"task":"free"}
+{"case":"birkholz/mg-porphin","geometries":29,"task":"free"}
+{"case":"birkholz/ochratoxin-a","geometries":39,"task":"free"}
+{"case":"birkholz/penicillin-v","geometries":34,"task":"free"}
+{"case":"birkholz/tamoxifen","geometries":85,"task":"free"}
+{"case":"birkholz/vitamin-c","geometries":24,"task":"free"}
+{"case":"birkholz/zn-edta","geometries":34,"task":"free"}
+{"case":"birkholz/azadirachtin","geometries":63,"task":"free"}
+{"case":"birkholz/raffinose","geometries":47,"task":"free"}
+{"case":"birkholz/sphingomyelin","geometries":93,"task":"free"}
+{"case":"geometric/azithromycin","geometries":76,"task":"free"}
+{"case":"geometric/bucky-catcher","geometries":73,"task":"free"}
+{"case":"geometric/calicheamicin","geometries":46,"task":"free"}
+{"case":"geometric/cu-i-carborane","geometries":44,"task":"free"}
+{"case":"geometric/dcb-tweezer","geometries":51,"task":"free"}
+{"case":"geometric/fe-bpte-ncbh3","geometries":27,"task":"free"}
+{"case":"geometric/fe4n-catalyst","geometries":69,"task":"free"}
+{"case":"geometric/gcgc-stack","geometries":101,"task":"free"}
+{"case":"geometric/hcccn-6","geometries":193,"task":"free"}
+{"case":"geometric/heme","geometries":72,"task":"free"}
+{"case":"geometric/imatinib-salt","geometries":171,"task":"free"}
+{"case":"geometric/ivermectin","geometries":46,"task":"free"}
+{"case":"geometric/sialyl-lewis-x","geometries":91,"task":"free"}
+{"case":"geometric/taxol","geometries":91,"task":"free"}
+{"case":"acetylene-cis","geometries":11,"task":"drive all"}
+{"case":"acetylene-cis","geometries":11,"task":"drive angle"}
+{"case":"acetylene-cis","geometries":13,"task":"drive distance"}
+{"case":"acetylene-cis","geometries":13,"task":"drive position"}
+{"case":"acetylene-cis","geometries":11,"task":"hold all"}
+{"case":"acetylene-cis","geometries":11,"task":"hold angle"}
+{"case":"acetylene-cis","geometries":14,"task":"hold distance"}
+{"case":"acetylene-cis","geometries":14,"task":"hold position"}
+{"case":"allene","geometries":8,"task":"drive all"}
+{"case":"allene","geometries":9,"task":"drive angle"}
+{"case":"allene","geometries":6,"task":"drive distance"}
+{"case":"allene","geometries":8,"task":"drive position"}
+{"case":"allene","geometries":8,"task":"hold all"}
+{"case":"allene","geometries":8,"task":"hold angle"}
+{"case":"allene","geometries":8,"task":"hold distance"}
+{"case":"allene","geometries":8,"task":"hold position"}
+{"case":"allene-bent","geometries":12,"task":"drive all"}
+{"case":"allene-bent","geometries":13,"task":"drive angle"}
+{"case":"allene-bent","geometries":12,"task":"drive distance"}
+{"case":"allene-bent","geometries":12,"task":"drive position"}
+{"case":"allene-bent","geometries":12,"task":"hold all"}
+{"case":"allene-bent","geometries":12,"task":"hold angle"}
+{"case":"allene-bent","geometries":12,"task":"hold distance"}
+{"case":"allene-bent","geometries":12,"task":"hold position"}
+{"case":"ammonia-planar","geometries":4,"task":"drive all"}
+{"case":"ammonia-planar","geometries":3,"task":"drive angle"}
+{"case":"ammonia-planar","geometries":3,"task":"drive distance"}
+{"case":"ammonia-planar","geometries":2,"task":"drive position"}
+{"case":"ammonia-planar","geometries":2,"task":"hold all"}
+{"case":"ammonia-planar","geometries":2,"task":"hold angle"}
+{"case":"ammonia-planar","geometries":2,"task":"hold distance"}
+{"case":"ammonia-planar","geometries":2,"task":"hold position"}
+{"case":"argon13","geometries":15,"task":"drive position"}
+{"case":"argon13","geometries":12,"task":"hold position"}
+{"case":"benzene-puckered","geometries":16,"task":"drive all"}
+{"case":"benzene-puckered","geometries":15,"task":"drive angle"}
+{"case":"benzene-puckered","geometries":11,"task":"drive distance"}
+{"case":"benzene-puckered","geometries":11,"task":"drive position"}
+{"case":"benzene-puckered","geometries":15,"task":"hold all"}
+{"case":"benzene-puckered","geometries":15,"task":"hold angle"}
+{"case":"benzene-puckered","geometries":11,"task":"hold distance"}
+{"case":"benzene-puckered","geometries":9,"task":"hold position"}
+{"case":"benzene-water","geometries":55,"task":"drive all"}
+{"case":"benzene-water","geometries":55,"task":"drive angle"}
+{"case":"benzene-water","geometries":38,"task":"drive distance"}
+{"case":"benzene-water","geometries":32,"task":"drive position"}
+{"case":"benzene-water","geometries":40,"task":"hold all"}
+{"case":"benzene-water","geometries":41,"task":"hold angle"}
+{"case":"benzene-water","geometries":40,"task":"hold distance"}
+{"case":"benzene-water","geometries":40,"task":"hold position"}
+{"case":"bf3-pyramidal","geometries":6,"task":"drive all"}
+{"case":"bf3-pyramidal","geometries":6,"task":"drive angle"}
+{"case":"bf3-pyramidal","geometries":6,"task":"drive distance"}
+{"case":"bf3-pyramidal","geometries":5,"task":"drive position"}
+{"case":"bf3-pyramidal","geometries":6,"task":"hold all"}
+{"case":"bf3-pyramidal","geometries":6,"task":"hold angle"}
+{"case":"bf3-pyramidal","geometries":5,"task":"hold distance"}
+{"case":"bf3-pyramidal","geometries":5,"task":"hold position"}
+{"case":"bicyclo222octane","geometries":11,"task":"drive all"}
+{"case":"bicyclo222octane","geometries":8,"task":"drive angle"}
+{"case":"bicyclo222octane","geometries":11,"task":"drive distance"}
+{"case":"bicyclo222octane","geometries":6,"task":"drive position"}
+{"case":"bicyclo222octane","geometries":11,"task":"hold all"}
+{"case":"bicyclo222octane","geometries":10,"task":"hold angle"}
+{"case":"bicyclo222octane","geometries":10,"task":"hold distance"}
+{"case":"bicyclo222octane","geometries":6,"task":"hold position"}
+{"case":"butadiyne-zigzag","geometries":14,"task":"drive distance"}
+{"case":"butadiyne-zigzag","geometries":14,"task":"drive position"}
+{"case":"butadiyne-zigzag","geometries":14,"task":"hold distance"}
+{"case":"butadiyne-zigzag","geometries":14,"task":"hold position"}
+{"case":"butyne","geometries":12,"task":"drive all"}
+{"case":"butyne","geometries":13,"task":"drive angle"}
+{"case":"butyne","geometries":12,"task":"drive distance"}
+{"case":"butyne","geometries":12,"task":"drive position"}
+{"case":"butyne","geometries":12,"task":"hold all"}
+{"case":"butyne","geometries":12,"task":"hold angle"}
+{"case":"butyne","geometries":12,"task":"hold distance"}
+{"case":"butyne","geometries":12,"task":"hold position"}
+{"case":"co2-bent","geometries":7,"task":"drive all"}
+{"case":"co2-bent","geometries":7,"task":"drive angle"}
+{"case":"co2-bent","geometries":11,"task":"drive distance"}
+{"case":"co2-bent","geometries":11,"task":"drive position"}
+{"case":"co2-bent","geometries":6,"task":"hold all"}
+{"case":"co2-bent","geometries":7,"task":"hold angle"}
+{"case":"co2-bent","geometries":10,"task":"hold distance"}
+{"case":"co2-bent","geometries":11,"task":"hold position"}
+{"case":"cubane","geometries":9,"task":"drive all"}
+{"case":"cubane","geometries":8,"task":"drive angle"}
+{"case":"cubane","geometries":7,"task":"drive distance"}
+{"case":"cubane","geometries":8,"task":"drive position"}
+{"case":"cubane","geometries":7,"task":"hold all"}
+{"case":"cubane","geometries":7,"task":"hold angle"}
+{"case":"cubane","geometries":7,"task":"hold distance"}
+{"case":"cubane","geometries":7,"task":"hold position"}
+{"case":"ethane-eclipsed","geometries":11,"task":"drive all"}
+{"case":"ethane-eclipsed","geometries":7,"task":"drive angle"}
+{"case":"ethane-eclipsed","geometries":8,"task":"drive dihedral"}
+{"case":"ethane-eclipsed","geometries":9,"task":"drive distance"}
+{"case":"ethane-eclipsed","geometries":4,"task":"drive position"}
+{"case":"ethane-eclipsed","geometries":4,"task":"hold all"}
+{"case":"ethane-eclipsed","geometries":4,"task":"hold angle"}
+{"case":"ethane-eclipsed","geometries":4,"task":"hold dihedral"}
+{"case":"ethane-eclipsed","geometries":4,"task":"hold distance"}
+{"case":"ethane-eclipsed","geometries":4,"task":"hold position"}
+{"case":"ethane-short","geometries":12,"task":"drive all"}
+{"case":"ethane-short","geometries":10,"task":"drive angle"}
+{"case":"ethane-short","geometries":12,"task":"drive dihedral"}
+{"case":"ethane-short","geometries":7,"task":"drive distance"}
+{"case":"ethane-short","geometries":8,"task":"drive position"}
+{"case":"ethane-short","geometries":6,"task":"hold all"}
+{"case":"ethane-short","geometries":8,"task":"hold angle"}
+{"case":"ethane-short","geometries":8,"task":"hold dihedral"}
+{"case":"ethane-short","geometries":4,"task":"hold distance"}
+{"case":"ethane-short","geometries":8,"task":"hold position"}
+{"case":"ethylene-twisted","geometries":13,"task":"drive all"}
+{"case":"ethylene-twisted","geometries":9,"task":"drive angle"}
+{"case":"ethylene-twisted","geometries":16,"task":"drive dihedral"}
+{"case":"ethylene-twisted","geometries":7,"task":"drive distance"}
+{"case":"ethylene-twisted","geometries":8,"task":"drive position"}
+{"case":"ethylene-twisted","geometries":5,"task":"hold all"}
+{"case":"ethylene-twisted","geometries":8,"task":"hold angle"}
+{"case":"ethylene-twisted","geometries":7,"task":"hold dihedral"}
+{"case":"ethylene-twisted","geometries":6,"task":"hold distance"}
+{"case":"ethylene-twisted","geometries":8,"task":"hold position"}
+{"case":"formaldehyde-pyramidal","geometries":8,"task":"drive all"}
+{"case":"formaldehyde-pyramidal","geometries":9,"task":"drive angle"}
+{"case":"formaldehyde-pyramidal","geometries":8,"task":"drive distance"}
+{"case":"formaldehyde-pyramidal","geometries":8,"task":"drive position"}
+{"case":"formaldehyde-pyramidal","geometries":8,"task":"hold all"}
+{"case":"formaldehyde-pyramidal","geometries":9,"task":"hold angle"}
+{"case":"formaldehyde-pyramidal","geometries":8,"task":"hold distance"}
+{"case":"formaldehyde-pyramidal","geometries":8,"task":"hold position"}
+{"case":"hcn-bent","geometries":7,"task":"drive all"}
+{"case":"hcn-bent","geometries":7,"task":"drive angle"}
+{"case":"hcn-bent","geometries":11,"task":"drive distance"}
+{"case":"hcn-bent","geometries":10,"task":"drive position"}
+{"case":"hcn-bent","geometries":7,"task":"hold all"}
+{"case":"hcn-bent","geometries":7,"task":"hold angle"}
+{"case":"hcn-bent","geometries":10,"task":"hold distance"}
+{"case":"hcn-bent","geometries":10,"task":"hold position"}
+{"case":"hcn-linear","geometries":6,"task":"drive distance"}
+{"case":"hcn-linear","geometries":6,"task":"drive position"}
+{"case":"hcn-linear","geometries":5,"task":"hold distance"}
+{"case":"hcn-linear","geometries":6,"task":"hold position"}
+{"case":"hcn-tsguess","geometries":8,"task":"drive position"}
+{"case":"hcn-tsguess","geometries":8,"task":"hold position"}
+{"case":"hooh","geometries":15,"task":"drive all"}
+{"case":"hooh","geometries":7,"task":"drive angle"}
+{"case":"hooh","geometries":12,"task":"drive dihedral"}
+{"case":"hooh","geometries":7,"task":"drive distance"}
+{"case":"hooh","geometries":6,"task":"drive position"}
+{"case":"hooh","geometries":6,"task":"hold all"}
+{"case":"hooh","geometries":6,"task":"hold angle"}
+{"case":"hooh","geometries":6,"task":"hold dihedral"}
+{"case":"hooh","geometries":6,"task":"hold distance"}
+{"case":"hooh","geometries":6,"task":"hold position"}
+{"case":"menthone","geometries":25,"task":"drive all"}
+{"case":"menthone","geometries":22,"task":"drive angle"}
+{"case":"menthone","geometries":18,"task":"drive dihedral"}
+{"case":"menthone","geometries":19,"task":"drive distance"}
+{"case":"menthone","geometries":16,"task":"drive position"}
+{"case":"menthone","geometries":17,"task":"hold all"}
+{"case":"menthone","geometries":21,"task":"hold angle"}
+{"case":"menthone","geometries":21,"task":"hold dihedral"}
+{"case":"menthone","geometries":21,"task":"hold distance"}
+{"case":"menthone","geometries":18,"task":"hold position"}
+{"case":"methimazole","geometries":19,"task":"drive all"}
+{"case":"methimazole","geometries":24,"task":"drive angle"}
+{"case":"methimazole","geometries":17,"task":"drive dihedral"}
+{"case":"methimazole","geometries":23,"task":"drive distance"}
+{"case":"methimazole","geometries":23,"task":"drive position"}
+{"case":"methimazole","geometries":20,"task":"hold all"}
+{"case":"methimazole","geometries":22,"task":"hold angle"}
+{"case":"methimazole","geometries":22,"task":"hold dihedral"}
+{"case":"methimazole","geometries":22,"task":"hold distance"}
+{"case":"methimazole","geometries":23,"task":"hold position"}
+{"case":"methylthiophene-tyrosine","geometries":71,"task":"drive all"}
+{"case":"methylthiophene-tyrosine","geometries":67,"task":"drive angle"}
+{"case":"methylthiophene-tyrosine","geometries":74,"task":"drive dihedral"}
+{"case":"methylthiophene-tyrosine","geometries":88,"task":"drive distance"}
+{"case":"methylthiophene-tyrosine","geometries":79,"task":"drive position"}
+{"case":"methylthiophene-tyrosine","geometries":81,"task":"hold all"}
+{"case":"methylthiophene-tyrosine","geometries":81,"task":"hold angle"}
+{"case":"methylthiophene-tyrosine","geometries":80,"task":"hold dihedral"}
+{"case":"methylthiophene-tyrosine","geometries":100,"task":"hold distance"}
+{"case":"methylthiophene-tyrosine","geometries":95,"task":"hold position"}
+{"case":"phenylacetylene","geometries":13,"task":"drive all"}
+{"case":"phenylacetylene","geometries":13,"task":"drive angle"}
+{"case":"phenylacetylene","geometries":12,"task":"drive distance"}
+{"case":"phenylacetylene","geometries":12,"task":"drive position"}
+{"case":"phenylacetylene","geometries":13,"task":"hold all"}
+{"case":"phenylacetylene","geometries":13,"task":"hold angle"}
+{"case":"phenylacetylene","geometries":13,"task":"hold distance"}
+{"case":"phenylacetylene","geometries":13,"task":"hold position"}
+{"case":"sf4","geometries":32,"task":"drive all"}
+{"case":"sf4","geometries":13,"task":"drive angle"}
+{"case":"sf4","geometries":14,"task":"drive distance"}
+{"case":"sf4","geometries":17,"task":"drive position"}
+{"case":"sf4","geometries":18,"task":"hold all"}
+{"case":"sf4","geometries":19,"task":"hold angle"}
+{"case":"sf4","geometries":13,"task":"hold distance"}
+{"case":"sf4","geometries":12,"task":"hold position"}
+{"case":"tetrahedrane","geometries":7,"task":"drive distance"}
+{"case":"tetrahedrane","geometries":49,"task":"drive position"}
+{"case":"tetrahedrane","geometries":5,"task":"hold distance"}
+{"case":"tetrahedrane","geometries":5,"task":"hold position"}
+{"case":"water-dimer","geometries":27,"task":"drive all"}
+{"case":"water-dimer","geometries":28,"task":"drive angle"}
+{"case":"water-dimer","geometries":21,"task":"drive distance"}
+{"case":"water-dimer","geometries":25,"task":"drive position"}
+{"case":"water-dimer","geometries":27,"task":"hold all"}
+{"case":"water-dimer","geometries":24,"task":"hold angle"}
+{"case":"water-dimer","geometries":23,"task":"hold distance"}
+{"case":"water-dimer","geometries":27,"task":"hold position"}
+{"case":"water-distorted","geometries":8,"task":"drive all"}
+{"case":"water-distorted","geometries":11,"task":"drive angle"}
+{"case":"water-distorted","geometries":8,"task":"drive distance"}
+{"case":"water-distorted","geometries":10,"task":"drive position"}
+{"case":"water-distorted","geometries":9,"task":"hold all"}
+{"case":"water-distorted","geometries":11,"task":"hold angle"}
+{"case":"water-distorted","geometries":9,"task":"hold distance"}
+{"case":"water-distorted","geometries":11,"task":"hold position"}
+{"case":"water-hexamer","geometries":25,"task":"drive all"}
+{"case":"water-hexamer","geometries":26,"task":"drive angle"}
+{"case":"water-hexamer","geometries":25,"task":"drive distance"}
+{"case":"water-hexamer","geometries":23,"task":"drive position"}
+{"case":"water-hexamer","geometries":25,"task":"hold all"}
+{"case":"water-hexamer","geometries":24,"task":"hold angle"}
+{"case":"water-hexamer","geometries":22,"task":"hold distance"}
+{"case":"water-hexamer","geometries":18,"task":"hold position"}
+{"case":"water-linear","geometries":4,"task":"drive distance"}
+{"case":"water-linear","geometries":3,"task":"drive position"}
+{"case":"water-linear","geometries":3,"task":"hold distance"}
+{"case":"water-linear","geometries":3,"task":"hold position"}
+{"case":"water5","geometries":110,"task":"drive all"}
+{"case":"water5","geometries":99,"task":"drive angle"}
+{"case":"water5","geometries":163,"task":"drive distance"}
+{"case":"water5","geometries":77,"task":"drive position"}
+{"case":"water5","geometries":96,"task":"hold all"}
+{"case":"water5","geometries":93,"task":"hold angle"}
+{"case":"water5","geometries":76,"task":"hold distance"}
+{"case":"water5","geometries":105,"task":"hold position"}
+{"case":"baker/135trifluorobenzene","geometries":8,"task":"drive all"}
+{"case":"baker/135trifluorobenzene","geometries":7,"task":"drive angle"}
+{"case":"baker/135trifluorobenzene","geometries":6,"task":"drive distance"}
+{"case":"baker/135trifluorobenzene","geometries":5,"task":"drive position"}
+{"case":"baker/135trifluorobenzene","geometries":5,"task":"hold all"}
+{"case":"baker/135trifluorobenzene","geometries":5,"task":"hold angle"}
+{"case":"baker/135trifluorobenzene","geometries":5,"task":"hold distance"}
+{"case":"baker/135trifluorobenzene","geometries":5,"task":"hold position"}
+{"case":"baker/135trisilacyclohexane","geometries":7,"task":"drive all"}
+{"case":"baker/135trisilacyclohexane","geometries":7,"task":"drive angle"}
+{"case":"baker/135trisilacyclohexane","geometries":6,"task":"drive distance"}
+{"case":"baker/135trisilacyclohexane","geometries":6,"task":"drive position"}
+{"case":"baker/135trisilacyclohexane","geometries":6,"task":"hold all"}
+{"case":"baker/135trisilacyclohexane","geometries":6,"task":"hold angle"}
+{"case":"baker/135trisilacyclohexane","geometries":6,"task":"hold distance"}
+{"case":"baker/135trisilacyclohexane","geometries":6,"task":"hold position"}
+{"case":"baker/13difluorobenzene","geometries":8,"task":"drive all"}
+{"case":"baker/13difluorobenzene","geometries":7,"task":"drive angle"}
+{"case":"baker/13difluorobenzene","geometries":6,"task":"drive distance"}
+{"case":"baker/13difluorobenzene","geometries":7,"task":"drive position"}
+{"case":"baker/13difluorobenzene","geometries":5,"task":"hold all"}
+{"case":"baker/13difluorobenzene","geometries":5,"task":"hold angle"}
+{"case":"baker/13difluorobenzene","geometries":5,"task":"hold distance"}
+{"case":"baker/13difluorobenzene","geometries":5,"task":"hold position"}
+{"case":"baker/15difluoronaphthalene","geometries":8,"task":"drive all"}
+{"case":"baker/15difluoronaphthalene","geometries":8,"task":"drive angle"}
+{"case":"baker/15difluoronaphthalene","geometries":8,"task":"drive distance"}
+{"case":"baker/15difluoronaphthalene","geometries":7,"task":"drive position"}
+{"case":"baker/15difluoronaphthalene","geometries":7,"task":"hold all"}
+{"case":"baker/15difluoronaphthalene","geometries":7,"task":"hold angle"}
+{"case":"baker/15difluoronaphthalene","geometries":7,"task":"hold distance"}
+{"case":"baker/15difluoronaphthalene","geometries":7,"task":"hold position"}
+{"case":"baker/2hydroxybicyclopentane","geometries":9,"task":"drive all"}
+{"case":"baker/2hydroxybicyclopentane","geometries":7,"task":"drive angle"}
+{"case":"baker/2hydroxybicyclopentane","geometries":9,"task":"drive dihedral"}
+{"case":"baker/2hydroxybicyclopentane","geometries":8,"task":"drive distance"}
+{"case":"baker/2hydroxybicyclopentane","geometries":8,"task":"drive position"}
+{"case":"baker/2hydroxybicyclopentane","geometries":7,"task":"hold all"}
+{"case":"baker/2hydroxybicyclopentane","geometries":8,"task":"hold angle"}
+{"case":"baker/2hydroxybicyclopentane","geometries":7,"task":"hold dihedral"}
+{"case":"baker/2hydroxybicyclopentane","geometries":8,"task":"hold distance"}
+{"case":"baker/2hydroxybicyclopentane","geometries":8,"task":"hold position"}
+{"case":"baker/acanil01","geometries":29,"task":"drive all"}
+{"case":"baker/acanil01","geometries":18,"task":"drive angle"}
+{"case":"baker/acanil01","geometries":29,"task":"drive dihedral"}
+{"case":"baker/acanil01","geometries":10,"task":"drive distance"}
+{"case":"baker/acanil01","geometries":10,"task":"drive position"}
+{"case":"baker/acanil01","geometries":9,"task":"hold all"}
+{"case":"baker/acanil01","geometries":10,"task":"hold angle"}
+{"case":"baker/acanil01","geometries":10,"task":"hold dihedral"}
+{"case":"baker/acanil01","geometries":10,"task":"hold distance"}
+{"case":"baker/acanil01","geometries":10,"task":"hold position"}
+{"case":"baker/acetone","geometries":11,"task":"drive all"}
+{"case":"baker/acetone","geometries":6,"task":"drive angle"}
+{"case":"baker/acetone","geometries":12,"task":"drive dihedral"}
+{"case":"baker/acetone","geometries":6,"task":"drive distance"}
+{"case":"baker/acetone","geometries":7,"task":"drive position"}
+{"case":"baker/acetone","geometries":6,"task":"hold all"}
+{"case":"baker/acetone","geometries":7,"task":"hold angle"}
+{"case":"baker/acetone","geometries":7,"task":"hold dihedral"}
+{"case":"baker/acetone","geometries":6,"task":"hold distance"}
+{"case":"baker/acetone","geometries":7,"task":"hold position"}
+{"case":"baker/acetylene","geometries":5,"task":"drive distance"}
+{"case":"baker/acetylene","geometries":7,"task":"drive position"}
+{"case":"baker/acetylene","geometries":4,"task":"hold distance"}
+{"case":"baker/acetylene","geometries":7,"task":"hold position"}
+{"case":"baker/achtar10","geometries":26,"task":"drive all"}
+{"case":"baker/achtar10","geometries":41,"task":"drive angle"}
+{"case":"baker/achtar10","geometries":26,"task":"drive dihedral"}
+{"case":"baker/achtar10","geometries":24,"task":"drive distance"}
+{"case":"baker/achtar10","geometries":23,"task":"drive position"}
+{"case":"baker/achtar10","geometries":28,"task":"hold all"}
+{"case":"baker/achtar10","geometries":26,"task":"hold angle"}
+{"case":"baker/achtar10","geometries":24,"task":"hold dihedral"}
+{"case":"baker/achtar10","geometries":29,"task":"hold distance"}
+{"case":"baker/achtar10","geometries":30,"task":"hold position"}
+{"case":"baker/allene","geometries":6,"task":"drive all"}
+{"case":"baker/allene","geometries":6,"task":"drive angle"}
+{"case":"baker/allene","geometries":6,"task":"drive distance"}
+{"case":"baker/allene","geometries":6,"task":"drive position"}
+{"case":"baker/allene","geometries":5,"task":"hold all"}
+{"case":"baker/allene","geometries":6,"task":"hold angle"}
+{"case":"baker/allene","geometries":5,"task":"hold distance"}
+{"case":"baker/allene","geometries":6,"task":"hold position"}
+{"case":"baker/ammonia","geometries":6,"task":"drive all"}
+{"case":"baker/ammonia","geometries":5,"task":"drive angle"}
+{"case":"baker/ammonia","geometries":5,"task":"drive distance"}
+{"case":"baker/ammonia","geometries":5,"task":"drive position"}
+{"case":"baker/ammonia","geometries":5,"task":"hold all"}
+{"case":"baker/ammonia","geometries":5,"task":"hold angle"}
+{"case":"baker/ammonia","geometries":5,"task":"hold distance"}
+{"case":"baker/ammonia","geometries":5,"task":"hold position"}
+{"case":"baker/benzaldehyde","geometries":11,"task":"drive all"}
+{"case":"baker/benzaldehyde","geometries":8,"task":"drive angle"}
+{"case":"baker/benzaldehyde","geometries":10,"task":"drive dihedral"}
+{"case":"baker/benzaldehyde","geometries":6,"task":"drive distance"}
+{"case":"baker/benzaldehyde","geometries":7,"task":"drive position"}
+{"case":"baker/benzaldehyde","geometries":7,"task":"hold all"}
+{"case":"baker/benzaldehyde","geometries":7,"task":"hold angle"}
+{"case":"baker/benzaldehyde","geometries":8,"task":"hold dihedral"}
+{"case":"baker/benzaldehyde","geometries":7,"task":"hold distance"}
+{"case":"baker/benzaldehyde","geometries":8,"task":"hold position"}
+{"case":"baker/benzene","geometries":8,"task":"drive all"}
+{"case":"baker/benzene","geometries":7,"task":"drive angle"}
+{"case":"baker/benzene","geometries":6,"task":"drive distance"}
+{"case":"baker/benzene","geometries":6,"task":"drive position"}
+{"case":"baker/benzene","geometries":5,"task":"hold all"}
+{"case":"baker/benzene","geometries":5,"task":"hold angle"}
+{"case":"baker/benzene","geometries":5,"task":"hold distance"}
+{"case":"baker/benzene","geometries":5,"task":"hold position"}
+{"case":"baker/benzidine","geometries":37,"task":"drive all"}
+{"case":"baker/benzidine","geometries":58,"task":"drive angle"}
+{"case":"baker/benzidine","geometries":43,"task":"drive dihedral"}
+{"case":"baker/benzidine","geometries":10,"task":"drive distance"}
+{"case":"baker/benzidine","geometries":52,"task":"drive position"}
+{"case":"baker/benzidine","geometries":39,"task":"hold all"}
+{"case":"baker/benzidine","geometries":48,"task":"hold angle"}
+{"case":"baker/benzidine","geometries":51,"task":"hold dihedral"}
+{"case":"baker/benzidine","geometries":11,"task":"hold distance"}
+{"case":"baker/benzidine","geometries":14,"task":"hold position"}
+{"case":"baker/caffeine","geometries":32,"task":"drive all"}
+{"case":"baker/caffeine","geometries":9,"task":"drive angle"}
+{"case":"baker/caffeine","geometries":29,"task":"drive dihedral"}
+{"case":"baker/caffeine","geometries":10,"task":"drive distance"}
+{"case":"baker/caffeine","geometries":10,"task":"drive position"}
+{"case":"baker/caffeine","geometries":9,"task":"hold all"}
+{"case":"baker/caffeine","geometries":9,"task":"hold angle"}
+{"case":"baker/caffeine","geometries":10,"task":"hold dihedral"}
+{"case":"baker/caffeine","geometries":10,"task":"hold distance"}
+{"case":"baker/caffeine","geometries":10,"task":"hold position"}
+{"case":"baker/difuropyrazine","geometries":9,"task":"drive all"}
+{"case":"baker/difuropyrazine","geometries":10,"task":"drive angle"}
+{"case":"baker/difuropyrazine","geometries":10,"task":"drive distance"}
+{"case":"baker/difuropyrazine","geometries":10,"task":"drive position"}
+{"case":"baker/difuropyrazine","geometries":10,"task":"hold all"}
+{"case":"baker/difuropyrazine","geometries":10,"task":"hold angle"}
+{"case":"baker/difuropyrazine","geometries":10,"task":"hold distance"}
+{"case":"baker/difuropyrazine","geometries":10,"task":"hold position"}
+{"case":"baker/dimethylpentane","geometries":18,"task":"drive all"}
+{"case":"baker/dimethylpentane","geometries":16,"task":"drive angle"}
+{"case":"baker/dimethylpentane","geometries":18,"task":"drive dihedral"}
+{"case":"baker/dimethylpentane","geometries":14,"task":"drive distance"}
+{"case":"baker/dimethylpentane","geometries":17,"task":"drive position"}
+{"case":"baker/dimethylpentane","geometries":15,"task":"hold all"}
+{"case":"baker/dimethylpentane","geometries":15,"task":"hold angle"}
+{"case":"baker/dimethylpentane","geometries":17,"task":"hold dihedral"}
+{"case":"baker/dimethylpentane","geometries":17,"task":"hold distance"}
+{"case":"baker/dimethylpentane","geometries":15,"task":"hold position"}
+{"case":"baker/disilylether","geometries":11,"task":"drive all"}
+{"case":"baker/disilylether","geometries":11,"task":"drive angle"}
+{"case":"baker/disilylether","geometries":9,"task":"drive distance"}
+{"case":"baker/disilylether","geometries":10,"task":"drive position"}
+{"case":"baker/disilylether","geometries":9,"task":"hold all"}
+{"case":"baker/disilylether","geometries":10,"task":"hold angle"}
+{"case":"baker/disilylether","geometries":10,"task":"hold distance"}
+{"case":"baker/disilylether","geometries":10,"task":"hold position"}
+{"case":"baker/ethane","geometries":11,"task":"drive all"}
+{"case":"baker/ethane","geometries":5,"task":"drive angle"}
+{"case":"baker/ethane","geometries":10,"task":"drive dihedral"}
+{"case":"baker/ethane","geometries":7,"task":"drive distance"}
+{"case":"baker/ethane","geometries":4,"task":"drive position"}
+{"case":"baker/ethane","geometries":4,"task":"hold all"}
+{"case":"baker/ethane","geometries":4,"task":"hold angle"}
+{"case":"baker/ethane","geometries":4,"task":"hold dihedral"}
+{"case":"baker/ethane","geometries":4,"task":"hold distance"}
+{"case":"baker/ethane","geometries":4,"task":"hold position"}
+{"case":"baker/ethanol","geometries":11,"task":"drive all"}
+{"case":"baker/ethanol","geometries":6,"task":"drive angle"}
+{"case":"baker/ethanol","geometries":10,"task":"drive dihedral"}
+{"case":"baker/ethanol","geometries":7,"task":"drive distance"}
+{"case":"baker/ethanol","geometries":6,"task":"drive position"}
+{"case":"baker/ethanol","geometries":6,"task":"hold all"}
+{"case":"baker/ethanol","geometries":6,"task":"hold angle"}
+{"case":"baker/ethanol","geometries":6,"task":"hold dihedral"}
+{"case":"baker/ethanol","geometries":6,"task":"hold distance"}
+{"case":"baker/ethanol","geometries":6,"task":"hold position"}
+{"case":"baker/furan","geometries":9,"task":"drive all"}
+{"case":"baker/furan","geometries":8,"task":"drive angle"}
+{"case":"baker/furan","geometries":8,"task":"drive distance"}
+{"case":"baker/furan","geometries":8,"task":"drive position"}
+{"case":"baker/furan","geometries":8,"task":"hold all"}
+{"case":"baker/furan","geometries":8,"task":"hold angle"}
+{"case":"baker/furan","geometries":8,"task":"hold distance"}
+{"case":"baker/furan","geometries":8,"task":"hold position"}
+{"case":"baker/histidine","geometries":24,"task":"drive all"}
+{"case":"baker/histidine","geometries":33,"task":"drive angle"}
+{"case":"baker/histidine","geometries":26,"task":"drive dihedral"}
+{"case":"baker/histidine","geometries":38,"task":"drive distance"}
+{"case":"baker/histidine","geometries":48,"task":"drive position"}
+{"case":"baker/histidine","geometries":21,"task":"hold all"}
+{"case":"baker/histidine","geometries":49,"task":"hold angle"}
+{"case":"baker/histidine","geometries":23,"task":"hold dihedral"}
+{"case":"baker/histidine","geometries":44,"task":"hold distance"}
+{"case":"baker/histidine","geometries":47,"task":"hold position"}
+{"case":"baker/hydroxysulphane","geometries":8,"task":"drive all"}
+{"case":"baker/hydroxysulphane","geometries":8,"task":"drive angle"}
+{"case":"baker/hydroxysulphane","geometries":7,"task":"drive dihedral"}
+{"case":"baker/hydroxysulphane","geometries":7,"task":"drive distance"}
+{"case":"baker/hydroxysulphane","geometries":8,"task":"drive position"}
+{"case":"baker/hydroxysulphane","geometries":5,"task":"hold all"}
+{"case":"baker/hydroxysulphane","geometries":8,"task":"hold angle"}
+{"case":"baker/hydroxysulphane","geometries":7,"task":"hold dihedral"}
+{"case":"baker/hydroxysulphane","geometries":7,"task":"hold distance"}
+{"case":"baker/hydroxysulphane","geometries":8,"task":"hold position"}
+{"case":"baker/menthone","geometries":25,"task":"drive all"}
+{"case":"baker/menthone","geometries":22,"task":"drive angle"}
+{"case":"baker/menthone","geometries":18,"task":"drive dihedral"}
+{"case":"baker/menthone","geometries":19,"task":"drive distance"}
+{"case":"baker/menthone","geometries":16,"task":"drive position"}
+{"case":"baker/menthone","geometries":17,"task":"hold all"}
+{"case":"baker/menthone","geometries":21,"task":"hold angle"}
+{"case":"baker/menthone","geometries":21,"task":"hold dihedral"}
+{"case":"baker/menthone","geometries":21,"task":"hold distance"}
+{"case":"baker/menthone","geometries":18,"task":"hold position"}
+{"case":"baker/mesityloxide","geometries":21,"task":"drive all"}
+{"case":"baker/mesityloxide","geometries":23,"task":"drive angle"}
+{"case":"baker/mesityloxide","geometries":19,"task":"drive dihedral"}
+{"case":"baker/mesityloxide","geometries":9,"task":"drive distance"}
+{"case":"baker/mesityloxide","geometries":8,"task":"drive position"}
+{"case":"baker/mesityloxide","geometries":10,"task":"hold all"}
+{"case":"baker/mesityloxide","geometries":39,"task":"hold angle"}
+{"case":"baker/mesityloxide","geometries":44,"task":"hold dihedral"}
+{"case":"baker/mesityloxide","geometries":8,"task":"hold distance"}
+{"case":"baker/mesityloxide","geometries":8,"task":"hold position"}
+{"case":"baker/methylamine","geometries":12,"task":"drive all"}
+{"case":"baker/methylamine","geometries":7,"task":"drive angle"}
+{"case":"baker/methylamine","geometries":14,"task":"drive dihedral"}
+{"case":"baker/methylamine","geometries":10,"task":"drive distance"}
+{"case":"baker/methylamine","geometries":6,"task":"drive position"}
+{"case":"baker/methylamine","geometries":5,"task":"hold all"}
+{"case":"baker/methylamine","geometries":6,"task":"hold angle"}
+{"case":"baker/methylamine","geometries":7,"task":"hold dihedral"}
+{"case":"baker/methylamine","geometries":6,"task":"hold distance"}
+{"case":"baker/methylamine","geometries":7,"task":"hold position"}
+{"case":"baker/naphthalene","geometries":8,"task":"drive all"}
+{"case":"baker/naphthalene","geometries":8,"task":"drive angle"}
+{"case":"baker/naphthalene","geometries":8,"task":"drive distance"}
+{"case":"baker/naphthalene","geometries":7,"task":"drive position"}
+{"case":"baker/naphthalene","geometries":7,"task":"hold all"}
+{"case":"baker/naphthalene","geometries":7,"task":"hold angle"}
+{"case":"baker/naphthalene","geometries":7,"task":"hold distance"}
+{"case":"baker/naphthalene","geometries":7,"task":"hold position"}
+{"case":"baker/neopentane","geometries":14,"task":"drive all"}
+{"case":"baker/neopentane","geometries":6,"task":"drive angle"}
+{"case":"baker/neopentane","geometries":12,"task":"drive dihedral"}
+{"case":"baker/neopentane","geometries":7,"task":"drive distance"}
+{"case":"baker/neopentane","geometries":5,"task":"drive position"}
+{"case":"baker/neopentane","geometries":6,"task":"hold all"}
+{"case":"baker/neopentane","geometries":5,"task":"hold angle"}
+{"case":"baker/neopentane","geometries":5,"task":"hold dihedral"}
+{"case":"baker/neopentane","geometries":5,"task":"hold distance"}
+{"case":"baker/neopentane","geometries":5,"task":"hold position"}
+{"case":"baker/pterin","geometries":31,"task":"drive all"}
+{"case":"baker/pterin","geometries":10,"task":"drive angle"}
+{"case":"baker/pterin","geometries":29,"task":"drive dihedral"}
+{"case":"baker/pterin","geometries":10,"task":"drive distance"}
+{"case":"baker/pterin","geometries":9,"task":"drive position"}
+{"case":"baker/pterin","geometries":9,"task":"hold all"}
+{"case":"baker/pterin","geometries":9,"task":"hold angle"}
+{"case":"baker/pterin","geometries":9,"task":"hold dihedral"}
+{"case":"baker/pterin","geometries":9,"task":"hold distance"}
+{"case":"baker/pterin","geometries":9,"task":"hold position"}
+{"case":"baker/water","geometries":4,"task":"drive all"}
+{"case":"baker/water","geometries":3,"task":"drive angle"}
+{"case":"baker/water","geometries":5,"task":"drive distance"}
+{"case":"baker/water","geometries":5,"task":"drive position"}
+{"case":"baker/water","geometries":3,"task":"hold all"}
+{"case":"baker/water","geometries":3,"task":"hold angle"}
+{"case":"baker/water","geometries":4,"task":"hold distance"}
+{"case":"baker/water","geometries":5,"task":"hold position"}
+{"case":"cholesterol","geometries":22,"task":"drive all"}
+{"case":"cholesterol","geometries":26,"task":"drive angle"}
+{"case":"cholesterol","geometries":25,"task":"drive dihedral"}
+{"case":"cholesterol","geometries":23,"task":"drive distance"}
+{"case":"cholesterol","geometries":23,"task":"drive position"}
+{"case":"cholesterol","geometries":22,"task":"hold all"}
+{"case":"cholesterol","geometries":25,"task":"hold angle"}
+{"case":"cholesterol","geometries":23,"task":"hold dihedral"}
+{"case":"cholesterol","geometries":24,"task":"hold distance"}
+{"case":"cholesterol","geometries":22,"task":"hold position"}
+{"case":"fenestradiene","geometries":103,"task":"drive all"}
+{"case":"fenestradiene","geometries":111,"task":"drive angle"}
+{"case":"fenestradiene","geometries":136,"task":"drive dihedral"}
+{"case":"fenestradiene","geometries":100,"task":"drive distance"}
+{"case":"fenestradiene","geometries":94,"task":"drive position"}
+{"case":"fenestradiene","geometries":109,"task":"hold all"}
+{"case":"fenestradiene","geometries":131,"task":"hold angle"}
+{"case":"fenestradiene","geometries":138,"task":"hold dihedral"}
+{"case":"fenestradiene","geometries":110,"task":"hold distance"}
+{"case":"fenestradiene","geometries":96,"task":"hold position"}
+{"case":"porphin","geometries":10,"task":"drive all"}
+{"case":"porphin","geometries":10,"task":"drive angle"}
+{"case":"porphin","geometries":9,"task":"drive distance"}
+{"case":"porphin","geometries":10,"task":"drive position"}
+{"case":"porphin","geometries":10,"task":"hold all"}
+{"case":"porphin","geometries":10,"task":"hold angle"}
+{"case":"porphin","geometries":10,"task":"hold distance"}
+{"case":"porphin","geometries":10,"task":"hold position"}
+{"case":"tetradecane","geometries":17,"task":"drive all"}
+{"case":"tetradecane","geometries":13,"task":"drive angle"}
+{"case":"tetradecane","geometries":16,"task":"drive dihedral"}
+{"case":"tetradecane","geometries":14,"task":"drive distance"}
+{"case":"tetradecane","geometries":12,"task":"drive position"}
+{"case":"tetradecane","geometries":14,"task":"hold all"}
+{"case":"tetradecane","geometries":14,"task":"hold angle"}
+{"case":"tetradecane","geometries":14,"task":"hold dihedral"}
+{"case":"tetradecane","geometries":14,"task":"hold distance"}
+{"case":"tetradecane","geometries":14,"task":"hold position"}
+{"case":"water12","geometries":100,"task":"drive all"}
+{"case":"water12","geometries":104,"task":"drive angle"}
+{"case":"water12","geometries":108,"task":"drive distance"}
+{"case":"water12","geometries":108,"task":"drive position"}
+{"case":"water12","geometries":100,"task":"hold all"}
+{"case":"water12","geometries":109,"task":"hold angle"}
+{"case":"water12","geometries":143,"task":"hold distance"}
+{"case":"water12","geometries":125,"task":"hold position"}
+{"case":"birkholz/artemisin","geometries":51,"task":"drive all"}
+{"case":"birkholz/artemisin","geometries":43,"task":"drive angle"}
+{"case":"birkholz/artemisin","geometries":64,"task":"drive dihedral"}
+{"case":"birkholz/artemisin","geometries":42,"task":"drive distance"}
+{"case":"birkholz/artemisin","geometries":46,"task":"drive position"}
+{"case":"birkholz/artemisin","geometries":46,"task":"hold all"}
+{"case":"birkholz/artemisin","geometries":43,"task":"hold angle"}
+{"case":"birkholz/artemisin","geometries":42,"task":"hold dihedral"}
+{"case":"birkholz/artemisin","geometries":44,"task":"hold distance"}
+{"case":"birkholz/artemisin","geometries":45,"task":"hold position"}
+{"case":"birkholz/aspartame","geometries":37,"task":"drive all"}
+{"case":"birkholz/aspartame","geometries":53,"task":"drive angle"}
+{"case":"birkholz/aspartame","geometries":35,"task":"drive dihedral"}
+{"case":"birkholz/aspartame","geometries":35,"task":"drive distance"}
+{"case":"birkholz/aspartame","geometries":41,"task":"drive position"}
+{"case":"birkholz/aspartame","geometries":34,"task":"hold all"}
+{"case":"birkholz/aspartame","geometries":39,"task":"hold angle"}
+{"case":"birkholz/aspartame","geometries":32,"task":"hold dihedral"}
+{"case":"birkholz/aspartame","geometries":37,"task":"hold distance"}
+{"case":"birkholz/aspartame","geometries":39,"task":"hold position"}
+{"case":"birkholz/avobenzone","geometries":26,"task":"drive all"}
+{"case":"birkholz/avobenzone","geometries":36,"task":"drive angle"}
+{"case":"birkholz/avobenzone","geometries":24,"task":"drive dihedral"}
+{"case":"birkholz/avobenzone","geometries":42,"task":"drive distance"}
+{"case":"birkholz/avobenzone","geometries":34,"task":"drive position"}
+{"case":"birkholz/avobenzone","geometries":22,"task":"hold all"}
+{"case":"birkholz/avobenzone","geometries":53,"task":"hold angle"}
+{"case":"birkholz/avobenzone","geometries":24,"task":"hold dihedral"}
+{"case":"birkholz/avobenzone","geometries":33,"task":"hold distance"}
+{"case":"birkholz/avobenzone","geometries":37,"task":"hold position"}
+{"case":"birkholz/azadirachtin","geometries":60,"task":"drive all"}
+{"case":"birkholz/azadirachtin","geometries":62,"task":"drive angle"}
+{"case":"birkholz/azadirachtin","geometries":57,"task":"drive dihedral"}
+{"case":"birkholz/azadirachtin","geometries":64,"task":"drive distance"}
+{"case":"birkholz/azadirachtin","geometries":56,"task":"drive position"}
+{"case":"birkholz/azadirachtin","geometries":63,"task":"hold all"}
+{"case":"birkholz/azadirachtin","geometries":63,"task":"hold angle"}
+{"case":"birkholz/azadirachtin","geometries":61,"task":"hold dihedral"}
+{"case":"birkholz/azadirachtin","geometries":66,"task":"hold distance"}
+{"case":"birkholz/azadirachtin","geometries":63,"task":"hold position"}
+{"case":"birkholz/bisphenol-a","geometries":29,"task":"drive all"}
+{"case":"birkholz/bisphenol-a","geometries":29,"task":"drive angle"}
+{"case":"birkholz/bisphenol-a","geometries":25,"task":"drive dihedral"}
+{"case":"birkholz/bisphenol-a","geometries":34,"task":"drive distance"}
+{"case":"birkholz/bisphenol-a","geometries":27,"task":"drive position"}
+{"case":"birkholz/bisphenol-a","geometries":29,"task":"hold all"}
+{"case":"birkholz/bisphenol-a","geometries":27,"task":"hold angle"}
+{"case":"birkholz/bisphenol-a","geometries":29,"task":"hold dihedral"}
+{"case":"birkholz/bisphenol-a","geometries":27,"task":"hold distance"}
+{"case":"birkholz/bisphenol-a","geometries":28,"task":"hold position"}
+{"case":"birkholz/cetirizine","geometries":65,"task":"drive all"}
+{"case":"birkholz/cetirizine","geometries":60,"task":"drive angle"}
+{"case":"birkholz/cetirizine","geometries":65,"task":"drive dihedral"}
+{"case":"birkholz/cetirizine","geometries":51,"task":"drive distance"}
+{"case":"birkholz/cetirizine","geometries":52,"task":"drive position"}
+{"case":"birkholz/cetirizine","geometries":57,"task":"hold all"}
+{"case":"birkholz/cetirizine","geometries":62,"task":"hold angle"}
+{"case":"birkholz/cetirizine","geometries":55,"task":"hold dihedral"}
+{"case":"birkholz/cetirizine","geometries":66,"task":"hold distance"}
+{"case":"birkholz/cetirizine","geometries":62,"task":"hold position"}
+{"case":"birkholz/codeine","geometries":23,"task":"drive all"}
+{"case":"birkholz/codeine","geometries":19,"task":"drive angle"}
+{"case":"birkholz/codeine","geometries":19,"task":"drive dihedral"}
+{"case":"birkholz/codeine","geometries":19,"task":"drive distance"}
+{"case":"birkholz/codeine","geometries":20,"task":"drive position"}
+{"case":"birkholz/codeine","geometries":19,"task":"hold all"}
+{"case":"birkholz/codeine","geometries":18,"task":"hold angle"}
+{"case":"birkholz/codeine","geometries":18,"task":"hold dihedral"}
+{"case":"birkholz/codeine","geometries":18,"task":"hold distance"}
+{"case":"birkholz/codeine","geometries":19,"task":"hold position"}
+{"case":"birkholz/diisobutyl-phthalate","geometries":40,"task":"drive all"}
+{"case":"birkholz/diisobutyl-phthalate","geometries":36,"task":"drive angle"}
+{"case":"birkholz/diisobutyl-phthalate","geometries":42,"task":"drive dihedral"}
+{"case":"birkholz/diisobutyl-phthalate","geometries":63,"task":"drive distance"}
+{"case":"birkholz/diisobutyl-phthalate","geometries":41,"task":"drive position"}
+{"case":"birkholz/diisobutyl-phthalate","geometries":38,"task":"hold all"}
+{"case":"birkholz/diisobutyl-phthalate","geometries":44,"task":"hold angle"}
+{"case":"birkholz/diisobutyl-phthalate","geometries":37,"task":"hold dihedral"}
+{"case":"birkholz/diisobutyl-phthalate","geometries":45,"task":"hold distance"}
+{"case":"birkholz/diisobutyl-phthalate","geometries":45,"task":"hold position"}
+{"case":"birkholz/easc","geometries":62,"task":"drive all"}
+{"case":"birkholz/easc","geometries":64,"task":"drive angle"}
+{"case":"birkholz/easc","geometries":53,"task":"drive dihedral"}
+{"case":"birkholz/easc","geometries":78,"task":"drive distance"}
+{"case":"birkholz/easc","geometries":98,"task":"drive position"}
+{"case":"birkholz/easc","geometries":74,"task":"hold all"}
+{"case":"birkholz/easc","geometries":85,"task":"hold angle"}
+{"case":"birkholz/easc","geometries":72,"task":"hold dihedral"}
+{"case":"birkholz/easc","geometries":77,"task":"hold distance"}
+{"case":"birkholz/easc","geometries":73,"task":"hold position"}
+{"case":"birkholz/estradiol","geometries":42,"task":"drive all"}
+{"case":"birkholz/estradiol","geometries":59,"task":"drive angle"}
+{"case":"birkholz/estradiol","geometries":40,"task":"drive dihedral"}
+{"case":"birkholz/estradiol","geometries":41,"task":"drive distance"}
+{"case":"birkholz/estradiol","geometries":59,"task":"drive position"}
+{"case":"birkholz/estradiol","geometries":46,"task":"hold all"}
+{"case":"birkholz/estradiol","geometries":53,"task":"hold angle"}
+{"case":"birkholz/estradiol","geometries":46,"task":"hold dihedral"}
+{"case":"birkholz/estradiol","geometries":52,"task":"hold distance"}
+{"case":"birkholz/estradiol","geometries":52,"task":"hold position"}
+{"case":"birkholz/inosine","geometries":34,"task":"drive all"}
+{"case":"birkholz/inosine","geometries":21,"task":"drive angle"}
+{"case":"birkholz/inosine","geometries":27,"task":"drive dihedral"}
+{"case":"birkholz/inosine","geometries":45,"task":"drive distance"}
+{"case":"birkholz/inosine","geometries":33,"task":"drive position"}
+{"case":"birkholz/inosine","geometries":31,"task":"hold all"}
+{"case":"birkholz/inosine","geometries":34,"task":"hold angle"}
+{"case":"birkholz/inosine","geometries":34,"task":"hold dihedral"}
+{"case":"birkholz/inosine","geometries":35,"task":"hold distance"}
+{"case":"birkholz/inosine","geometries":34,"task":"hold position"}
+{"case":"birkholz/maltose","geometries":29,"task":"drive all"}
+{"case":"birkholz/maltose","geometries":33,"task":"drive angle"}
+{"case":"birkholz/maltose","geometries":21,"task":"drive dihedral"}
+{"case":"birkholz/maltose","geometries":38,"task":"drive distance"}
+{"case":"birkholz/maltose","geometries":31,"task":"drive position"}
+{"case":"birkholz/maltose","geometries":39,"task":"hold all"}
+{"case":"birkholz/maltose","geometries":36,"task":"hold angle"}
+{"case":"birkholz/maltose","geometries":30,"task":"hold dihedral"}
+{"case":"birkholz/maltose","geometries":37,"task":"hold distance"}
+{"case":"birkholz/maltose","geometries":39,"task":"hold position"}
+{"case":"birkholz/mg-porphin","geometries":29,"task":"drive all"}
+{"case":"birkholz/mg-porphin","geometries":31,"task":"drive angle"}
+{"case":"birkholz/mg-porphin","geometries":28,"task":"drive distance"}
+{"case":"birkholz/mg-porphin","geometries":30,"task":"drive position"}
+{"case":"birkholz/mg-porphin","geometries":28,"task":"hold all"}
+{"case":"birkholz/mg-porphin","geometries":29,"task":"hold angle"}
+{"case":"birkholz/mg-porphin","geometries":28,"task":"hold distance"}
+{"case":"birkholz/mg-porphin","geometries":29,"task":"hold position"}
+{"case":"birkholz/ochratoxin-a","geometries":34,"task":"drive all"}
+{"case":"birkholz/ochratoxin-a","geometries":51,"task":"drive angle"}
+{"case":"birkholz/ochratoxin-a","geometries":34,"task":"drive dihedral"}
+{"case":"birkholz/ochratoxin-a","geometries":39,"task":"drive distance"}
+{"case":"birkholz/ochratoxin-a","geometries":40,"task":"drive position"}
+{"case":"birkholz/ochratoxin-a","geometries":38,"task":"hold all"}
+{"case":"birkholz/ochratoxin-a","geometries":47,"task":"hold angle"}
+{"case":"birkholz/ochratoxin-a","geometries":33,"task":"hold dihedral"}
+{"case":"birkholz/ochratoxin-a","geometries":48,"task":"hold distance"}
+{"case":"birkholz/ochratoxin-a","geometries":38,"task":"hold position"}
+{"case":"birkholz/penicillin-v","geometries":39,"task":"drive all"}
+{"case":"birkholz/penicillin-v","geometries":34,"task":"drive angle"}
+{"case":"birkholz/penicillin-v","geometries":38,"task":"drive dihedral"}
+{"case":"birkholz/penicillin-v","geometries":29,"task":"drive distance"}
+{"case":"birkholz/penicillin-v","geometries":34,"task":"drive position"}
+{"case":"birkholz/penicillin-v","geometries":34,"task":"hold all"}
+{"case":"birkholz/penicillin-v","geometries":37,"task":"hold angle"}
+{"case":"birkholz/penicillin-v","geometries":34,"task":"hold dihedral"}
+{"case":"birkholz/penicillin-v","geometries":34,"task":"hold distance"}
+{"case":"birkholz/penicillin-v","geometries":35,"task":"hold position"}
+{"case":"birkholz/raffinose","geometries":55,"task":"drive all"}
+{"case":"birkholz/raffinose","geometries":65,"task":"drive angle"}
+{"case":"birkholz/raffinose","geometries":66,"task":"drive dihedral"}
+{"case":"birkholz/raffinose","geometries":69,"task":"drive distance"}
+{"case":"birkholz/raffinose","geometries":58,"task":"drive position"}
+{"case":"birkholz/raffinose","geometries":68,"task":"hold all"}
+{"case":"birkholz/raffinose","geometries":48,"task":"hold angle"}
+{"case":"birkholz/raffinose","geometries":71,"task":"hold dihedral"}
+{"case":"birkholz/raffinose","geometries":47,"task":"hold distance"}
+{"case":"birkholz/raffinose","geometries":47,"task":"hold position"}
+{"case":"birkholz/sphingomyelin","geometries":95,"task":"drive all"}
+{"case":"birkholz/sphingomyelin","geometries":90,"task":"drive angle"}
+{"case":"birkholz/sphingomyelin","geometries":105,"task":"drive dihedral"}
+{"case":"birkholz/sphingomyelin","geometries":84,"task":"drive distance"}
+{"case":"birkholz/sphingomyelin","geometries":82,"task":"drive position"}
+{"case":"birkholz/sphingomyelin","geometries":85,"task":"hold all"}
+{"case":"birkholz/sphingomyelin","geometries":91,"task":"hold angle"}
+{"case":"birkholz/sphingomyelin","geometries":84,"task":"hold dihedral"}
+{"case":"birkholz/sphingomyelin","geometries":85,"task":"hold distance"}
+{"case":"birkholz/sphingomyelin","geometries":92,"task":"hold position"}
+{"case":"birkholz/tamoxifen","geometries":60,"task":"drive all"}
+{"case":"birkholz/tamoxifen","geometries":72,"task":"drive angle"}
+{"case":"birkholz/tamoxifen","geometries":66,"task":"drive dihedral"}
+{"case":"birkholz/tamoxifen","geometries":89,"task":"drive distance"}
+{"case":"birkholz/tamoxifen","geometries":66,"task":"drive position"}
+{"case":"birkholz/tamoxifen","geometries":47,"task":"hold all"}
+{"case":"birkholz/tamoxifen","geometries":60,"task":"hold angle"}
+{"case":"birkholz/tamoxifen","geometries":67,"task":"hold dihedral"}
+{"case":"birkholz/tamoxifen","geometries":92,"task":"hold distance"}
+{"case":"birkholz/tamoxifen","geometries":83,"task":"hold position"}
+{"case":"birkholz/vitamin-c","geometries":21,"task":"drive all"}
+{"case":"birkholz/vitamin-c","geometries":26,"task":"drive angle"}
+{"case":"birkholz/vitamin-c","geometries":23,"task":"drive dihedral"}
+{"case":"birkholz/vitamin-c","geometries":27,"task":"drive distance"}
+{"case":"birkholz/vitamin-c","geometries":26,"task":"drive position"}
+{"case":"birkholz/vitamin-c","geometries":25,"task":"hold all"}
+{"case":"birkholz/vitamin-c","geometries":25,"task":"hold angle"}
+{"case":"birkholz/vitamin-c","geometries":27,"task":"hold dihedral"}
+{"case":"birkholz/vitamin-c","geometries":26,"task":"hold distance"}
+{"case":"birkholz/vitamin-c","geometries":24,"task":"hold position"}
+{"case":"birkholz/zn-edta","geometries":78,"task":"drive all"}
+{"case":"birkholz/zn-edta","geometries":58,"task":"drive angle"}
+{"case":"birkholz/zn-edta","geometries":51,"task":"drive dihedral"}
+{"case":"birkholz/zn-edta","geometries":38,"task":"drive distance"}
+{"case":"birkholz/zn-edta","geometries":35,"task":"drive position"}
+{"case":"birkholz/zn-edta","geometries":35,"task":"hold all"}
+{"case":"birkholz/zn-edta","geometries":36,"task":"hold angle"}
+{"case":"birkholz/zn-edta","geometries":36,"task":"hold dihedral"}
+{"case":"birkholz/zn-edta","geometries":37,"task":"hold distance"}
+{"case":"birkholz/zn-edta","geometries":38,"task":"hold position"}

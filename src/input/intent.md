@@ -26,6 +26,13 @@ H   0.000000  -0.757200  -0.469200
    `energy` or `ir_spectrum`, optionally followed by `.flavor` to fix the treatment
    (`ir_spectrum.harmonic`, `ir_spectrum.anharmonic`). Without a flavor the code chooses. The
    energy is always computed, so `- energy` may be left out; no property may appear twice.
+   **`- geometry`** optimizes the geometry first; the properties are those of the minimum. Its flavors
+   `loose`, `tight` (default) and `verytight` say how well it converges, apart from the accuracy of the
+   energies (`verytight` is recommended with `- hessian`).
+   **`- fix <what> <atoms> [= value]`** lines constrain it: `distance i j`, `angle i j k`,
+   `dihedral i j k l`, or the position `x i`, `y i`, `z i`, `xyz i`. Atoms count from 1 in the order of
+   the input, values are in Ångström and degrees. Without a value the coordinate keeps the one it has
+   (and `xyz` takes none), with one it is driven there: `- fix dihedral 1 2 3 4 = 60`.
 3. **Geometry: every remaining line.** The first is `charge multiplicity`. Each further line is `symbol x y z` in Ångström.
 4. **Order is fixed:** first line, properties, geometry.
 5. **Free form:** blank lines are ignored, `#` starts a comment, keywords and element symbols are

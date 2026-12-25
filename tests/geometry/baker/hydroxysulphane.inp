@@ -1,0 +1,8 @@
+hf/sto-3g
+# pysisyphus a4ce10dd geom_library/baker/05_hydroxysulphane.xyz (GPL-3.0); Baker, J. Comput. Chem. 14, 1085 (1993)
+- geometry
+0 1
+S      0.00000000     0.00000000     0.86967300
+O      0.82363200     0.00000000    -0.41497000
+H      0.37507500    -0.52330100    -1.08321600
+H     -1.19870700     0.52330100     0.62851300

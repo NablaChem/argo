@@ -14,8 +14,8 @@
 //! | `hf.jk.df.direct`    | Eri, Density                                  | Jk              | `jk_df_direct.rs`  |
 //! | `hf.jk.snk`          | Eri, Density                                  | Jk              | `jk_snk.rs`        |
 //! | `hf.scf`             | Molecule, Overlap, Hcore, Eri, Orthogonalizer, Density | Scf    | this file          |
-//! | `hf.scf.df_refined`  | Molecule, Basis, AuxBasis, Overlap, Hcore, Eri, Orthogonalizer | Scf | `scf_df_refined.rs` |
-//! | `hf.scf.df_refined.grid` | Molecule, Basis, AuxBasis, Overlap, Hcore, Eri, Orthogonalizer | Scf | `scf_grid_refined.rs` |
+//! | `hf.scf.df_refined`  | Molecule, Basis, AuxBasis, Overlap, Hcore, Eri, Orthogonalizer, Density | Scf | `scf_df_refined.rs` |
+//! | `hf.scf.df_refined.grid` | Molecule, Basis, AuxBasis, Overlap, Hcore, Eri, Orthogonalizer, Density | Scf | `scf_grid_refined.rs` |
 //! | `hf.scf.grid_refined` | Molecule, Basis, Overlap, Hcore, Eri, Orthogonalizer, Density | Scf | `scf_grid_refined.rs` |
 //! | `hf.grad.exact`      | Molecule, Basis, Scf                          | Gradient        | `grad.rs`          |
 //! | `hf.hess.exact`      | Molecule, Basis, Scf                          | Hessian         | `grad.rs`          |
@@ -34,6 +34,9 @@
 //! `hf.scf` is a composite edge: its J/K builds are a sub-problem (Eri + Density → Jk) that the
 //! planner solves with whichever J/K edge is cheapest for the given integral shape, so screening or
 //! a different integral layout upstream changes the J/K choice inside the loop.
+//!
+//! Every SCF starts from a Density: a guess, or the solutions at other geometries (`restart.rs`), which
+//! are given to the plan.
 //!
 //! What the edges share, each in its own file: the SCF iteration (`scf.rs`), what it does differently
 //! for each reference (`reference.rs`), density, Fock matrix and energy (`determinant.rs`), orbitals and
@@ -72,6 +75,9 @@ mod reference;
 #[cfg(test)]
 mod reference_tests;
 mod response;
+mod restart;
+#[cfg(test)]
+mod restart_tests;
 #[cfg(test)]
 mod routes;
 mod scf;
@@ -98,6 +104,7 @@ use faer::Mat;
 use determinant::{Energy, density};
 use orbitals::{Channel, weight};
 use reference::{Occupation, Solved};
+pub use restart::{Guess, Restart};
 
 use crate::input::Reference;
 use crate::planner::{Edge, Eri, Estimate, Kept, Kind, Model, PlanCtx, RunCtx, Shape, Value};
@@ -144,6 +151,9 @@ pub(crate) fn exact_jk(basis: &crate::integrals::Basis, d: &Mat<f64>) -> (Mat<f6
 pub(crate) fn sad_density(mol: &crate::input::Molecule, basis: &crate::integrals::Basis) -> Mat<f64> {
     guess_sad::sad(mol, basis).unwrap()
 }
+
+/// SCF iterations from the density of solutions at nearby geometries (see `restart.rs`).
+pub const RESTARTED_ITERATIONS: usize = 10;
 
 /// Converged SCF solution.
 #[derive(Clone, Debug)]
@@ -365,7 +375,9 @@ impl Edge for Scf {
             _ => unreachable!(),
         };
         let mol = mol.molecule();
-        let mut r = scf::iterate(ctx, mol, s.mat(), h.mat(), x, d0.mat(), conv, ints, scf::Analysis::Run, jk)?;
+        let first = scf::First::of(d0);
+        let analysis = first.analysis();
+        let mut r = scf::iterate(ctx, mol, s.mat(), h.mat(), x, &first, conv, ints, analysis, jk)?;
         let Shape::Eri(shape) = eri.shape() else { unreachable!() };
         r.model = shape.layout.model();
         Ok(Value::Scf(Box::new(r)))

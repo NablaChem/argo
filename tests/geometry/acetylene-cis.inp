@@ -1,0 +1,8 @@
+hf/sto-3g chemical
+# constructed: both ends bent to the same side
+- geometry
+0 1
+H     -1.000000     0.900000     0.000000
+C     -0.600000     0.000000     0.000000
+C      0.600000     0.000000     0.000000
+H      1.000000     0.900000     0.100000

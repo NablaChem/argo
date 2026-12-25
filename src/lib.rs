@@ -1,6 +1,8 @@
 //! argo: fastest quantum chemistry within the resources provided. See `docs/specs.md`.
 //!
 //! Modules:
+//! - `opt`       — geometry optimization on any energy surface
+//! - `geometry`  — optimization of the geometry of a request, on the surface of its method
 //! - `planner`   — nodes (information), edges (algorithms), the solver and the executor
 //! - `input`     — reading the input file into a request
 //! - `integrals` — edges that produce overlap, core Hamiltonian and two-electron integrals
@@ -13,11 +15,13 @@
 #[cfg(all(target_arch = "x86_64", not(target_feature = "fma")))]
 compile_error!("argo requires FMA: build for x86-64-v3 or newer (see .cargo/config.toml)");
 
+pub mod geometry;
 pub mod grid;
 pub mod hf;
 pub mod input;
 pub mod integrals;
 pub mod machine;
+pub mod opt;
 pub mod par;
 pub mod planner;
 #[cfg(test)]

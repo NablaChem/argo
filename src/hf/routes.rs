@@ -54,11 +54,22 @@ impl Route<'_> {
 
     /// `target` of `request`; `None` if there is no such plan.
     pub fn solve(&self, request: &Request, target: Kind) -> Option<Result<Solution, String>> {
+        self.solve_from(request, target, None)
+    }
+
+    /// The same, the SCF starting from `guess`.
+    pub fn solve_from(
+        &self,
+        request: &Request,
+        target: Kind,
+        guess: Option<super::Guess>,
+    ) -> Option<Result<Solution, String>> {
         let edges = crate::edges();
         let names = |ids: &[&str]| ids.iter().map(|s| s.to_string()).collect();
         let steering = Steering { force: names(self.force), forbid: names(self.forbid) };
         let planner = Planner::new(&edges, self.accuracy, self.memory, &steering).unwrap();
         let mut given = request.given().unwrap();
+        given.extend(guess.map(|g| (Kind::Density, Value::Guess(g))));
         if self.fitting && !given.iter().any(|(k, _)| *k == Kind::AuxBasis) {
             let aux = crate::integrals::Basis::new(&request.molecule, crate::integrals::JKFIT).unwrap();
             given.push((Kind::AuxBasis, Value::Basis(aux)));

@@ -1,0 +1,8 @@
+hf/sto-3g chemical
+# constructed: C out of plane, no dihedral exists
+- geometry
+0 1
+C      0.000000     0.000000     0.350000
+O      1.200000     0.000000     0.000000
+H     -0.550000     0.950000     0.000000
+H     -0.550000    -0.950000     0.000000

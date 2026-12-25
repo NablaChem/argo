@@ -155,3 +155,51 @@ fn limits_on_the_command_line_bound_the_plan() {
         assert!(String::from_utf8_lossy(&out.stderr).contains(message), "{args:?}");
     }
 }
+
+const HOOH: &str = "hf/sto-3g\n- geometry.loose\n- fix distance 2 3 = 1.5\n- fix angle 1 2 3\n0 1\n\
+                    H 0.9 0.8 0.5\nO 0 0.7 0\nO 0 -0.7 0\nH -0.9 -0.8 0.5\n";
+
+/// The result file has the minimum, what became of the constraints, and the energy there; all geometries on
+/// the way are next to it.
+#[test]
+fn an_optimization_writes_its_minimum_and_the_way_there() {
+    let input = scratch("hooh.inp", HOOH);
+    let result = input.with_extension("json");
+    let out = argo(&["run", input.to_str().unwrap(), result.to_str().unwrap()]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stdout));
+    let json: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&result).unwrap()).unwrap();
+    let g = &json["geometry"];
+    assert_eq!((&g["converged"], &g["convergence"]), (&true.into(), &"loose".into()));
+    assert_eq!(g["stationary_point"], "minimum");
+    let number = |v: &serde_json::Value| v.as_f64().unwrap();
+    let position = |i: usize| -> Vec<f64> {
+        g["atoms"][i]["position"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect()
+    };
+    let apart: f64 = position(1).iter().zip(position(2)).map(|(a, b)| (a - b) * (a - b)).sum();
+    assert!((apart.sqrt() - 1.5).abs() < 1e-5, "{apart}");
+    assert_eq!(g["constraints"][0]["atoms"], serde_json::json!([2, 3]));
+    assert!((number(&g["constraints"][0]["value"]) - 1.5).abs() < 1e-5);
+    assert!(number(&g["constraints"][0]["force"]) > 0.0, "the bond is stretched");
+    assert!((number(&json["results"][0]["value"]["energy"]) - number(&g["energy"])).abs() < 1e-7);
+    let way = std::fs::read_to_string(input.with_extension("xyz")).unwrap();
+    let geometries = way.lines().filter(|l| l.starts_with("energy ")).count() as u64;
+    assert_eq!(geometries, g["geometries"].as_u64().unwrap());
+    assert_eq!(way.lines().count() as u64, 6 * geometries);
+}
+
+/// A torsion held about atoms that fall in line has no value: an error, with the best geometry kept.
+#[test]
+fn a_failed_optimization_reports_why_and_keeps_its_best_geometry() {
+    let input = scratch(
+        "acetylene.inp",
+        "hf/sto-3g\n- geometry\n- fix dihedral 1 2 3 4\n0 1\nH 0.5 0 -1.5\nC 0 0 -0.6\nC 0 0 0.6\nH 0.5 0 1.5\n",
+    );
+    let result = input.with_extension("json");
+    let out = argo(&["run", input.to_str().unwrap(), result.to_str().unwrap()]);
+    assert!(!out.status.success());
+    let json: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&result).unwrap()).unwrap();
+    assert_eq!(json["success"], false);
+    assert!(json["error"].as_str().unwrap().contains("dihedral 1 2 3 4 is undefined"), "{}", json["error"]);
+    assert_eq!(json["geometry"]["converged"], false);
+    assert_eq!(json["geometry"]["atoms"].as_array().unwrap().len(), 4);
+}

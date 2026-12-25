@@ -9,13 +9,14 @@ use faer::Mat;
 
 use super::determinant::{Determinant, Known, minus};
 use super::diis::Diis;
-use super::linalg::{max_abs, side_by_side, split};
+use super::linalg::{eigh, max_abs, side_by_side, split};
 use super::orbitals::{Orbitals, weight};
 use super::reference::Occupation;
+use super::restart::Guess;
 use super::second_order::{self, Curvature, Integrals};
 use super::{ScfResult, jk_snk};
-use crate::input::Molecule;
-use crate::planner::RunCtx;
+use crate::input::{Molecule, Reference};
+use crate::planner::{RunCtx, Value};
 
 pub(super) const MAX_ITER: usize = 128;
 /// Stability analyses of converged solutions at most (each unstable one is left and the SCF goes
@@ -238,8 +239,39 @@ impl Control {
     }
 }
 
-/// The SCF iteration from the total density `d0` (shared evenly by the channels) until the largest
-/// commutator element is below `conv`. `jk` builds J and K for the density of a channel (the total
+/// What an SCF starts from.
+pub(super) enum First<'a> {
+    /// A total density, shared evenly by the channels.
+    Total(&'a Mat<f64>),
+    /// The densities of a solution at another geometry.
+    Restart(&'a Guess),
+}
+
+impl<'a> First<'a> {
+    pub fn of(value: &'a Value) -> First<'a> {
+        match value {
+            Value::Guess(g) => First::Restart(g),
+            _ => First::Total(value.mat()),
+        }
+    }
+
+    /// The analysis of the first solution: none if it comes from one that was analysed.
+    pub fn analysis(&self) -> Analysis {
+        match self {
+            First::Restart(g) if g.analysed => Analysis::Skip,
+            _ => Analysis::Run,
+        }
+    }
+
+    fn densities(&self, channels: usize) -> Vec<Mat<f64>> {
+        match self {
+            First::Total(d) => (0..channels).map(|_| *d * faer::Scale(0.5 * weight(channels))).collect(),
+            First::Restart(g) => g.densities.clone(),
+        }
+    }
+}
+
+/// The SCF iteration from the densities `first` until the largest commutator element is below `conv`. `jk` builds J and K for the density of a channel (the total
 /// one of a closed shell) or, with exact integrals, for its change since the previous build.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn iterate(
@@ -248,7 +280,7 @@ pub(super) fn iterate(
     s: &Mat<f64>,
     h: &Mat<f64>,
     x: &Mat<f64>,
-    d0: &Mat<f64>,
+    first: &First,
     conv: f64,
     ints: Integrals,
     analysis: Analysis,
@@ -264,14 +296,19 @@ pub(super) fn iterate(
     let mut builds = Builds::new(ints);
     let mut diis = Diis::new(DIIS_SPACE);
     // What builds of the whole density start from.
-    let start = || ints.known().cloned().unwrap_or_else(|| Known::nothing(d0.nrows(), nocc.len()));
+    let start = || ints.known().cloned().unwrap_or_else(|| Known::nothing(s.nrows(), nocc.len()));
     let mut built = start();
     let mut d = match ints.known() {
         Some(known) => known.d.clone(),
-        None => nocc.iter().map(|_| d0 * faer::Scale(0.5 * weight(nocc.len()))).collect(),
+        None => first.densities(nocc.len()),
     };
-    // The orbitals of `d` (none of the first density).
+    // The orbitals of `d` (none of the first density, but where the effective matrix needs them).
     let mut orbitals: Option<Vec<Mat<f64>>> = None;
+    if let (First::Restart(_), Reference::RestrictedOpen, None) = (first, mol.reference, ints.known()) {
+        let c = natural_orbitals(&(&d[0] + &d[1]), s, x);
+        d = det.densities(std::slice::from_ref(&c));
+        orbitals = Some(vec![c]);
+    }
     let (mut e_old, mut err_max) = (0.0, f64::INFINITY);
     // The densities are those second-order steps on grids converged to (by their own measure, see
     // `second_order::newton`), J and K included.
@@ -409,7 +446,7 @@ pub(super) fn iterate(
                 let extrapolated = diis.extrapolate(side_by_side(&effective), err, dx);
                 let mut solved = occupation.orbitals(x, &split(&extrapolated, effective.len()), &f);
                 // The guess has the symmetry of the atoms, and its orbitals are degenerate.
-                if orbitals.is_none() && ints.known().is_none() {
+                if orbitals.is_none() && ints.known().is_none() && matches!(first, First::Total(_)) {
                     occupation.align(&mut solved, |d| Ok(jk(ctx, d)?.0))?;
                 }
                 solved.into_iter().map(|(_, c)| c).collect()
@@ -419,6 +456,14 @@ pub(super) fn iterate(
         orbitals = Some(c);
     }
     Err(format!("SCF did not converge: {MAX_ITER} iterations without convergence"))
+}
+
+/// The eigenvectors of the density `d` among the functions `x`, the most occupied ones first: closed,
+/// open and empty orbitals of a restricted open shell.
+fn natural_orbitals(d: &Mat<f64>, s: &Mat<f64>, x: &Mat<f64>) -> Mat<f64> {
+    let sx = s * x;
+    let (_, u) = eigh(&(sx.transpose() * d * &sx * faer::Scale(-1.0)));
+    x * u
 }
 
 /// The orthogonalized commutator Xᵀ(FDS − SDF)X.

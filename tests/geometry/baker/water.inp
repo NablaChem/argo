@@ -1,0 +1,7 @@
+hf/sto-3g
+# pysisyphus a4ce10dd geom_library/baker/00_water.xyz (GPL-3.0); Baker, J. Comput. Chem. 14, 1085 (1993)
+- geometry
+0 1
+O      0.00000000    -0.36937300     0.00000000
+H      0.78397600     0.18468700     0.00000000
+H     -0.78397600     0.18468700     0.00000000

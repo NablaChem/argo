@@ -83,6 +83,16 @@ impl Molecule {
         Ok(Self { reference, ..self })
     }
 
+    /// As an XYZ file (Ångström) with `comment` in its second line.
+    pub fn xyz(&self, comment: &str) -> String {
+        let mut out = format!("{}\n{comment}\n", self.natm());
+        for (s, r) in self.symbols.iter().zip(&self.coords_bohr) {
+            let [x, y, z] = r.map(|x| x * super::ANGSTROM_PER_BOHR);
+            out += &format!("{s:<2} {x:>16.10} {y:>16.10} {z:>16.10}\n");
+        }
+        out
+    }
+
     pub fn natm(&self) -> usize {
         self.symbols.len()
     }

@@ -144,6 +144,9 @@ fn estimate(path: &str, limits: Limits) -> Result<(), String> {
         planner::graph::memory(cost.memory_bytes),
         cores(limits.cores)
     );
+    if request.geometry.is_some() {
+        println!("this is for one geometry; an optimization computes some tens of them");
+    }
     print_steps(&plan);
     Ok(())
 }
@@ -173,7 +176,7 @@ fn print_steps(plan: &planner::Plan) {
 
 fn compute(path: &str, result: &str, limits: Limits) -> ExitCode {
     let start = Instant::now();
-    let outcome = run(path, limits);
+    let outcome = run(path, result, limits);
     let mut record = match &outcome {
         Ok(fields) => fields.clone(),
         Err(msg) => {
@@ -181,18 +184,23 @@ fn compute(path: &str, result: &str, limits: Limits) -> ExitCode {
             serde_json::json!({ "error": msg })
         }
     };
-    record["success"] = outcome.is_ok().into();
+    // (An optimization that does not converge still has a best geometry to report.)
+    let success = outcome.is_ok() && record.get("error").is_none();
+    record["success"] = success.into();
     record["wall_s"] = start.elapsed().as_secs_f64().into();
     if let Err(e) = std::fs::write(result, format!("{record:#}\n")) {
         eprintln!("cannot write {result}: {e}");
         return ExitCode::FAILURE;
     }
-    if outcome.is_ok() { ExitCode::SUCCESS } else { ExitCode::FAILURE }
+    if success { ExitCode::SUCCESS } else { ExitCode::FAILURE }
 }
 
-fn run(path: &str, limits: Limits) -> Result<serde_json::Value, String> {
+fn run(path: &str, result: &str, limits: Limits) -> Result<serde_json::Value, String> {
     let request = input::read(std::path::Path::new(path))?;
     let edges = edges();
+    if let Some(geometry) = &request.geometry {
+        return optimize(&request, geometry, &edges, result, limits);
+    }
     let Limits { memory, disk, cores } = limits;
     let planner = planner_for(&edges, &request, limits)?;
     let targets = request.targets()?;
@@ -202,20 +210,73 @@ fn run(path: &str, limits: Limits) -> Result<serde_json::Value, String> {
     println!("plan ({} estimated on {})", planner::graph::time(plan.cost().time_s), self::cores(cores));
     print_steps(&plan);
     let values = planner.execute(&plan, given)?;
+    let plan = plan.to_json_timed(&planner.timings(), &[]);
+    Ok(record(&request, Limits { memory, disk, cores }, plan, &values))
+}
+
+/// The result file of a request: what was asked, the plan and the values.
+fn record(
+    request: &input::Request,
+    limits: Limits,
+    plan: serde_json::Value,
+    values: &[(planner::Kind, planner::Value)],
+) -> serde_json::Value {
     let results: Vec<_> = request
         .properties
         .iter()
-        .zip(&values)
+        .zip(values)
         .map(|(p, (_, v))| serde_json::json!({ "property": p.name, "flavor": p.flavor, "value": v.to_json() }))
         .collect();
-    Ok(serde_json::json!({
+    serde_json::json!({
         "method": request.method,
         "basis": request.basis,
         "accuracy": format!("{:?}", request.accuracy).to_lowercase(),
-        "memory_bytes": memory,
-        "disk_bytes": disk,
-        "cores": cores,
-        "plan": plan.to_json_timed(&planner.timings(), &[]),
+        "memory_bytes": limits.memory,
+        "disk_bytes": limits.disk,
+        "cores": limits.cores,
+        "plan": plan,
         "results": results,
-    }))
+    })
+}
+
+/// Optimize the geometry, then compute the properties there. Every geometry on the way is appended to
+/// `<result>.xyz` as soon as it is computed.
+fn optimize(
+    request: &input::Request,
+    geometry: &input::Geometry,
+    edges: &[Box<dyn planner::Edge>],
+    result: &str,
+    limits: Limits,
+) -> Result<serde_json::Value, String> {
+    use std::io::Write;
+    let path = std::path::Path::new(result).with_extension("xyz");
+    let mut file = std::fs::File::create(&path).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+    println!("geometries on the way: {}", path.display());
+    let mut failed = false;
+    let mut visit = |m: &input::Molecule, energy: f64| {
+        let written =
+            file.write_all(m.xyz(&format!("energy {energy:.10} hartree")).as_bytes()).and_then(|_| file.flush());
+        if written.is_err() && !std::mem::replace(&mut failed, true) {
+            println!("warning: cannot write {}", path.display());
+        }
+    };
+    // The planner's steps have threads of their own; the optimizer's algebra between them keeps to the limit too.
+    rayon::ThreadPoolBuilder::new().num_threads(limits.cores).build_global().map_err(|e| e.to_string())?;
+    let plans = || planner_for(edges, request, limits);
+    let found = argo::geometry::optimize(request, geometry, &plans, &mut visit)?;
+    let mut json = record(request, limits, found.plan.to_json_timed(&found.timings, &[]), &found.values);
+    json["geometry"] = found.to_json(geometry);
+    match &found.outcome.failure {
+        None => {
+            println!(
+                "geometry converged:\n{}",
+                found.molecule.xyz(&format!("energy {:.10} hartree", found.outcome.energy))
+            );
+        }
+        Some(why) => {
+            println!("error: geometry: {why}");
+            json["error"] = format!("geometry: {why}").into();
+        }
+    }
+    Ok(json)
 }

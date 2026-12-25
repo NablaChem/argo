@@ -10,6 +10,7 @@ use std::path::Path;
 pub use molecule::{Molecule, Reference, atomic_number};
 pub use parse::{ANGSTROM_PER_BOHR, parse};
 
+use crate::opt::{Constraint, Convergence};
 use crate::planner::{Accuracy, Kind, Steering, Value};
 
 /// Methods (overall physical models) that can be requested: Hartree-Fock, restricted for closed
@@ -19,6 +20,13 @@ pub const METHODS: &[&str] = &["hf", "rhf", "uhf", "rohf"];
 /// Properties and their optional flavors (treatments).
 pub const PROPERTIES: &[(&str, &[&str])] =
     &[("energy", &[]), ("forces", &[]), ("hessian", &[]), ("ir_spectrum", &["harmonic", "anharmonic"])];
+
+/// Property that asks for the minimum of the energy: all others are those of the geometry found.
+pub const GEOMETRY: &str = "geometry";
+
+/// Its flavors: when it is converged.
+pub const CONVERGENCE: &[(&str, Convergence)] =
+    &[("loose", Convergence::Loose), ("tight", Convergence::Tight), ("verytight", Convergence::VeryTight)];
 
 /// Always computed, whether requested or not.
 pub const DEFAULT_PROPERTY: &str = "energy";
@@ -43,6 +51,13 @@ impl Property {
     }
 }
 
+/// A requested optimization of the geometry.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Geometry {
+    pub convergence: Convergence,
+    pub constraints: Vec<Constraint>,
+}
+
 /// Everything the planner needs from the user.
 #[derive(Clone, Debug)]
 pub struct Request {
@@ -50,6 +65,8 @@ pub struct Request {
     pub basis: String,
     pub accuracy: Accuracy,
     pub properties: Vec<Property>,
+    /// Optimize the geometry first.
+    pub geometry: Option<Geometry>,
     pub molecule: Molecule,
     pub steering: Steering,
 }

@@ -56,7 +56,9 @@ impl RunCtx<'_, '_> {
 
     /// Human-readable progress line on stdout.
     pub fn progress(&mut self, line: &str) {
-        println!("{line}");
+        if !self.planner.quiet {
+            println!("{line}");
+        }
     }
 
     pub fn warn(&mut self, msg: &str) {
@@ -152,7 +154,7 @@ impl Planner<'_> {
                 return Err(format!("{}: a result of model {got:?}, planned {planned:?}", step.id));
             }
             let elapsed = t.elapsed().as_secs_f64();
-            if path.is_empty() {
+            if path.is_empty() && !self.quiet {
                 println!("  {:<20} {elapsed:>9.3} s", step.id);
             }
             self.timings.lock().unwrap().push(([path, &[step.id]].concat(), elapsed));

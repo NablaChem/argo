@@ -1,0 +1,8 @@
+hf/sto-3g
+# pysisyphus a4ce10dd geom_library/baker/03_acetylene.xyz (GPL-3.0); Baker, J. Comput. Chem. 14, 1085 (1993)
+- geometry
+0 1
+C      0.00000000     0.00000000     0.60000000
+C      0.00000000     0.00000000    -0.60000000
+H      0.00000000     0.00000000     1.60000100
+H      0.00000000     0.00000000    -1.60000100
