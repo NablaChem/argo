@@ -3,11 +3,12 @@
 //! the SCF starts from earlier solutions (`hf::Restart`); only the energy model is the same for all,
 //! as points of different models do not lie on one surface.
 
-use serde_json::{Value as Json, json};
+use serde_json::json;
 
 use crate::hf::{RESTARTED_ITERATIONS, Restart};
-use crate::input::{ANGSTROM_PER_BOHR, Geometry, Molecule, Request};
-use crate::opt::{self, Convergence, Internal, Noise, Options, Outcome, Point, Surface};
+use crate::input::{Geometry, Molecule, Request};
+use crate::opt::{self, Convergence, Noise, Options, Outcome, Point, Surface};
+use crate::output::events;
 use crate::planner::{Accuracy, Kind, Model, Plan, Planner, Shape, Value};
 
 #[cfg(test)]
@@ -34,52 +35,8 @@ pub struct Optimized {
     pub scf_iterations: Vec<usize>,
 }
 
-impl Optimized {
-    /// Coordinates in Ångström, constraints in Ångström and degrees with their forces in hartree per bohr or
-    /// radian.
-    pub fn to_json(&self, asked: &Geometry) -> Json {
-        let o = &self.outcome;
-        let atoms = self.molecule.symbols.iter().zip(&self.molecule.coords_bohr);
-        let atoms: Vec<Json> =
-            atoms.map(|(s, r)| json!({ "symbol": s, "position": r.map(|x| x * ANGSTROM_PER_BOHR) })).collect();
-        let constraints: Vec<Json> = asked
-            .constraints
-            .iter()
-            .zip(&o.constraints)
-            .map(|(c, (value, force))| {
-                let (kind, unit) = match c.what {
-                    Internal::Distance(..) => ("distance", ANGSTROM_PER_BOHR),
-                    Internal::Angle(..) => ("angle", 1f64.to_degrees()),
-                    Internal::Dihedral(..) => ("dihedral", 1f64.to_degrees()),
-                    Internal::Component(_, d) => (["x", "y", "z"][d], ANGSTROM_PER_BOHR),
-                };
-                let atoms: Vec<usize> = c.what.atoms().iter().map(|a| a + 1).collect();
-                json!({ "coordinate": kind, "atoms": atoms, "value": value * unit, "force": force })
-            })
-            .collect();
-        let bonds = |b: &[(usize, usize)]| b.iter().map(|(i, j)| [i + 1, j + 1]).collect::<Vec<_>>();
-        json!({
-            "converged": o.failure.is_none(),
-            "convergence": format!("{:?}", asked.convergence).to_lowercase(),
-            "energy": o.energy,
-            "atoms": atoms,
-            "largest_gradient": o.gradient.iter().fold(0f64, |m, g| m.max(g.abs())),
-            "geometries": o.evaluations,
-            "geometries_of_check": o.check_evaluations,
-            "coordinates": format!("{:?}", o.coordinates).to_lowercase(),
-            "broken_bonds": bonds(&o.broken),
-            "formed_bonds": bonds(&o.formed),
-            "saddle_points_left": o.saddles_left,
-            "stationary_point": o.minimum.map(|m| format!("{:?}", m.nature).to_lowercase()),
-            "lowest_curvature": o.minimum.map(|m| m.curvature),
-            "constraints": constraints,
-            "scf_iterations": self.scf_iterations,
-        })
-    }
-}
-
-/// A geometry computed on the way: coordinates (bohr) and energy.
-pub type Visit<'a> = &'a mut dyn FnMut(&Molecule, f64);
+/// A geometry computed on the way: the molecule, its energy and gradient.
+pub type Visit<'a> = &'a mut dyn FnMut(&Molecule, &Point);
 
 /// Energies and gradients of `request`'s molecule at other geometries.
 pub struct Scf<'a, 'e> {
@@ -90,6 +47,8 @@ pub struct Scf<'a, 'e> {
     /// SCF solutions are minima: that at the first geometry was analysed, and the others follow it.
     analysed: bool,
     pub iterations: Vec<usize>,
+    /// The algorithms of the last plan.
+    algorithms: Vec<&'static str>,
     visit: Visit<'a>,
 }
 
@@ -113,7 +72,7 @@ fn model(request: &Request, plans: Plans) -> Result<Model, String> {
         let total = || -> Result<f64, crate::planner::NoPlan> {
             Ok(time(&given, &walk)?
                 + EXPECTED as f64 * time(&restarted, &walk)?
-                + time(&restarted, &request.targets().unwrap_or_default())?)
+                + time(&restarted, &request.targets())?)
         };
         match total() {
             Ok(t) if best.is_none_or(|(b, _)| t < b) => best = Some((t, model)),
@@ -128,7 +87,8 @@ impl<'a, 'e> Scf<'a, 'e> {
     pub fn new(request: &'a Request, plans: Plans<'_, 'e>, visit: Visit<'a>) -> Result<Self, String> {
         let model = model(request, plans)?;
         let planner = plans()?.with_model(model).with_quiet();
-        Ok(Scf { planner, request, model, restart: Restart::default(), analysed: false, iterations: Vec::new(), visit })
+        let restart = Restart::default();
+        Ok(Scf { planner, request, model, restart, analysed: false, iterations: vec![], algorithms: vec![], visit })
     }
 
     fn at(&self, x: &[f64]) -> Request {
@@ -152,12 +112,17 @@ impl<'a, 'e> Scf<'a, 'e> {
         let mut from = given;
         from.extend(guess.map(|g| (Kind::Density, Value::Guess(g))));
         let (plan, values) = match run(from) {
-            Err(_) if restarted => {
+            Err(why) if restarted => {
+                events::decision(&format!("  starting the SCF anew, without the earlier geometries: {why}"));
                 self.restart.clear();
                 run(request.given()?)?
             }
             other => other?,
         };
+        if plan.ids() != self.algorithms {
+            self.algorithms = plan.ids();
+            events::record("plan", "algorithms from here on", json!({ "algorithms": self.algorithms }));
+        }
         for (_, v) in &values {
             if let Value::Scf(r) = v {
                 self.restart.learn(&request.molecule, &basis, r);
@@ -191,21 +156,28 @@ impl Surface for Scf<'_, '_> {
         println!("{line}");
     }
 
-    fn visited(&mut self, x: &[f64], energy: f64) {
+    fn decided(&mut self, line: &str) {
+        events::decision(line);
+    }
+
+    fn visited(&mut self, x: &[f64], point: &Point) {
         let molecule = self.at(x).molecule;
-        (self.visit)(&molecule, energy);
+        (self.visit)(&molecule, point);
     }
 }
 
 /// The minimum nearest to the molecule of `request`, and the properties there.
 pub fn optimize(request: &Request, geometry: &Geometry, plans: Plans, visit: Visit) -> Result<Optimized, String> {
-    let targets = request.targets()?;
+    let targets = request.targets();
     if geometry.convergence != Convergence::VeryTight && targets.contains(&Kind::Hessian) {
-        println!("note: second derivatives are best taken at a geometry of '- geometry.verytight'");
+        events::recommendation("second derivatives are best taken at a geometry of convergence = \"verytight\"");
     }
     let options = Options { convergence: geometry.convergence, ..Options::default() };
     let mut surface = Scf::new(request, plans, visit)?;
-    println!("optimizing the geometry (energy model: {})", format!("{:?}", surface.model).to_lowercase());
+    events::decision(&format!(
+        "optimizing the geometry (energy model: {})",
+        format!("{:?}", surface.model).to_lowercase()
+    ));
     let charges = request.molecule.charges();
     let mut x = request.molecule.coords_bohr.concat();
     let start = x.clone();
@@ -229,7 +201,7 @@ pub fn optimize(request: &Request, geometry: &Geometry, plans: Plans, visit: Vis
         let energy = values.iter().find_map(|(_, v)| if let Value::Scf(r) = v { Some(r.energy) } else { None });
         let lower = energy.is_some_and(|e| e < next.energy - (10.0 * surface.noise().energy).max(1e-6));
         if lower && round < LOWER && next.failure.is_none() {
-            println!("  a lower SCF solution at the minimum: optimizing on its surface");
+            events::decision("  a lower SCF solution at the minimum: optimizing on its surface");
             surface.analysed = true;
             outcome = Some(next);
             continue;
@@ -237,12 +209,12 @@ pub fn optimize(request: &Request, geometry: &Geometry, plans: Plans, visit: Vis
         let molecule = surface.at(&x).molecule;
         let [broken, formed] = opt::changed_bonds(&charges, &start, &x);
         for (what, bonds) in [("broken", &broken), ("formed", &formed)].iter().filter(|b| !b.1.is_empty()) {
-            let name = |i: usize| format!("{}{}", molecule.symbols[i], i + 1);
+            let name = |i: usize| format!("{}{i}", molecule.symbols[i]);
             let list: Vec<String> = bonds.iter().map(|&(i, j)| format!("{}-{}", name(i), name(j))).collect();
-            println!(
-                "warning: bonds {what} since the start geometry: {}; is it still the same molecule?",
+            events::warning(&format!(
+                "bonds {what} since the start geometry: {}; is it still the same molecule?",
                 list.join(", ")
-            );
+            ));
         }
         let next = Outcome { broken, formed, ..next };
         let timings = surface.planner.timings();

@@ -11,11 +11,11 @@ fn directory() -> String {
 
 /// Symbols and coordinates of a start geometry.
 pub fn molecule(name: &str) -> (Vec<String>, Vec<f64>) {
-    let path = format!("{}/{name}.inp", directory());
+    let path = format!("{}/{name}.toml", directory());
     let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path}: {e}"));
     // The atoms are the lines of four words; everything here is independent of argo's parser.
     let (mut symbols, mut x) = (Vec::new(), Vec::new());
-    for line in text.lines().filter(|l| !l.starts_with(['#', '-'])) {
+    for line in text.lines().filter(|l| !l.starts_with('#')) {
         let words: Vec<&str> = line.split_whitespace().collect();
         if words.len() == 4 {
             symbols.push(words[0].to_string());
@@ -30,7 +30,7 @@ pub fn cases(set: &str) -> Vec<String> {
     let prefix = if set.is_empty() { String::new() } else { format!("{set}/") };
     let mut names: Vec<String> = std::fs::read_dir(format!("{}/{set}", directory()))
         .unwrap()
-        .filter_map(|e| Some(format!("{prefix}{}", e.unwrap().file_name().to_str()?.strip_suffix(".inp")?)))
+        .filter_map(|e| Some(format!("{prefix}{}", e.unwrap().file_name().to_str()?.strip_suffix(".toml")?)))
         .collect();
     names.sort();
     names

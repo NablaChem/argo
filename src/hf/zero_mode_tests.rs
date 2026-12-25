@@ -18,7 +18,7 @@ const CASES: [(&str, &str, &str, f64); 3] =
     [("rhf/6-31g", "0 1", "N", 2.0), ("rohf/6-31g*", "0 3", "O", 1.8), ("uhf/6-31g", "0 1", "N", 2.0)];
 
 fn request((method, state, x, r): (&str, &str, &str, f64)) -> Request {
-    crate::input::parse(&format!("{method}\n- energy\n{state}\n{x} 0 0 0\n{x} 0 0 {r}\n")).unwrap()
+    crate::input::request_of(method, state, &format!("{x} 0 0 0\n{x} 0 0 {r}"))
 }
 
 /// Adds `shift` to the orbital Hessian's eigenvalues, by the energies of the empty orbitals (for

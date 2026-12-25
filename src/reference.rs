@@ -1,6 +1,6 @@
 //! Reference values from other codes, for tests.
 //!
-//! Each case is a directory `tests/<module>/<case>/` with an argo input `argo.inp` and, per
+//! Each case is a directory `tests/<module>/<case>/` with an argo input `argo.toml` and, per
 //! reference code, a self-contained input `run_<code>.py` and its output `<code>.out`: a line
 //! `# <Code> <version>`, then one `<property> <value>` line per property. `tools/references.py`
 //! writes and runs the inputs; only these text files are kept.
@@ -22,7 +22,7 @@ pub fn root() -> PathBuf {
 /// One reference case.
 pub struct Case {
     pub name: String,
-    /// Contents of `argo.inp`.
+    /// Contents of `argo.toml`.
     pub input: String,
     /// Code name → version.
     pub versions: BTreeMap<String, String>,
@@ -55,7 +55,7 @@ pub fn load(module: &str) -> Vec<Case> {
 
 fn read_case(dir: &Path) -> Case {
     let name = dir.file_name().unwrap().to_string_lossy().into_owned();
-    let input = std::fs::read_to_string(dir.join("argo.inp")).unwrap_or_else(|e| panic!("{name}/argo.inp: {e}"));
+    let input = std::fs::read_to_string(dir.join("argo.toml")).unwrap_or_else(|e| panic!("{name}/argo.toml: {e}"));
     let mut case = Case { name, input, versions: BTreeMap::new(), values: BTreeMap::new() };
     let mut outs: Vec<PathBuf> = std::fs::read_dir(dir)
         .unwrap()
@@ -191,7 +191,7 @@ mod tests {
             for entry in std::fs::read_dir(root().join(module)).unwrap() {
                 let dir = entry.unwrap().path();
                 assert!(dir.is_dir(), "{} is not a case directory", dir.display());
-                let mut expected = vec!["argo.inp".to_string()];
+                let mut expected = vec!["argo.toml".to_string()];
                 for code in *codes {
                     expected.push(format!("run_{code}.py"));
                     expected.push(format!("{code}.out"));

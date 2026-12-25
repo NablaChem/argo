@@ -34,33 +34,34 @@ fn argo(input: &Path, dir: &Path, name: &str, limits: &[String]) -> Json {
     command.arg("run").arg(input).arg(&result).args(limits).stdout(log.try_clone().unwrap()).stderr(log);
     command.status().unwrap();
     let text = std::fs::read_to_string(&result);
-    text.ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(json!({ "error": "no result, see the log" }))
+    text.ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or(json!({ "status": "failed", "errors": ["no result, see the log"] }))
 }
 
 // --- against optking ------------------------------------------------------------------------------
 
 /// optking (BSD-3-Clause, `tests/geometry/LICENSE.optking`), commit 767e2c0,
 /// `optking/tests/test_frozen_internals.py`: H-O 0.90 Å, O-O 1.40 Å, H-O-O 100°, H-O-O-H 115°.
-const HOOH: &str = "0 1\nH 0.886326978 0 -0.156283360\nO 0 0 0\nO 0 0 1.4\nH -0.374577975 0.803284671 1.556283360\n";
+const HOOH: &str = "H 0.886326978 0 -0.156283360\nO 0 0 0\nO 0 0 1.4\nH -0.374577975 0.803284671 1.556283360\n";
 /// `test_frozen_cart_and_backstep.py`
-const HOOH_XYZ: &str = "0 1\nH 0.9 0.8 0.5\nO 0 0.7 0\nO 0 -0.7 0\nH -0.9 -0.8 0.5\n";
+const HOOH_XYZ: &str = "H 0.9 0.8 0.5\nO 0 0.7 0\nO 0 -0.7 0\nH -0.9 -0.8 0.5\n";
 /// `test_opt2_allene.py`, the bent start.
-const ALLENE: &str =
-    "0 1\nH 0 -0.92 -1.8\nH 0 0.92 -1.8\nC 0 0 -1.3\nC 0 0.1 0\nC 0 0 1.3\nH 0.92 0 1.8\nH -0.92 0 1.8\n";
+const ALLENE: &str = "H 0 -0.92 -1.8\nH 0 0.92 -1.8\nC 0 0 -1.3\nC 0 0.1 0\nC 0 0 1.3\nH 0.92 0 1.8\nH -0.92 0 1.8\n";
 /// `test_sf4_quasilinear.py`
-const SF4: &str = "0 1\nS 0 0 -0.30618267\nF -1.5068842 0 0.56381732\nF 0 -1.74 -0.30618267\nF 0 1.74 -0.30618267\n\
+const SF4: &str = "S 0 0 -0.30618267\nF -1.5068842 0 0.56381732\nF 0 -1.74 -0.30618267\nF 0 1.74 -0.30618267\n\
                    F 1.5068842 0 0.56381732\n";
 
-fn optimized(name: &str, basis: &str, properties: &str, geometry: &str) -> Json {
+fn optimized(name: &str, basis: &str, fixed: &str, geometry: &str) -> Json {
     let dir = root().join("target/geoopt/small");
     std::fs::create_dir_all(&dir).unwrap();
-    let input = dir.join(format!("{name}.inp"));
-    std::fs::write(&input, format!("rhf/{basis} spectroscopic\n- geometry\n{properties}{geometry}")).unwrap();
+    let input = dir.join(format!("{name}.toml"));
+    std::fs::write(&input, format!("method = \"rhf\"\nbasis = \"{basis}\"\naccuracy = \"spectroscopic\"\n[optimize]\n{fixed}\n[molecule]\nxyz = \"\"\"\n{geometry}\"\"\"\n")).unwrap();
     let r = argo(&input, &dir, name, &["--max-cores=2".into()]);
-    assert_eq!(r["success"], true, "{name}: {}", r["error"]);
-    assert_eq!(r["geometry"]["stationary_point"], "minimum", "{name}");
-    println!("{name}: {} hartree, {} geometries", r["geometry"]["energy"], r["geometry"]["geometries"]);
-    r["geometry"].clone()
+    assert_eq!(r["status"], "converged", "{name}: {}", r["errors"]);
+    assert_eq!(r["optimization"]["stationary_point"], "minimum", "{name}");
+    println!("{name}: {} hartree, {} geometries", r["optimization"]["energy"], r["optimization"]["geometries"]);
+    r["optimization"].clone()
 }
 
 fn energy(g: &Json) -> f64 {
@@ -73,8 +74,8 @@ fn energy(g: &Json) -> f64 {
 fn minima_are_those_of_optking() {
     let cases = [
         ("hooh", "cc-pvdz", "", HOOH, -150.786766848),
-        ("hooh-bonds", "cc-pvdz", "- fix distance 1 2\n- fix distance 3 4\n", HOOH, -150.781130356),
-        ("hooh-angles", "cc-pvdz", "- fix angle 1 2 3\n- fix angle 2 3 4\n", HOOH, -150.786372411),
+        ("hooh-bonds", "cc-pvdz", "distances = [{ atoms = [0, 1] }, { atoms = [2, 3] }]", HOOH, -150.781130356),
+        ("hooh-angles", "cc-pvdz", "angles = [{ atoms = [0, 1, 2] }, { atoms = [1, 2, 3] }]", HOOH, -150.786372411),
         ("allene", "dz", "", ALLENE, -115.8302823663),
         ("sf4", "6-31g*:cart", "", SF4, -795.1433965),
     ];
@@ -92,8 +93,8 @@ fn minima_are_those_of_optking() {
 fn minima_with_atoms_held_in_space_are_those_of_optking() {
     for (name, fixed, expected) in [
         ("hooh-free", "", -150.78676685),
-        ("hooh-h-held", "- fix xyz 1\n- fix xyz 4\n", -150.78674145),
-        ("hooh-o-held", "- fix xyz 2\n- fix xyz 3\n", -150.78672941),
+        ("hooh-h-held", "fixed_atoms = [0, 3]", -150.78674145),
+        ("hooh-o-held", "fixed_atoms = [1, 2]", -150.78672941),
     ] {
         let g = optimized(name, "cc-pvdz", fixed, HOOH_XYZ);
         assert!((energy(&g) - expected).abs() < 5e-7, "{name}: {} instead of {expected}", g["energy"]);
@@ -107,27 +108,31 @@ fn minima_with_atoms_held_in_space_are_those_of_optking() {
 fn constraints_are_driven_to_their_targets() {
     let radian = 1f64.to_radians();
     let bohr = 1.0 / 0.529177210903;
-    let run = |name: &str, fixed: &[(&str, f64)]| {
-        let lines: String = fixed.iter().map(|(what, v)| format!("- fix {what} = {v}\n")).collect();
+    let run = |name: &str, fixed: &[((&str, &str), f64)]| {
+        let lines: String =
+            fixed.iter().map(|((list, atoms), v)| format!("{list} = [{{ atoms = {atoms}, value = {v} }}]\n")).collect();
         let g = optimized(name, "6-31g", &lines, HOOH);
         for ((what, v), c) in fixed.iter().zip(g["constraints"].as_array().unwrap()) {
             let miss = c["value"].as_f64().unwrap() - v;
-            assert!(miss.abs() < 1e-3, "{name}: {what} is off by {miss:e}");
+            assert!(miss.abs() < 1e-3, "{name}: {what:?} is off by {miss:e}");
         }
         g
     };
     let force = |g: &Json| g["constraints"][0]["force"].as_f64().unwrap();
     for (name, what, v, h, unit) in [
-        ("torsion", "dihedral 1 2 3 4", 60.0, 2.0, radian),
-        ("bond", "distance 2 3", 1.6, 0.02, bohr),
-        ("angle", "angle 1 2 3", 115.0, 2.0, radian),
+        ("torsion", ("dihedrals", "[0, 1, 2, 3]"), 60.0, 2.0, radian),
+        ("bond", ("distances", "[1, 2]"), 1.6, 0.02, bohr),
+        ("angle", ("angles", "[0, 1, 2]"), 115.0, 2.0, radian),
     ] {
         let at = |tag: &str, v: f64| run(&format!("hooh-{name}{tag}"), &[(what, v)]);
         let slope = (energy(&at("+", v + h)) - energy(&at("-", v - h))) / (2.0 * h * unit);
         let force = force(&at("", v));
         assert!((slope - force).abs() < 0.03 * force.abs().max(5e-3), "{name}: force {force}, slope {slope}");
     }
-    run("hooh-all", &[("dihedral 1 2 3 4", 60.0), ("distance 2 3", 1.6), ("angle 1 2 3", 115.0)]);
+    run(
+        "hooh-all",
+        &[(("distances", "[1, 2]"), 1.6), (("angles", "[0, 1, 2]"), 115.0), (("dihedrals", "[0, 1, 2, 3]"), 60.0)],
+    );
 }
 
 // --- whole sets -----------------------------------------------------------------------------------
@@ -150,7 +155,7 @@ fn cases(set: &str) -> Vec<Case> {
         _ => (root().join("tests/geometry").join(set), format!("{set}/")),
     };
     let files = std::fs::read_dir(&directory).unwrap_or_else(|e| panic!("no set '{set}': {e}"));
-    let inputs = files.map(|f| f.unwrap().path()).filter(|p| p.extension().is_some_and(|e| e == "inp"));
+    let inputs = files.map(|f| f.unwrap().path()).filter(|p| p.extension().is_some_and(|e| e == "toml"));
     inputs
         .map(|input| {
             let name = format!("{prefix}{}", input.file_stem().unwrap().to_str().unwrap());
@@ -226,20 +231,19 @@ fn sets_stay_within_their_limits() {
         let found = known.unwrap_or_else(|| {
             let name = case.name.rsplit('/').next().unwrap();
             let r = argo(&case.input, &dir, name, &limits);
-            let g = &r["geometry"];
+            let g = &r["optimization"];
             let changed = |k: &str| g[k].as_array().is_some_and(|b| !b.is_empty());
-            let iterations = g["scf_iterations"].as_array().map(|v| v.iter().filter_map(Json::as_u64).sum::<u64>());
             let mut line = json!({
                 "case": case.name, "atoms": case.atoms, "energy": g["energy"], "geometries": g["geometries"],
                 "geometries_of_check": g["geometries_of_check"], "saddle_points_left": g["saddle_points_left"],
                 "stationary_point": g["stationary_point"], "coordinates": g["coordinates"],
-                "scf_iterations": iterations, "wall_s": r["wall_s"], "binary": binary,
+                "scf_iterations": g["scf_iterations"], "wall_s": r["wall_s"], "binary": binary,
             });
             let log = std::fs::read_to_string(dir.join(format!("{name}.log"))).unwrap();
             let model = log.split("energy model: ").nth(1).and_then(|l| l.split(')').next());
             line["model"] = model.into();
-            if let Some(why) = r["error"].as_str() {
-                line["error"] = why.into();
+            if r["status"] != "converged" {
+                line["error"] = r["errors"].to_string().into();
             }
             if changed("broken_bonds") || changed("formed_bonds") {
                 line["other_molecule"] = true.into();

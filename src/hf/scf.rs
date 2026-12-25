@@ -374,7 +374,7 @@ pub(super) fn iterate(
                         Leave::Stay => control.minimum(lowest),
                         Leave::Diis => restart = Some(second_order::descend(ctx, &det, &sets, &k, &mut jk)?),
                         Leave::Newton => {
-                            ctx.progress("  no lower than the saddle point left: second-order steps");
+                            ctx.decide("  no lower than the saddle point left: second-order steps");
                             newton = Some(second_order::descend(ctx, &det, &sets, &k, &mut jk)?);
                         }
                     },
@@ -387,7 +387,7 @@ pub(super) fn iterate(
                     (r.soft, r.commutator) = (control.soft, err_max);
                     return Ok(r);
                 }
-                ctx.progress(&format!("  soft minimum: converging to {:.0e}", control.conv));
+                ctx.decide(&format!("  soft minimum: converging to {:.0e}", control.conv));
             }
         }
         settled = false;
@@ -397,7 +397,7 @@ pub(super) fn iterate(
                 Step::GiveUp => break,
                 Step::Extrapolate => {}
                 Step::Newton => {
-                    ctx.progress("  DIIS stalled: second-order steps");
+                    ctx.decide("  DIIS stalled: second-order steps");
                     let solved = occupation.orbitals(x, &effective, &f);
                     let sets: Vec<&Mat<f64>> = solved.iter().map(|(_, c)| c).collect();
                     // Almost converged, on a saddle point perhaps: the steps would leave it in the

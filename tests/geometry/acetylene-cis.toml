@@ -1,0 +1,16 @@
+# constructed: both ends bent to the same side
+method = "hf"
+basis = "sto-3g"
+accuracy = "chemical"
+
+[optimize]
+
+[molecule]
+charge = 0
+multiplicity = 1
+xyz = """
+H     -1.000000     0.900000     0.000000
+C     -0.600000     0.000000     0.000000
+C      0.600000     0.000000     0.000000
+H      1.000000     0.900000     0.100000
+"""

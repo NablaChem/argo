@@ -1,0 +1,10 @@
+method = "hf"
+basis = "sto-3g"
+
+[molecule]
+charge = 0
+multiplicity = 1
+xyz = """
+H 0.0 0.0 0.0
+H 0.0 0.0 0.74
+"""

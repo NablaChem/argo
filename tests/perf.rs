@@ -20,6 +20,7 @@
 //! Filters (comma lists): `ARGO_PERF_TOPIC`, `ARGO_PERF_ACCURACY`, `ARGO_PERF_CORES`;
 //! `ARGO_PERF_ONLY=text` keeps cases whose name contains the text. `ARGO_PERF_REPORT=1` runs nothing.
 
+use argo::output::{EVENTS, npz};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -60,9 +61,21 @@ struct Case {
     name: String,
     dir: PathBuf,
     property: String,
+    input: String,
 }
 
 impl Case {
+    fn input(&self, accuracy: &str) -> String {
+        format!("accuracy = \"{accuracy}\"\n{}", self.input)
+    }
+    /// The input as the program of commit `sha` reads it: until 2026 inputs had a format of their own.
+    fn input_of(&self, sha: &str, accuracy: &str) -> String {
+        let old = git(&["show", &format!("{sha}:tests/perf/{}/{}/argo.inp", self.topic, self.name)]);
+        match old.as_deref().and_then(|t| t.split_once('\n')) {
+            Some((model, rest)) => format!("{model} {accuracy}\n{rest}\n"),
+            None => self.input(accuracy),
+        }
+    }
     fn label(&self) -> String {
         format!("{}/{}", self.topic, self.name)
     }
@@ -103,15 +116,15 @@ fn cases() -> Vec<Case> {
             if !name.contains(&only) {
                 continue;
             }
-            let text = std::fs::read_to_string(dir.join("argo.inp"))
-                .unwrap_or_else(|_| panic!("{}: no argo.inp", dir.display()));
-            let props: Vec<&str> = text.lines().filter_map(|l| l.strip_prefix("- ")).map(str::trim).collect();
+            let input = std::fs::read_to_string(dir.join("argo.toml"))
+                .unwrap_or_else(|_| panic!("{}: no argo.toml", dir.display()));
+            let props: Vec<&str> = input.lines().filter_map(|l| l.strip_suffix(" = true")).collect();
             assert!(props.len() == 1, "{topic}/{name}: a case computes exactly one property, not {props:?}");
             assert!(
-                text.lines().next().unwrap().split_whitespace().count() == 1,
-                "{topic}/{name}: argo.inp names no accuracy level; every level is run"
+                !input.contains("accuracy ="),
+                "{topic}/{name}: argo.toml names no accuracy level; every level is run"
             );
-            out.push(Case { topic: topic.clone(), name, property: props[0].to_string(), dir });
+            out.push(Case { topic: topic.clone(), name, property: props[0].to_string(), input, dir });
         }
     }
     assert!(!out.is_empty(), "no cases selected");
@@ -197,26 +210,15 @@ struct Run {
     record: Value,
 }
 
-fn run_once(
-    argo: &Path,
-    case: &Case,
-    accuracy: &str,
-    cores: usize,
-    memory_gb: usize,
-    scratch: &Path,
-) -> Result<Run, String> {
-    let text = std::fs::read_to_string(case.dir.join("argo.inp")).unwrap();
-    let mut lines: Vec<&str> = text.lines().collect();
-    let header = format!("{} {accuracy}", lines[0].trim());
-    lines[0] = &header;
+fn run_once(argo: &Path, input: &str, cores: usize, memory_gb: usize, scratch: &Path) -> Result<Run, String> {
     let _ = std::fs::remove_dir_all(scratch);
     std::fs::create_dir_all(scratch).unwrap();
-    std::fs::write(scratch.join("argo.inp"), lines.join("\n") + "\n").unwrap();
+    std::fs::write(scratch.join("argo.toml"), input).unwrap();
     let start = Instant::now();
     let out = Command::new(argo)
         .args([
             "run",
-            "argo.inp",
+            "argo.toml",
             "result.json",
             "--max-cores",
             &cores.to_string(),
@@ -230,24 +232,40 @@ fn run_once(
     let record: Option<Value> =
         std::fs::read_to_string(scratch.join("result.json")).ok().and_then(|t| serde_json::from_str(&t).ok());
     match record {
-        Some(r) if r["success"] == true => Ok(Run { wall_s, record: r }),
-        Some(r) => Err(r["error"].as_str().unwrap_or("failed").to_string()),
+        // (`success`: until 2026.)
+        Some(r) if r["status"] == "converged" || r["success"] == true => Ok(Run { wall_s, record: r }),
+        Some(r) => Err(r["errors"].to_string()),
         None => Err(format!("no result: {}", String::from_utf8_lossy(&out.stderr).trim())),
+    }
+}
+
+/// The plan with the times of its steps, from the log of events.
+fn plan(archive: &Path) -> Option<Value> {
+    let files = npz::read(archive).ok()?;
+    let log = &files.iter().find(|f| f.0 == EVENTS)?.1;
+    let events = parse_lines(std::str::from_utf8(log).ok()?);
+    Some(events.iter().find(|e| e["event"] == "plan")?["plan"].clone())
+}
+
+/// The value of a property: in the summary, or an array.
+fn value(property: &str, summary: &Value, archive: &Path) -> Value {
+    if property == "energy" {
+        return summary["properties"]["energy"]["value"].clone();
+    }
+    match npz::array(archive, property) {
+        Ok((_, npz::Data::F64(v))) => v.into(),
+        _ => Value::Null,
     }
 }
 
 /// argo's own estimate of the run's wall time (`argo estimate`), in seconds.
 fn estimate(case: &Case, accuracy: &str, cores: usize, memory_gb: usize, scratch: &Path) -> Option<f64> {
-    let text = std::fs::read_to_string(case.dir.join("argo.inp")).unwrap();
-    let mut lines: Vec<&str> = text.lines().collect();
-    let header = format!("{} {accuracy}", lines[0].trim());
-    lines[0] = &header;
     std::fs::create_dir_all(scratch).unwrap();
-    std::fs::write(scratch.join("estimate.inp"), lines.join("\n") + "\n").unwrap();
+    std::fs::write(scratch.join("estimate.toml"), case.input(accuracy)).unwrap();
     let out = Command::new(env!("CARGO_BIN_EXE_argo"))
         .args([
             "estimate",
-            "estimate.inp",
+            "estimate.toml",
             "--max-cores",
             &cores.to_string(),
             "--max-memory",
@@ -293,18 +311,21 @@ fn measure(
         return false;
     }
     let argo = Path::new(env!("CARGO_BIN_EXE_argo"));
-    let mut result = run_once(argo, case, accuracy, cores, memory_gb, &scratch);
+    let mut result = run_once(argo, &case.input(accuracy), cores, memory_gb, &scratch);
     if let Ok(first) = &result
         && first.wall_s < REPEAT_BELOW_S
     {
         for _ in 0..2 {
-            if let Ok(again) = run_once(argo, case, accuracy, cores, memory_gb, &scratch)
+            if let Ok(again) = run_once(argo, &case.input(accuracy), cores, memory_gb, &scratch)
                 && again.wall_s < result.as_ref().unwrap().wall_s
             {
                 result = Ok(again);
             }
         }
     }
+    let archive = scratch.join("result.npz");
+    let plan = result.is_ok().then(|| plan(&archive)).flatten().unwrap_or_default();
+    let value = result.as_ref().map(|run| value(&case.property, &run.record, &archive)).unwrap_or_default();
     let _ = std::fs::remove_dir_all(&scratch);
 
     let (sha, temporary) = version;
@@ -319,18 +340,16 @@ fn measure(
     match &result {
         Ok(run) => {
             line["wall_s"] = ((run.wall_s * 1e4).round() / 1e4).into();
-            line["estimated_s"] =
-                run.record["plan"]["estimated_time_s"].as_f64().map(|t| (t * 1e4).round() / 1e4).into();
-            if let Some(step) = worst_step(&run.record["plan"]) {
+            line["estimated_s"] = plan["estimated_time_s"].as_f64().map(|t| (t * 1e4).round() / 1e4).into();
+            if let Some(step) = worst_step(&plan) {
                 line["worst_step"] = step;
             }
-            let value = &run.record["results"][0]["value"][&case.property];
             match std::fs::read_to_string(case.dir.join("expected.json")) {
                 Ok(text) => {
                     let expected: Value = serde_json::from_str(&text).unwrap();
                     let tol =
                         expected["tolerance"][accuracy].as_f64().unwrap_or_else(|| tolerance(&case.property, accuracy));
-                    let d = deviation(&expected, value);
+                    let d = deviation(&expected, &value);
                     line["deviation"] = if d.is_finite() { d.into() } else { Value::Null };
                     line["correct"] = (d <= tol).into();
                 }
@@ -340,7 +359,7 @@ fn measure(
             std::fs::create_dir_all(&detail).unwrap();
             std::fs::write(
                 detail.join(format!("{}-{accuracy}-{cores}.json", case.name)),
-                format!("{:#}\n", run.record),
+                format!("{:#}\n", json!({ "summary": run.record, "plan": plan })),
             )
             .unwrap();
         }
@@ -600,7 +619,8 @@ fn compare(rev: &str, cases: &[Case], accuracies: &[String], cores: &[usize], ca
         for &c in cores {
             for accuracy in accuracies {
                 let memory_gb = (GB_PER_CORE * c).min(cap_gb);
-                let run = |argo: &Path| run_once(argo, case, accuracy, c, memory_gb, &scratch).map(|r| r.wall_s);
+                let run = |argo: &Path, input: &str| run_once(argo, input, c, memory_gb, &scratch).map(|r| r.wall_s);
+                let (input_before, input) = (case.input_of(&sha, accuracy), case.input(accuracy));
                 let at = format!("{:<44} {accuracy:<13} ×{c:<3}", case.label());
                 let (mut before, mut now) = (f64::INFINITY, f64::INFINITY);
                 let mut error = None;
@@ -608,7 +628,7 @@ fn compare(rev: &str, cases: &[Case], accuracies: &[String], cores: &[usize], ca
                     if round >= ROUNDS && now <= before * (1.0 + SLOWER) + SLACK_S {
                         break;
                     }
-                    match (run(&base), run(new)) {
+                    match (run(&base, &input_before), run(new, &input)) {
                         (Ok(b), Ok(n)) => (before, now) = (before.min(b), now.min(n)),
                         (_, Err(e)) => error = Some(format!("FAILED: {e}")),
                         // Nothing to compare with.

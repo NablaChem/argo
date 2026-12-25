@@ -1,0 +1,14 @@
+method = "rohf"
+basis = "cc-pvdz"
+
+[properties]
+forces = true
+hessian = true
+
+[molecule]
+charge = 0
+multiplicity = 2
+xyz = """
+O   0.000000   0.000000   0.000000
+H   0.030000   0.000000   0.970000
+"""

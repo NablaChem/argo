@@ -370,6 +370,7 @@ fn on_grids(inputs: &[&Value], ctx: &mut RunCtx) -> Result<ScfResult, String> {
 mod tests {
     use super::super::routes::Route;
     use super::*;
+    use crate::input::with_basis;
     use crate::planner::{Model, Planner, Steering};
 
     /// Every SCF route whose model is the exact one ends where the four-index Fock matrix commutes
@@ -377,8 +378,8 @@ mod tests {
     #[test]
     fn exact_routes_end_at_the_exact_wave_function() {
         let mut wrong = Vec::new();
-        for (title, text) in CASES {
-            let request = crate::input::parse(text).unwrap();
+        for (title, model, state, atoms) in CASES {
+            let request = crate::input::request_of(model, state, atoms);
             for edge in crate::edges().iter().filter(|e| e.output() == Kind::Scf || e.output() == Kind::Jk) {
                 let steering = Steering { force: vec![edge.id().into()], ..Steering::default() };
                 let edges = crate::edges();
@@ -420,7 +421,7 @@ mod tests {
         for case in std::env::var("ARGO_GRID_CASES").unwrap().split(',') {
             let (name, file) = case.split_once(':').unwrap();
             let text = std::fs::read_to_string(file).unwrap();
-            let request = crate::input::parse(&format!("hf/{name}\n{}", text.split_once('\n').unwrap().1)).unwrap();
+            let request = with_basis(&text, name);
             let mol = &request.molecule;
             let basis = crate::integrals::Basis::new(mol, name).unwrap();
             let edges = crate::edges();
@@ -463,7 +464,7 @@ mod tests {
         let file = dir.join("tight.nw");
         let sto = "H S\n  3.42525091  0.15432897\n  0.62391373  0.53532814\n  0.16885540  0.44463454\n";
         std::fs::write(&file, format!("{sto}H S\n  1e7  1.0\n")).unwrap();
-        let mut request = crate::input::parse("hf/sto-3g\n- energy\n0 1\nH 0 0 0\nH 0 0 0.74\n").unwrap();
+        let mut request = crate::input::request_of("hf/sto-3g", "0 1", "H 0 0 0\nH 0 0 0.74");
         request.basis = file.display().to_string();
         request.molecule.basis = request.basis.clone();
         let basis = request.given().unwrap().into_iter().find(|(k, _)| *k == Kind::Basis).unwrap().1.basis().clone();
@@ -486,7 +487,7 @@ mod tests {
     #[test]
     #[cfg_attr(not(feature = "slow-tests"), ignore = "slow")]
     fn refined_coarse_grids_keep_the_exact_energy() {
-        let text = std::fs::read_to_string("tests/perf/acenes/benzene-cc-pvtz-energy/argo.inp").unwrap();
+        let text = std::fs::read_to_string("tests/perf/acenes/benzene-cc-pvtz-energy/argo.toml").unwrap();
         let request = crate::input::parse(&text.replacen("cc-pvtz", "aug-cc-pvdz", 1)).unwrap();
         let exact = solve(&request, "hf.jk.direct").unwrap().energy;
         for route in ROUTES {
@@ -499,8 +500,8 @@ mod tests {
     /// those of an SCF on four-index integrals.
     #[test]
     fn derivatives_equal_those_of_four_index_scfs() {
-        for (title, text) in [CASES[0], CASES[2]] {
-            let request = crate::input::parse(text).unwrap();
+        for (title, model, state, atoms) in [CASES[0], CASES[2]] {
+            let request = crate::input::request_of(model, state, atoms);
             for target in [Kind::Gradient, Kind::Hessian] {
                 let exact = derivative(&request, "hf.jk.direct", target).unwrap();
                 for route in ROUTES {
@@ -542,8 +543,8 @@ mod tests {
     /// Estimated seconds of every SCF route (`hf.jk.direct` inside `hf.scf`) and the planner's choice,
     /// on 6 cores and 40 GB as the table above was measured.
     fn choice(directory: &str, basis: &str) -> (String, Vec<(String, f64)>) {
-        let text = std::fs::read_to_string(format!("tests/perf/{directory}/argo.inp")).unwrap();
-        let request = crate::input::parse(&format!("hf/{basis}\n{}", text.split_once('\n').unwrap().1)).unwrap();
+        let text = std::fs::read_to_string(format!("tests/perf/{directory}/argo.toml")).unwrap();
+        let request = with_basis(&text, basis);
         let given = request.given().unwrap();
         let shapes: Vec<_> = given.iter().map(|(k, v)| (*k, v.shape())).collect();
         let edges = crate::edges();
@@ -580,13 +581,16 @@ mod tests {
         assert!(wrong.is_empty(), "{wrong:#?}");
     }
 
-    const CASES: [(&str, &str); 3] = [
-        ("water", "hf/def2-svp\n0 1\nO 0 0 0.117\nH 0 0.757 -0.469\nH 0 -0.757 -0.469\n"),
+    /// Title, model, charge and multiplicity, atoms.
+    const CASES: [(&str, &str, &str, &str); 3] = [
+        ("water", "hf/def2-svp", "0 1", "O 0 0 0.117\nH 0 0.757 -0.469\nH 0 -0.757 -0.469\n"),
         (
             "methanol",
-            "hf/cc-pvdz\n0 1\nC -0.047 0.664 0\nO -0.047 -0.758 0\nH -1.093 0.969 0\nH 0.878 -1.046 0\nH 0.438 1.071 0.889\nH 0.438 1.071 -0.889\n",
+            "hf/cc-pvdz",
+            "0 1",
+            "C -0.047 0.664 0\nO -0.047 -0.758 0\nH -1.093 0.969 0\nH 0.878 -1.046 0\nH 0.438 1.071 0.889\nH 0.438 1.071 -0.889\n",
         ),
-        ("methyl", "hf/def2-svp\n0 2\nC 0 0 0\nH 0 1.079 0\nH 0.934 -0.539 0\nH -0.934 -0.539 0\n"),
+        ("methyl", "hf/def2-svp", "0 2", "C 0 0 0\nH 0 1.079 0\nH 0.934 -0.539 0\nH -0.934 -0.539 0\n"),
     ];
 
     fn commutator(r: &ScfResult, basis: &crate::integrals::Basis, s: &Mat<f64>, h: &Mat<f64>, x: &Mat<f64>) -> f64 {

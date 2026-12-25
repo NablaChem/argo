@@ -14,10 +14,9 @@ Angstrom; Psi4 reorients to the inertial frame, which does not change energies.
 
 ## Layout and conventions
 
-`<case>/argo.inp` has the format of `src/input/intent.md`: first line `<rhf|uhf|rohf>/<basis lowercase>`, then
-`charge multiplicity` and `Symbol x y z` (Angstrom). Ghost atoms (Psi4 `@Ne`) are written with an `@` prefix before the
+`<case>/argo.toml` is an argo input (`docs/index.md`). Ghost atoms (Psi4 `@Ne`) are written with an `@` prefix before the
 symbol; this is not yet part of the input language. Dummy atoms of z-matrices are removed. Where the basis is not a
-library basis the first line names `basis.nw`.
+library basis `basis` names `basis.nw`.
 
 `<case>/expected.json` has one JSON object per line and per reference value:
 `property` (`energy`, `nuclear_repulsion_energy`, `iterations`), `value`, `tolerance` (absolute, Eh = 10^-decimals of the
@@ -30,7 +29,7 @@ ECP, external charges, frozen/fractional occupations, level of approximation, ..
 Only exact-integral references are included: `scf_type` pk (or direct, out_of_core). Cases with `scf_type` df, cd,
 dfdirj+cosx or dfdirj+link, or without `scf_type` (Psi4's default is df), are not: their numbers carry the fitting error
 of Psi4's choice of auxiliary basis. Cartesian cases (6-31G*, 3-21G, ... in Psi4) name a basis ending in `:cart` in
-`argo.inp`. A user-defined basis is in `basis.nw` (argo's format, converted from the test's `basis.gbs` with every
+`argo.toml`. A user-defined basis is in `basis.nw` (argo's format, converted from the test's `basis.gbs` with every
 number kept).
 
 Cases: 33. Tests that compare an energy after a fixed number of iterations (partial
@@ -97,4 +96,4 @@ Out of scope reference or method:
 
 ## Geometry convention
 
-Coordinates in `argo.inp` are Ångström, multiplied by 0.529177210903 / 0.52917721067 (the Å per bohr of argo, CODATA 2018, over that of Psi4, CODATA 2014) so that argo's bohr geometry is the bohr geometry Psi4 used. Without it, nuclear repulsion energies differ by about 4e-10 of their value, above the 1e-9 tolerance of the tests.
+Coordinates in `argo.toml` are Ångström, multiplied by 0.529177210903 / 0.52917721067 (the Å per bohr of argo, CODATA 2018, over that of Psi4, CODATA 2014) so that argo's bohr geometry is the bohr geometry Psi4 used. Without it, nuclear repulsion energies differ by about 4e-10 of their value, above the 1e-9 tolerance of the tests.

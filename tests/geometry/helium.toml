@@ -1,0 +1,13 @@
+# constructed: one atom, nothing to optimize
+method = "hf"
+basis = "sto-3g"
+accuracy = "chemical"
+
+[optimize]
+
+[molecule]
+charge = 0
+multiplicity = 1
+xyz = """
+He     0.100000     0.200000     0.300000
+"""

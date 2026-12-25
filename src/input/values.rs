@@ -1,0 +1,298 @@
+//! The kinds of values in an input. A value that exists is valid.
+
+use super::field::{Field, NOT_YET, Reading, join, unknown};
+use super::syntax::{PROPERTIES, Property};
+use super::toml::{At, Node, Value};
+use super::{ANGSTROM_PER_BOHR, atomic_number};
+
+/// What a section can know that is read first: nothing.
+#[derive(Clone, Debug)]
+pub struct Nothing;
+
+/// What is known once the molecule is read.
+#[derive(Clone, Debug)]
+pub struct System {
+    /// None if the geometry could not be read: atoms are not checked then.
+    pub atoms: Option<usize>,
+}
+
+/// Implements [`Field`] for a value read from one number or text by `$read`.
+macro_rules! value {
+    ($type:ty, $expects:expr, $read:expr) => {
+        impl<C> Field<C> for $type {
+            fn read(node: &Node, key: &str, _: &C, r: &mut Reading) -> Option<Self> {
+                let read: fn(&Node, &mut Reading) -> Option<Result<Self, String>> = $read;
+                match read(node, r) {
+                    Some(Ok(value)) => Some(value),
+                    Some(Err(message)) => r.fail(node, key, message),
+                    None => r.wrong_type(node, key, $expects),
+                }
+            }
+
+            fn expects() -> String {
+                $expects.to_string()
+            }
+        }
+    };
+}
+
+fn finite(node: &Node) -> Option<Result<f64, String>> {
+    let x = match node.value {
+        Value::Integer(i) => i as f64,
+        Value::Float(x) => x,
+        _ => return None,
+    };
+    Some(if x.is_finite() { Ok(x) } else { Err("must be finite".into()) })
+}
+
+value!(i32, "an integer", |node, _| match node.value {
+    Value::Integer(i) => Some(i32::try_from(i).map_err(|_| format!("{i} is too large"))),
+    _ => None,
+});
+
+/// 2S + 1.
+#[derive(Clone, Copy, Debug)]
+pub struct Multiplicity(pub u32);
+
+value!(Multiplicity, "an integer from 1", |node, _| match node.value {
+    Value::Integer(i) => Some(match u32::try_from(i) {
+        Ok(m) if m > 0 => Ok(Multiplicity(m)),
+        _ => Err(format!("{i} is no multiplicity: 1 is a singlet, 2 a doublet, …")),
+    }),
+    _ => None,
+});
+
+/// A position along an axis (Å).
+#[derive(Clone, Copy, Debug)]
+pub struct Position(pub f64);
+
+value!(Position, "a number (Å)", |node, _| finite(node).map(|x| x.map(Position)));
+
+/// A distance (Å).
+#[derive(Clone, Copy, Debug)]
+pub struct Distance(pub f64);
+
+value!(Distance, "a positive number (Å)", |node, _| {
+    let positive = |x| if x > 0.0 { Ok(Distance(x)) } else { Err(format!("a distance is positive, not {x}")) };
+    finite(node).map(|x| x.and_then(positive))
+});
+
+/// A bond angle (degrees).
+#[derive(Clone, Copy, Debug)]
+pub struct Angle(pub f64);
+
+value!(Angle, "0 to 180 (degrees)", |node, _| {
+    let within = |x| match (0.0..=180.0).contains(&x) {
+        true => Ok(Angle(x)),
+        false => Err(format!("an angle is between 0 and 180 degrees, not {x}")),
+    };
+    finite(node).map(|x| x.and_then(within))
+});
+
+/// A torsion angle (degrees).
+#[derive(Clone, Copy, Debug)]
+pub struct Torsion(pub f64);
+
+value!(Torsion, "a number (degrees)", |node, _| finite(node).map(|x| x.map(Torsion)));
+
+/// The name of a basis set, or the path of a file with one; `:cart` at the end for Cartesian functions.
+#[derive(Clone, Debug)]
+pub struct Basis(pub String);
+
+value!(Basis, "the name of a basis set or a file ending in .nw", |node, r| {
+    use crate::integrals::{CARTESIAN, check_name, is_file};
+    let Value::Text(text, _) = &node.value else { return None };
+    let (name, cartesian) = match text.to_ascii_lowercase().strip_suffix(CARTESIAN) {
+        Some(name) => (&text[..name.len()], CARTESIAN),
+        None => (text.as_str(), ""),
+    };
+    // (Names of files keep their case.)
+    let name = if is_file(name) { r.directory.join(name).display().to_string() } else { name.to_ascii_lowercase() };
+    let name = format!("{name}{cartesian}");
+    Some(check_name(&name).map(|_| Basis(name)))
+});
+
+/// The atoms of a molecule: elements and positions (bohr).
+#[derive(Clone, Debug)]
+pub struct Xyz {
+    pub symbols: Vec<String>,
+    pub coords_bohr: Vec<[f64; 3]>,
+}
+
+/// Atoms closer than this (Å) are the same one given twice.
+const SAME: f64 = 1e-3;
+
+impl<C> Field<C> for Xyz {
+    fn read(node: &Node, key: &str, _: &C, r: &mut Reading) -> Option<Self> {
+        let Value::Text(text, first) = &node.value else {
+            return r.wrong_type(node, key, &<Self as Field<C>>::expects());
+        };
+        let name = text.trim();
+        if !name.contains('\n') && name.to_ascii_lowercase().ends_with(".xyz") {
+            let path = r.directory.join(name);
+            return match std::fs::read_to_string(&path) {
+                // Its lines are not those of the input: the messages name them.
+                Ok(text) => atoms(&text, |line, message| {
+                    r.problems.add(node.at, key, format!("{}, line {}: {message}", path.display(), line + 1))
+                }),
+                Err(e) => r.fail(node, key, format!("cannot read {}: {e}", path.display())),
+            };
+        }
+        atoms(text, |line, message| r.problems.add(At { line: first + line, column: 1 }, key, message))
+    }
+
+    fn expects() -> String {
+        "lines 'symbol x y z' (Å), or a file ending in .xyz".into()
+    }
+}
+
+/// Reads the lines of an XYZ file, with or without its first two (number of atoms, comment). Problems go to
+/// `report` with the number of the line, from 0.
+fn atoms(text: &str, mut report: impl FnMut(usize, String)) -> Option<Xyz> {
+    let mut lines = text.lines().enumerate().skip_while(|(_, l)| l.trim().is_empty()).peekable();
+    let count = lines.peek().and_then(|(_, l)| l.trim().parse::<usize>().ok());
+    if count.is_some() {
+        lines.nth(1);
+    }
+    let mut fine = true;
+    let mut xyz = Xyz { symbols: Vec::new(), coords_bohr: Vec::new() };
+    for (no, line) in lines.filter(|(_, l)| !l.trim().is_empty()) {
+        let words: Vec<&str> = line.split_whitespace().collect();
+        let numbers: Vec<f64> =
+            words[1..].iter().filter_map(|w| w.parse().ok()).filter(|x: &f64| x.is_finite()).collect();
+        if words.len() != 4 || numbers.len() != 3 {
+            report(no, format!("expected 'symbol x y z' (Å), not '{}'", line.trim()));
+            fine = false;
+            continue;
+        }
+        if atomic_number(words[0]).is_none() {
+            report(no, format!("unknown element '{}' (H to Xe are known)", words[0]));
+            fine = false;
+        }
+        let at = [numbers[0], numbers[1], numbers[2]].map(|x| x / ANGSTROM_PER_BOHR);
+        let near = |r: &[f64; 3]| (0..3).all(|k| (r[k] - at[k]).abs() < SAME / ANGSTROM_PER_BOHR);
+        if let Some(i) = xyz.coords_bohr.iter().position(near) {
+            report(no, format!("this atom ({}) is where atom {i} is", xyz.symbols.len()));
+            fine = false;
+        }
+        xyz.symbols.push(words[0].to_string());
+        xyz.coords_bohr.push(at);
+    }
+    let found = xyz.symbols.len();
+    if fine && found == 0 {
+        report(0, "no atoms".into());
+        return None;
+    }
+    if let Some(n) = count.filter(|n| fine && *n != found) {
+        report(0, format!("{n} atoms announced, {found} found"));
+        return None;
+    }
+    fine.then_some(xyz)
+}
+
+/// The index of an atom that exists.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Atom(pub usize);
+
+impl Field<System> for Atom {
+    fn read(node: &Node, key: &str, known: &System, r: &mut Reading) -> Option<Self> {
+        let Value::Integer(i) = node.value else {
+            return r.wrong_type(node, key, &Self::expects());
+        };
+        match (usize::try_from(i), known.atoms) {
+            (Ok(i), Some(n)) if i >= n => {
+                r.fail(node, key, format!("there is no atom {i}: the molecule has atoms 0 to {}", n - 1))
+            }
+            (Ok(i), _) => Some(Atom(i)),
+            (Err(_), _) => r.fail(node, key, format!("there is no atom {i}: atoms count from 0")),
+        }
+    }
+
+    fn expects() -> String {
+        "the index of an atom, from 0".into()
+    }
+}
+
+/// `N` different atoms.
+#[derive(Clone, Copy, Debug)]
+pub struct Atoms<const N: usize>(pub [usize; N]);
+
+impl<const N: usize> Field<System> for Atoms<N> {
+    fn read(node: &Node, key: &str, known: &System, r: &mut Reading) -> Option<Self> {
+        let atoms = Vec::<Atom>::read(node, key, known, r)?;
+        if let Some((_, a)) = atoms.iter().enumerate().find(|(k, a)| atoms[..*k].contains(a)) {
+            return r.fail(node, key, format!("atom {} given twice", a.0));
+        }
+        let found = atoms.len();
+        let atoms: Result<[Atom; N], _> = atoms.try_into();
+        match atoms {
+            Ok(atoms) => Some(Atoms(atoms.map(|a| a.0))),
+            Err(_) => r.fail(node, key, format!("expected {N} atoms, not {found}")),
+        }
+    }
+
+    fn expects() -> String {
+        format!("a list of {N} atoms, from 0")
+    }
+}
+
+/// The table of requested properties, in the order given.
+#[derive(Clone, Debug, Default)]
+pub struct Requested(pub Vec<&'static Property>);
+
+impl<C> Field<C> for Requested {
+    fn read(node: &Node, key: &str, _: &C, r: &mut Reading) -> Option<Self> {
+        let Value::Table(table) = &node.value else {
+            return r.wrong_type(node, key, &<Self as Field<C>>::expects());
+        };
+        let mut found = Vec::new();
+        for e in &table.entries {
+            let key = join(key, &e.key);
+            let flavours: Vec<&'static Property> = PROPERTIES.iter().filter(|p| p.name == e.key).collect();
+            match &e.node.value {
+                _ if flavours.is_empty() => {
+                    let mut names: Vec<&str> = PROPERTIES.iter().map(|p| p.name).collect();
+                    names.dedup();
+                    r.problems.add(e.at, &key, unknown("property", &e.key, &names));
+                }
+                // The first flavour is the default.
+                Value::Boolean(true) => found.extend(available(flavours[0], &e.node, &key, r)),
+                Value::Table(t) if flavours[0].flavour.is_some() && !t.entries.is_empty() => {
+                    for f in &t.entries {
+                        let key = join(&key, &f.key);
+                        match (flavours.iter().find(|p| p.flavour == Some(&f.key)), &f.node.value) {
+                            (Some(p), Value::Boolean(true)) => found.extend(available(p, &f.node, &key, r)),
+                            // (Its parameters are not known yet.)
+                            (Some(p), Value::Table(_)) if p.target.is_none() => {
+                                r.problems.add(f.at, &key, NOT_YET);
+                            }
+                            (Some(_), _) => r.problems.add(f.node.at, &key, TRUE),
+                            (None, _) => {
+                                let known: Vec<&str> = flavours.iter().filter_map(|p| p.flavour).collect();
+                                r.problems.add(f.at, &key, unknown("flavour", &f.key, &known));
+                            }
+                        }
+                    }
+                }
+                Value::Table(t) if flavours[0].target.is_none() && !t.entries.is_empty() => {
+                    r.problems.add(e.at, &key, NOT_YET)
+                }
+                _ => r.problems.add(e.node.at, &key, TRUE),
+            }
+        }
+        Some(Requested(found))
+    }
+
+    fn expects() -> String {
+        "a table 'name = true'".into()
+    }
+}
+
+const TRUE: &str = "expected true (leave out what is not wanted)";
+
+fn available(p: &'static Property, node: &Node, key: &str, r: &mut Reading) -> Option<&'static Property> {
+    if p.target.is_none() {
+        return r.fail(node, key, NOT_YET);
+    }
+    Some(p)
+}

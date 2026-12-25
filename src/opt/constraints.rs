@@ -140,7 +140,7 @@ pub fn settle(constraints: &[Constraint], x: &[f64]) -> Result<Vec<Constraint>, 
             Internal::Component(..) => return Err("constraints: a position has the components x, y and z".into()),
         };
         if let Some(i) = atoms.iter().find(|&&i| i >= n) {
-            return Err(format!("constraints: there is no atom {}, only {n}", i + 1));
+            return Err(format!("constraints: there is no atom {i}, only {n}"));
         }
         if (1..atoms.len()).any(|a| atoms[..a].contains(&atoms[a])) {
             return Err(format!("constraints: an atom appears twice in {:?}", c.what));

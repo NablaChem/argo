@@ -561,7 +561,7 @@ mod tests {
     fn coulomb_equals_the_four_index_build() {
         rayon::ThreadPoolBuilder::new().num_threads(4).build().unwrap().install(|| {
             for name in ["sto-3g", "6-31g*:cart", "cc-pvdz", "def2-tzvp", "cc-pvtz", "cc-pvqz"] {
-                let mol = crate::input::parse(&format!("hf/{name}\n- energy\n0 1\n{WATER}")).unwrap().molecule;
+                let mol = crate::input::request_of(&format!("hf/{name}"), "0 1", WATER).molecule;
                 let basis = Basis::new(&mol, name).unwrap();
                 let d = matrix(basis.nbf);
                 let (exact, _) = exact_jk(&basis, &d);
@@ -584,8 +584,7 @@ mod tests {
         for case in std::env::var("ARGO_J_CASES").unwrap().split(',') {
             let (name, file) = case.rsplit_once(':').unwrap();
             let text = std::fs::read_to_string(file).unwrap();
-            let mol =
-                crate::input::parse(&format!("hf/{name}\n{}", text.split_once('\n').unwrap().1)).unwrap().molecule;
+            let mol = crate::input::with_basis(&text, name).molecule;
             let basis = Basis::new(&mol, name).unwrap();
             let d = crate::hf::sad_density(&mol, &basis);
             for threads in [6, 1] {

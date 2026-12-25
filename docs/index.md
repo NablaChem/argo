@@ -1,0 +1,266 @@
+<!-- made by `argo docs` (`make docs`): do not edit -->
+
+# argo 0.1.0
+
+An input says which model, which molecule and which properties; argo decides how to compute them.
+
+## Commands
+
+```
+usage: argo run <input.toml> <result.json> [limits]    compute
+       argo check <input.toml> [limits]                everything that is wrong with the input; computes nothing
+       argo estimate <input.toml> [limits]             the expected time, memory and disk of the plan
+       argo plan [input.toml] [limits]                 the plan as Graphviz text (without input: every algorithm)
+       argo docs                                       the manual of this version as Markdown
+limits: --max-memory <size>  (default 75% of physical memory; sizes such as 2GB, 512MB)
+        --max-disk <size>    scratch space in the current directory (default: free space less 1 GB; 0: none)
+        --max-cores <n>      (default: every core)
+```
+
+`argo check` prints one line per problem, `file:line:column: field: message`, and exits with status 1 if there is one. `argo run` checks in the same way first.
+
+## Input
+
+A [TOML](https://toml.io) file. The order of the sections does not matter. Atoms count from 0. Lengths are in Å, angles in degrees. Fields that argo does not know are errors.
+
+```toml
+method = "hf"
+basis = "cc-pvdz"
+
+[optimize]                       # leave out to keep the geometry as given
+distances = [{ atoms = [0, 1], value = 0.98 }]
+
+[properties]                     # the energy is always computed
+forces = true
+orbital_energies = true
+
+[molecule]
+xyz = """
+O   0.000000   0.000000   0.117300
+H   0.000000   0.757200  -0.469200
+H   0.000000  -0.757200  -0.469200
+"""
+```
+
+| Field | Value | Default | Meaning |
+|---|---|---|---|
+| `method` | `"hf"` or `"rhf"` or `"uhf"` or `"rohf"` | required | The model of the electrons. |
+| `basis` | the name of a basis set or a file ending in .nw | required | The basis set. Append `:cart` for Cartesian functions. Files are found from the input. |
+| `accuracy` | `"screening"` or `"chemical"` or `"spectroscopic"` | `"chemical"` | How accurate the results have to be. Every threshold follows from it. |
+| `molecule` | a section | required | The molecule. |
+| `optimize` | a section | none | Moves the atoms first. The properties are then those of the final geometry. |
+| `properties` | a table 'name = true' | none | What to compute besides the energy. |
+
+`method`:
+
+- `"hf"`: Hartree-Fock: restricted for closed shells, unrestricted for open ones
+- `"rhf"`: restricted Hartree-Fock, open-shell (ROHF) where the multiplicity asks for it
+- `"uhf"`: unrestricted Hartree-Fock, also for closed shells
+- `"rohf"`: the same as `rhf`
+
+`accuracy`:
+
+- `"screening"`: to rank many candidates quickly
+- `"chemical"`: for reaction and conformer energies
+- `"spectroscopic"`: tight, for frequencies and spectra
+
+### `[molecule]`
+
+| Field | Value | Default | Meaning |
+|---|---|---|---|
+| `xyz` | lines 'symbol x y z' (Å), or a file ending in .xyz | required | The atoms, one per line, or an XYZ file, found from the input. The first two lines of an XYZ file (number of atoms, comment) can be left out here. |
+| `charge` | an integer | `0` | The total charge. |
+| `multiplicity` | an integer from 1 | the lowest possible: 1 or 2 | 2S + 1: 1 is a singlet, 2 a doublet, 3 a triplet. |
+
+### `[optimize]`
+
+| Field | Value | Default | Meaning |
+|---|---|---|---|
+| `target` | `"minimum"` | `"minimum"` | What to look for. |
+| `convergence` | `"loose"` or `"tight"` or `"verytight"` | `"tight"` | How well the geometry has to be converged. |
+| `fixed_atoms` | a list, each the index of an atom, from 0 | `[]` | Atoms that stay where they are. |
+| `positions` | a list, each a table with atom, axis, value | `[]` | Positions of atoms along an axis. |
+| `distances` | a list, each a table with atoms, value | `[]` | Distances between two atoms. |
+| `angles` | a list, each a table with atoms, value | `[]` | Angles i-j-k at atom j. |
+| `dihedrals` | a list, each a table with atoms, value | `[]` | Torsion angles i-j-k-l about the bond j-k. |
+
+`target`:
+
+- `"minimum"`: the nearest minimum of the energy
+- `"transition_state"`: the nearest saddle point of first order (not available yet)
+- `"reaction_path"`: the path of least energy to a product (not available yet)
+
+`convergence`:
+
+- `"loose"`: for screening
+- `"tight"`: the usual choice
+- `"verytight"`: before a Hessian
+
+### `[[optimize.positions]]`
+
+| Field | Value | Default | Meaning |
+|---|---|---|---|
+| `atom` | the index of an atom, from 0 | required | The atom. |
+| `axis` | `"x"` or `"y"` or `"z"` | required | The axis. |
+| `value` | a number (Å) | the present one | Where to move it. |
+
+### `[[optimize.distances]]`
+
+| Field | Value | Default | Meaning |
+|---|---|---|---|
+| `atoms` | a list of 2 atoms, from 0 | required | The two atoms. |
+| `value` | a positive number (Å) | the present one | The distance to go to. |
+
+### `[[optimize.angles]]`
+
+| Field | Value | Default | Meaning |
+|---|---|---|---|
+| `atoms` | a list of 3 atoms, from 0 | required | The three atoms. |
+| `value` | 0 to 180 (degrees) | the present one | The angle to go to. |
+
+### `[[optimize.dihedrals]]`
+
+| Field | Value | Default | Meaning |
+|---|---|---|---|
+| `atoms` | a list of 4 atoms, from 0 | required | The four atoms. |
+| `value` | a number (degrees) | the present one | The torsion angle to go to. |
+
+### `[properties]`
+
+Each is requested with `name = true`. Where there are several flavours, `name = true` takes the default one, and `name.flavour = true` a certain one.
+
+| Property | Meaning | |
+|---|---|---|
+| `energy` | Total energy and its parts. Always computed, asked for or not. |  |
+| `forces` | Forces on the atoms. |  |
+| `hessian` | Second derivatives of the energy with respect to the positions. |  |
+| `orbital_energies` | Energies of all orbitals. |  |
+| `dipole` | Dipole moment. | not available yet |
+| `quadrupole` | Quadrupole moment. | not available yet |
+| `polarizability.static` | Polarizability at frequency zero. | default, not available yet |
+| `polarizability.dynamic` | Polarizability at given wavelengths. | not available yet |
+| `hyperpolarizability` | First hyperpolarizability at frequency zero. | not available yet |
+| `ir_spectrum.harmonic` | Vibrational frequencies and infrared intensities. | default, not available yet |
+| `ir_spectrum.anharmonic` | The same with anharmonic corrections. | not available yet |
+| `raman_spectrum` | Raman activities. | not available yet |
+| `thermochemistry` | Enthalpy, entropy and free energy. | not available yet |
+| `nmr.shieldings` | NMR shieldings of all nuclei. | default, not available yet |
+| `nmr.couplings` | Spin-spin couplings of all nuclei. | not available yet |
+| `atomic_charges.hirshfeld` | Hirshfeld charges. | default, not available yet |
+| `atomic_charges.mulliken` | Mulliken charges. | not available yet |
+| `bond_orders.mayer` | Mayer bond orders. | default, not available yet |
+| `bond_orders.wiberg` | Wiberg bond orders. | not available yet |
+| `electrostatic_potential` | Electrostatic potential at given points. | not available yet |
+| `electric_field_gradients` | Electric field gradients at all nuclei. | not available yet |
+| `magnetizability` | Magnetizability. | not available yet |
+
+### Not available yet
+
+| Field | Meaning |
+|---|---|
+| `excited_states` | a section: method, number of states, and their properties |
+| `optimize.state` | the excited state whose geometry to optimize |
+| `optimize.product` | the end of a reaction path |
+
+### Basis sets
+
+`sto-3g`, `3-21g`, `6-31g`, `6-31g*`, `6-31g**`, `6-31+g*`, `6-31++g**`, `dz`, `cc-pvdz`, `cc-pvdz-dk`, `cc-pvtz`, `cc-pvqz`, `aug-cc-pvdz`, `def2-svp`, `def2-tzvp`, `def2-tzvpp`, `def2-universal-jkfit`.
+
+A file (`.nw`) has a line `Element L` per shell, such as `O S`, each followed by lines `exponent coefficient`.
+
+## Result
+
+`argo run water.toml water.json` writes
+
+- `water.json`: the summary, whose fields are below;
+- `water.npz`: the arrays, for `numpy.load`, and `events.jsonl`, the log of what argo decided on the way, one JSON object per line with `time_s`, `event` and `message`;
+- `water.xyz`: with `[optimize]`, every geometry on the way.
+
+All are written at the start, after every step of an optimization, and at the end.
+
+```sh
+jq .status water.json
+jq .properties.energy.value water.json
+python -c 'import numpy; print(numpy.load("water.npz")["forces"])'
+unzip -p water.npz events.jsonl | jq .message
+```
+
+### Summary
+
+`[]` is any item of a list, `*` the name of an array. Fields that do not apply are missing.
+
+| Field | Unit | Meaning |
+|---|---|---|
+| `status` |  | `running`, `converged` or `failed`. Look here first. |
+| `errors[]` |  | why it failed; empty if it did not |
+| `warnings[]` |  | what may be wrong with the result |
+| `recommendations[]` |  | what to do better next time |
+| `version` |  | version of argo |
+| `wall_s` | s | time taken so far |
+| `input.method` |  | as asked for |
+| `input.basis` |  | as asked for |
+| `input.accuracy` |  | as asked for, or the default |
+| `input.charge` |  | total charge |
+| `input.multiplicity` |  | 2S + 1 |
+| `input.assumed[]` |  | fields that were not given and whose default is a guess |
+| `limits.memory_bytes` | byte | memory argo plans with |
+| `limits.disk_bytes` | byte | disk space argo plans with |
+| `limits.cores` |  | threads |
+| `system.atoms` |  | number of atoms |
+| `system.electrons` |  | number of electrons |
+| `system.basis_functions` |  | size of the basis set |
+| `scf.reference` |  | `rhf`, `uhf` or `rohf`: what was solved |
+| `scf.energy_model` |  | `exact` integrals, `fitted` or `seminumerical` ones |
+| `scf.iterations` |  | iterations of the last SCF |
+| `scf.alpha_electrons` |  | electrons of the majority spin |
+| `scf.beta_electrons` |  | electrons of the other spin |
+| `scf.s_squared` |  | expectation value of S²; for open shells |
+| `properties.energy.value` | hartree | total energy |
+| `properties.energy.unit` |  | unit of the numbers here |
+| `properties.energy.one_electron` | hartree | kinetic energy and attraction to the nuclei |
+| `properties.energy.two_electron` | hartree | Coulomb and exchange energy |
+| `properties.energy.nuclear_repulsion` | hartree | repulsion of the nuclei |
+| `properties.forces.array` |  | name of the array |
+| `properties.forces.unit` |  | unit of the numbers here |
+| `properties.forces.largest` | hartree/bohr | largest component of all forces |
+| `properties.hessian.array` |  | name of the array |
+| `properties.hessian.unit` |  | unit of the array |
+| `properties.orbital_energies.array` |  | name of the array; with `_beta` added for the β orbitals of UHF |
+| `properties.orbital_energies.unit` |  | unit of the numbers here |
+| `properties.orbital_energies.highest_occupied` | hartree | of either spin |
+| `properties.orbital_energies.lowest_unoccupied` | hartree | of either spin; `null` if all are occupied |
+| `optimization.target` |  | as asked for |
+| `optimization.convergence` |  | as asked for, or the default |
+| `optimization.geometries` |  | geometries computed so far, without those of the check |
+| `optimization.energy` | hartree | energy of the last geometry; at the end that of the best one |
+| `optimization.largest_gradient` | hartree/bohr | largest component there |
+| `optimization.geometries_of_check` |  | geometries computed to tell a minimum from a saddle point |
+| `optimization.stationary_point` |  | `minimum`, or what else it ended at; `null` if it was not checked |
+| `optimization.lowest_curvature` | hartree/bohr² | lowest curvature found by the check, or `null` |
+| `optimization.saddle_points_left` |  | saddle points it came to and left |
+| `optimization.scf_iterations` |  | SCF iterations of all geometries |
+| `optimization.coordinates` |  | the coordinates it ended in: `internal` or `cartesian` |
+| `optimization.broken_bonds[][]` |  | pairs of atoms bonded only at the start |
+| `optimization.formed_bonds[][]` |  | pairs of atoms bonded only at the end |
+| `optimization.constraints[].coordinate` |  | `distance`, `angle`, `dihedral`, `x`, `y` or `z` |
+| `optimization.constraints[].atoms[]` |  | its atoms, from 0 |
+| `optimization.constraints[].value` | Å or degree | value at the end |
+| `optimization.constraints[].force` | hartree per bohr or radian | slope of the energy along it |
+| `array_file` |  | name of the file with the arrays |
+| `arrays.*.shape[]` |  | its dimensions |
+| `arrays.*.unit` |  | its unit |
+| `arrays.*.about` |  | what it is |
+
+### Arrays
+
+| Array | Dimensions | Unit | Meaning |
+|---|---|---|---|
+| `forces` | atoms, 3 | hartree/bohr | forces on the atoms |
+| `hessian` | 3 atoms, 3 atoms | hartree/bohr² | second derivatives; x, y, z of atom 0, then of atom 1, … |
+| `orbital_energies` | orbitals | hartree | energies of the orbitals, ascending; those of α electrons for UHF |
+| `orbital_energies_beta` | orbitals | hartree | energies of the orbitals of β electrons; for UHF |
+| `atomic_numbers` | atoms |  | the elements, with [optimize] |
+| `positions` | atoms, 3 | Å | the last geometry, with [optimize]; at the end the best one |
+| `trajectory_positions` | geometries, atoms, 3 | Å | every geometry on the way, with [optimize] |
+| `trajectory_energies` | geometries | hartree | their energies |
+| `trajectory_forces` | geometries, atoms, 3 | hartree/bohr | their forces |

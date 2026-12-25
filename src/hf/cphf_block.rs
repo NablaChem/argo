@@ -241,7 +241,7 @@ mod tests {
     const H2: &str = "H 0 0 0\nH 0.1 0.2 0.8\n";
 
     fn hessian(state: &str, xyz: &str, reference: Reference, accuracy: Accuracy, force: &[&str]) -> Mat<f64> {
-        let request = crate::input::parse(&format!("hf/6-31g\n{state}\n{xyz}")).unwrap();
+        let request = crate::input::request_of("hf/6-31g", state, xyz);
         let route = Route { reference: Some(reference), force, fitting: true, ..Route::at(accuracy) };
         let solution = route.solve(&request, Kind::Hessian).expect("no such plan").unwrap();
         let Value::Hessian { hessian, .. } = solution.value else { panic!() };
@@ -288,7 +288,7 @@ mod tests {
     /// again, however long the iterations go on (conjugate gradients in the same block do grow).
     #[test]
     fn noise_in_the_response_does_not_make_the_residual_grow() {
-        let request = crate::input::parse(&format!("hf/6-31g\n0 1\n{WATER}")).unwrap();
+        let request = crate::input::request_of("hf/6-31g", "0 1", WATER);
         let (r, _) = Route::at(Accuracy::Spectroscopic).scf(&request);
         let o = Orbitals::of(&r);
         let (nmo, no) = (r.mo_coeff.ncols(), r.nocc);

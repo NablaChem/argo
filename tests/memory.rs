@@ -119,7 +119,7 @@ fn alkane(k: usize, basis: &str, method: &str, radical: bool) -> Request {
     }
     let geometry: String = atoms.iter().map(|(s, x, y, z)| format!("{s} {x} {y} {z}\n")).collect();
     let state = if radical { "0 2" } else { "0 1" };
-    argo::input::parse(&format!("{method}/{basis}\n- energy\n{state}\n{geometry}")).unwrap()
+    argo::input::request_of(&format!("{method}/{basis}"), state, &geometry)
 }
 
 /// All cores write into one set of ∂S and ∂h: no core has a copy.
@@ -145,7 +145,7 @@ fn one_electron_derivatives(failures: &mut Vec<String>) {
 
 /// Naphthalene: its gap is small enough for a stability analysis.
 fn naphthalene(basis: &str) -> Request {
-    let text = include_str!("perf/acenes/naphthalene-cc-pvtz-energy/argo.inp");
+    let text = include_str!("perf/acenes/naphthalene-cc-pvtz-energy/argo.toml");
     argo::input::parse(&text.replace("cc-pvtz", basis)).unwrap()
 }
 

@@ -1,143 +1,127 @@
-//! Input format behaviour pinned by tests (see `intent.md` and docs/specs.md, rule 15).
+//! What the input means, and what is said about wrong ones (see `intent.md` and docs/specs.md, law 15).
 
 use super::*;
-use crate::opt::Internal;
-use crate::planner::Accuracy;
+use crate::manual::markdown;
 
-const WATER: &str = "\
-hf/cc-pvdz spectroscopic
-- energy
-- ir_spectrum.harmonic
-0 1
-O   0.000000   0.000000   0.117300
-H   0.000000   0.757200  -0.469200
-H   0.000000  -0.757200  -0.469200
-";
-
-fn err(text: &str) -> String {
-    parse(text).unwrap_err()
+/// An input with these lines instead of `forces = true`.
+fn with(lines: &str) -> String {
+    format!(
+        "method = \"hf\"\nbasis = \"sto-3g\"\n{lines}\n[molecule]\nxyz = \"\"\"\n\
+         H 0.9 0.8 0.4\nO 0 0.7 0\nO 0 -0.7 0\nH -0.9 -0.8 0.4\n\"\"\"\n"
+    )
 }
 
-#[test]
-fn full_example() {
-    let r = parse(WATER).unwrap();
-    assert_eq!(r.method, "hf");
-    assert_eq!(r.basis, "cc-pvdz");
-    assert_eq!(r.accuracy, Accuracy::Spectroscopic);
-    assert_eq!(
-        r.properties,
-        [
-            Property { name: "energy".into(), flavor: None },
-            Property { name: "ir_spectrum".into(), flavor: Some("harmonic".into()) },
-        ]
-    );
-    assert_eq!(r.molecule.symbols, ["O", "H", "H"]);
-    assert_eq!((r.molecule.charge, r.molecule.multiplicity), (0, 1));
-    assert_eq!(r.molecule.nelec(), 10);
-}
-
-#[test]
-fn first_line_is_method_slash_basis_then_accuracy() {
-    for (word, acc) in [
-        ("spectroscopic", Accuracy::Spectroscopic),
-        ("chemical", Accuracy::Chemical),
-        ("screening", Accuracy::Screening),
-    ] {
-        let r = parse(&format!("hf/sto-3g {word}\n- energy\n0 1\nH 0 0 0\nH 0 0 0.74\n")).unwrap();
-        assert_eq!(r.accuracy, acc);
+/// Every problem as `line:column: key: message`.
+fn problems(text: &str) -> Vec<String> {
+    match parse(text) {
+        Ok(_) => Vec::new(),
+        Err(p) => p.lines("").iter().map(|l| l.trim_start_matches(':').to_string()).collect(),
     }
-    assert!(err("hf/sto-3g sloppy\n- energy\n0 1\nH 0 0 0\nH 0 0 0.74\n").contains("unknown accuracy"));
-    assert!(err("hf sto-3g\n- energy\n0 1\nH 0 0 0\nH 0 0 0.74\n").contains("method/basis"));
-    assert!(err("ccsdx/sto-3g\n- energy\n0 1\nH 0 0 0\nH 0 0 0.74\n").contains("unknown method"));
-    assert!(err("hf/\n- energy\n0 1\nH 0 0 0\nH 0 0 0.74\n").contains("missing basis"));
+}
+
+/// The only problem of an input.
+fn problem(text: &str) -> String {
+    let all = problems(text);
+    assert_eq!(all.len(), 1, "{all:#?}\nin\n{text}");
+    all[0].clone()
+}
+
+fn names(r: &Request) -> Vec<&'static str> {
+    r.properties.iter().map(|p| p.name).collect()
 }
 
 #[test]
-fn accuracy_defaults_to_chemical() {
-    let r = parse("hf/sto-3g\n- energy\n0 1\nH 0 0 0\nH 0 0 0.74\n").unwrap();
-    assert_eq!(r.accuracy, Accuracy::Chemical);
+fn the_example_of_the_documentation() {
+    let r = parse(EXAMPLE).unwrap();
+    assert_eq!((r.method.as_str(), r.basis.as_str(), r.accuracy), ("hf", "cc-pvdz", Accuracy::Chemical));
+    assert_eq!(names(&r), ["energy", "forces", "orbital_energies"]);
+    assert_eq!(r.targets(), [Kind::Scf, Kind::Gradient]);
+    assert_eq!(r.molecule.symbols, ["O", "H", "H"]);
+    assert_eq!((r.molecule.charge, r.molecule.multiplicity, r.molecule.nelec()), (0, 1, 10));
+    assert_eq!(r.assumed, ["molecule.charge", "molecule.multiplicity"]);
+    let target = Some(0.98 / ANGSTROM_PER_BOHR);
+    let constraints = vec![Constraint { what: Internal::Distance(0, 1), target }];
+    assert_eq!(r.geometry, Some(Geometry { convergence: Convergence::Tight, constraints }));
 }
 
 #[test]
-fn properties_are_dash_space_lines_with_optional_flavor() {
-    let r = parse("hf/sto-3g\n- ir_spectrum\n- energy\n0 1\nH 0 0 0\nH 0 0 0.74\n").unwrap();
-    assert_eq!(r.properties[0], Property { name: "ir_spectrum".into(), flavor: None });
-    assert_eq!(r.properties.len(), 2);
-    assert!(err("hf/sto-3g\n- dipole\n0 1\nH 0 0 0\n").contains("unknown property"));
-    assert!(err("hf/sto-3g\n- ir_spectrum.quartic\n0 1\nH 0 0 0\n").contains("unknown flavor"));
-    assert!(err("hf/sto-3g\n- energy.harmonic\n0 1\nH 0 0 0\n").contains("no flavors"));
-    assert!(err("hf/sto-3g\n- energy\n- energy\n0 1\nH 0 0 0\n").contains("twice"));
+fn the_energy_is_always_computed_and_first() {
+    for (lines, expected) in [
+        ("", &["energy"][..]),
+        ("properties.energy = true", &["energy"]),
+        ("properties = { hessian = true, energy = true }", &["energy", "hessian"]),
+    ] {
+        assert_eq!(names(&parse(&with(lines)).unwrap()), expected, "{lines}");
+    }
 }
 
 #[test]
-fn energy_is_always_computed() {
-    let none = parse("hf/sto-3g\n0 1\nH 0 0 0\nH 0 0 0.74\n").unwrap();
-    assert_eq!(none.properties, [Property { name: "energy".into(), flavor: None }]);
-    let other = parse("hf/sto-3g\n- ir_spectrum\n0 1\nH 0 0 0\nH 0 0 0.74\n").unwrap();
-    assert_eq!(other.properties[0].name, "energy");
-    assert_eq!(other.properties[1].name, "ir_spectrum");
-    let explicit = parse("hf/sto-3g\n- energy\n0 1\nH 0 0 0\nH 0 0 0.74\n").unwrap();
-    assert_eq!(explicit.properties.len(), 1);
+fn accuracy_and_method_by_name() {
+    for (name, accuracy) in [
+        ("screening", Accuracy::Screening),
+        ("chemical", Accuracy::Chemical),
+        ("spectroscopic", Accuracy::Spectroscopic),
+    ] {
+        assert_eq!(parse(&with(&format!("accuracy = \"{name}\""))).unwrap().accuracy, accuracy);
+    }
+    assert!(problem(&with("accuracy = \"sloppy\"")).contains("known: screening, chemical, spectroscopic"));
+    let method = |m: &str| with("").replace("\"hf\"", m);
+    assert_eq!(parse(&method("\"UHF\"")).unwrap().molecule.reference, Reference::Unrestricted);
+    assert!(problem(&method("\"uhff\"")).contains("did you mean 'uhf'?"));
+    assert!(problem(&method("1")).contains("method: expected \"hf\" or"));
+}
+
+/// What is left out gets the documented default: writing it out changes nothing.
+#[test]
+fn documented_defaults_are_the_real_ones() {
+    let explicit = "accuracy = \"chemical\"\n[optimize]\ntarget = \"minimum\"\nconvergence = \"tight\"\n\
+                    fixed_atoms = []\npositions = []\ndistances = []\nangles = []\ndihedrals = []\n";
+    let (a, b) = (parse(&with(explicit)).unwrap(), parse(&with("[optimize]")).unwrap());
+    assert_eq!((a.accuracy, a.geometry), (b.accuracy, b.geometry));
+    fn check(fields: &[field::About], text: &str) {
+        for f in fields.iter().filter(|f| f.default.is_some_and(|d| d.starts_with(['"', '[']))) {
+            let line = format!("{} = {}", f.name, f.default.unwrap());
+            assert!(text.contains(&line), "{line}");
+        }
+        fields.iter().for_each(|f| check(&f.fields, text));
+    }
+    check(&fields(), explicit);
 }
 
 #[test]
-fn dash_without_space_is_a_helpful_error() {
-    assert!(err("hf/sto-3g\n-energy\n0 1\nH 0 0 0\n").contains("dash, space"));
+fn charge_and_multiplicity_are_assumed_if_not_given_and_checked_if_so() {
+    let oh = |lines: &str| {
+        format!("method = \"hf\"\nbasis = \"sto-3g\"\n[molecule]\n{lines}\nxyz = \"\"\"\nO 0 0 0\nH 0 0 0.97\"\"\"\n")
+    };
+    for (lines, charge, multiplicity, assumed) in [
+        ("", 0, 2, &["molecule.charge", "molecule.multiplicity"][..]),
+        ("charge = -1", -1, 1, &["molecule.multiplicity"]),
+        ("multiplicity = 4", 0, 4, &["molecule.charge"]),
+        ("charge = -1\nmultiplicity = 3", -1, 3, &[]),
+    ] {
+        let r = parse(&oh(lines)).unwrap();
+        assert_eq!((r.molecule.charge, r.molecule.multiplicity), (charge, multiplicity), "{lines}");
+        assert_eq!(r.assumed, assumed, "{lines}");
+    }
+    let e = problem(&oh("multiplicity = 1"));
+    assert!(e.starts_with("4:16: molecule.multiplicity: multiplicity 1 impossible with 9 electrons"), "{e}");
+    let e = problem(&oh("charge = 10"));
+    assert!(e.starts_with("4:10: molecule.charge: charge 10 leaves -1 electrons"), "{e}");
+    assert!(problem(&oh("multiplicity = 0")).contains("0 is no multiplicity"));
+    assert!(problem(&oh("charge = 0.5")).contains("molecule.charge: expected an integer, not a number"));
 }
 
 #[test]
-fn negative_charge_is_not_a_property() {
-    // OH⁻: charge −1 starts with a dash but is the charge line.
-    let r = parse("hf/sto-3g\n- energy\n-1 1\nO 0 0 0\nH 0 0 0.97\n").unwrap();
-    assert_eq!((r.molecule.charge, r.molecule.multiplicity), (-1, 1));
-    assert_eq!(r.molecule.nelec(), 10);
-}
-
-#[test]
-fn geometry_starts_with_charge_then_multiplicity() {
-    // Charge first, then multiplicity: H2O⁺ is a doublet.
-    let r = parse("hf/sto-3g\n- energy\n1 2\nO 0 0 0\nH 0 0.76 0.59\nH 0 -0.76 0.59\n").unwrap();
-    assert_eq!((r.molecule.charge, r.molecule.multiplicity), (1, 2));
-    // The second number is the multiplicity, so 0 is impossible.
-    assert!(err("hf/sto-3g\n- energy\n2 0\nO 0 0 0\n").contains("multiplicity"));
-    assert!(err("hf/sto-3g\n- energy\n0\nH 0 0 0\n").contains("charge multiplicity"));
-    assert!(err("hf/sto-3g\n- energy\n0 1\n").contains("no atoms"));
-    assert!(err("hf/sto-3g\n- energy\n").contains("no geometry"));
-}
-
-#[test]
-fn coordinates_are_in_angstrom() {
-    let r = parse("hf/sto-3g\n- energy\n0 1\nH 0 0 0\nH 0 0 0.529177210903\n").unwrap();
-    assert!((r.molecule.coords_bohr[1][2] - 1.0).abs() < 1e-15);
-    assert!(err("hf/sto-3g\n- energy\n0 1\nH 0 0\n").contains("symbol x y z"));
-    assert!(err("hf/sto-3g\n- energy\n0 1\nH 0 0 x\n").contains("symbol x y z"));
-    assert!(err("hf/sto-3g\n- energy\n0 1\nXx 0 0 0\n").contains("unknown element"));
-}
-
-#[test]
-fn properties_must_come_before_the_geometry() {
-    assert!(err("hf/sto-3g\n0 1\nH 0 0 0\n- energy\n").contains("before the geometry"));
-}
-
-#[test]
-fn comments_blank_lines_and_case_are_ignored() {
-    let text = "# water\n\nHF/CC-pVDZ  Spectroscopic  # header\n\n- Energy\n0 1 # neutral\nO 0 0 0.1173\nh 0 0.7572 -0.4692\nH 0 -0.7572 -0.4692\n";
-    let r = parse(text).unwrap();
-    assert_eq!((r.method.as_str(), r.basis.as_str()), ("hf", "cc-pvdz"));
-    assert_eq!(r.properties[0].name, "energy");
-}
-
-#[test]
-fn errors_name_the_line() {
-    assert!(err("hf/sto-3g\n- energy\n0 1\nH 0 0 0\nH 0 0\n").starts_with("line 5:"));
-}
-
-#[test]
-fn properties_map_to_planner_targets() {
-    let r = parse(WATER).unwrap();
-    assert!(r.targets().unwrap_err().contains("ir_spectrum with hf is not available yet"));
-    let r = parse("hf/sto-3g\n- energy\n0 1\nH 0 0 0\nH 0 0 0.74\n").unwrap();
-    assert_eq!(r.targets().unwrap(), [crate::planner::Kind::Scf]);
+fn positions_are_in_angstrom_and_errors_name_their_line() {
+    let r = parse(&with("").replace("O 0 0.7 0", "o 0 0.529177210903 0")).unwrap();
+    assert!((r.molecule.coords_bohr[1][1] - 1.0).abs() < 1e-15);
+    let wrong = with("").replace("O 0 0.7 0", "O 0 0.7").replace("O 0 -0.7 0", "Xx 0 -0.7 0");
+    let all = problems(&wrong);
+    assert_eq!(all.len(), 2, "{all:?}");
+    assert!(all[0].starts_with("7:1: molecule.xyz: expected 'symbol x y z' (Å), not 'O 0 0.7'"), "{all:?}");
+    assert!(all[1].starts_with("8:1: molecule.xyz: unknown element 'Xx'"), "{all:?}");
+    assert!(problem(&with("").replace("O 0 0.7 0", "O 0 nan 0")).contains("symbol x y z"));
+    assert!(problem(&with("").replace("O 0 0.7 0", "O 0 -0.7 0")).contains("this atom (2) is where atom 1 is"));
 }
 
 /// A directory of its own under the system's temporary directory, removed when dropped.
@@ -150,6 +134,11 @@ impl TempDir {
         std::fs::create_dir_all(&dir).unwrap();
         TempDir(dir)
     }
+
+    fn write(&self, name: &str, text: &str) -> std::path::PathBuf {
+        std::fs::write(self.0.join(name), text).unwrap();
+        self.0.join(name)
+    }
 }
 
 impl Drop for TempDir {
@@ -158,19 +147,39 @@ impl Drop for TempDir {
     }
 }
 
+#[test]
+fn a_geometry_file_is_found_from_the_input() {
+    let dir = TempDir::new("xyz");
+    let text = "method = \"hf\"\nbasis = \"sto-3g\"\nmolecule.xyz = \"H2.xyz\"\n";
+    let input = dir.write("h2.toml", text);
+    let e = read(&input).unwrap_err().to_string();
+    assert!(e.contains("3:16: molecule.xyz: cannot read ") && e.contains("H2.xyz"), "{e}");
+    for content in ["H 0 0 0\nH 0 0 0.74\n", "2\n0 0 0 0\nH 0 0 0\nH 0 0 0.74\n", "\n2\n\nH 0 0 0\nH 0 0 0.74"] {
+        dir.write("H2.xyz", content);
+        assert_eq!(read(&input).unwrap().molecule.natm(), 2, "{content}");
+        // The same lines in the input itself.
+        let inline = text.replace("\"H2.xyz\"", &format!("\"\"\"\n{content}\"\"\""));
+        assert_eq!(parse(&inline).unwrap().molecule.natm(), 2, "{content}");
+    }
+    dir.write("H2.xyz", "3\n\nH 0 0 0\nH 0 0 0.74\n");
+    let e = read(&input).unwrap_err().to_string();
+    assert!(e.contains("line 1: 3 atoms announced, 2 found"), "{e}");
+    dir.write("H2.xyz", "2\n\nH 0 0 0\nH 0 0\n");
+    let e = read(&input).unwrap_err().to_string();
+    assert!(e.contains("H2.xyz, line 4: expected 'symbol x y z'"), "{e}");
+}
+
 const STO3G: &str = include_str!("../../data/basis/sto-3g.nw");
 
 #[test]
-fn a_basis_set_file_is_read_relative_to_the_input_file() {
+fn a_basis_set_file_is_found_from_the_input() {
     use crate::integrals::Basis;
-    let dir = TempDir::new("basis-file");
-    std::fs::create_dir_all(dir.0.join("case")).unwrap();
-    std::fs::write(dir.0.join("case/My-Basis.nw"), STO3G).unwrap();
+    let dir = TempDir::new("basis");
+    dir.write("My-Basis.nw", STO3G);
     for (suffix, pure) in [("", true), (":cart", false)] {
-        let input = dir.0.join("case/argo.inp");
-        std::fs::write(&input, WATER.replace("hf/cc-pvdz", &format!("hf/My-Basis.nw{suffix}"))).unwrap();
+        let input = dir.write("a.toml", &EXAMPLE.replace("cc-pvdz", &format!("My-Basis.nw{suffix}")));
         let r = read(&input).unwrap();
-        assert_eq!(r.basis, format!("{}{suffix}", dir.0.join("case/My-Basis.nw").display()));
+        assert_eq!(r.basis, format!("{}{suffix}", dir.0.join("My-Basis.nw").display()));
         let file = Basis::new(&r.molecule, &r.basis).unwrap();
         let library = Basis::new(&r.molecule, &format!("sto-3g{suffix}")).unwrap();
         assert_eq!(file.nbf, library.nbf);
@@ -178,80 +187,181 @@ fn a_basis_set_file_is_read_relative_to_the_input_file() {
             assert_eq!((a.l, a.atom, a.pure, &a.exps, &a.coefs), (b.l, b.atom, pure, &b.exps, &b.coefs));
         }
     }
-}
-
-#[test]
-fn a_malformed_basis_set_file_is_reported_with_its_line() {
-    let dir = TempDir::new("bad-basis-file");
-    std::fs::write(dir.0.join("bad.nw"), "H S\n  3.4  0.15\nH X\n  1.0  1.0\n").unwrap();
-    let input = dir.0.join("argo.inp");
-    std::fs::write(&input, WATER.replace("hf/cc-pvdz", "hf/bad.nw")).unwrap();
-    let Err(e) = read(&input).unwrap().given() else { panic!("accepted") };
-    assert!(e.contains("bad.nw") && e.contains("line 3") && e.contains("'Element L'"), "{e}");
-    std::fs::write(&input, WATER.replace("hf/cc-pvdz", "hf/missing.nw")).unwrap();
-    let Err(e) = read(&input).unwrap().given() else { panic!("accepted") };
+    dir.write("bad.nw", "H S\n  3.4  0.15\nH X\n  1.0  1.0\n");
+    let e = read(&dir.write("b.toml", &EXAMPLE.replace("cc-pvdz", "bad.nw"))).unwrap_err().to_string();
+    assert!(e.contains("2:9: basis: ") && e.contains("bad.nw: line 3") && e.contains("'Element L'"), "{e}");
+    let e = read(&dir.write("c.toml", &EXAMPLE.replace("cc-pvdz", "missing.nw"))).unwrap_err().to_string();
     assert!(e.contains("cannot read basis set file"), "{e}");
 }
 
-const PEROXIDE: &str = "0 1\nH 0.9 0.8 0.4\nO 0 0.7 0\nO 0 -0.7 0\nH -0.9 -0.8 0.4\n";
-
-fn geometry(lines: &str) -> Result<Option<Geometry>, String> {
-    parse(&format!("hf/sto-3g\n{lines}\n{PEROXIDE}")).map(|r| r.geometry)
+#[test]
+fn the_basis_set_has_to_exist_and_cover_the_molecule() {
+    let basis = |b: &str| with("").replace("sto-3g", b);
+    assert_eq!(parse(&basis("CC-pVDZ")).unwrap().basis, "cc-pvdz");
+    assert!(problem(&basis("cc-pvxz")).contains("2:9: basis: unknown basis set 'cc-pvxz'; known: sto-3g"));
+    let e = problem(&basis("cc-pvdz").replace("O 0 0.7 0", "Xe 0 0.7 0"));
+    assert!(e.starts_with("2:9: basis: ") && e.contains("no functions for Xe"), "{e}");
 }
 
 #[test]
-fn geometry_asks_for_an_optimization() {
-    assert_eq!(geometry("- energy").unwrap(), None);
-    for (line, convergence) in [
-        ("- geometry", Convergence::Tight),
-        ("- geometry.loose", Convergence::Loose),
-        ("- geometry.tight", Convergence::Tight),
-        ("- Geometry.VeryTight", Convergence::VeryTight),
-    ] {
-        assert_eq!(geometry(line).unwrap(), Some(Geometry { convergence, constraints: vec![] }));
-    }
-    // It is not a property of the plan; the energy is still there.
-    let r = parse(&format!("hf/sto-3g\n- geometry\n- forces\n{PEROXIDE}")).unwrap();
-    assert_eq!(r.properties.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["energy", "forces"]);
-    assert!(geometry("- geometry.sloppy").unwrap_err().contains("known: loose, tight, verytight"));
-    assert!(
-        geometry("- geometry\n- geometry.loose").unwrap_err().contains("line 3: property 'geometry.loose' given twice")
-    );
-}
-
-/// Atoms count from 1; a value after `=` is a target in Ångström or degrees.
-#[test]
-fn coordinates_can_be_fixed_or_driven() {
-    let fix = |lines: &str| Ok::<_, String>(geometry(&format!("- geometry\n{lines}"))?.unwrap().constraints);
+fn coordinates_can_be_held_or_driven() {
+    let constraints =
+        |lines: &str| parse(&with(&format!("[optimize]\n{lines}"))).unwrap().geometry.unwrap().constraints;
     let hold = |what| Constraint { what, target: None };
     let drive = |what, target| Constraint { what, target: Some(target) };
     let bohr = |r: f64| r / ANGSTROM_PER_BOHR;
-    let cases = [
-        ("- fix distance 1 2", hold(Internal::Distance(0, 1))),
-        ("- fix distance 2 3 = 1.5", drive(Internal::Distance(1, 2), bohr(1.5))),
-        ("- fix angle 1 2 3 = 100", drive(Internal::Angle(0, 1, 2), 100f64.to_radians())),
-        ("- fix dihedral 1 2 3 4 = -60", drive(Internal::Dihedral(0, 1, 2, 3), (-60f64).to_radians())),
-        ("- fix z 4 = 0.5", drive(Internal::Component(3, 2), bohr(0.5))),
-        ("- FIX x 1", hold(Internal::Component(0, 0))),
-    ];
-    for (line, expected) in cases {
-        assert_eq!(fix(line).unwrap(), [expected], "{line}");
-    }
-    assert_eq!(fix("- fix xyz 2").unwrap(), [0, 1, 2].map(|d| hold(Internal::Component(1, d))));
-    assert_eq!(fix("- fix x 1\n- fix distance 1 2").unwrap().len(), 2);
-    for (line, message) in [
-        ("- fix distance 1", "line 3: expected 'fix distance i j"),
-        ("- fix distance 1 5", "line 3: there is no atom 5"),
-        ("- fix distance 0 1", "line 3: atoms count from 1"),
-        ("- fix angle 1 2 1", "line 3: atom 1 twice"),
-        ("- fix distance 1 2 = long", "line 3: 'long' is not a number"),
-        ("- fix distance 1 2 = -1", "line 3: a distance is positive"),
-        ("- fix angle 1 2 3 = 200", "line 3: an angle is between 0 and 180 degrees"),
-        ("- fix xyz 1 = 2", "line 3: 'fix xyz' takes no value"),
-        ("- fix colour 1", "line 3: unknown coordinate 'colour'; known: distance, angle, dihedral, x, y, z, xyz"),
+    for (line, expected) in [
+        ("distances = [{ atoms = [0, 1] }]", hold(Internal::Distance(0, 1))),
+        ("distances = [{ atoms = [1, 2], value = 1.5 }]", drive(Internal::Distance(1, 2), bohr(1.5))),
+        ("[[optimize.distances]]\natoms = [1, 2]\nvalue = 2", drive(Internal::Distance(1, 2), bohr(2.0))),
+        ("angles = [{ atoms = [0, 1, 2], value = 100 }]", drive(Internal::Angle(0, 1, 2), 100f64.to_radians())),
+        (
+            "dihedrals = [{ atoms = [0, 1, 2, 3], value = -60 }]",
+            drive(Internal::Dihedral(0, 1, 2, 3), (-60f64).to_radians()),
+        ),
+        ("positions = [{ atom = 3, axis = \"z\", value = 0.5 }]", drive(Internal::Component(3, 2), bohr(0.5))),
+        ("positions = [{ atom = 0, axis = \"x\" }]", hold(Internal::Component(0, 0))),
     ] {
-        let e = fix(line).unwrap_err();
+        assert_eq!(constraints(line), [expected], "{line}");
+    }
+    assert_eq!(constraints("fixed_atoms = [1]"), [0, 1, 2].map(|d| hold(Internal::Component(1, d))));
+    for (name, convergence) in
+        [("loose", Convergence::Loose), ("tight", Convergence::Tight), ("verytight", Convergence::VeryTight)]
+    {
+        let r = parse(&with(&format!("optimize.convergence = \"{name}\""))).unwrap();
+        assert_eq!(r.geometry.unwrap().convergence, convergence);
+    }
+}
+
+#[test]
+fn wrong_constraints() {
+    for (line, message) in [
+        ("fixed_atoms = [4]", "4:16: optimize.fixed_atoms[0]: there is no atom 4: the molecule has atoms 0 to 3"),
+        ("fixed_atoms = [-1]", "atoms count from 0"),
+        ("fixed_atoms = [\"O\"]", "expected the index of an atom, from 0, not a string"),
+        ("fixed_atoms = 1", "expected a list, each the index of an atom, from 0, not an integer"),
+        ("fixed_atoms = [0, 1, 2, 3]", "nothing is left to optimize"),
+        ("distances = [{ atoms = [0] }]", "optimize.distances[0].atoms: expected 2 atoms, not 1"),
+        ("distances = [{ atoms = [0, 0] }]", "atom 0 given twice"),
+        ("distances = [{ value = 1.0 }]", "optimize.distances[0].atoms: missing: expected a list of 2 atoms"),
+        ("distances = [{ atoms = [0, 1], value = -1 }]", "a distance is positive, not -1"),
+        ("distances = [{ atoms = [0, 1], value = inf }]", "must be finite"),
+        (
+            "distances = [{ atoms = [0, 1], target = 1 }]",
+            "distances[0].target: unknown key 'target'; known: atoms, value",
+        ),
+        ("distances = [{ atoms = [0, 1] }, { atoms = [1, 0] }]", "distance of [1, 0] constrained twice"),
+        ("angles = [{ atoms = [0, 1, 2], value = 200 }]", "an angle is between 0 and 180 degrees, not 200"),
+        ("positions = [{ atom = 0, axis = \"w\" }]", "unknown value 'w'"),
+        ("target = \"transition_state\"", "'transition_state' is not available yet"),
+        ("state = 1", "optimize.state: not available yet"),
+        ("max_steps = 3", "unknown key 'max_steps'; known: target, convergence"),
+    ] {
+        let e = problem(&with(&format!("[optimize]\n{line}")));
         assert!(e.contains(message), "{line}: {e}");
     }
-    assert!(geometry("- fix x 1").unwrap_err().contains("line 2: 'fix' needs '- geometry'"));
+}
+
+#[test]
+fn wrong_properties() {
+    for (line, message) in [
+        ("force = true", "4:1: properties.force: unknown property 'force'; did you mean 'forces'?"),
+        ("banana = true", "unknown property 'banana'; known: energy, forces"),
+        ("forces = false", "4:10: properties.forces: expected true (leave out what is not wanted)"),
+        ("forces = { a = 1 }", "expected true"),
+        ("dipole = true", "properties.dipole: not available yet"),
+        ("atomic_charges = true", "properties.atomic_charges: not available yet"),
+        ("atomic_charges.mulliken = true", "properties.atomic_charges.mulliken: not available yet"),
+        ("atomic_charges.muliken = true", "unknown flavour 'muliken'; did you mean 'mulliken'?"),
+        ("polarizability.dynamic = { wavelengths_nm = [589] }", "properties.polarizability.dynamic: not available yet"),
+        ("atomic_charges = {}", "expected true"),
+    ] {
+        let e = problem(&with(&format!("[properties]\n{line}")));
+        assert!(e.contains(message), "{line}: {e}");
+    }
+    assert!(problem(&with("properties = [\"forces\"]")).contains("expected a table 'name = true', not a list"));
+    assert!(problem(&with("[excited_states]\ncount = 3")).contains("excited_states: not available yet"));
+}
+
+/// Everything wrong is said at once, in the order of the text, each mistake once.
+#[test]
+fn all_problems_at_once() {
+    let text = "\
+methode = \"hf\"
+basis = def2-svp
+accuracy = \"chemcal\"
+
+[optimize]
+fixed_atoms = [7]
+distances = [{ atoms = [0, 9], value = -1 }]
+
+[properties]
+forces = 1
+gradient = true
+
+[molecule]
+charge = \"0\"
+xyz = \"\"\"
+O 0 0 0
+H 0 0
+H 0 0 1
+\"\"\"
+";
+    let all = problems(text);
+    let starts = [
+        "1:1: methode: unknown key 'methode'; did you mean 'method'?",
+        "2:9: 'def2-svp' needs quotes",
+        "3:12: accuracy: unknown value 'chemcal'; did you mean 'chemical'?",
+        "7:40: optimize.distances[0].value: a distance is positive",
+        "10:10: properties.forces: expected true",
+        "11:1: properties.gradient: unknown property 'gradient'",
+        "14:10: molecule.charge: expected an integer, not a string",
+        "17:1: molecule.xyz: expected 'symbol x y z' (Å), not 'H 0 0'",
+    ];
+    assert_eq!(all.len(), starts.len(), "{all:#?}");
+    for (found, start) in all.iter().zip(starts) {
+        assert!(found.starts_with(start), "{found}\ninstead of\n{start}");
+    }
+    // Without the mistakes in the TOML, what is missing is said, too.
+    let all = problems("[molecule]\ncharge = 0\n");
+    let missing = ["1:1: method: missing", "1:1: basis: missing", "1:2: molecule.xyz: missing"];
+    assert!(all.len() == 3 && all.iter().zip(missing).all(|(a, m)| a.starts_with(m)), "{all:#?}");
+    assert_eq!(problems("").len(), 3);
+}
+
+#[test]
+fn a_shorthand_for_tests_goes_through_the_same_reader() {
+    let r = request_of("uhf/6-31g", "1 2", "O 0 0 0\nH 0 0 0.97\nH 0 0.9 -0.2\n");
+    assert_eq!(
+        (r.method.as_str(), r.basis.as_str(), r.molecule.charge, r.molecule.multiplicity),
+        ("uhf", "6-31g", 1, 2)
+    );
+}
+
+/// The documentation names everything there is.
+#[test]
+fn documentation_is_complete() {
+    let page = markdown();
+    fn check(fields: &[field::About], page: &str) {
+        for f in fields {
+            assert!(page.contains(&format!("| `{}` |", f.name)), "{} is not in the documentation", f.name);
+            assert!(!f.about.is_empty(), "{} has no description", f.name);
+            for c in &f.choices {
+                assert!(page.contains(&format!("`\"{}\"`", c.name)), "{}", c.name);
+            }
+            check(&f.fields, page);
+        }
+    }
+    check(&fields(), &page);
+    for p in PROPERTIES {
+        let name = p.flavour.map_or(p.name.to_string(), |f| format!("{}.{f}", p.name));
+        assert!(page.contains(&format!("| `{name}` |")), "{name}");
+    }
+    for (name, _) in PLANNED {
+        assert!(page.contains(&format!("| `{name}` |")), "{name}");
+    }
+    for basis in crate::integrals::basis_names() {
+        assert!(page.contains(&format!("`{basis}`")), "{basis}");
+    }
+    assert!(page.contains(EXAMPLE));
 }

@@ -2,7 +2,7 @@
 
 use super::basis::{Basis, cart, cart_overlap, cart_to_sph};
 use super::eri_s8::eri_s8;
-use crate::input::parse;
+use crate::input::request_of;
 use crate::planner::{Accuracy, Kind, Planner, Steering};
 
 fn frobenius(m: &faer::Mat<f64>) -> f64 {
@@ -72,8 +72,8 @@ fn spherical_functions_are_harmonic_and_orthonormal() {
 
 #[test]
 fn unknown_basis_is_an_error() {
-    let r = parse("hf/nonsense\n0 1\nH 0 0 0\nH 0 0 0.74\n").unwrap();
-    assert!(Basis::new(&r.molecule, &r.basis).unwrap_err().contains("unknown basis set"));
+    let r = request_of("hf/sto-3g", "0 1", "H 0 0 0\nH 0 0 0.74");
+    assert!(Basis::new(&r.molecule, "nonsense").unwrap_err().contains("unknown basis set"));
 }
 
 /// Overlap, core Hamiltonian and ERIs match PySCF and Psi4 in every case of tests/integrals/ (norms
@@ -287,7 +287,7 @@ fn grid_reach_follows_the_exponents_of_the_basis() {
 #[test]
 fn pair_sums_are_those_of_all_primitive_pairs() {
     use super::recur::ncart;
-    let text = std::fs::read_to_string("tests/perf/peptides/gly4-cc-pvdz-energy/argo.inp").unwrap();
+    let text = std::fs::read_to_string("tests/perf/peptides/gly4-cc-pvdz-energy/argo.toml").unwrap();
     let mol = crate::input::parse(&text).unwrap().molecule;
     for name in ["cc-pvdz", "def2-tzvpp", "6-31g*:cart", super::basis::JKFIT] {
         let basis = Basis::new(&mol, name).unwrap();

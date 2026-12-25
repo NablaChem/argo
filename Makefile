@@ -1,5 +1,7 @@
 # make build: the release binary, at target/release/argo (nothing is installed).
 # make fmt: format the code with rustfmt; run it before every commit.
+# make docs: the manual, docs/index.md, from the program itself; run it after changes of the input or output.
+#   mkdocs.yml shows it with `mkdocs serve`.
 # make test: check the formatting, then the fast tests (correctness; seconds): run it all the time.
 # make test-full: every test, the slow ones included, on the release build (about 35 minutes).
 # make test-perf: is this code slower than before? Times it against the release build of another commit,
@@ -16,13 +18,17 @@
 #   MAX_MIN=15             skip runs argo estimates to take longer (minutes)
 # make perf-report: the report from the timings.jsonl files, without running anything (same filters).
 
-.PHONY: build fmt test test-full test-perf test-geoopt perf perf-report
+.PHONY: build fmt docs test test-full test-perf test-geoopt perf perf-report
 
 build:
 	cargo build --release
 
 fmt:
 	cargo fmt
+
+docs:
+	cargo run --quiet --profile quick --bin argo -- docs > docs/index.md.new
+	mv docs/index.md.new docs/index.md
 
 test:
 	cargo fmt --check

@@ -105,7 +105,7 @@ fn directory(path: &str) -> PathBuf {
 }
 
 fn read(dir: &Path) -> Request {
-    crate::input::read(&dir.join("argo.inp")).unwrap_or_else(|e| panic!("{}: {e}", dir.display()))
+    crate::input::read(&dir.join("argo.toml")).unwrap_or_else(|e| panic!("{}: {e}", dir.display()))
 }
 
 /// The energy in a case's `expected.json` (one JSON object per line).
@@ -218,7 +218,11 @@ fn by_route(request: &Request, route: &str, accuracy: Accuracy) -> Option<Result
 
 /// A hydride with a bond of 1.75 Å.
 fn hydride(element: &str, multiplicity: u32, basis: &str) -> Request {
-    crate::input::parse(&format!("hf/{basis}\n- energy\n0 {multiplicity}\n{element} 0 0 0\nH 0 0 1.75\n")).unwrap()
+    crate::input::request_of(
+        &format!("hf/{basis}"),
+        &format!("0 {multiplicity}"),
+        &format!("{element} 0 0 0\nH 0 0 1.75"),
+    )
 }
 
 /// Core functions of the fourth period need more radial points, their diffuse functions more

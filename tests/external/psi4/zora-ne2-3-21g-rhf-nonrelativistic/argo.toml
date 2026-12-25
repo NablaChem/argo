@@ -1,0 +1,11 @@
+method = "rhf"
+basis = "3-21g:cart"
+accuracy = "spectroscopic"
+
+[molecule]
+charge = 0
+multiplicity = 1
+xyz = """
+Ne -0.500000000220 0.000000000000 0.000000000000
+Ne 0.500000000220 0.000000000000 0.000000000000
+"""

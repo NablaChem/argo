@@ -51,7 +51,7 @@ mod vrr_gen;
 mod tests;
 
 pub use ao_values::{Extents, Work as AoWork, values as ao_values};
-pub use basis::{Basis, CARTESIAN, FILE_EXTENSION, JKFIT, Shell, aux_name, is_file, names as basis_names};
+pub use basis::{Basis, CARTESIAN, FILE_EXTENSION, JKFIT, Shell, aux_name, check_name, is_file, names as basis_names};
 pub use eri::{Direct, PairInfo, Work as EriWork};
 pub use eri_df::{DfTensor, SECONDS_PER_FLOP, SECONDS_PER_WORK3, shape as eri_df_shape};
 pub use eri_df_direct::{DfDirect, EriDfDirect, shape as eri_df_direct_shape};

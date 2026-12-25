@@ -1,0 +1,10 @@
+method = "uhf"
+basis = "basis.nw"
+accuracy = "spectroscopic"
+
+[molecule]
+charge = 0
+multiplicity = 1
+xyz = """
+He     0.00000000     0.00000000     0.00000000
+"""

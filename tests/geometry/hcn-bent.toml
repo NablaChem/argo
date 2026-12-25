@@ -1,0 +1,15 @@
+# constructed: strongly bent, passes through 170 degrees to linear
+method = "hf"
+basis = "sto-3g"
+accuracy = "chemical"
+
+[optimize]
+
+[molecule]
+charge = 0
+multiplicity = 1
+xyz = """
+H     -0.600000     0.880000     0.000000
+C      0.000000     0.000000     0.000000
+N      1.160000     0.000000     0.000000
+"""

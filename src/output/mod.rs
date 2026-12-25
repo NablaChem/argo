@@ -1,0 +1,307 @@
+//! Output: the summary (JSON) and the arrays (NPZ) of a calculation. What they are meant to be is described
+//! in `intent.md`; every name in them is declared here, once, for the code and the documentation.
+
+pub mod events;
+pub mod npz;
+
+use std::path::{Path, PathBuf};
+use std::time::Instant;
+
+use serde_json::{Value as Json, json};
+
+use crate::geometry::Optimized;
+use crate::input::{ANGSTROM_PER_BOHR, Geometry, Molecule, Request, atomic_number};
+use crate::planner::{Kind, Value};
+use npz::Data;
+
+/// The log of events in the archive.
+pub const EVENTS: &str = "events.jsonl";
+
+/// Everything in the summary: path, unit, meaning. `[]` is any item of a list, `*` any name.
+pub const FIELDS: &[(&str, &str, &str)] = &[
+    ("status", "", "`running`, `converged` or `failed`. Look here first."),
+    ("errors[]", "", "why it failed; empty if it did not"),
+    ("warnings[]", "", "what may be wrong with the result"),
+    ("recommendations[]", "", "what to do better next time"),
+    ("version", "", "version of argo"),
+    ("wall_s", "s", "time taken so far"),
+    ("input.method", "", "as asked for"),
+    ("input.basis", "", "as asked for"),
+    ("input.accuracy", "", "as asked for, or the default"),
+    ("input.charge", "", "total charge"),
+    ("input.multiplicity", "", "2S + 1"),
+    ("input.assumed[]", "", "fields that were not given and whose default is a guess"),
+    ("limits.memory_bytes", "byte", "memory argo plans with"),
+    ("limits.disk_bytes", "byte", "disk space argo plans with"),
+    ("limits.cores", "", "threads"),
+    ("system.atoms", "", "number of atoms"),
+    ("system.electrons", "", "number of electrons"),
+    ("system.basis_functions", "", "size of the basis set"),
+    ("scf.reference", "", "`rhf`, `uhf` or `rohf`: what was solved"),
+    ("scf.energy_model", "", "`exact` integrals, `fitted` or `seminumerical` ones"),
+    ("scf.iterations", "", "iterations of the last SCF"),
+    ("scf.alpha_electrons", "", "electrons of the majority spin"),
+    ("scf.beta_electrons", "", "electrons of the other spin"),
+    ("scf.s_squared", "", "expectation value of S²; for open shells"),
+    ("properties.energy.value", "hartree", "total energy"),
+    ("properties.energy.unit", "", "unit of the numbers here"),
+    ("properties.energy.one_electron", "hartree", "kinetic energy and attraction to the nuclei"),
+    ("properties.energy.two_electron", "hartree", "Coulomb and exchange energy"),
+    ("properties.energy.nuclear_repulsion", "hartree", "repulsion of the nuclei"),
+    ("properties.forces.array", "", "name of the array"),
+    ("properties.forces.unit", "", "unit of the numbers here"),
+    ("properties.forces.largest", "hartree/bohr", "largest component of all forces"),
+    ("properties.hessian.array", "", "name of the array"),
+    ("properties.hessian.unit", "", "unit of the array"),
+    ("properties.orbital_energies.array", "", "name of the array; with `_beta` added for the β orbitals of UHF"),
+    ("properties.orbital_energies.unit", "", "unit of the numbers here"),
+    ("properties.orbital_energies.highest_occupied", "hartree", "of either spin"),
+    ("properties.orbital_energies.lowest_unoccupied", "hartree", "of either spin; `null` if all are occupied"),
+    ("optimization.target", "", "as asked for"),
+    ("optimization.convergence", "", "as asked for, or the default"),
+    ("optimization.geometries", "", "geometries computed so far, without those of the check"),
+    ("optimization.energy", "hartree", "energy of the last geometry; at the end that of the best one"),
+    ("optimization.largest_gradient", "hartree/bohr", "largest component there"),
+    ("optimization.geometries_of_check", "", "geometries computed to tell a minimum from a saddle point"),
+    ("optimization.stationary_point", "", "`minimum`, or what else it ended at; `null` if it was not checked"),
+    ("optimization.lowest_curvature", "hartree/bohr²", "lowest curvature found by the check, or `null`"),
+    ("optimization.saddle_points_left", "", "saddle points it came to and left"),
+    ("optimization.scf_iterations", "", "SCF iterations of all geometries"),
+    ("optimization.coordinates", "", "the coordinates it ended in: `internal` or `cartesian`"),
+    ("optimization.broken_bonds[][]", "", "pairs of atoms bonded only at the start"),
+    ("optimization.formed_bonds[][]", "", "pairs of atoms bonded only at the end"),
+    ("optimization.constraints[].coordinate", "", "`distance`, `angle`, `dihedral`, `x`, `y` or `z`"),
+    ("optimization.constraints[].atoms[]", "", "its atoms, from 0"),
+    ("optimization.constraints[].value", "Å or degree", "value at the end"),
+    ("optimization.constraints[].force", "hartree per bohr or radian", "slope of the energy along it"),
+    ("array_file", "", "name of the file with the arrays"),
+    ("arrays.*.shape[]", "", "its dimensions"),
+    ("arrays.*.unit", "", "its unit"),
+    ("arrays.*.about", "", "what it is"),
+];
+
+/// Every array: name, dimensions, unit, meaning.
+pub const ARRAYS: &[(&str, &str, &str, &str)] = &[
+    ("forces", "atoms, 3", "hartree/bohr", "forces on the atoms"),
+    ("hessian", "3 atoms, 3 atoms", "hartree/bohr²", "second derivatives; x, y, z of atom 0, then of atom 1, …"),
+    ("orbital_energies", "orbitals", "hartree", "energies of the orbitals, ascending; those of α electrons for UHF"),
+    ("orbital_energies_beta", "orbitals", "hartree", "energies of the orbitals of β electrons; for UHF"),
+    ("atomic_numbers", "atoms", "", "the elements, with [optimize]"),
+    ("positions", "atoms, 3", "Å", "the last geometry, with [optimize]; at the end the best one"),
+    ("trajectory_positions", "geometries, atoms, 3", "Å", "every geometry on the way, with [optimize]"),
+    ("trajectory_energies", "geometries", "hartree", "their energies"),
+    ("trajectory_forces", "geometries, atoms, 3", "hartree/bohr", "their forces"),
+];
+
+/// The result files of a calculation while it runs.
+pub struct Report {
+    summary: Json,
+    arrays: Vec<(&'static str, Vec<usize>, Data)>,
+    path: PathBuf,
+    start: Instant,
+}
+
+impl Report {
+    /// The summary goes to `path`, the arrays next to it. Starts the log of events.
+    pub fn new(path: &Path) -> Report {
+        events::start();
+        let mut r = Report { summary: json!({}), arrays: Vec::new(), path: path.into(), start: Instant::now() };
+        r.set("status", "running");
+        r.set("errors", json!([]));
+        r.set("version", env!("CARGO_PKG_VERSION"));
+        r
+    }
+
+    /// The file next to the summary with another extension.
+    pub fn beside(&self, extension: &str) -> PathBuf {
+        self.path.with_extension(extension)
+    }
+
+    /// Sets the field at `path` (`scf.iterations`).
+    pub fn set(&mut self, path: &str, value: impl Into<Json>) {
+        let known = |f: &str| f == path || f.strip_prefix(path).is_some_and(|rest| rest.starts_with("[]"));
+        assert!(FIELDS.iter().any(|f| known(f.0)), "{path} is not declared");
+        let mut at = &mut self.summary;
+        for key in path.split('.') {
+            at = &mut at[key];
+        }
+        *at = value.into();
+    }
+
+    pub fn array(&mut self, name: &str, shape: Vec<usize>, data: Data) {
+        let declared = ARRAYS.iter().find(|a| a.0 == name).unwrap_or_else(|| panic!("array {name} is not declared"));
+        self.arrays.retain(|a| a.0 != name);
+        self.arrays.push((declared.0, shape, data));
+    }
+
+    /// The model, the molecule and the limits (memory, disk, cores).
+    pub fn request(&mut self, r: &Request, basis_functions: usize, limits: (u64, u64, usize)) {
+        self.set("input.method", r.method.as_str());
+        self.set("input.basis", r.basis.as_str());
+        self.set("input.accuracy", r.accuracy_name());
+        self.set("input.charge", r.molecule.charge);
+        self.set("input.multiplicity", r.molecule.multiplicity);
+        self.set("input.assumed", json!(r.assumed));
+        self.set("limits.memory_bytes", limits.0);
+        self.set("limits.disk_bytes", limits.1);
+        self.set("limits.cores", limits.2);
+        self.set("system.atoms", r.molecule.natm());
+        self.set("system.electrons", r.molecule.nelec());
+        self.set("system.basis_functions", basis_functions);
+        if let Some(g) = &r.geometry {
+            self.set("optimization.target", "minimum");
+            self.set("optimization.convergence", g.convergence_name());
+            let numbers = r.molecule.symbols.iter().map(|s| atomic_number(s).expect("validated").into());
+            self.array("atomic_numbers", vec![r.molecule.natm()], Data::I64(numbers.collect()));
+        }
+    }
+
+    /// The requested properties, from the values of their nodes of the plan.
+    pub fn properties(&mut self, r: &Request, values: &[(Kind, Value)]) {
+        for p in &r.properties {
+            let value = values.iter().find(|(k, _)| Some(*k) == p.target).map(|(_, v)| v);
+            match (p.name, value) {
+                ("energy", Some(Value::Scf(s))) => {
+                    self.set("scf.reference", s.reference.name());
+                    self.set("scf.energy_model", format!("{:?}", s.model).to_lowercase());
+                    self.set("scf.iterations", s.iterations);
+                    self.set("scf.alpha_electrons", r.molecule.nalpha());
+                    self.set("scf.beta_electrons", r.molecule.nbeta());
+                    if s.reference != crate::input::Reference::Restricted {
+                        self.set("scf.s_squared", s.s2);
+                    }
+                    self.set("properties.energy.value", s.energy);
+                    self.set("properties.energy.unit", "hartree");
+                    self.set("properties.energy.one_electron", s.e_one);
+                    self.set("properties.energy.two_electron", s.e_two);
+                    self.set("properties.energy.nuclear_repulsion", s.enuc);
+                }
+                ("forces", Some(Value::Gradient { gradient, .. })) => {
+                    self.set("properties.forces.array", "forces");
+                    self.set("properties.forces.unit", "hartree/bohr");
+                    self.set("properties.forces.largest", largest(gradient.as_flattened()));
+                    let forces = gradient.as_flattened().iter().map(|g| -g).collect();
+                    self.array("forces", vec![gradient.len(), 3], Data::F64(forces));
+                }
+                ("hessian", Some(Value::Hessian { hessian, .. })) => {
+                    self.set("properties.hessian.array", "hessian");
+                    self.set("properties.hessian.unit", "hartree/bohr²");
+                    let n = hessian.nrows();
+                    let numbers = (0..n * n).map(|k| hessian[(k / n, k % n)]).collect();
+                    self.array("hessian", vec![n, n], Data::F64(numbers));
+                }
+                ("orbital_energies", Some(Value::Scf(s))) => {
+                    let (a, b) = (&s.mo_energy, s.beta.as_ref().map(|b| &b.0));
+                    let (na, nb) = (r.molecule.nalpha(), r.molecule.nbeta());
+                    // ROHF has one set, of which the first nα are occupied.
+                    let sets = [(Some(a), na), (b, nb)];
+                    let of = |k: fn(usize) -> Option<usize>| {
+                        sets.iter().filter_map(move |(e, n)| e.and_then(|e| e.get(k(*n)?).copied()))
+                    };
+                    self.set("properties.orbital_energies.array", "orbital_energies");
+                    self.set("properties.orbital_energies.unit", "hartree");
+                    self.set("properties.orbital_energies.highest_occupied", of(|n| n.checked_sub(1)).reduce(f64::max));
+                    self.set("properties.orbital_energies.lowest_unoccupied", of(Some).reduce(f64::min));
+                    self.array("orbital_energies", vec![a.len()], Data::F64(a.clone()));
+                    if let Some(b) = b {
+                        self.array("orbital_energies_beta", vec![b.len()], Data::F64(b.clone()));
+                    }
+                }
+                (name, _) => unreachable!("{name} has no output"),
+            }
+        }
+    }
+
+    /// Adds a geometry on the way of an optimization, and writes the files.
+    pub fn step(&mut self, m: &Molecule, energy: f64, gradient: &[f64]) -> Result<(), String> {
+        let mut add = |name: &str, each: Vec<usize>, numbers: Vec<f64>| {
+            let (n, mut all) = match self.arrays.iter().position(|a| a.0 == name).map(|i| self.arrays.remove(i)) {
+                Some((_, shape, Data::F64(all))) => (shape[0], all),
+                _ => (0, Vec::new()),
+            };
+            all.extend(numbers);
+            self.array(name, [&[n + 1][..], &each].concat(), Data::F64(all));
+            n + 1
+        };
+        let natm = m.natm();
+        add("trajectory_positions", vec![natm, 3], angstrom(m));
+        add("trajectory_forces", vec![natm, 3], gradient.iter().map(|g| -g).collect());
+        let n = add("trajectory_energies", vec![], vec![energy]);
+        self.array("positions", vec![natm, 3], Data::F64(angstrom(m)));
+        self.set("optimization.geometries", n);
+        self.set("optimization.energy", energy);
+        self.set("optimization.largest_gradient", largest(gradient));
+        self.save()
+    }
+
+    /// The end of an optimization.
+    pub fn optimized(&mut self, found: &Optimized, asked: &Geometry) {
+        let o = &found.outcome;
+        self.array("positions", vec![found.molecule.natm(), 3], Data::F64(angstrom(&found.molecule)));
+        self.set("optimization.geometries", o.evaluations);
+        self.set("optimization.energy", o.energy);
+        self.set("optimization.largest_gradient", largest(&o.gradient));
+        self.set("optimization.geometries_of_check", o.check_evaluations);
+        self.set("optimization.stationary_point", o.minimum.map(|m| format!("{:?}", m.nature).to_lowercase()));
+        self.set("optimization.lowest_curvature", o.minimum.map(|m| m.curvature));
+        self.set("optimization.saddle_points_left", o.saddles_left);
+        self.set("optimization.scf_iterations", found.scf_iterations.iter().sum::<usize>());
+        self.set("optimization.coordinates", format!("{:?}", o.coordinates).to_lowercase());
+        self.set("optimization.broken_bonds", json!(o.broken));
+        self.set("optimization.formed_bonds", json!(o.formed));
+        let constraints: Vec<Json> = asked
+            .constraints
+            .iter()
+            .zip(&o.constraints)
+            .map(|(c, (value, force))| {
+                json!({ "coordinate": c.what.name(), "atoms": c.what.atoms(),
+                        "value": value * c.what.unit().0, "force": force })
+            })
+            .collect();
+        self.set("optimization.constraints", constraints);
+    }
+
+    pub fn fail(&mut self, errors: Vec<String>) {
+        self.set("status", "failed");
+        self.set("errors", errors);
+    }
+
+    /// Writes both files as they are now: each appears complete, the arrays before the summary that names them.
+    pub fn save(&mut self) -> Result<(), String> {
+        let events = events::all();
+        let of = |kind: &str| -> Vec<Json> {
+            events.iter().filter(|e| e["event"] == kind).map(|e| e["message"].clone()).collect()
+        };
+        self.set("warnings", of("warning"));
+        self.set("recommendations", of("recommendation"));
+        self.set("wall_s", self.start.elapsed().as_secs_f64());
+        let archive = self.beside("npz");
+        self.set("array_file", archive.file_name().map(|n| n.to_string_lossy().into_owned()));
+        self.summary["arrays"] = json!({});
+        for (name, shape, _) in &self.arrays {
+            let (_, _, unit, about) = ARRAYS.iter().find(|a| a.0 == *name).expect("declared");
+            self.summary["arrays"][*name] = json!({ "shape": shape, "unit": unit, "about": about });
+        }
+        let mut files: Vec<(String, Vec<u8>)> =
+            self.arrays.iter().map(|(name, shape, data)| (format!("{name}.npy"), npz::npy(shape, data))).collect();
+        files.push((EVENTS.into(), events.iter().flat_map(|e| format!("{e}\n").into_bytes()).collect()));
+        replace(&archive, &npz::zip(&files)?)?;
+        replace(&self.path, format!("{:#}\n", self.summary).as_bytes())
+    }
+}
+
+/// Writes a file so that it is never seen half-written.
+fn replace(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    let mut partial = path.as_os_str().to_owned();
+    partial.push(".partial");
+    let written = std::fs::write(&partial, bytes).and_then(|_| std::fs::rename(&partial, path));
+    written.map_err(|e| format!("cannot write {}: {e}", path.display()))
+}
+
+fn largest(numbers: &[f64]) -> f64 {
+    numbers.iter().fold(0f64, |m, g| m.max(g.abs()))
+}
+
+fn angstrom(m: &Molecule) -> Vec<f64> {
+    m.coords_bohr.as_flattened().iter().map(|x| x * ANGSTROM_PER_BOHR).collect()
+}

@@ -1,0 +1,15 @@
+# constructed: bent at 130 degrees
+method = "hf"
+basis = "sto-3g"
+accuracy = "chemical"
+
+[optimize]
+
+[molecule]
+charge = 0
+multiplicity = 1
+xyz = """
+O     -1.050000     0.490000     0.000000
+C      0.000000     0.000000     0.000000
+O      1.050000     0.490000     0.000000
+"""

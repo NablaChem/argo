@@ -100,18 +100,29 @@ fn triplet_h2_in_a_minimal_basis_has_one_determinant() {
     }
 }
 
-const WATER: &str = "hf/cc-pvtz\n0 1\nO 0.0 0.0 0.1173\nH 0.0 0.7572 -0.4692\nH 0.0 -0.7572 -0.4692\n";
+const WATER_ATOMS: &str = "O 0.0 0.0 0.1173\nH 0.0 0.7572 -0.4692\nH 0.0 -0.7572 -0.4692\n";
+
+/// The input of water in cc-pVTZ.
+fn water() -> String {
+    crate::input::text_of("hf/cc-pvtz", "0 1", WATER_ATOMS)
+}
 
 /// Water and its cation as UHF and as ROHF.
 fn every_reference(water: &str) -> [String; 3] {
-    let cation = |method: &str| water.replacen("hf/", &format!("{method}/"), 1).replacen("\n0 1\n", "\n1 2\n", 1);
+    let cation = |method: &str| {
+        water.replacen("\"hf\"", &format!("\"{method}\""), 1).replacen(
+            "charge = 0\nmultiplicity = 1",
+            "charge = 1\nmultiplicity = 2",
+            1,
+        )
+    };
     [water.to_string(), cation("uhf"), cation("rohf")]
 }
 
 /// J/K from integrals computed on demand (no screening) equal J/K from stored integrals.
 #[test]
 fn direct_jk_matches_stored_integrals() {
-    let request = crate::input::parse(WATER).unwrap();
+    let request = crate::input::parse(&water()).unwrap();
     let basis = crate::integrals::Basis::new(&request.molecule, &request.basis).unwrap();
     let n = basis.nbf;
     let d = Mat::from_fn(n, n, |i, j| ((i + j) as f64 * 0.7).cos() * 0.3 + (i * j % 5) as f64 * 0.01);
@@ -132,7 +143,7 @@ fn direct_jk_matches_stored_integrals() {
 /// demand. Both give the same energy. (Density fitting is forbidden: exact integrals are tested.)
 #[test]
 fn integrals_are_computed_on_demand_when_storing_them_does_not_fit() {
-    let request = crate::input::parse(WATER).unwrap();
+    let request = crate::input::parse(&water()).unwrap();
     let mut energies = Vec::new();
     for (memory, eri_edge, jk_edge) in
         [(u64::MAX, "ints.eri.s8.hgp", "hf.jk.s8"), (4_000_000, "ints.eri.direct", "hf.jk.direct")]
@@ -151,7 +162,7 @@ fn integrals_are_computed_on_demand_when_storing_them_does_not_fit() {
 /// or only part of them fit the memory budget.
 #[test]
 fn kept_integrals_give_the_same_jk_as_recomputed_ones() {
-    let request = crate::input::parse(WATER).unwrap();
+    let request = crate::input::parse(&water()).unwrap();
     let basis = crate::integrals::Basis::new(&request.molecule, &request.basis).unwrap();
     let n = basis.nbf;
     let d = Mat::from_fn(n, n, |i, j| ((i * 3 + j) as f64 * 0.3).sin() * 0.2);
@@ -175,7 +186,7 @@ fn kept_integrals_give_the_same_jk_as_recomputed_ones() {
 /// densities.
 #[test]
 fn atomic_density_guess_is_chosen_and_converges_faster_than_the_core_guess() {
-    let [water, uhf, rohf] = every_reference(WATER);
+    let [water, uhf, rohf] = every_reference(&water());
     atomic_density_guess_converges_faster(&water);
     let edges = crate::edges();
     for cation in [uhf, rohf] {
@@ -206,7 +217,7 @@ fn atomic_density_guess_converges_faster(water: &str) {
 /// Inner J/K estimates are traced back to the integral source that feeds the SCF.
 #[test]
 fn inner_estimates_name_the_outer_producer_of_their_inputs() {
-    let request = crate::input::parse(WATER).unwrap();
+    let request = crate::input::parse(&water()).unwrap();
     let edges = crate::edges();
     let planner = Planner::new(&edges, Accuracy::Chemical, u64::MAX, &Steering::default()).unwrap();
     let given = request.given().unwrap();
@@ -226,7 +237,7 @@ fn inner_estimates_name_the_outer_producer_of_their_inputs() {
 /// The plan graph states how often the SCF repeats its inner J/K build, the count its estimate uses.
 #[test]
 fn plan_graph_shows_how_often_the_scf_repeats_its_inner_step() {
-    let request = crate::input::parse(WATER).unwrap();
+    let request = crate::input::parse(&water()).unwrap();
     let edges = crate::edges();
     let planner = Planner::new(&edges, Accuracy::Chemical, u64::MAX, &Steering::default()).unwrap();
     let given = request.given().unwrap();
@@ -263,7 +274,7 @@ fn rhf_matches_the_reference_codes() {
 #[test]
 #[cfg_attr(not(feature = "slow-tests"), ignore = "slow")]
 fn fitted_integrals_are_used_for_chemical_but_not_for_spectroscopic_accuracy() {
-    for water in every_reference(&WATER.replace("cc-pvtz", "cc-pvqz")) {
+    for water in every_reference(&water().replace("cc-pvtz", "cc-pvqz")) {
         let request = crate::input::parse(&water).unwrap();
         let energy = |accuracy| {
             let (r, ids) = Route::at(accuracy).scf(&request);
@@ -283,7 +294,7 @@ fn fitted_integrals_are_used_for_chemical_but_not_for_spectroscopic_accuracy() {
 fn seminumerical_exchange_gives_energies_of_chemical_accuracy_only() {
     let edges = crate::edges();
     let steering = Steering { force: vec!["hf.jk.snk".into()], ..Steering::default() };
-    for water in every_reference(&WATER.replace("cc-pvtz", "cc-pvdz")) {
+    for water in every_reference(&water().replace("cc-pvtz", "cc-pvdz")) {
         let request = crate::input::parse(&water).unwrap();
         let shapes: Vec<_> = request.given().unwrap().iter().map(|(k, v)| (*k, v.shape())).collect();
         let energy = |accuracy, steering: &Steering| {
@@ -336,7 +347,7 @@ fn pivoted_cholesky_reproduces_a_low_rank_density() {
 /// accuracy, PySCF reference) in a few exact builds.
 #[test]
 fn refined_fitted_scf_reaches_the_exact_energy_in_few_exact_builds() {
-    let request = crate::input::parse(&WATER.replace("cc-pvtz", "cc-pvqz")).unwrap();
+    let request = crate::input::parse(&water().replace("cc-pvtz", "cc-pvqz")).unwrap();
     for route in ["hf.scf.df_refined", "hf.scf.df_refined.grid"] {
         let (r, _) = Route { force: &[route], ..Route::at(Accuracy::Spectroscopic) }.scf(&request);
         let reference = crate::reference::load("hf").into_iter().find(|c| c.name == "water-cc-pvqz").unwrap();
@@ -350,7 +361,7 @@ fn refined_fitted_scf_reaches_the_exact_energy_in_few_exact_builds() {
 /// varies with how the work is shared between cores).
 #[test]
 fn single_precision_exchange_is_within_its_tolerance() {
-    let request = crate::input::parse(WATER).unwrap();
+    let request = crate::input::parse(&water()).unwrap();
     let basis = crate::integrals::Basis::new(&request.molecule, &request.basis).unwrap();
     let aux = crate::integrals::Basis::new(&request.molecule, crate::integrals::JKFIT).unwrap();
     let t = crate::integrals::eri_df::build(&basis, &aux, 1e-12, 1.0, 0).unwrap();
@@ -373,7 +384,7 @@ fn single_precision_exchange_is_within_its_tolerance() {
 /// those held in memory, on one core and on several.
 #[test]
 fn fitted_jk_from_rows_on_disk_equals_jk_from_memory() {
-    let request = crate::input::parse(WATER).unwrap();
+    let request = crate::input::parse(&water()).unwrap();
     let basis = crate::integrals::Basis::new(&request.molecule, &request.basis).unwrap();
     let aux = crate::integrals::Basis::new(&request.molecule, crate::integrals::JKFIT).unwrap();
     let d = super::guess_sad::sad(&request.molecule, &basis).unwrap();
@@ -403,7 +414,7 @@ fn fitted_jk_from_rows_on_disk_equals_jk_from_memory() {
 /// a closed shell.
 #[test]
 fn fitted_responses_from_kept_blocks_equal_those_made_in_the_pass() {
-    let request = crate::input::parse(WATER).unwrap();
+    let request = crate::input::parse(&water()).unwrap();
     let basis = crate::integrals::Basis::new(&request.molecule, &request.basis).unwrap();
     let aux = crate::integrals::Basis::new(&request.molecule, crate::integrals::JKFIT).unwrap();
     let n = basis.nbf;
@@ -462,7 +473,7 @@ fn fitted_responses_from_kept_blocks_equal_those_made_in_the_pass() {
 /// factor in one pass, and one per pass) equal those from the stored tensor.
 #[test]
 fn fitted_jk_computed_again_equals_jk_from_the_tensor() {
-    let request = crate::input::parse(WATER).unwrap();
+    let request = crate::input::parse(&water()).unwrap();
     let basis = crate::integrals::Basis::new(&request.molecule, &request.basis).unwrap();
     let aux = crate::integrals::Basis::new(&request.molecule, crate::integrals::JKFIT).unwrap();
     let d = super::guess_sad::sad(&request.molecule, &basis).unwrap();
@@ -490,16 +501,16 @@ fn guess_densities_have_the_planned_rank() {
     use crate::planner::{Accuracy, Kind, Planner, Shape, Steering};
     let edges = crate::edges();
     let cases = [
-        ("water", "def2-svp", "0 1\nO 0 0 0.1173\nH 0 0.7572 -0.4692\nH 0 -0.7572 -0.4692"),
-        ("HCl", "cc-pvdz", "0 1\nCl 0 0 0\nH 0 0 1.275"),
-        ("KH", "def2-svp", "0 1\nK 0 0 0\nH 0 0 2.24"),
-        ("ScH", "def2-svp", "0 1\nSc 0 0 0\nH 0 0 1.78"),
-        ("ZnBr2", "def2-svp", "0 1\nZn 0 0 0\nBr 0 0 2.2\nBr 0 0 -2.2"),
-        ("CH3", "cc-pvdz", "0 2\nC 0 0 0\nH 1.079 0 0\nH -0.5395 0.9344 0\nH -0.5395 -0.9344 0"),
+        ("water", "def2-svp", "0 1", "O 0 0 0.1173\nH 0 0.7572 -0.4692\nH 0 -0.7572 -0.4692"),
+        ("HCl", "cc-pvdz", "0 1", "Cl 0 0 0\nH 0 0 1.275"),
+        ("KH", "def2-svp", "0 1", "K 0 0 0\nH 0 0 2.24"),
+        ("ScH", "def2-svp", "0 1", "Sc 0 0 0\nH 0 0 1.78"),
+        ("ZnBr2", "def2-svp", "0 1", "Zn 0 0 0\nBr 0 0 2.2\nBr 0 0 -2.2"),
+        ("CH3", "cc-pvdz", "0 2", "C 0 0 0\nH 1.079 0 0\nH -0.5395 0.9344 0\nH -0.5395 -0.9344 0"),
     ];
-    for (name, basis, atoms) in cases {
-        let method = if atoms.starts_with("0 1") { "rhf" } else { "uhf" };
-        let request = crate::input::parse(&format!("{method}/{basis}\n- energy\n{atoms}\n")).unwrap();
+    for (name, basis, state, atoms) in cases {
+        let method = if state == "0 1" { "rhf" } else { "uhf" };
+        let request = crate::input::request_of(&format!("{method}/{basis}"), state, atoms);
         for edge in edges.iter().filter(|e| e.output() == Kind::Density) {
             let steering = Steering { force: vec![edge.id().into()], ..Steering::default() };
             let planner = Planner::new(&edges, Accuracy::Chemical, 8 << 30, &steering).unwrap().with_cores(1);
@@ -522,11 +533,11 @@ fn guess_densities_have_the_planned_rank() {
 /// a band of each auxiliary function's matrix, with the same K as over the whole matrix.
 #[test]
 fn fitted_exchange_over_a_band_equals_the_full_product() {
-    let mut input = String::from("hf/cc-pvdz\n0 1\n");
+    let mut atoms = String::new();
     for i in 0..48 {
-        input += &format!("H {:.2} 0.0 0.0\n", i as f64 * 1.1 + (i % 2) as f64 * 0.3);
+        atoms += &format!("H {:.2} 0.0 0.0\n", i as f64 * 1.1 + (i % 2) as f64 * 0.3);
     }
-    let request = crate::input::parse(&input).unwrap();
+    let request = crate::input::request_of("hf/cc-pvdz", "0 1", &atoms);
     let basis = crate::integrals::Basis::new(&request.molecule, &request.basis).unwrap();
     let aux = crate::integrals::Basis::new(&request.molecule, crate::integrals::JKFIT).unwrap();
     let mut t = crate::integrals::eri_df::build(&basis, &aux, 1e-11, 1.0, 0).unwrap();

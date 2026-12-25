@@ -168,8 +168,8 @@ mod tests {
 
     /// The Hessian of water (no symmetry, cc-pVDZ) with its molecule solved as `reference`.
     fn hessian(reference: Reference, accuracy: Accuracy, force: &[&str]) -> faer::Mat<f64> {
-        let text = "hf/cc-pvdz\n0 1\nO 0 0 0.1173\nH 0 0.7572 -0.4692\nH 0.1 -0.7572 -0.4692\n";
-        let request = crate::input::parse(text).unwrap();
+        let water = "O 0 0 0.1173\nH 0 0.7572 -0.4692\nH 0.1 -0.7572 -0.4692\n";
+        let request = crate::input::request_of("hf/cc-pvdz", "0 1", water);
         let route = Route { reference: Some(reference), force, ..Route::at(accuracy) };
         let solution = route.solve(&request, Kind::Hessian).unwrap().unwrap();
         let Value::Hessian { hessian, .. } = solution.value else { panic!() };

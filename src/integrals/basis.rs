@@ -76,8 +76,13 @@ fn lookup(name: &str) -> Result<(&'static str, bool), String> {
     Ok((text, pure))
 }
 
+/// Whether there is a basis set of this name, or a valid file.
+pub fn check_name(name: &str) -> Result<(), String> {
+    lookup(name).map(|_| ())
+}
+
 /// Extension of a basis set file in argo's format (that of `data/basis/`), named instead of a
-/// basis set: `hf/basis.nw`.
+/// basis set.
 pub const FILE_EXTENSION: &str = ".nw";
 
 /// Whether a basis name (without the Cartesian suffix) is a file.

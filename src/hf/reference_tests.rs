@@ -8,7 +8,7 @@ use crate::reference::{Case, Report};
 /// argo's values of a case, compared through `report`.
 fn compare(case: &Case, report: &mut Report) {
     let request = case.request();
-    let targets = request.targets().unwrap();
+    let targets = request.targets();
     let edges = crate::edges();
     for (accuracy, force, suffix) in
         [(Accuracy::Spectroscopic, vec![], ""), (Accuracy::Chemical, vec!["hf.jk.df".to_string()], "_df")]

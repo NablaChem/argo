@@ -11,7 +11,7 @@ fn water(method: &str, state: &str, t: f64) -> Request {
     let (a, b) = (0.04 * t, 0.03 * (0.7 * t).sin());
     let geometry =
         format!("O 0 {b} 0.1173\nH 0 {} -0.4692\nH {b} {} {}\n", 0.7572 + a, -0.7572 - 0.5 * a, -0.4692 + 0.5 * a);
-    crate::input::parse(&format!("{method}/6-31g\n- energy\n{state}\n{geometry}")).unwrap()
+    crate::input::request_of(&format!("{method}/6-31g"), state, &geometry)
 }
 
 /// The energy is the one from atomic densities, in fewer iterations.

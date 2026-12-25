@@ -123,7 +123,7 @@ pub trait Edge {
 ## Inspecting the graph
 
 `argo plan [input]` prints Graphviz text to standard output and computes nothing. Rendering is
-left to Graphviz (`argo plan in.inp | dot -Tpdf -o plan.pdf`); argo does not link it.
+left to Graphviz (`argo plan in.toml | dot -Tpdf -o plan.pdf`); argo does not link it.
 
 - **Without input: the network.** Every edge of `crate::edges()` and every kind it consumes,
   produces or plans inside. Kinds no edge produces are inputs, drawn darker. Node names are the

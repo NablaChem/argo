@@ -1,0 +1,10 @@
+method = "uhf"
+basis = "sto-3g"
+accuracy = "spectroscopic"
+
+[molecule]
+charge = 2
+multiplicity = 1
+xyz = """
+He     0.00000000     0.00000000     0.00000000
+"""

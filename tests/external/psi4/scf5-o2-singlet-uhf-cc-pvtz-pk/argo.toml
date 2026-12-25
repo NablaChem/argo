@@ -1,0 +1,11 @@
+method = "uhf"
+basis = "cc-pvtz"
+accuracy = "spectroscopic"
+
+[molecule]
+charge = 0
+multiplicity = 1
+xyz = """
+O 0.000000000000 0.000000000000 -0.550000000242
+O 0.000000000000 0.000000000000 0.550000000242
+"""

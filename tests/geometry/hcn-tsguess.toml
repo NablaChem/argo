@@ -1,0 +1,15 @@
+# geomeTRIC 1.0.2 data/hcn_tsguess.xyz: H beside the C-N bond: a three-membered ring that opens
+method = "hf"
+basis = "sto-3g"
+accuracy = "chemical"
+
+[optimize]
+
+[molecule]
+charge = 0
+multiplicity = 1
+xyz = """
+C      0.000000     0.000000     0.000000
+N      0.600000     0.000000     1.100000
+H     -0.600000     0.000000     0.800000
+"""

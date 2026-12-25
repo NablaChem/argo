@@ -1,0 +1,15 @@
+# pysisyphus a4ce10dd geom_library/baker/01_ammonia.xyz (GPL-3.0); Baker, J. Comput. Chem. 14, 1085 (1993)
+method = "hf"
+basis = "sto-3g"
+
+[optimize]
+
+[molecule]
+charge = 0
+multiplicity = 1
+xyz = """
+N      0.00000000     0.00000000     0.25236600
+H      0.82471700     0.47615100    -0.08412200
+H     -0.82471700     0.47615100    -0.08412200
+H      0.00000000    -0.95230100    -0.08412200
+"""

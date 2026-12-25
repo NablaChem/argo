@@ -1,0 +1,17 @@
+# optking tests/test_sf4_quasilinear.py: F-S-F exactly linear at the start, bent at the minimum
+method = "hf"
+basis = "sto-3g"
+accuracy = "chemical"
+
+[optimize]
+
+[molecule]
+charge = 0
+multiplicity = 1
+xyz = """
+S      0.000000    -0.000000    -0.306183
+F     -1.506884    -0.000000     0.563817
+F      0.000000    -1.740000    -0.306183
+F     -0.000000     1.740000    -0.306183
+F      1.506884     0.000000     0.563817
+"""

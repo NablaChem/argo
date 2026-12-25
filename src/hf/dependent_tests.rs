@@ -56,7 +56,7 @@ fn request(method: &str, state: &str, copies: bool) -> Request {
     let id = format!("{name}.{:?}", std::thread::current().id());
     std::fs::write(dir.join(&id), text).unwrap();
     std::fs::rename(dir.join(&id), dir.join(name)).unwrap();
-    let mut r = crate::input::parse(&format!("{method}/sto-3g\n- energy\n{state}\n{WATER}")).unwrap();
+    let mut r = crate::input::request_of(&format!("{method}/sto-3g"), state, WATER);
     r.basis = dir.join(name).display().to_string();
     r.molecule.basis = r.basis.clone();
     r

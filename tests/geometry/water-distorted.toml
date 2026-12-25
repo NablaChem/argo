@@ -1,0 +1,15 @@
+# constructed: long and short bond, narrow angle
+method = "hf"
+basis = "sto-3g"
+accuracy = "chemical"
+
+[optimize]
+
+[molecule]
+charge = 0
+multiplicity = 1
+xyz = """
+O      0.000000     0.000000     0.000000
+H      1.400000     0.000000     0.000000
+H      0.200000     0.750000     0.000000
+"""

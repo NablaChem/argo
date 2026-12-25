@@ -73,16 +73,23 @@ Inputs, outputs and messages are short, regular and self-explanatory. *Why:* muc
 be written or read by language models as well as people; simple interfaces serve both.
 
 **13. Results are machine-readable; standard output is a progress report.**
-All results are written as JSON to a result file. Standard output is human-readable and meant for
-following and diagnosing how the calculation is going, not for delivering results. *Why:* programs
-and LLMs need one complete, structured place to read results from, while people watching a run need
-a short readable account of what is happening.
+The scalars and short lists of a calculation are written as JSON (the summary), everything larger as arrays
+to a NumPy archive next to it, together with a log of what argo decided on the way. Only requested
+properties are written. Both files are complete whenever they can be seen, and say from the start whether the
+calculation is running, converged or failed. Standard output is human-readable and meant for following and
+diagnosing how the calculation is going, not for delivering results. *Why:* programs and LLMs need one short,
+structured place to read results from, which stays short for large molecules, while people watching a run need
+a readable account of what is happening. Details: `src/output/intent.md`.
 
-**14. Input is a plain line-based text file.**
-The first line states the physical model and accuracy (`hf/cc-pvdz spectroscopic`), each `- ` line
-one property (`- ir_spectrum.harmonic`), and the rest is the geometry: `charge multiplicity`, then
-`symbol x y z` in Ångström. *Why:* a line-based format is trivial to write by hand, to diff and to
-generate, and familiar conventions avoid surprises.
+**14. Input is a TOML file that says what is wanted, never how.**
+It names the model, the molecule and the properties. A field argo does not know is an error, and all errors are
+reported at once with their places. *Why:* TOML is easy to write by hand, to diff and to generate, and programs
+in every language can write it; a mistyped field that is ignored gives a wrong result without a word. Details:
+`src/input/intent.md`.
+
+**14a. The program documents itself.**
+Fields, values, properties and results are declared once in the code; the reader, the messages and `argo docs`
+are made from that. *Why:* a manual written separately describes another version sooner or later.
 
 ## Verification
 

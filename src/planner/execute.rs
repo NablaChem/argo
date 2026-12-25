@@ -4,6 +4,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use super::{Accuracy, Kind, Plan, Planner, Value};
+use crate::output::events;
 
 /// What an algorithm may ask of the executor while it runs.
 pub struct RunCtx<'r, 'a> {
@@ -62,7 +63,13 @@ impl RunCtx<'_, '_> {
     }
 
     pub fn warn(&mut self, msg: &str) {
-        println!("warning: {msg}");
+        events::warning(msg);
+    }
+
+    /// Something the step decided on the way: a line of progress that is kept in the log.
+    pub fn decide(&mut self, line: &str) {
+        self.progress(line);
+        events::record("decision", line.trim(), serde_json::json!({ "step": self.path }));
     }
 
     /// Run the inner plan chosen for `target` on the given values and return its result.

@@ -1,0 +1,14 @@
+method = "hf"
+basis = "cc-pvtz"
+
+[properties]
+forces = true
+hessian = true
+
+[molecule]
+charge = 0
+multiplicity = 1
+xyz = """
+F   0.000000   0.000000   0.000000
+H   0.050000   0.000000   0.930000
+"""

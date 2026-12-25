@@ -1,0 +1,10 @@
+method = "rhf"
+basis = "6-31g*:cart"
+accuracy = "spectroscopic"
+
+[molecule]
+charge = 0
+multiplicity = 1
+xyz = """
+C 0.000000000000 0.000000000000 0.000000000000
+"""

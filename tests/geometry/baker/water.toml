@@ -1,0 +1,14 @@
+# pysisyphus a4ce10dd geom_library/baker/00_water.xyz (GPL-3.0); Baker, J. Comput. Chem. 14, 1085 (1993)
+method = "hf"
+basis = "sto-3g"
+
+[optimize]
+
+[molecule]
+charge = 0
+multiplicity = 1
+xyz = """
+O      0.00000000    -0.36937300     0.00000000
+H      0.78397600     0.18468700     0.00000000
+H     -0.78397600     0.18468700     0.00000000
+"""

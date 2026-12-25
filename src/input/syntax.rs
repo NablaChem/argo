@@ -1,0 +1,218 @@
+//! The syntax: every section, field, value and property of the input, declared once. The reader, the messages
+//! and the documentation are made from this file. Why it is so: `intent.md`.
+
+use super::field::{Checked, Later, Named, section};
+use super::values::{
+    Angle, Atom, Atoms, Basis, Distance, Multiplicity, Nothing, Position, Requested, System, Torsion, Xyz,
+};
+use crate::opt::Convergence;
+use crate::planner::{Accuracy, Kind};
+
+/// An input in the documentation.
+pub const EXAMPLE: &str = r#"method = "hf"
+basis = "cc-pvdz"
+
+[optimize]                       # leave out to keep the geometry as given
+distances = [{ atoms = [0, 1], value = 0.98 }]
+
+[properties]                     # the energy is always computed
+forces = true
+orbital_energies = true
+
+[molecule]
+xyz = """
+O   0.000000   0.000000   0.117300
+H   0.000000   0.757200  -0.469200
+H   0.000000  -0.757200  -0.469200
+"""
+"#;
+
+section! {
+    /// The whole input.
+    Input in Nothing {
+        /// The model of the electrons.
+        method: Checked<Method>;
+        /// The basis set. Append `:cart` for Cartesian functions. Files are found from the input.
+        basis: Checked<Basis>;
+        /// How accurate the results have to be. Every threshold follows from it.
+        accuracy: Checked<Accuracy> = Checked(Some(Accuracy::Chemical)), "\"chemical\"";
+        /// The molecule.
+        molecule: Checked<Molecule>;
+        /// Moves the atoms first. The properties are then those of the final geometry.
+        optimize: Option<Later<System, Optimize>> = None, "";
+        /// What to compute besides the energy.
+        properties: Checked<Requested> = Checked(Some(Requested::default())), "";
+    }
+}
+
+section! {
+    /// The molecule.
+    Molecule in Nothing {
+        /// The atoms, one per line, or an XYZ file, found from the input. The first two lines of an XYZ
+        /// file (number of atoms, comment) can be left out here.
+        xyz: Checked<Xyz>;
+        /// The total charge.
+        charge: Checked<i32> = Checked(Some(0)), "0";
+        /// 2S + 1: 1 is a singlet, 2 a doublet, 3 a triplet.
+        multiplicity: Option<Checked<Multiplicity>> = None, "the lowest possible: 1 or 2";
+    }
+}
+
+section! {
+    /// An optimization of the geometry. Coordinates in the lists keep their value, or are driven to a given one.
+    Optimize in System {
+        /// What to look for.
+        target: Target = Target::Minimum, "\"minimum\"";
+        /// How well the geometry has to be converged.
+        convergence: Convergence = Convergence::Tight, "\"tight\"";
+        /// Atoms that stay where they are.
+        fixed_atoms: Vec<Atom> = Vec::new(), "[]";
+        /// Positions of atoms along an axis.
+        positions: Vec<FixedPosition> = Vec::new(), "[]";
+        /// Distances between two atoms.
+        distances: Vec<FixedDistance> = Vec::new(), "[]";
+        /// Angles i-j-k at atom j.
+        angles: Vec<FixedAngle> = Vec::new(), "[]";
+        /// Torsion angles i-j-k-l about the bond j-k.
+        dihedrals: Vec<FixedDihedral> = Vec::new(), "[]";
+    }
+}
+
+section! {
+    FixedPosition in System {
+        /// The atom.
+        atom: Atom;
+        /// The axis.
+        axis: Axis;
+        /// Where to move it.
+        value: Option<Position> = None, "the present one";
+    }
+}
+
+section! {
+    FixedDistance in System {
+        /// The two atoms.
+        atoms: Atoms<2>;
+        /// The distance to go to.
+        value: Option<Distance> = None, "the present one";
+    }
+}
+
+section! {
+    FixedAngle in System {
+        /// The three atoms.
+        atoms: Atoms<3>;
+        /// The angle to go to.
+        value: Option<Angle> = None, "the present one";
+    }
+}
+
+section! {
+    FixedDihedral in System {
+        /// The four atoms.
+        atoms: Atoms<4>;
+        /// The torsion angle to go to.
+        value: Option<Torsion> = None, "the present one";
+    }
+}
+
+/// Fields and sections agreed on that do not exist yet, by their place in the input.
+pub const PLANNED: &[(&str, &str)] = &[
+    ("excited_states", "a section: method, number of states, and their properties"),
+    ("optimize.state", "the excited state whose geometry to optimize"),
+    ("optimize.product", "the end of a reaction path"),
+];
+
+/// The method, as the rest of argo knows it by its name (see [`super::Reference::of`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Method(pub &'static str);
+
+impl Named for Method {
+    const NAMES: &'static [(&'static str, Option<Self>, &'static str)] = &[
+        ("hf", Some(Method("hf")), "Hartree-Fock: restricted for closed shells, unrestricted for open ones"),
+        ("rhf", Some(Method("rhf")), "restricted Hartree-Fock, open-shell (ROHF) where the multiplicity asks for it"),
+        ("uhf", Some(Method("uhf")), "unrestricted Hartree-Fock, also for closed shells"),
+        ("rohf", Some(Method("rohf")), "the same as `rhf`"),
+    ];
+}
+
+impl Named for Accuracy {
+    const NAMES: &'static [(&'static str, Option<Self>, &'static str)] = &[
+        ("screening", Some(Accuracy::Screening), "to rank many candidates quickly"),
+        ("chemical", Some(Accuracy::Chemical), "for reaction and conformer energies"),
+        ("spectroscopic", Some(Accuracy::Spectroscopic), "tight, for frequencies and spectra"),
+    ];
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Target {
+    Minimum,
+}
+
+impl Named for Target {
+    const NAMES: &'static [(&'static str, Option<Self>, &'static str)] = &[
+        ("minimum", Some(Target::Minimum), "the nearest minimum of the energy"),
+        ("transition_state", None, "the nearest saddle point of first order"),
+        ("reaction_path", None, "the path of least energy to a product"),
+    ];
+}
+
+impl Named for Convergence {
+    const NAMES: &'static [(&'static str, Option<Self>, &'static str)] = &[
+        ("loose", Some(Convergence::Loose), "for screening"),
+        ("tight", Some(Convergence::Tight), "the usual choice"),
+        ("verytight", Some(Convergence::VeryTight), "before a Hessian"),
+    ];
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Axis {
+    X,
+    Y,
+    Z,
+}
+
+impl Named for Axis {
+    const NAMES: &'static [(&'static str, Option<Self>, &'static str)] =
+        &[("x", Some(Axis::X), ""), ("y", Some(Axis::Y), ""), ("z", Some(Axis::Z), "")];
+}
+
+/// A property, or one flavour of it.
+#[derive(Debug, PartialEq)]
+pub struct Property {
+    pub name: &'static str,
+    pub flavour: Option<&'static str>,
+    /// The planner's node that holds it; none if it is planned.
+    pub target: Option<Kind>,
+    pub about: &'static str,
+}
+
+const fn property(name: &'static str, flavour: &'static str, target: Option<Kind>, about: &'static str) -> Property {
+    Property { name, flavour: if flavour.is_empty() { None } else { Some(flavour) }, target, about }
+}
+
+/// All properties. Of those with flavours, the first one is the default.
+pub const PROPERTIES: &[Property] = &[
+    property("energy", "", Some(Kind::Scf), "Total energy and its parts. Always computed, asked for or not."),
+    property("forces", "", Some(Kind::Gradient), "Forces on the atoms."),
+    property("hessian", "", Some(Kind::Hessian), "Second derivatives of the energy with respect to the positions."),
+    property("orbital_energies", "", Some(Kind::Scf), "Energies of all orbitals."),
+    property("dipole", "", None, "Dipole moment."),
+    property("quadrupole", "", None, "Quadrupole moment."),
+    property("polarizability", "static", None, "Polarizability at frequency zero."),
+    property("polarizability", "dynamic", None, "Polarizability at given wavelengths."),
+    property("hyperpolarizability", "", None, "First hyperpolarizability at frequency zero."),
+    property("ir_spectrum", "harmonic", None, "Vibrational frequencies and infrared intensities."),
+    property("ir_spectrum", "anharmonic", None, "The same with anharmonic corrections."),
+    property("raman_spectrum", "", None, "Raman activities."),
+    property("thermochemistry", "", None, "Enthalpy, entropy and free energy."),
+    property("nmr", "shieldings", None, "NMR shieldings of all nuclei."),
+    property("nmr", "couplings", None, "Spin-spin couplings of all nuclei."),
+    property("atomic_charges", "hirshfeld", None, "Hirshfeld charges."),
+    property("atomic_charges", "mulliken", None, "Mulliken charges."),
+    property("bond_orders", "mayer", None, "Mayer bond orders."),
+    property("bond_orders", "wiberg", None, "Wiberg bond orders."),
+    property("electrostatic_potential", "", None, "Electrostatic potential at given points."),
+    property("electric_field_gradients", "", None, "Electric field gradients at all nuclei."),
+    property("magnetizability", "", None, "Magnetizability."),
+];

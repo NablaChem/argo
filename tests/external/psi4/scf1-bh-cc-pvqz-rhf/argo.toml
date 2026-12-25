@@ -1,0 +1,11 @@
+method = "rhf"
+basis = "cc-pvqz"
+accuracy = "spectroscopic"
+
+[molecule]
+charge = 0
+multiplicity = 1
+xyz = """
+B 0.000000000000 0.000000000000 -0.083865698337
+H 0.000000000000 0.000000000000 0.916134302103
+"""

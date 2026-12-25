@@ -763,7 +763,7 @@ mod tests {
 
     /// Molecule, basis, atomic guess density and exact K of it.
     fn case(xyz: &str, basis: &str) -> (crate::input::Molecule, Basis, Mat<f64>, Mat<f64>) {
-        let mol = crate::input::parse(&format!("hf/{basis}\n- energy\n0 1\n{xyz}")).unwrap().molecule;
+        let mol = crate::input::request_of(&format!("hf/{basis}"), "0 1", xyz).molecule;
         let basis = Basis::new(&mol, basis).unwrap();
         // The atoms' superposition is no determinant; made symmetric and dense by S.
         let d = super::super::guess_sad::sad(&mol, &basis).unwrap();
@@ -805,7 +805,7 @@ mod tests {
             ("naphthalene", "def2-tzvp"),
             ("benzene", "aug-cc-pvdz"),
         ] {
-            let text = std::fs::read_to_string(format!("tests/perf/acenes/{name}-cc-pvtz-energy/argo.inp")).unwrap();
+            let text = std::fs::read_to_string(format!("tests/perf/acenes/{name}-cc-pvtz-energy/argo.toml")).unwrap();
             let mol = crate::input::parse(&text.replacen("cc-pvtz", basis, 1)).unwrap().molecule;
             let basis = Basis::new(&mol, basis).unwrap();
             for accuracy in [Accuracy::Chemical, Accuracy::Screening] {
@@ -824,7 +824,7 @@ mod tests {
     fn planned_grids_are_those_built() {
         use crate::planner::{Planner, Steering};
         let acene = |name: &str| {
-            let text = std::fs::read_to_string(format!("tests/perf/acenes/{name}-cc-pvtz-energy/argo.inp")).unwrap();
+            let text = std::fs::read_to_string(format!("tests/perf/acenes/{name}-cc-pvtz-energy/argo.toml")).unwrap();
             text.lines().filter(|l| l.split_whitespace().count() == 4).collect::<Vec<_>>().join("\n")
         };
         let turned: Vec<String> = acene("benzene")
@@ -848,7 +848,7 @@ mod tests {
             ("Br2", "Br 0 0 0\nBr 0 0 2.28".into(), "def2-tzvp", 2),
             ("ZnCl2", "Zn 0 0 0\nCl 0 0 2.07\nCl 0 0 -2.07".into(), "def2-svp", 2),
         ] {
-            let request = crate::input::parse(&format!("hf/{basis}\n- energy\n0 1\n{xyz}\n")).unwrap();
+            let request = crate::input::request_of(&format!("hf/{basis}"), "0 1", &xyz);
             for accuracy in [Accuracy::Chemical, Accuracy::Screening] {
                 let steering = Steering { force: vec!["hf.jk.snk".into(), "hf.scf".into()], ..Steering::default() };
                 let planner = Planner::new(&edges, accuracy, 8 << 30, &steering).unwrap().with_cores(2);
@@ -997,8 +997,7 @@ mod tests {
         for case in std::env::var("ARGO_SNK_CASES").unwrap().split(',') {
             let (name, file) = case.split_once(':').unwrap();
             let text = std::fs::read_to_string(file).unwrap();
-            let mol =
-                crate::input::parse(&format!("hf/{name}\n{}", text.split_once('\n').unwrap().1)).unwrap().molecule;
+            let mol = crate::input::with_basis(&text, name).molecule;
             let basis = Basis::new(&mol, name).unwrap();
             let aux = Basis::new(&mol, JKFIT).unwrap();
             // The density of a fitted SCF.
@@ -1008,7 +1007,7 @@ mod tests {
                 let steering = Steering { force: vec!["hf.jk.df".into()], ..Steering::default() };
                 let planner =
                     Planner::new(&edges, Accuracy::Screening, 40_000_000_000, &steering).unwrap().with_cores(6);
-                let request = crate::input::parse(&format!("hf/{name}\n{}", text.split_once('\n').unwrap().1)).unwrap();
+                let request = crate::input::with_basis(&text, name);
                 let given = request.given().unwrap();
                 let shapes: Vec<_> = given.iter().map(|(k, v)| (*k, v.shape())).collect();
                 let plan = planner.solve(&shapes, &[Kind::Scf]).unwrap();
@@ -1082,13 +1081,12 @@ mod tests {
         let var = |name: &str, default: &str| std::env::var(name).unwrap_or(default.into());
         let text = std::fs::read_to_string(var("ARGO_SNK_CASE", "")).unwrap();
         let basis = var("ARGO_SNK_BASIS", "cc-pvdz");
-        let text = format!("hf/{basis}\n{}", text.split_once('\n').unwrap().1);
         let accuracy = match var("ARGO_SNK_ACCURACY", "chemical").as_str() {
             "screening" => Accuracy::Screening,
             "spectroscopic" => Accuracy::Spectroscopic,
             _ => Accuracy::Chemical,
         };
-        let request = crate::input::parse(&text).unwrap();
+        let request = crate::input::with_basis(&text, &basis);
         let edges = crate::edges();
         for route in var("ARGO_SNK_ROUTES", "hf.jk.snk,hf.jk.df,hf.jk.df.direct,hf.jk.direct").split(',') {
             // The other SCFs, which could run the route inside.

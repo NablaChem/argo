@@ -1,0 +1,16 @@
+method = "rohf"
+basis = "sto-3g"
+
+[properties]
+forces = true
+hessian = true
+
+[molecule]
+charge = 0
+multiplicity = 2
+xyz = """
+C   0.000000   0.000000   0.000000
+H   1.080000   0.000000   0.050000
+H  -0.540000   0.935000   0.000000
+H  -0.540000  -0.935000  -0.040000
+"""

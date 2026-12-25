@@ -2,7 +2,7 @@
 
 Usage: python tools/perf_reference.py [--force] [--cores N] [topic[/case] ...]    (default: all)
 
-Computes the one property of a case's argo.inp (energy, forces, hessian) exactly: argo's own basis
+Computes the one property of a case's argo.toml (energy, forces, hessian) exactly: argo's own basis
 set from data/basis (spherical), exact integrals, C1, the SCF reference argo solves for, converged
 tightly (orbital gradient 1e-10) and followed off internal instabilities to a minimum, as argo does.
 Hessians are PySCF's analytic ones (it has none for ROHF). Cases that already have expected.json
@@ -52,7 +52,7 @@ def compute(case):
     import pyscf
     from pyscf import gto
 
-    method, basis, props, charge, mult, atoms = read_argo(case / "argo.inp")
+    method, basis, _, props, charge, mult, atoms = read_argo(case / "argo.toml")
     (prop,) = props
     symbols = sorted({s for s, _ in atoms})
     shells = read_basis(basis, symbols)
@@ -85,7 +85,7 @@ def main():
     from pyscf import lib
 
     lib.num_threads(a.cores)
-    cases = sorted(p.parent for p in PERF.glob("*/*/argo.inp"))
+    cases = sorted(p.parent for p in PERF.glob("*/*/argo.toml"))
     if a.only:
         cases = [c for c in cases if any(str(c.relative_to(PERF)).startswith(o) for o in a.only)]
     for case in cases:

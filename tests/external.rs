@@ -1,5 +1,5 @@
 //! Hartree-Fock reference numbers taken literally from the test suites of other codes:
-//! `tests/external/<source>/<case>/{argo.inp,expected.json}` (see the README and LICENSE of each
+//! `tests/external/<source>/<case>/{argo.toml,expected.json}` (see the README and LICENSE of each
 //! source directory). Every case is run, the [`SLOW`] ones by `make test-full` only; a case argo cannot set up or whose number differs fails.
 //!
 //! `expected.json` holds one JSON object per line: `property` (`energy`, `nuclear_repulsion_energy`
@@ -48,15 +48,15 @@ fn run(case: &Case, scratch: &Path) -> Result<Value, String> {
     std::fs::create_dir_all(scratch).unwrap();
     let out = Command::new(env!("CARGO_BIN_EXE_argo"))
         .arg("run")
-        .arg(case.dir.join("argo.inp"))
+        .arg(case.dir.join("argo.toml"))
         .arg(scratch.join("result.json"))
         .output()
         .unwrap();
     let record: Option<Value> =
         std::fs::read_to_string(scratch.join("result.json")).ok().and_then(|t| serde_json::from_str(&t).ok());
     match record {
-        Some(r) if r["success"] == true => Ok(r),
-        Some(r) => Err(r["error"].as_str().unwrap_or("failed").to_string()),
+        Some(r) if r["status"] == "converged" => Ok(r),
+        Some(r) => Err(r["errors"].to_string()),
         None => Err(format!("no result: {}", String::from_utf8_lossy(&out.stderr).trim())),
     }
 }
@@ -78,8 +78,13 @@ fn check(case: &Case, result: &Result<Value, String>) -> Vec<Value> {
                 entry["correct"] = false.into();
             }
             Ok(record) => {
-                let value = &record["results"][0]["value"];
-                let argo = value[property].as_f64();
+                let argo = match property {
+                    "energy" => &record["properties"]["energy"]["value"],
+                    "nuclear_repulsion_energy" => &record["properties"]["energy"]["nuclear_repulsion"],
+                    "iterations" => &record["scf"]["iterations"],
+                    _ => panic!("{}: unknown property {property}", case.name),
+                }
+                .as_f64();
                 entry["argo"] = argo.into();
                 entry["correct"] = match (argo, property) {
                     (None, _) => false,

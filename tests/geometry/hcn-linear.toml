@@ -1,0 +1,15 @@
+# constructed: exactly linear
+method = "hf"
+basis = "sto-3g"
+accuracy = "chemical"
+
+[optimize]
+
+[molecule]
+charge = 0
+multiplicity = 1
+xyz = """
+H     -1.200000     0.000000     0.000000
+C      0.000000     0.000000     0.000000
+N      1.250000     0.000000     0.000000
+"""

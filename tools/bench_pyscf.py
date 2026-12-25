@@ -1,8 +1,8 @@
 """Time PySCF on an argo input under the same resources, for speed comparisons.
 
-Usage: python tools/bench_pyscf.py [--memory 2GB] [--cores 1] [--df] input.inp
+Usage: python tools/bench_pyscf.py [--memory 2GB] [--cores 1] [--df] input.toml
 
-Computes what the argo input asks for (energy, `- forces`, `- hessian`) with argo's own basis
+Computes what the argo input asks for (energy, `forces`, `hessian`) with argo's own basis
 sets (data/basis), with argo's reference (RHF, UHF or ROHF; PySCF has no ROHF Hessian) in C1, PySCF's max_memory set to --memory and its scratch directory to the
 current one. --df uses density fitting with argo's fitting basis (def2-universal-JKFIT), as argo
 does at chemical and screening accuracy; without it the integrals are exact (in memory if they
@@ -41,9 +41,7 @@ def main():
     lib.num_threads(a.cores)
     lib.param.TMPDIR = os.getcwd()
     path = pathlib.Path(a.input)
-    method, basis, props, charge, mult, atoms = read_argo(path)
-    first = path.read_text().splitlines()[0].split()
-    accuracy = first[1].lower() if len(first) > 1 else "chemical"
+    method, basis, accuracy, props, charge, mult, atoms = read_argo(path)
     symbols = sorted({s for s, _ in atoms})
     shells = read_basis(basis, symbols)
     bas = {s: gto.basis.parse(t) for s, t in eval(pyscf_basis(shells)).items()}

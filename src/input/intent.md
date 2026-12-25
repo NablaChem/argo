@@ -1,53 +1,76 @@
 # Input: intent
 
-One plain text file, readable and writable by people and LLMs.
+The user says **what** they want to know, about which molecule and with which model. argo decides **how**. The input
+is one short TOML file that people and language models can write from memory, and `argo check` says everything that is
+wrong with it at once.
 
-```
-hf/cc-pvdz spectroscopic
-- energy
-- ir_spectrum.harmonic
-0 1
+This file explains the decisions. The syntax itself is not repeated here: the binary is its only source
+(`argo docs`, whose output is `docs/index.md`).
+
+```toml
+method = "hf"
+basis = "cc-pvdz"
+
+[optimize]
+distances = [{ atoms = [0, 1], value = 0.98 }]
+
+[properties]
+forces = true
+
+[molecule]
+xyz = """
 O   0.000000   0.000000   0.117300
 H   0.000000   0.757200  -0.469200
 H   0.000000  -0.757200  -0.469200
+"""
 ```
 
-## Rules
+## Decisions
 
-1. **First line: `method/basis accuracy`.** The overall physical model and the global accuracy
-   level. Accuracy is `spectroscopic`, `chemical` or `screening`; it may be left out and then is
-   `chemical`. Functions are spherical; a basis name ending in `:cart` (`6-31g*:cart`) asks for
-   Cartesian ones (6d, 10f, …), in the fitting basis too, as other codes use them for some basis
-   sets (Psi4: Pople sets, 3-21G).
-   The basis may also be a file ending in `.nw` (`hf/basis.nw`), found relative to the input file
-   and written like argo's own basis sets in `data/basis/` (lines `Element L`, each followed by
-   lines `exponent coefficient…`); `:cart` applies to it too.
-2. **Properties: one per line, starting with `- ` (dash, space).** A property is a name such as
-   `energy` or `ir_spectrum`, optionally followed by `.flavor` to fix the treatment
-   (`ir_spectrum.harmonic`, `ir_spectrum.anharmonic`). Without a flavor the code chooses. The
-   energy is always computed, so `- energy` may be left out; no property may appear twice.
-   **`- geometry`** optimizes the geometry first; the properties are those of the minimum. Its flavors
-   `loose`, `tight` (default) and `verytight` say how well it converges, apart from the accuracy of the
-   energies (`verytight` is recommended with `- hessian`).
-   **`- fix <what> <atoms> [= value]`** lines constrain it: `distance i j`, `angle i j k`,
-   `dihedral i j k l`, or the position `x i`, `y i`, `z i`, `xyz i`. Atoms count from 1 in the order of
-   the input, values are in Ångström and degrees. Without a value the coordinate keeps the one it has
-   (and `xyz` takes none), with one it is driven there: `- fix dihedral 1 2 3 4 = 60`.
-3. **Geometry: every remaining line.** The first is `charge multiplicity`. Each further line is `symbol x y z` in Ångström.
-4. **Order is fixed:** first line, properties, geometry.
-5. **Free form:** blank lines are ignored, `#` starts a comment, keywords and element symbols are
-   case-insensitive.
-6. **Errors name the line** and say what was expected.
+- **One format.** TOML in, JSON and NPZ out (see `src/output/intent.md`). TOML has comments and multi-line text, and is
+  easy to write by hand. A second way in, such as JSON, would be a second thing to keep right.
+- **Intent only.** No thresholds, grids, guesses, algorithms or iteration limits. Limits of the machine (memory, disk,
+  cores) belong to the command line, as they are no part of the question.
+- **An input answers four questions:** which model (`method`, `basis`, `accuracy`), which molecule (`[molecule]`), at
+  which geometry (`[optimize]`, else the one given), and what to compute (`[properties]`). Order does not matter.
+- **Every property has a name** that the planner knows. There are no user-defined operators or perturbations.
+- **Variants are flavours:** `atomic_charges.hirshfeld = true`. `atomic_charges = true` takes a default that is fixed
+  and documented; it depends neither on the molecule nor on the accuracy. In TOML the dot is a nested table.
+- **A parameter exists only where the question is incomplete without it,** such as the wavelengths of a dynamic
+  polarizability. It is then given in place of `true`.
+- **No workflows.** No scans, no "first this, then that": whoever writes the inputs can chain them. The one exception:
+  with `[optimize]`, the properties are those of the final geometry.
+- **Atoms count from 0,** as in the arrays argo writes. Psi4 and geomeTRIC count from 1, so a copied constraint can hit
+  the wrong atom without being invalid; `argo check` therefore shows constraints with elements and present values.
+- **Defaults are said aloud.** The charge defaults to 0 and the multiplicity to the lowest one possible, which is wrong
+  for O2. `argo check` and the result name everything that was assumed.
+- **Units are fixed:** Ångström and degrees.
+- **Planned is not unknown.** Names agreed on but not implemented (`dipole`, `[excited_states]`) are reported as not
+  available yet, misspelt ones as unknown, with the closest known name.
 
-Because property lines need the space after the dash, a negative charge (`-1 1`) is never mistaken
-for a property, and `-energy` is reported as a missing space.
+## Checking
 
-## Open
+One list of problems, each with line, column and key. `argo run` and `argo estimate` go through the same code.
 
-- **Isotopes** (needed for IR spectra of deuterated molecules) and **ghost atoms** (counterpoise
-  corrections) need a per-atom notation.
-- **Steering** (force/forbid, replay a plan) has no syntax yet. Resources are not part of the
-  input: they describe the machine, not the calculation, and are command-line limits
-  (`--max-memory`, `--max-disk`, `--max-cores`; later also the allocation of a batch system such
-  as Slurm).
-- **Several geometries** (reaction energies, scans) are not covered.
+1. **TOML** (`toml.rs`). The reader is argo's own: small, no dependency, and it goes on after an error, so all of them
+   are found.
+2. **Fields** (`field.rs`, `values.rs`). Whether a value is valid is part of its type: an `Atom` can only be made from
+   the index of an atom that exists. A field states the context it needs, so a section that knows no molecule cannot
+   have a field of type `Atom`: that does not compile.
+3. **Cross-checks,** where a rule is about several fields. Few: charge and multiplicity against the number of electrons,
+   and that the constraints leave atoms to move.
+4. **The planner:** is there a plan for this within the limits? Only when 1 to 3 found nothing.
+
+What could not be read is not checked further, so that one mistake is reported once.
+
+## One source of truth
+
+`syntax.rs` declares every section, field, value and property once. The macro `section!` makes from it the struct, the
+reader, the message on unknown keys and the documentation. To add a field or a property, add it there.
+
+## Later
+
+- `[excited_states]` with a `method` of its own (`tdhf` and `cis` with Hartree-Fock, `tddft` and `tddft-tda` with a
+  functional; mixing them is an error), a `count`, and `[excited_states.properties]`, which apply to every state.
+- `target = "transition_state"` and `"reaction_path"` (with `product`) in `[optimize]`; `state` to optimize an excited one.
+- Ghost atoms (`@O`) and isotopes (`2H`) in the geometry; solvent, external field and point charges in `[environment]`.

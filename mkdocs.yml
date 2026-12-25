@@ -1,0 +1,5 @@
+site_name: argo
+docs_dir: docs
+nav:
+  - Manual: index.md     # made by `make docs`
+  - Specs: specs.md

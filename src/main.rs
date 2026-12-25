@@ -1,5 +1,6 @@
-//! `argo run <input> <result.json>`: plan, then compute. Progress goes to stdout, results to the
-//! file.
+//! The command line: `argo run`, `check`, `estimate`, `plan` and `docs` (see [`USAGE`]).
+//!
+//! `argo run`: plan, then compute. Progress goes to stdout, results to the files (`output/intent.md`).
 //!
 //! `argo plan [input]`: print the planner graph as Graphviz text and stop. With an input, every
 //! algorithm the planner estimated for it, with costs, and the chosen plan; without, every
@@ -8,22 +9,19 @@
 //! `argo estimate <input>`: print the chosen plan's expected time, memory and disk, in total and
 //! per step, and stop.
 //!
-//! Each takes the limits a plan must keep to: `--max-memory`, `--max-disk` (scratch files in the
-//! current directory; 0 for none) and `--max-cores`. Without them: 75 % of physical memory, the
-//! free disk space less 1 GB, every core. There is no time limit: a plan is always the fastest
-//! within the limits.
+//! `argo check <input>`: print everything that is wrong with the input, and stop.
+//!
+//! Limits a plan must keep to: `--max-memory`, `--max-disk` (scratch files in the current directory; 0 for
+//! none) and `--max-cores`. Without them: 75 % of physical memory, the free disk space less 1 GB, every
+//! core. There is no time limit: a plan is always the fastest within the limits.
 
+use std::path::Path;
 use std::process::ExitCode;
-use std::time::Instant;
 
+use argo::manual::{self, USAGE};
+use argo::output::{Report, events};
 use argo::{edges, input, machine, planner};
-
-const USAGE: &str = "usage: argo run <input> <result.json> [limits]    compute
-       argo plan [input] [limits]                  the plan as Graphviz text (without input: every algorithm)
-       argo estimate <input> [limits]              the expected time, memory and disk of the plan
-limits: --max-memory <size>  (default 75% of physical memory; sizes such as 2GB, 512MB)
-        --max-disk <size>    scratch space in the current directory (default: free space less 1 GB; 0: none)
-        --max-cores <n>      (default: every core)";
+use serde_json::json;
 
 /// The limits a plan must keep to.
 #[derive(Clone, Copy)]
@@ -93,6 +91,11 @@ fn main() -> ExitCode {
     };
     match positional[..] {
         ["run", path, result] => compute(path, result, limits),
+        ["check", path] => check(path, limits),
+        ["docs"] => {
+            print!("{}", manual::markdown());
+            ExitCode::SUCCESS
+        }
         ["plan"] => {
             print!("{}", planner::graph::network(&edges()));
             ExitCode::SUCCESS
@@ -101,6 +104,11 @@ fn main() -> ExitCode {
         ["estimate", path] => report(estimate(path, limits)),
         _ => usage(None),
     }
+}
+
+/// The request in a file, or one line for everything that is wrong with it.
+fn read(path: &str) -> Result<input::Request, Vec<String>> {
+    input::read(Path::new(path)).map_err(|p| p.lines(path))
 }
 
 /// The planner for a request within `limits`.
@@ -117,24 +125,24 @@ fn planner_for<'a>(
 /// Plan the request and print its estimated graph. A request without a plan still prints the
 /// graph (it shows why) and fails.
 fn plan(path: &str, limits: Limits) -> Result<(), String> {
-    let request = input::read(std::path::Path::new(path))?;
+    let request = read(path).map_err(|p| p.join("\nerror: "))?;
     let edges = edges();
     let planner = planner_for(&edges, &request, limits)?;
     let given = request.given()?;
     let shapes: Vec<_> = given.iter().map(|(k, v)| (*k, v.shape())).collect();
-    let (dot, plan) = planner::graph::estimated(&planner, &shapes, &request.targets()?);
+    let (dot, plan) = planner::graph::estimated(&planner, &shapes, &request.targets());
     print!("{dot}");
     plan.map(|_| ()).map_err(|e| e.to_string())
 }
 
 /// Plan the request and print what it is expected to take, in total and step by step.
 fn estimate(path: &str, limits: Limits) -> Result<(), String> {
-    let request = input::read(std::path::Path::new(path))?;
+    let request = read(path).map_err(|p| p.join("\nerror: "))?;
     let edges = edges();
     let planner = planner_for(&edges, &request, limits)?;
     let given = request.given()?;
     let shapes: Vec<_> = given.iter().map(|(k, v)| (*k, v.shape())).collect();
-    let plan = planner.solve(&shapes, &request.targets()?).map_err(|e| e.to_string())?;
+    let plan = planner.solve(&shapes, &request.targets()).map_err(|e| e.to_string())?;
     let cost = plan.cost();
     let disk =
         if cost.disk_bytes > 0 { format!(", disk {}", planner::graph::memory(cost.disk_bytes)) } else { String::new() };
@@ -174,109 +182,121 @@ fn print_steps(plan: &planner::Plan) {
     }
 }
 
-fn compute(path: &str, result: &str, limits: Limits) -> ExitCode {
-    let start = Instant::now();
-    let outcome = run(path, result, limits);
-    let mut record = match &outcome {
-        Ok(fields) => fields.clone(),
-        Err(msg) => {
-            println!("error: {msg}");
-            serde_json::json!({ "error": msg })
-        }
+/// Everything that is wrong with the input; if nothing is, what argo understood.
+fn check(path: &str, limits: Limits) -> ExitCode {
+    let planned = |request: &input::Request| {
+        let edges = edges();
+        let given = request.given()?;
+        let shapes: Vec<_> = given.iter().map(|(k, v)| (*k, v.shape())).collect();
+        let planner = planner_for(&edges, request, limits)?;
+        planner.solve(&shapes, &request.targets()).map(drop).map_err(|e| e.to_string())
     };
-    // (An optimization that does not converge still has a best geometry to report.)
-    let success = outcome.is_ok() && record.get("error").is_none();
-    record["success"] = success.into();
-    record["wall_s"] = start.elapsed().as_secs_f64().into();
-    if let Err(e) = std::fs::write(result, format!("{record:#}\n")) {
-        eprintln!("cannot write {result}: {e}");
+    let checked = read(path).and_then(|r| match planned(&r) {
+        Ok(()) => Ok(r),
+        Err(e) => Err(vec![format!("{path}: {e}")]),
+    });
+    match checked {
+        Ok(request) => {
+            println!("{path}: valid\n{}", request.summary());
+            ExitCode::SUCCESS
+        }
+        Err(problems) => {
+            println!("{}", problems.join("\n"));
+            println!(
+                "{}",
+                if problems.len() == 1 { "1 problem".into() } else { format!("{} problems", problems.len()) }
+            );
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// Computes what the input asks for. Whatever happens, the result file says so.
+fn compute(path: &str, result: &str, limits: Limits) -> ExitCode {
+    let mut report = Report::new(Path::new(result));
+    let run = std::panic::AssertUnwindSafe(|| run(path, &mut report, limits));
+    let outcome = std::panic::catch_unwind(run).unwrap_or_else(|_| Err(vec!["a bug in argo: see its output".into()]));
+    match &outcome {
+        Ok(()) => report.set("status", "converged"),
+        Err(errors) => {
+            errors.iter().for_each(|e| println!("error: {e}"));
+            report.fail(errors.clone());
+        }
+    }
+    if let Err(e) = report.save() {
+        eprintln!("{e}");
         return ExitCode::FAILURE;
     }
-    if success { ExitCode::SUCCESS } else { ExitCode::FAILURE }
+    if outcome.is_ok() { ExitCode::SUCCESS } else { ExitCode::FAILURE }
 }
 
-fn run(path: &str, result: &str, limits: Limits) -> Result<serde_json::Value, String> {
-    let request = input::read(std::path::Path::new(path))?;
+fn run(path: &str, report: &mut Report, limits: Limits) -> Result<(), Vec<String>> {
+    let request = read(path)?;
+    let one = |e: String| vec![e];
+    let given = request.given().map_err(one)?;
+    let basis = given.iter().find(|(k, _)| *k == planner::Kind::Basis).expect("a basis is given").1.basis();
+    report.request(&request, basis.nbf, (limits.memory, limits.disk, limits.cores));
+    if !request.assumed.is_empty() {
+        println!("{}", request.summary());
+    }
+    report.save().map_err(one)?;
     let edges = edges();
     if let Some(geometry) = &request.geometry {
-        return optimize(&request, geometry, &edges, result, limits);
+        return optimize(&request, geometry, &edges, report, limits).map_err(one);
     }
-    let Limits { memory, disk, cores } = limits;
-    let planner = planner_for(&edges, &request, limits)?;
-    let targets = request.targets()?;
-    let given = request.given()?;
+    let planner = planner_for(&edges, &request, limits).map_err(one)?;
     let shapes: Vec<_> = given.iter().map(|(k, v)| (*k, v.shape())).collect();
-    let plan = planner.solve(&shapes, &targets).map_err(|e| e.to_string())?;
-    println!("plan ({} estimated on {})", planner::graph::time(plan.cost().time_s), self::cores(cores));
+    let plan = planner.solve(&shapes, &request.targets()).map_err(|e| one(e.to_string()))?;
+    println!("plan ({} estimated on {})", planner::graph::time(plan.cost().time_s), cores(limits.cores));
     print_steps(&plan);
-    let values = planner.execute(&plan, given)?;
-    let plan = plan.to_json_timed(&planner.timings(), &[]);
-    Ok(record(&request, Limits { memory, disk, cores }, plan, &values))
+    let values = planner.execute(&plan, given).map_err(one)?;
+    executed(&plan, &planner.timings());
+    report.properties(&request, &values);
+    Ok(())
 }
 
-/// The result file of a request: what was asked, the plan and the values.
-fn record(
-    request: &input::Request,
-    limits: Limits,
-    plan: serde_json::Value,
-    values: &[(planner::Kind, planner::Value)],
-) -> serde_json::Value {
-    let results: Vec<_> = request
-        .properties
-        .iter()
-        .zip(values)
-        .map(|(p, (_, v))| serde_json::json!({ "property": p.name, "flavor": p.flavor, "value": v.to_json() }))
-        .collect();
-    serde_json::json!({
-        "method": request.method,
-        "basis": request.basis,
-        "accuracy": format!("{:?}", request.accuracy).to_lowercase(),
-        "memory_bytes": limits.memory,
-        "disk_bytes": limits.disk,
-        "cores": limits.cores,
-        "plan": plan,
-        "results": results,
-    })
+/// Logs the plan with the times its steps took.
+fn executed(plan: &planner::Plan, timings: &[(Vec<&'static str>, f64)]) {
+    events::record("plan", "estimates and times of the steps", json!({ "plan": plan.to_json_timed(timings, &[]) }));
 }
 
-/// Optimize the geometry, then compute the properties there. Every geometry on the way is appended to
-/// `<result>.xyz` as soon as it is computed.
+/// Optimize the geometry, then compute the properties there. The result files follow every geometry, and
+/// each is appended to `<result>.xyz` for viewers.
 fn optimize(
     request: &input::Request,
     geometry: &input::Geometry,
     edges: &[Box<dyn planner::Edge>],
-    result: &str,
+    report: &mut Report,
     limits: Limits,
-) -> Result<serde_json::Value, String> {
+) -> Result<(), String> {
     use std::io::Write;
-    let path = std::path::Path::new(result).with_extension("xyz");
+    let path = report.beside("xyz");
     let mut file = std::fs::File::create(&path).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
     println!("geometries on the way: {}", path.display());
     let mut failed = false;
-    let mut visit = |m: &input::Molecule, energy: f64| {
-        let written =
-            file.write_all(m.xyz(&format!("energy {energy:.10} hartree")).as_bytes()).and_then(|_| file.flush());
-        if written.is_err() && !std::mem::replace(&mut failed, true) {
-            println!("warning: cannot write {}", path.display());
+    let mut visit = |m: &input::Molecule, p: &argo::opt::Point| {
+        let frame = m.xyz(&format!("energy {:.10} hartree", p.energy));
+        let written = file.write_all(frame.as_bytes()).and_then(|_| file.flush());
+        let written = written.map_err(|e| format!("cannot write {}: {e}", path.display()));
+        if let Err(e) = written.and(report.step(m, p.energy, &p.gradient))
+            && !std::mem::replace(&mut failed, true)
+        {
+            events::warning(&e);
         }
     };
     // The planner's steps have threads of their own; the optimizer's algebra between them keeps to the limit too.
     rayon::ThreadPoolBuilder::new().num_threads(limits.cores).build_global().map_err(|e| e.to_string())?;
     let plans = || planner_for(edges, request, limits);
     let found = argo::geometry::optimize(request, geometry, &plans, &mut visit)?;
-    let mut json = record(request, limits, found.plan.to_json_timed(&found.timings, &[]), &found.values);
-    json["geometry"] = found.to_json(geometry);
+    executed(&found.plan, &found.timings);
+    report.properties(request, &found.values);
+    report.optimized(&found, geometry);
     match &found.outcome.failure {
         None => {
-            println!(
-                "geometry converged:\n{}",
-                found.molecule.xyz(&format!("energy {:.10} hartree", found.outcome.energy))
-            );
+            let frame = found.molecule.xyz(&format!("energy {:.10} hartree", found.outcome.energy));
+            println!("geometry converged:\n{frame}");
+            Ok(())
         }
-        Some(why) => {
-            println!("error: geometry: {why}");
-            json["error"] = format!("geometry: {why}").into();
-        }
+        Some(why) => Err(format!("geometry: {why}")),
     }
-    Ok(json)
 }

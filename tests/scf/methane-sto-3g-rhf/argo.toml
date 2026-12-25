@@ -1,0 +1,17 @@
+method = "hf"
+basis = "sto-3g"
+
+[properties]
+forces = true
+hessian = true
+
+[molecule]
+charge = 0
+multiplicity = 1
+xyz = """
+C   0.000000   0.000000   0.000000
+H   0.629000   0.629000   0.629000
+H  -0.640000  -0.620000   0.629000
+H  -0.629000   0.629000  -0.629000
+H   0.629000  -0.629000  -0.650000
+"""

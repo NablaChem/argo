@@ -13,18 +13,20 @@ const ATOMS: [(&str, [f64; 3]); 3] =
 const BOHR: f64 = 0.529_177_210_903;
 
 /// Method, basis, charge and multiplicity of the closed shell and of the open shells.
-const RHF: &str = "hf/cc-pvdz\n0 1";
-const OPEN: [&str; 2] = ["uhf/cc-pvdz\n1 2", "rohf/cc-pvdz\n1 2"];
+const RHF: Head = ("hf/cc-pvdz", "0 1");
+const OPEN: [Head; 2] = [("uhf/cc-pvdz", "1 2"), ("rohf/cc-pvdz", "1 2")];
+/// Method and basis, charge and multiplicity.
+type Head = (&'static str, &'static str);
 
 /// The target of the plan for water (as `head` says: method, basis, charge, multiplicity) with
 /// one coordinate displaced by `dx` Å.
-fn compute(head: &str, target: Kind, accuracy: Accuracy, force: &[&str], shift: Option<(usize, usize, f64)>) -> Value {
+fn compute(head: Head, target: Kind, accuracy: Accuracy, force: &[&str], shift: Option<(usize, usize, f64)>) -> Value {
     compute_within(head, target, accuracy, force, shift, u64::MAX, 0)
 }
 
 /// The same within `memory` bytes and `disk` bytes of scratch files.
 fn compute_within(
-    head: &str,
+    head: Head,
     target: Kind,
     accuracy: Accuracy,
     force: &[&str],
@@ -32,7 +34,7 @@ fn compute_within(
     memory: u64,
     disk: u64,
 ) -> Value {
-    let mut text = format!("{head}\n");
+    let mut atoms = String::new();
     for (i, (sym, r)) in ATOMS.iter().enumerate() {
         let mut r = *r;
         if let Some((a, k, dx)) = shift
@@ -40,9 +42,9 @@ fn compute_within(
         {
             r[k] += dx;
         }
-        text += &format!("{sym} {:.12} {:.12} {:.12}\n", r[0], r[1], r[2]);
+        atoms += &format!("{sym} {:.12} {:.12} {:.12}\n", r[0], r[1], r[2]);
     }
-    let request = crate::input::parse(&text).unwrap();
+    let request = crate::input::request_of(head.0, head.1, &atoms);
     let edges = crate::edges();
     let steering = Steering { force: force.iter().map(|s| s.to_string()).collect(), ..Steering::default() };
     let planner = Planner::new(&edges, accuracy, memory, &steering).unwrap().with_disk(disk);
@@ -76,7 +78,7 @@ fn five_point(f: impl Fn(f64) -> Vec<f64>, h: f64) -> Vec<f64> {
 /// and the analytic gradient of the same model.
 #[allow(clippy::too_many_arguments)]
 fn check(
-    head: &str,
+    head: Head,
     accuracy: Accuracy,
     energy_force: &[&str],
     grad_force: &[&str],
@@ -91,7 +93,7 @@ fn check(
     for x in 0..9 {
         let at = |dx: f64| Some((x / 3, x % 3, dx));
         let fd = five_point(|dx| vec![energy(&compute(head, Kind::Scf, accuracy, energy_force, at(dx)))], h)[0];
-        assert!((fd - g[x]).abs() < gtol, "{head}: gradient {x}: analytic {} finite differences {fd}", g[x]);
+        assert!((fd - g[x]).abs() < gtol, "{head:?}: gradient {x}: analytic {} finite differences {fd}", g[x]);
         let row = five_point(|dx| gradient(&compute(head, Kind::Gradient, accuracy, grad_force, at(dx))), h);
         for y in 0..9 {
             fd_h[(x, y)] = row[y];
@@ -100,7 +102,7 @@ fn check(
     for x in 0..9 {
         for y in 0..9 {
             let (a, b) = (hessian[(x, y)], fd_h[(x, y)]);
-            assert!((a - b).abs() < htol, "{head}: Hessian ({x}, {y}): analytic {a} finite differences {b}");
+            assert!((a - b).abs() < htol, "{head:?}: Hessian ({x}, {y}): analytic {a} finite differences {b}");
         }
     }
 }
@@ -135,7 +137,7 @@ fn exact_hessian_in_little_memory_equals_the_direct_one() {
         for memory in [u64::MAX, little] {
             let h = hessian(head, &iterative, memory);
             let err = (&h - &reference).norm_max();
-            assert!(err < 1e-7, "{head}: memory {memory}: largest difference {err}");
+            assert!(err < 1e-7, "{head:?}: memory {memory}: largest difference {err}");
         }
     }
 }
@@ -168,7 +170,7 @@ fn fitted_hessian_in_little_memory_equals_the_direct_one() {
             let h = hessian(head, &fitted, u64::MAX, disk);
             set(0);
             let err = (&h - &reference).norm_max();
-            assert!(err < 1e-6, "{head}: {atoms:?} atoms per pass, disk {disk}: largest difference {err}");
+            assert!(err < 1e-6, "{head:?}: {atoms:?} atoms per pass, disk {disk}: largest difference {err}");
         }
     }
 }
@@ -183,7 +185,7 @@ fn open_shell_hessians_take_at_most_twice_the_memory() {
         .map(|i| 6.0 * i as f64)
         .map(|z| format!("O 0 0 {}\nH 0 0.7572 {}\nH 0 -0.7572 {}\n", z + 0.1173, z - 0.4692, z - 0.4692))
         .collect();
-    let request = crate::input::parse(&format!("{RHF}\n{waters}")).unwrap();
+    let request = crate::input::request_of(RHF.0, RHF.1, &waters);
     let memory = |id: &str, reference: Reference| {
         let mut given = request.given().unwrap();
         for (_, v) in given.iter_mut() {
@@ -259,7 +261,7 @@ fn seminumerical_gradients_match_finite_differences() {
             let fd = five_point(|h| vec![at(routes[0], Some((x / 3, x % 3, h))).0], 2e-2)[0];
             for (route, g) in routes.iter().zip(&gs) {
                 let g = g[x];
-                assert!((fd - g).abs() < 2e-6, "{head}, {route}: gradient {x}: analytic {g} finite differences {fd}");
+                assert!((fd - g).abs() < 2e-6, "{head:?}, {route}: gradient {x}: analytic {g} finite differences {fd}");
             }
         }
         crate::integrals::eri_grid::SINGLE_GRID.set(false);
@@ -267,7 +269,7 @@ fn seminumerical_gradients_match_finite_differences() {
         let exact = gradient(&compute(head, Kind::Gradient, Accuracy::Spectroscopic, &["hf.grad.exact"], None));
         for (route, g) in routes.iter().zip(&gs) {
             let worst = g.iter().zip(&exact).map(|(a, b)| (a - b).abs()).fold(0.0, f64::max);
-            assert!(worst < 1e-4, "{head}, {route}: {worst:e} from the exact gradient");
+            assert!(worst < 1e-4, "{head:?}, {route}: {worst:e} from the exact gradient");
         }
     }
 }
@@ -295,7 +297,7 @@ fn seminumerical_hessians_match_finite_differences() {
             for (route, h) in routes.iter().zip(&hs) {
                 for y in 0..9 {
                     let (a, b) = (h[(x, y)], fd[y]);
-                    let what = format!("{head}, {route}: Hessian ({x}, {y})");
+                    let what = format!("{head:?}, {route}: Hessian ({x}, {y})");
                     assert!((a - b).abs() < 1e-5, "{what}: analytic {a} finite differences {b}");
                 }
             }
@@ -310,7 +312,7 @@ fn seminumerical_hessians_match_finite_differences() {
             let differences = [(&two - h).norm_max(), (&passes - &two).norm_max()];
             assert!(
                 differences[0] < 2e-5 && differences[1] < 1e-6,
-                "{head}, {route}: two grids, passes: {differences:?}"
+                "{head:?}, {route}: two grids, passes: {differences:?}"
             );
         }
     }
@@ -329,8 +331,7 @@ fn derivatives_use_the_model_of_their_energy() {
         (OPEN[0], "hf.hess.exact.cphf", "hf.hess.df.cphf"),
         (OPEN[1], "hf.hess.exact.cphf", "hf.hess.df.cphf"),
     ] {
-        let request =
-            crate::input::parse(&format!("{head}\nO 0 0 0.1173\nH 0 0.7572 -0.4692\nH 0 -0.7572 -0.4692\n")).unwrap();
+        let request = crate::input::request_of(head.0, head.1, "O 0 0 0.1173\nH 0 0.7572 -0.4692\nH 0 -0.7572 -0.4692");
         let given = request.given().unwrap();
         let shapes: Vec<_> = given.iter().map(|(k, v)| (*k, v.shape())).collect();
         let plan = |force: &[&str]| {
@@ -340,11 +341,11 @@ fn derivatives_use_the_model_of_their_energy() {
                 .solve(&shapes, &[Kind::Hessian])
                 .map(|p| p.ids().iter().map(|s| s.to_string()).collect::<Vec<_>>())
         };
-        assert!(plan(&["hf.scf", "hf.jk.df", exact_id]).is_err(), "{head}");
+        assert!(plan(&["hf.scf", "hf.jk.df", exact_id]).is_err(), "{head:?}");
         let fitted = plan(&[fitted_id]).unwrap();
-        assert!(has(&fitted, "hf.scf") && has(&fitted, "hf.jk.df"), "{head}: {fitted:?}");
+        assert!(has(&fitted, "hf.scf") && has(&fitted, "hf.jk.df"), "{head:?}: {fitted:?}");
         let exact = plan(&[exact_id]).unwrap();
-        assert!(!(has(&exact, "hf.scf") && has(&exact, "hf.jk.df")), "{head}: {exact:?}");
+        assert!(!(has(&exact, "hf.scf") && has(&exact, "hf.jk.df")), "{head:?}: {exact:?}");
     }
 }
 
@@ -370,7 +371,7 @@ fn derivative_routes() {
         let (basis, file) = case.split_once(':').unwrap();
         let text = std::fs::read_to_string(file).unwrap();
         let xyz: Vec<&str> = text.lines().filter(|l| l.split_whitespace().count() == 4).collect();
-        let request = crate::input::parse(&format!("hf/{basis}\n- energy\n0 1\n{}\n", xyz.join("\n"))).unwrap();
+        let request = crate::input::request_of(&format!("hf/{basis}"), "0 1", &xyz.join("\n"));
         let mut first: Option<Vec<f64>> = None;
         for route in routes.split(',') {
             let accuracy = match var("ARGO_DERIV_ACCURACY", "chemical").as_str() {
@@ -412,7 +413,7 @@ fn no_plan_mixes_energy_models() {
     let edges = crate::edges();
     for head in [RHF].into_iter().chain(OPEN) {
         let xyz = "O 0 0 0.1173\nH 0 0.7572 -0.4692\nH 0 -0.7572 -0.4692\n";
-        let given = crate::input::parse(&format!("{head}\n{xyz}")).unwrap().given().unwrap();
+        let given = crate::input::request_of(head.0, head.1, xyz).given().unwrap();
         let shapes: Vec<_> = given.iter().map(|(k, v)| (*k, v.shape())).collect();
         let plan = |force: &[&str], target| {
             let steering = Steering { force: force.iter().map(|s| s.to_string()).collect(), ..Steering::default() };
@@ -420,12 +421,12 @@ fn no_plan_mixes_energy_models() {
         };
         for d in edges.iter().filter(|e| [Kind::Gradient, Kind::Hessian].contains(&e.output())) {
             let alone = plan(&[d.id()], d.output());
-            assert!(alone.is_some() || head != RHF, "{head}: no plan with {}", d.id());
+            assert!(alone.is_some() || head != RHF, "{head:?}: no plan with {}", d.id());
             let with = edges.iter().filter(|e| [Kind::Eri, Kind::Jk, Kind::Scf].contains(&e.output()));
             let pairs = with.filter_map(|e| plan(&[d.id(), e.id()], d.output()).map(|p| (e.id(), p)));
             for (other, p) in pairs.chain(alone.map(|p| ("nothing", p))) {
                 let models: Vec<_> = p.steps.iter().filter_map(|s| s.shape.model()).collect();
-                assert!(models.windows(2).all(|m| m[0] == m[1]), "{head}: {} with {other}: {:?}", d.id(), p.ids());
+                assert!(models.windows(2).all(|m| m[0] == m[1]), "{head:?}: {} with {other}: {:?}", d.id(), p.ids());
             }
         }
     }

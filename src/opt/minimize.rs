@@ -126,8 +126,10 @@ impl<'a> Run<'a> {
             if let Internal::Dihedral(i, j, k, l) = c.what
                 && !(bent(i, j, k) && bent(j, k, l))
             {
-                let atoms = format!("{} {} {} {}", i + 1, j + 1, k + 1, l + 1);
-                return Some(format!("the fixed dihedral {atoms} is undefined where three of its atoms are in line"));
+                return Some(format!(
+                    "the fixed dihedral of {:?} is undefined where three of its atoms are in line",
+                    c.what.atoms()
+                ));
             }
         }
         None
@@ -157,7 +159,7 @@ impl<'a> Run<'a> {
         if !p.energy.is_finite() || !p.gradient.iter().all(|g| g.is_finite()) {
             return Err("the energy or its gradient is not a number".into());
         }
-        self.surface.visited(&x, p.energy);
+        self.surface.visited(&x, &p);
         self.history.points.push(Seen { x, energy: p.energy, gradient: p.gradient });
         Ok(self.history.points.len() - 1)
     }
@@ -181,7 +183,7 @@ impl<'a> Run<'a> {
         let new = Coords::build(self.charges, &self.here().x, self.constraints, Some(&self.coords));
         if !new.same(&self.coords) {
             self.rebuilds += 1;
-            self.surface.progress(&format!("  coordinates chosen anew: {}", describe(&new)));
+            self.surface.decided(&format!("  coordinates chosen anew: {}", describe(&new)));
             self.coords = new;
             self.linear.clear();
         }
@@ -219,11 +221,11 @@ impl<'a> Run<'a> {
         };
         match next {
             Remedy::Cartesian => {
-                self.surface.progress(&format!("  {why}: Cartesian coordinates from here on"));
+                self.surface.decided(&format!("  {why}: Cartesian coordinates from here on"));
                 self.to_cartesian();
             }
             _ => {
-                self.surface.progress(&format!("  {why}: starting again from here"));
+                self.surface.decided(&format!("  {why}: starting again from here"));
                 let x = self.here().x.clone();
                 if next == Remedy::Rebuilt {
                     self.coords = Coords::build(self.charges, &x, self.constraints, None);
@@ -420,7 +422,7 @@ impl<'a> Run<'a> {
                 let Some(x) = place(&cartesian, self.charges, active, &here.x, &dx, 1.0) else { continue };
                 let new = self.evaluate(x)?;
                 if self.history.points[new].energy < here.energy - self.surface.noise().energy {
-                    self.surface.progress("  leaving it downhill");
+                    self.surface.decided("  a saddle point: leaving it downhill");
                     self.saddles_left += 1;
                     // The model knows nothing of the negative curvature: it starts again.
                     self.current = new;

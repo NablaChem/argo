@@ -67,8 +67,13 @@ pub trait Surface {
     /// Called with every line of the progress report.
     fn progress(&mut self, _line: &str) {}
 
-    /// Called with every geometry evaluated on the way, and its energy.
-    fn visited(&mut self, _x: &[f64], _energy: f64) {}
+    /// Called with what the optimizer decided on the way.
+    fn decided(&mut self, line: &str) {
+        self.progress(line);
+    }
+
+    /// Called with every geometry evaluated on the way, its energy and gradient.
+    fn visited(&mut self, _x: &[f64], _point: &Point) {}
 }
 
 /// Errors of an energy and of the elements of a gradient.
@@ -89,6 +94,28 @@ pub enum Internal {
 }
 
 impl Internal {
+    pub fn name(&self) -> &'static str {
+        match *self {
+            Internal::Distance(..) => "distance",
+            Internal::Angle(..) => "angle",
+            Internal::Dihedral(..) => "dihedral",
+            Internal::Component(_, d) => ["x", "y", "z"][d],
+        }
+    }
+
+    /// What to multiply its value by, for the unit of inputs and results.
+    pub fn unit(&self) -> (f64, &'static str) {
+        match self {
+            Internal::Distance(..) | Internal::Component(..) => (crate::input::ANGSTROM_PER_BOHR, "Å"),
+            Internal::Angle(..) | Internal::Dihedral(..) => (1f64.to_degrees(), "degrees"),
+        }
+    }
+
+    /// Its value (bohr, radian) in the geometry `x` (bohr).
+    pub fn value(&self, x: &[f64]) -> f64 {
+        coords::Primitive::from(*self).value(x)
+    }
+
     /// The atoms it is about.
     pub fn atoms(&self) -> Vec<usize> {
         match *self {

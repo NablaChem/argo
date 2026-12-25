@@ -473,13 +473,13 @@ pub(super) mod tests {
             let (basis, file) = case.split_once(':').unwrap();
             let text = std::fs::read_to_string(file).unwrap();
             let xyz: Vec<&str> = text.lines().filter(|l| l.split_whitespace().count() == 4).collect();
-            let text = format!("hf/{basis}\n- energy\n0 1\n{}\n", xyz.join("\n"));
-            let mol = crate::input::parse(&text).unwrap().molecule;
+            let request = crate::input::request_of(&format!("hf/{basis}"), "0 1", &xyz.join("\n"));
+            let mol = request.molecule.clone();
             let route = super::super::routes::Route {
                 force: &["hf.jk.df"],
                 ..super::super::routes::Route::at(crate::planner::Accuracy::Chemical)
             };
-            let r = route.scf(&crate::input::parse(&text).unwrap()).0;
+            let r = route.scf(&request).0;
             in_pool(|| {
                 let b = Basis::new(&mol, basis).unwrap();
                 let run = |radial, angular| {

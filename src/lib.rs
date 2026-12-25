@@ -5,6 +5,8 @@
 //! - `geometry`  — optimization of the geometry of a request, on the surface of its method
 //! - `planner`   — nodes (information), edges (algorithms), the solver and the executor
 //! - `input`     — reading the input file into a request
+//! - `output`    — the summary, the arrays and the log of events of a calculation
+//! - `manual`    — the documentation of input and output, made from their declarations
 //! - `integrals` — edges that produce overlap, core Hamiltonian and two-electron integrals
 //! - `grid`      — molecular integration grids
 //! - `hf`        — Hartree-Fock edges
@@ -21,7 +23,9 @@ pub mod hf;
 pub mod input;
 pub mod integrals;
 pub mod machine;
+pub mod manual;
 pub mod opt;
+pub mod output;
 pub mod par;
 pub mod planner;
 #[cfg(test)]

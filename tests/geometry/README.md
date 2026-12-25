@@ -4,7 +4,7 @@ Start geometries, as argo input files. The second line of each names its source.
 
 | set | molecules | source | licence |
 |---|---|---|---|
-| `*.inp` | 39 small and special ones | constructed for argo (linear, planar and eclipsed starts, cages, clusters), or from the tests of [optking](https://github.com/psi-rking/optking) and the data of [geomeTRIC](https://github.com/leeping/geomeTRIC) 1.0.2 | `LICENSE.optking`, `LICENSE.geometric` (both BSD-3-Clause) |
+| `*.toml` | 39 small and special ones | constructed for argo (linear, planar and eclipsed starts, cages, clusters), or from the tests of [optking](https://github.com/psi-rking/optking) and the data of [geomeTRIC](https://github.com/leeping/geomeTRIC) 1.0.2 | `LICENSE.optking`, `LICENSE.geometric` (both BSD-3-Clause) |
 | `baker/` | 30, up to 30 atoms | J. Baker, J. Comput. Chem. 14, 1085 (1993), 10.1002/jcc.540140910; files of [pysisyphus](https://github.com/eljost/pysisyphus) a4ce10dd | `LICENSE.pysisyphus` (GPL-3.0) |
 | `birkholz/` | 20 drug-like ones, metal complexes and sugars | A. B. Birkholz, H. B. Schlegel, Theor. Chem. Acc. 135, 84 (2016), 10.1007/s00214-016-1847-3; files of pysisyphus a4ce10dd | `LICENSE.pysisyphus` (GPL-3.0) |
 | `geometric/` | 15 large and hard ones | regression tests and challenges of geomeTRIC 1.0.2 | `LICENSE.geometric` (BSD-3-Clause) |

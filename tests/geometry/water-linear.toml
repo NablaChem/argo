@@ -1,0 +1,15 @@
+# constructed: linear by symmetry, a saddle point of the bend
+method = "hf"
+basis = "sto-3g"
+accuracy = "chemical"
+
+[optimize]
+
+[molecule]
+charge = 0
+multiplicity = 1
+xyz = """
+O      0.000000     0.000000     0.000000
+H      0.960000     0.000000     0.000000
+H     -0.960000     0.000000     0.000000
+"""

@@ -1,0 +1,15 @@
+method = "rohf"
+basis = "def2-svp"
+
+[properties]
+forces = true
+hessian = true
+
+[molecule]
+charge = 0
+multiplicity = 3
+xyz = """
+C   0.000000   0.000000   0.100000
+H   0.000000   0.990000  -0.300000
+H   0.040000  -0.990000  -0.310000
+"""

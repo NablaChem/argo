@@ -1,0 +1,15 @@
+method = "uhf"
+basis = "cc-pvdz"
+
+[properties]
+forces = true
+hessian = true
+
+[molecule]
+charge = 1
+multiplicity = 2
+xyz = """
+O   0.000000   0.000000   0.120000
+H   0.000000   0.790000  -0.450000
+H   0.080000  -0.800000  -0.460000
+"""

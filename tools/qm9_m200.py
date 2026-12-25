@@ -94,7 +94,11 @@ def to_input(text):
     for line in lines[2 : 2 + natoms]:
         symbol, *xyz = line.split()[:4]
         atoms.append(f"{symbol} " + " ".join(v.replace("*^", "e") for v in xyz))  # QM9 writes 1.0*^-6
-    return "\n".join(["uhf/6-31++g**", "- energy", "-1 2", *atoms]) + "\n"
+    atoms = "\n".join(atoms)
+    return (
+        'method = "uhf"\nbasis = "6-31++g**"\n\n[properties]\nenergy = true\n\n'
+        f'[molecule]\ncharge = -1\nmultiplicity = 2\nxyz = """\n{atoms}\n"""\n'
+    )
 
 
 class ArraysOnly(pickle.Unpickler):
@@ -130,7 +134,7 @@ count = 0
 for name, text in sources(sys.argv[1] if len(sys.argv) > 1 else None):
     case = OUT / f"{name}-energy"
     case.mkdir(parents=True, exist_ok=True)
-    (case / "argo.inp").write_text(to_input(text))
+    (case / "argo.toml").write_text(to_input(text))
     (case / "timings.jsonl").touch()
     count += 1
 print(f"{count} cases in {OUT}", file=sys.stderr)

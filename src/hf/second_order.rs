@@ -524,7 +524,7 @@ pub(super) fn descend(
         }
     }
     let (e, t, c) = best.expect("a step");
-    ctx.progress(&format!("  unstable: the orbitals rotated by {t:+.2} along the lowest eigenvector, E={e:.12}"));
+    ctx.decide(&format!("  unstable: the orbitals rotated by {t:+.2} along the lowest eigenvector, E={e:.12}"));
     Ok(c)
 }
 
@@ -1105,10 +1105,10 @@ pub(super) mod tests {
     #[test]
     fn a_stability_analysis_takes_memory_for_speed_where_there_is_some() {
         use crate::planner::{Kept, Planner, Shape, Steering};
-        let text = include_str!("../../tests/perf/acenes/naphthalene-cc-pvtz-energy/argo.inp");
+        let text = include_str!("../../tests/perf/acenes/naphthalene-cc-pvtz-energy/argo.toml");
         let closed = crate::input::parse(&text.replace("cc-pvtz", "6-31g")).unwrap();
-        let radical = "- energy\n0 2\nC 0 0 0\nH 1.08 0 0\nH -0.54 0.935 0\nH -0.54 -0.935 0\n";
-        let open = |method: &str| crate::input::parse(&format!("{method}/cc-pvdz\n{radical}")).unwrap();
+        let radical = "C 0 0 0\nH 1.08 0 0\nH -0.54 0.935 0\nH -0.54 -0.935 0\n";
+        let open = |method: &str| crate::input::request_of(&format!("{method}/cc-pvdz"), "0 2", radical);
         let all = &[Kept::Whole, Kept::Blocks, Kept::Nothing][..];
         let edges = crate::edges();
         for (request, force, expected) in [
@@ -1152,12 +1152,12 @@ pub(super) mod tests {
     #[test]
     fn second_order_steps_reach_the_diis_solution() {
         // Water, distorted as in no other test (see `STALLS`).
-        let water = "hf/cc-pvdz\n{}\nO 0 0 0.1173\nH 0 0.7572 -0.4692\nH 0.137 -0.7572 -0.4692\n";
+        let water = "O 0 0 0.1173\nH 0 0.7572 -0.4692\nH 0.137 -0.7572 -0.4692";
         for (accuracy, force) in [(Accuracy::Spectroscopic, &[][..]), (Accuracy::Chemical, &["hf.jk.df"][..])] {
             for (reference, spin) in
                 [(Reference::Restricted, "0 1"), (Reference::Unrestricted, "1 2"), (Reference::RestrictedOpen, "1 2")]
             {
-                let text = water.replace("{}", spin);
+                let text = crate::input::text_of("hf/cc-pvdz", spin, water);
                 let diis = energy(&text, reference, accuracy, force, 0);
                 let runs = NEWTON_RUNS.load(Relaxed);
                 let newton = energy(&text, reference, accuracy, force, 3);
@@ -1176,9 +1176,9 @@ pub(super) mod tests {
     /// minimum −75.4631440; PySCF's own 6-31G digits move these by 2e-8).
     #[test]
     fn an_instability_is_left_towards_the_lower_minimum() {
-        let water = "rhf/6-31g\n0 1\nO 0 0 0\nH 0 -1.757 1.587\nH 0 1.757 1.587\n";
+        let water = crate::input::text_of("rhf/6-31g", "0 1", "O 0 0 0\nH 0 -1.757 1.587\nH 0 1.757 1.587");
         for _ in 0..5 {
-            let e = energy(water, Reference::Restricted, Accuracy::Spectroscopic, &[], 0);
+            let e = energy(&water, Reference::Restricted, Accuracy::Spectroscopic, &[], 0);
             assert!((e - -75.4739098537).abs() < 1e-6, "{e:.10}");
         }
     }

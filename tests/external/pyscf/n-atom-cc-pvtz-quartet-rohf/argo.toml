@@ -1,0 +1,10 @@
+method = "rohf"
+basis = "cc-pvtz"
+accuracy = "spectroscopic"
+
+[molecule]
+charge = 0
+multiplicity = 4
+xyz = """
+N      0.00000000     0.00000000     0.00000000
+"""

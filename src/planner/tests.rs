@@ -590,7 +590,7 @@ fn quantities_are_printed_in_readable_units() {
 #[test]
 fn planning_takes_less_than_a_tenth_of_a_second() {
     let edges = crate::edges();
-    let case = |name: &str| std::fs::read_to_string(format!("tests/perf/{name}/argo.inp")).unwrap();
+    let case = |name: &str| std::fs::read_to_string(format!("tests/perf/{name}/argo.toml")).unwrap();
     for (name, properties) in [
         ("water/water-cc-pvtz-energy", &["energy", "forces", "hessian"][..]),
         ("peptides/gly16-cc-pvdz-energy", &["energy", "forces", "hessian"]),
@@ -599,7 +599,7 @@ fn planning_takes_less_than_a_tenth_of_a_second() {
         let input = case(name);
         for property in properties {
             for accuracy in [Accuracy::Spectroscopic, Accuracy::Chemical, Accuracy::Screening] {
-                let input = input.replace("- energy", &format!("- {property}"));
+                let input = input.replace("energy = true", &format!("{property} = true"));
                 let mut best = [f64::INFINITY; 3];
                 // Other tests run at the same time: the best of a few.
                 for _ in 0..10 {
@@ -613,7 +613,7 @@ fn planning_takes_less_than_a_tenth_of_a_second() {
                     let planner = Planner::new(&edges, accuracy, 47 << 30, &request.steering).unwrap();
                     let planner = planner.with_disk(100 << 30).with_cores(8);
                     // Without a plan (a Hessian that does not fit) the refusal must be as quick.
-                    let _ = planner.solve(&shapes, &request.targets().unwrap());
+                    let _ = planner.solve(&shapes, &request.targets());
                     let all = start.elapsed().as_secs_f64();
                     if all < best[2] {
                         best = [read, shaped, all];

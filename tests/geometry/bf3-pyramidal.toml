@@ -1,0 +1,16 @@
+# constructed: three-coordinated centre pushed out of plane
+method = "hf"
+basis = "sto-3g"
+accuracy = "chemical"
+
+[optimize]
+
+[molecule]
+charge = 0
+multiplicity = 1
+xyz = """
+B      0.000000     0.000000     0.400000
+F      1.350000     0.000000     0.000000
+F     -0.675000     1.169134     0.000000
+F     -0.675000    -1.169134     0.000000
+"""

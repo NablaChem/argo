@@ -1,0 +1,10 @@
+method = "uhf"
+basis = "6-31g:cart"
+accuracy = "spectroscopic"
+
+[molecule]
+charge = 0
+multiplicity = 7
+xyz = """
+Cr 0.000000000000 0.000000000000 0.000000000000
+"""

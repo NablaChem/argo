@@ -5,10 +5,13 @@ use super::*;
 
 /// Water, or its cation, away from the minimum.
 fn water(method: &str, state: &str, accuracy: Accuracy) -> Request {
-    let mut r = crate::input::parse(&format!(
-        "{method}/6-31g\n- forces\n- geometry\n{state}\nO 0 0.05 0.10\nH 0 0.85 -0.45\nH 0.05 -0.70 -0.50\n"
-    ))
-    .unwrap();
+    let mut r = crate::input::request_of(
+        &format!("{method}/6-31g"),
+        state,
+        "O 0 0.05 0.10\nH 0 0.85 -0.45\nH 0.05 -0.70 -0.50",
+    );
+    r.properties.extend(crate::input::PROPERTIES.iter().filter(|p| p.name == "forces"));
+    r.geometry = Some(Geometry { convergence: Convergence::Tight, constraints: vec![] });
     r.accuracy = accuracy;
     r
 }

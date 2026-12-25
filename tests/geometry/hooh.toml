@@ -1,0 +1,16 @@
+# optking tests/test_frozen_cart_and_backstep.py
+method = "hf"
+basis = "sto-3g"
+accuracy = "chemical"
+
+[optimize]
+
+[molecule]
+charge = 0
+multiplicity = 1
+xyz = """
+H      0.900000     0.800000     0.500000
+O      0.000000     0.700000     0.000000
+O      0.000000    -0.700000     0.000000
+H     -0.900000    -0.800000     0.500000
+"""

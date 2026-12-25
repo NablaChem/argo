@@ -445,8 +445,8 @@ mod tests {
     /// Columns of K and forms of J and K are those made for one density after the other, on both grids.
     #[test]
     fn exchange_by_points_is_that_of_every_density() {
-        let text = "hf/cc-pvdz\n- energy\n0 1\nO 0 0 0.1173\nH 0 0.7572 -0.4692\nH 0.1 -0.7572 -0.4692\n";
-        let mol = crate::input::parse(text).unwrap().molecule;
+        let water = "O 0 0 0.1173\nH 0 0.7572 -0.4692\nH 0.1 -0.7572 -0.4692\n";
+        let mol = crate::input::request_of("hf/cc-pvdz", "0 1", water).molecule;
         let basis = Basis::new(&mol, "cc-pvdz").unwrap();
         let aux = Basis::new(&mol, JKFIT).unwrap();
         let t = DfGrid::new(&mol, &basis, &aux, Accuracy::Chemical, 0, true, false).unwrap();

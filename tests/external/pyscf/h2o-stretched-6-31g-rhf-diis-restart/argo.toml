@@ -1,0 +1,12 @@
+method = "rhf"
+basis = "6-31g"
+accuracy = "spectroscopic"
+
+[molecule]
+charge = 0
+multiplicity = 1
+xyz = """
+O      0.00000000     0.00000000     0.00000000
+H      0.00000000    -1.75700000     1.58700000
+H      0.00000000     1.75700000     1.58700000
+"""

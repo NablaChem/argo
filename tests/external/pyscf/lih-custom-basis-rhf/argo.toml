@@ -1,0 +1,11 @@
+method = "rhf"
+basis = "basis.nw"
+accuracy = "spectroscopic"
+
+[molecule]
+charge = 0
+multiplicity = 1
+xyz = """
+H      0.00000000     0.00000000     0.00000000
+Li     1.00000000     0.10000000     0.00000000
+"""

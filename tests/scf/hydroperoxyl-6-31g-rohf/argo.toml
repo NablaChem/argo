@@ -1,0 +1,15 @@
+method = "rohf"
+basis = "6-31g"
+
+[properties]
+forces = true
+hessian = true
+
+[molecule]
+charge = 0
+multiplicity = 2
+xyz = """
+O   0.000000   0.000000   0.000000
+O   0.000000   0.000000   1.330000
+H   0.930000   0.050000   1.550000
+"""

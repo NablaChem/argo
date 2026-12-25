@@ -43,7 +43,7 @@ fn run_along(
 fn request(case: (&str, &str, &str, f64), axis: [f64; 3]) -> crate::input::Request {
     let (method, state, x, r) = case;
     let [a, b, c] = axis.map(|u| r * u);
-    crate::input::parse(&format!("{method}\n- energy\n{state}\n{x} 0 0 0\n{x} {a} {b} {c}\n")).unwrap()
+    crate::input::request_of(method, state, &format!("{x} 0 0 0\n{x} {a} {b} {c}"))
 }
 
 #[test]
@@ -163,7 +163,7 @@ fn second_order_steps_converge_along_zero_modes_on_every_route() {
 #[cfg_attr(not(feature = "slow-tests"), ignore = "slow")]
 fn minima_behind_a_low_barrier_are_left_on_every_route() {
     // Far helium gives the atom a nuclear repulsion of its own (see `with_stall`).
-    let request = crate::input::parse("uhf/def2-svp\n- energy\n0 5\nFe 0 0 0\nHe 0 0 20\n").unwrap();
+    let request = crate::input::request_of("uhf/def2-svp", "0 5", "Fe 0 0 0\nHe 0 0 20");
     let enuc = request.molecule.nuclear_repulsion();
     let mut failures = Vec::new();
     for edge in crate::edges().iter().filter(|e| [Kind::Jk, Kind::Scf].contains(&e.output())) {
@@ -193,7 +193,7 @@ fn minima_behind_a_low_barrier_are_left_on_every_route() {
 #[cfg_attr(not(feature = "slow-tests"), ignore = "slow")]
 fn flat_valleys_take_few_second_order_steps_on_every_route() {
     // In no other test (see `steps_made`).
-    let request = crate::input::parse("uhf/def2-svp\n- energy\n0 5\nFe 0 0 0\nHe 0 0 21\n").unwrap();
+    let request = crate::input::request_of("uhf/def2-svp", "0 5", "Fe 0 0 0\nHe 0 0 21");
     let enuc = request.molecule.nuclear_repulsion();
     let mut failures = Vec::new();
     for edge in crate::edges().iter().filter(|e| [Kind::Jk, Kind::Scf].contains(&e.output())) {
@@ -228,7 +228,8 @@ fn flat_valleys_take_few_second_order_steps_on_every_route() {
 #[test]
 #[cfg_attr(not(feature = "slow-tests"), ignore = "slow")]
 fn diis_converges_with_nearly_dependent_functions_on_every_route() {
-    let text = include_str!("../../tests/perf/acenes/benzene-cc-pvtz-energy/argo.inp").replace("cc-pvtz", "def2-tzvpp");
+    let text =
+        include_str!("../../tests/perf/acenes/benzene-cc-pvtz-energy/argo.toml").replace("cc-pvtz", "def2-tzvpp");
     let request = crate::input::parse(&text).unwrap();
     let enuc = request.molecule.nuclear_repulsion();
     let mut failures = Vec::new();
@@ -295,7 +296,7 @@ fn hessians_with_a_zero_mode_agree_on_every_route() {
 fn estimates_count_the_analysis_of_closed_shells_on_every_route() {
     // Naphthalene: in a small molecule, making the integrals hides the cost of the builds.
     let text =
-        include_str!("../../tests/perf/acenes/naphthalene-cc-pvtz-energy/argo.inp").replace("cc-pvtz", "cc-pvdz");
+        include_str!("../../tests/perf/acenes/naphthalene-cc-pvtz-energy/argo.toml").replace("cc-pvtz", "cc-pvdz");
     let request = crate::input::parse(&text).unwrap();
     let edges = crate::edges();
     let mut given = request.given().unwrap();

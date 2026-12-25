@@ -1,0 +1,11 @@
+method = "rhf"
+basis = "sto-3g"
+accuracy = "spectroscopic"
+
+[molecule]
+charge = 0
+multiplicity = 1
+xyz = """
+H 0.000000000000 0.000000000000 -0.350000000154
+H 0.000000000000 0.000000000000 0.350000000154
+"""

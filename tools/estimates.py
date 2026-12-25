@@ -15,6 +15,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import zipfile
 from collections import defaultdict
 
 
@@ -49,10 +50,12 @@ def main():
                     p = subprocess.run(cmd, capture_output=True, text=True)
                     r = json.load(open(out))
                     tag = f"{os.path.basename(inp)} mem={mem} cores={cores}"
-                    if not r.get("success"):
-                        print(f"{tag}: FAILED {r.get('error')}")
+                    if r["status"] != "converged":
+                        print(f"{tag}: FAILED {r['errors']}")
                         continue
-                    plan = r["plan"]
+                    with zipfile.ZipFile(os.path.join(tmp, "r.npz")) as archive:
+                        events = [json.loads(line) for line in archive.read("events.jsonl").splitlines()]
+                    plan = next(e["plan"] for e in events if e["event"] == "plan")
                     print(f"{tag}: estimated {plan['estimated_time_s']:.2f} s, measured {r['wall_s']:.2f} s, "
                           f"peak estimate {plan['estimated_memory_bytes'] / 1e9:.2f} GB")
                     for name, est, wall, runs in steps(plan):

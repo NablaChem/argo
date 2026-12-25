@@ -1,0 +1,19 @@
+# optking tests/test_opt2_allene.py: linear C=C=C
+method = "hf"
+basis = "sto-3g"
+accuracy = "chemical"
+
+[optimize]
+
+[molecule]
+charge = 0
+multiplicity = 1
+xyz = """
+H      0.000000    -0.920000    -1.800000
+H      0.000000     0.920000    -1.800000
+C      0.000000     0.000000    -1.300000
+C      0.000000     0.000000     0.000000
+C      0.000000     0.000000     1.300000
+H      0.920000     0.000000     1.800000
+H     -0.920000     0.000000     1.800000
+"""

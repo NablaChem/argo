@@ -16,20 +16,30 @@ implementations.
 
 ```
 $ make build        # binary lands in target/release/argo
-$ cat water.inp
-hf/cc-pvdz
-- forces
-- hessian
-0 1
+$ cat water.toml
+method = "hf"
+basis = "cc-pvdz"
+
+[properties]
+forces = true
+hessian = true
+
+[molecule]
+xyz = """
 O   0.000000   0.000000   0.117300
 H   0.000000   0.757200  -0.469200
 H   0.000000  -0.757200  -0.469200
+"""
 ```
+
+Everything an input can say and every result is in [docs/index.md](docs/index.md), which your program prints
+for its own version with `argo docs`. `argo check water.toml` lists everything
+that is wrong with an input at once, with line and column.
 
 Ask what it will cost, before anything runs:
 
 ```
-$ target/release/argo estimate water.inp
+$ target/release/argo estimate water.toml
 estimate: 13 ms, memory 673 kB, on 10 cores
   Overlap        ints.overlap.os      5 µs      ×10
   Hcore          ints.hcore.os        8 µs      ×10
@@ -45,7 +55,7 @@ estimate: 13 ms, memory 673 kB, on 10 cores
 Then run it:
 
 ```
-$ time target/release/argo run water.inp water.json
+$ time target/release/argo run water.toml water.json
 plan (13 ms estimated on 10 cores)
   Overlap        ints.overlap.os      5 µs      ×10
   Hcore          ints.hcore.os        8 µs      ×10
@@ -79,37 +89,51 @@ plan (13 ms estimated on 10 cores)
   MO integrals 0.00 s
   response 0.00 s
   hf.hess.exact            0.017 s
-target/release/argo run water.inp water.json  0.16s user 0.03s system 61% cpu 0.311 total
+target/release/argo run water.toml water.json  0.16s user 0.03s system 61% cpu 0.311 total
 ```
 
-Energy, forces and Hessian land in `water.json`. The energy, −76.026772053392 Eh, is PySCF's
+`water.json` is the summary: status, energy, warnings. The larger things, here forces and Hessian, are arrays in
+`water.npz`, together with a log of what argo decided on the way (`events.jsonl`):
+
+```
+$ jq .properties.energy.value water.json
+$ python -c 'import numpy; print(numpy.load("water.npz")["hessian"])'
+```
+
+The energy, −76.026772053392 Eh, is PySCF's
 (−76.026772053393) to 12 digits.
 
 ## Geometries
 
-`- geometry` first moves the atoms to the minimum nearest to the given geometry; energy, forces and Hessian
-are those there. Coordinates can be held, or driven to a value (atoms count from 1, Ångström and degrees):
+`[optimize]` first moves the atoms to the minimum nearest to the given geometry; the properties are those there.
+Coordinates can be held, or driven to a value (atoms count from 0, Ångström and degrees):
 
-```
-hf/cc-pvdz
-- geometry.tight
-- fix dihedral 1 2 3 4 = 60
-- fix distance 2 3
-0 1
+```toml
+method = "hf"
+basis = "cc-pvdz"
+
+[optimize]
+dihedrals = [{ atoms = [0, 1, 2, 3], value = 60 }]
+distances = [{ atoms = [1, 2] }]
+
+[molecule]
+xyz = """
 H   0.900000   0.800000   0.500000
 O   0.000000   0.700000   0.000000
 O   0.000000  -0.700000   0.000000
 H  -0.900000  -0.800000   0.500000
+"""
 ```
 
-`loose`, `tight` (the default) and `verytight` say how well the geometry converges; take the last one before
-second derivatives. The minimum lands in the result file, all geometries on the way next to it as `.xyz`.
+`convergence = "loose"`, `"tight"` (the default) and `"verytight"` say how well the geometry converges; take the last one before
+second derivatives. The result files are updated after every step. The minimum and all geometries on the way land in the `.npz`, the
+latter also in an `.xyz` for viewers.
 Argo checks that it is a minimum and leaves saddle points. The method and its sources:
 [src/opt/intent.md](src/opt/intent.md).
 
 ## The plan
 
-`target/release/argo plan water.inp` prints every algorithm argo considered, with its estimated
+`target/release/argo plan water.toml` prints every algorithm argo considered, with its estimated
 time and memory, and the chosen path in bold (Graphviz text; `| dot -Tsvg`):
 
 ![argo plan for water](docs/plan-water.svg)
@@ -117,8 +141,8 @@ time and memory, and the chosen path in bold (Graphviz text; `| dot -Tsvg`):
 ## Limits
 
 Argo has very few adjustable settings. All the decisions live in the
-code and react to the system at hand. What you can give is what argo cannot know: the resources it may use. `run`, `plan` and
-`estimate` all take them:
+code and react to the system at hand. What you can give is what argo cannot know: the resources it may use. `run`, `check`, `plan`
+and `estimate` all take them:
 
 | option | default |
 |---|---|
@@ -130,15 +154,15 @@ There is no time limit: within the limits, argo always picks the fastest plan. S
 and it picks other algorithms (aspirin, HF/cc-pVDZ Hessian, 10 cores):
 
 ```
-$ target/release/argo estimate aspirin.inp
+$ target/release/argo estimate aspirin.toml
 estimate: 11.6 s, memory 2.8 GB, on 10 cores
   Eri            ints.eri.df          323 ms    ×10
   Hessian        hf.hess.df           10.9 s    ×10
-$ target/release/argo estimate aspirin.inp --max-memory 1GB
+$ target/release/argo estimate aspirin.toml --max-memory 1GB
 estimate: 35.0 s, memory 859 MB, disk 641 MB, on 10 cores
   Eri            ints.eri.df          323 ms    ×10
   Hessian        hf.hess.df.cphf      34.2 s    ×10
-$ target/release/argo estimate aspirin.inp --max-memory 300MB
+$ target/release/argo estimate aspirin.toml --max-memory 300MB
 estimate: 70.8 s, memory 253 MB, on 10 cores
   Eri            ints.eri.direct      0 µs      ×10
   Hessian        hf.hess.exact.cphf   61.9 s    ×10

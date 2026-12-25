@@ -9,12 +9,12 @@ A test of more than about 5 s is marked `#[cfg_attr(not(feature = "slow-tests"),
 leaves it to `make test-full`; a slow case of `external/` is named in `SLOW` in `external.rs`. Tests with a
 plain `#[ignore]` are measurements, run by hand only.
 
-- `cli.rs`: the command line (`argo run <input> <result.json>`, `argo plan [input]`, `argo estimate <input>`).
+- `cli.rs`: the command line, and the files `argo run` writes: everything the manual documents and nothing else. Its manual is `docs/index.md`; after a change of the input or output run `make docs`.
 - `memory.rs`: the peak memory of every SCF, gradient and Hessian route, on 1 and 8 cores, against what the planner was told.
 - `perf.rs`, `perf/`: end-to-end performance cases; run with `make perf` (see below).
 - `geoopt.rs`: Hartree-Fock geometry optimizations: a few small ones against optking (`make test-full`), and whole sets of molecules (`make test-geoopt`, hours: run it after changes of the optimizer, the SCF restarts or the gradients).
 - `geometry/`: the start geometries, their sources and the numbers recorded for them (see its `README.md`); also used by the tests of `src/opt`.
-- `external.rs`, `external/<source>/<case>/`: Hartree-Fock (RHF, UHF, ROHF) numbers copied literally from the test suites of Psi4 and PySCF (`argo.inp`, `expected.json`; each source directory has its `LICENSE` and a `README.md` naming the origin). Run by `make test`, four slow ones by `make test-full`. Only converged, exact-integral references are kept (see `missing.md` for what was left out and why).
+- `external.rs`, `external/<source>/<case>/`: Hartree-Fock (RHF, UHF, ROHF) numbers copied literally from the test suites of Psi4 and PySCF (`argo.toml`, `expected.json`; each source directory has its `LICENSE` and a `README.md` naming the origin). Run by `make test`, four slow ones by `make test-full`. Only converged, exact-integral references are kept (see `missing.md` for what was left out and why).
 - `<module>/<case>/`: reference values from other codes for the tests of `src/<module>`.
 
 ## Reference cases
@@ -23,14 +23,14 @@ Each case directory holds text files only:
 
 | file | what |
 |---|---|
-| `argo.inp` | the case: method, basis, properties and geometry, as an argo input file |
+| `argo.toml` | the case: method, basis, properties and geometry, as an argo input file |
 | `run_pyscf.py`, `run_psi4.py` | self-contained inputs computing the module's properties |
 | `pyscf.out`, `psi4.out` | their output: `# <code> <version>`, then `<property> <value>` lines |
 
 Modules `integrals` and `hf` (restricted energies) are compared with PySCF and Psi4; module `scf`
 with PySCF only. An `scf` case names its method (`hf`, `rhf`, `uhf`, `rohf`; the case name ends in
-the reference argo solves for, `-rhf`, `-uhf` or `-rohf`) and its properties (`- forces`,
-`- hessian`); PySCF computes them with exact integrals and again with density fitting (suffix
+the reference argo solves for, `-rhf`, `-uhf` or `-rohf`) and its properties (`forces`,
+`hessian`); PySCF computes them with exact integrals and again with density fitting (suffix
 `_df`), gradients as `gradient_<x>` and Hessians as `hessian_<x>_<y>` (x = 3·atom + direction).
 Hessians are five-point differences of PySCF's analytic gradients (PySCF has no ROHF Hessian, its
 UHF Hessian is off by 1e-6 for HO₂, and its RHF Hessian by 4e-4 for C₂; each `run_pyscf.py` says
@@ -40,10 +40,10 @@ much between steps. Every PySCF solution is checked for internal instabilities, 
 are followed to a minimum as argo does: a saddle point (triplet O₂ ROHF from PySCF's default
 guess, stretched N₂ RHF) is no reference.
 
-`python tools/references.py [module[/case] ...]` writes the inputs from `argo.inp` and runs them
+`python tools/references.py [module[/case] ...]` writes the inputs from `argo.toml` and runs them
 (needs PySCF and Psi4). The inputs embed argo's own basis sets from `data/basis/` (the fitting
 basis too), so every code computes with identical functions. To add a case, create its directory
-with an `argo.inp` and run the script.
+with an `argo.toml` and run the script.
 
 At test time `src/reference.rs` reads all outputs of a module, the module's tests compare argo with
 every code, and the comparison is written to `target/references/<module>.jsonl`: one line per case
@@ -68,7 +68,7 @@ the topic measures), and each case belongs to one topic:
 
 | file | what |
 |---|---|
-| `argo.inp` | the case: method, basis, exactly **one** property, geometry; **no accuracy level** |
+| `argo.toml` | the case: method, basis, exactly **one** property, geometry; **no accuracy level** |
 | `expected.json` | `{"property", "value", "source"}`: the value (a Hessian as the full 3N×3N matrix), independent of any timing; optional `"check": "not_above"` (an upper bound) and `"tolerance": {level: value}` |
 | `timings.jsonl` | one line per timed run: `{"code", "version", "accuracy", "cores", "wall_s"}`, other codes and argo alike |
 

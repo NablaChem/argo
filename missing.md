@@ -51,7 +51,7 @@ the integrals. benzene-cc-pvdz-rhf is off by 7.8e-5 at `chemical` (DF) and withi
 Every case now runs at `spectroscopic`; scf5-o2 (cc-pVTZ), scf1-bh, scf-bz2, benzene-cc-pvdz and crco6 pass there.
 Of the five that did not (issue #3), four are resolved:
 
-- h4-chain-sto-3g-diffuse-s-rhf (+4.9e-4): its `argo.inp` named plain STO-3G, without the test's extra s function
+- h4-chain-sto-3g-diffuse-s-rhf (+4.9e-4): its `argo.toml` named plain STO-3G, without the test's extra s function
   (exponent 0.002); argo's energy was PySCF's plain STO-3G one. It now names a `basis.nw` with the extra function
   and agrees to 7e-11. The linear dependency is not the cause (PySCF gives the same energy with or without removal).
 - benzene-cc-pvtz-rhf (+2.6e-7): the example's printed number is not reproducible; PySCF 2.15.1 gives
@@ -72,7 +72,7 @@ instabilities from four guesses (the tests' numbers are kept in the notes). Argo
 
 The energies agreed to 2e-10 to 7e-8 while the tolerance was 1e-10 to 5e-10. Two causes, both test data:
 
-- psi4 scf4-h2o-* (nuclear repulsion, 4e-10): `argo.inp` coordinates written from a conversion with too few
+- psi4 scf4-h2o-* (nuclear repulsion, 4e-10): `argo.toml` coordinates written from a conversion with too few
   digits; regenerated from Psi4's geometry at full precision, they agree to 1e-12.
 - pyscf h-atom, he and hf in STO-3G, h2o in 6-31G (14 cases, 8e-10 to 7e-8): PySCF's basis library has 8
   significant digits where the Basis Set Exchange has 10. Each case names a `basis.nw` with PySCF's own numbers and
