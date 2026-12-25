@@ -1,5 +1,6 @@
 //! `ints.overlap.os`: overlap matrix S_μν = ⟨μ|ν⟩ by the Obara–Saika recurrence.
 
+use crate::papers::{Paper, used};
 use std::f64::consts::PI;
 
 use faer::{Mat, Side};
@@ -40,6 +41,7 @@ impl Edge for Overlap {
 
 /// The overlap matrix.
 pub fn overlap(basis: &Basis) -> Mat<f64> {
+    used(&[Paper::ObaraSaika1986]);
     one_electron(basis, |_, _, _, _| {}, false)
 }
 
@@ -50,6 +52,7 @@ const LINDEP: f64 = 1e-8;
 /// eigenvalue below `LINDEP` (nearly linearly dependent functions). A route that inverts an overlap
 /// must do so in this space.
 pub fn independent(s: &Mat<f64>) -> Mat<f64> {
+    used(&[Paper::Lowdin1970]);
     let evd = s.self_adjoint_eigen(Side::Lower).expect("symmetric eigensolver failed");
     let (w, u) = (evd.S().column_vector(), evd.U());
     let keep: Vec<usize> = (0..s.nrows()).filter(|&i| w[i] > LINDEP).collect();

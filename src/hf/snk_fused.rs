@@ -12,6 +12,7 @@
 //!   factor of the density (Aquilante, Pedersen, Sánchez de Merás, Koch, J. Chem. Phys. 125, 174101 (2006)),
 //!   whose columns are local, and a batch takes the few that reach it.
 
+use crate::papers::{Paper, used};
 use faer::linalg::matmul::matmul;
 use faer::{Accum, Mat, MatMut, MatRef, Par, Scale};
 
@@ -149,6 +150,7 @@ pub(super) fn pairs_of_order(t: &ExchangeGrid, order: usize) -> Vec<Pair> {
 impl<'a> Exchange<'a> {
     /// For the fine grid of `t`. `threshold` is that of its K builds.
     pub fn new(t: &'a ExchangeGrid, threshold: f64) -> Exchange<'a> {
+        used(&[Paper::Manzer2015, Paper::AhmadiAlmlof1995, Paper::WhiteHeadGordon1996]);
         let grid = t.grid(false);
         let (s, r) = grid_fit(t, grid);
         let first = pairs_of_order(t, 1);

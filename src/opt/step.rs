@@ -6,6 +6,7 @@
 //! length of a step is that of the change of the internal coordinates while no inverse of the larger
 //! matrix BBᵀ is needed.
 
+use crate::papers::{Paper, used};
 use faer::Mat;
 
 use super::constraints::{Active, MET};
@@ -51,6 +52,7 @@ impl Free {
     /// The step of lowest model energy no longer than `radius`. `violation` is taken back first, as
     /// far as the radius allows.
     pub fn step(&self, x: &[f64], gradient: &[f64], active: &Active, violation: &[f64], radius: f64) -> Trial {
+        used(&[Paper::MoreSorensen1983]);
         let n = x.len();
         let (mut onto, mut share, mut cut) = (vec![0.0; n], 1.0, false);
         if max_abs(violation) > 0.0 {

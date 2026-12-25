@@ -7,6 +7,9 @@ Numbers are copied from the Basis Set Exchange as given. Combined SP shells (Pop
 an S and a P shell over the same exponents. Whether functions are spherical or Cartesian is not
 part of the file: argo uses spherical functions unless the basis name carries ':cart'.
 
+Lines '# cite <DOI>: <elements>' name the papers of the functions; argo reports those of a run's
+elements, and knows every DOI from src/papers.rs. Functions published only with a program have none.
+
 Usage: python tools/export_basis.py    (needs the basis_set_exchange package)
 """
 import sys
@@ -22,6 +25,9 @@ MAX_Z = 36  # H to Kr
 # Basis sets exported further, to Xe.
 MAX_Z_OF = {"3-21g": 54}
 LETTERS = "SPDFGHI"
+# DOIs that are wrong in the Basis Set Exchange, or name a book instead of its chapter.
+DOIS = {"10.1002/jcc.1058.abs": "10.1002/jcc.1058", "10.1007/978-1-4757-0887-5": "10.1007/978-1-4757-0887-5_1"}
+papers = bse.get_reference_data()
 
 out = Path(__file__).resolve().parent.parent / "data" / "basis"
 out.mkdir(parents=True, exist_ok=True)
@@ -29,9 +35,16 @@ for name in NAMES:
     data = bse.get_basis(BSE_NAMES.get(name, name))
     lines = [
         f"# {data['name']} (version {data['version']}) from the Basis Set Exchange {bse.__version__},",
-        f"# exported by tools/export_basis.py. Cite the original publications: bse get-refs '{data['name']}' txt",
+        "# exported by tools/export_basis.py. The papers of its functions, by element:",
     ]
-    for z in sorted((z for z in data["elements"] if int(z) <= MAX_Z_OF.get(name, MAX_Z)), key=int):
+    elements = sorted((z for z in data["elements"] if int(z) <= MAX_Z_OF.get(name, MAX_Z)), key=int)
+    cited = {}
+    for z in elements:
+        keys = [k for r in data["elements"][z]["references"] for k in r["reference_keys"]]
+        for doi in dict.fromkeys(papers[k]["doi"] for k in keys if "doi" in papers[k]):
+            cited.setdefault(DOIS.get(doi, doi).lower(), []).append(lut.element_sym_from_Z(int(z), normalize=True))
+    lines += [f"# cite {doi}: {' '.join(symbols)}" for doi, symbols in cited.items()]
+    for z in elements:
         symbol = lut.element_sym_from_Z(int(z), normalize=True)
         element = data["elements"][z]
         if "ecp_potentials" in element:

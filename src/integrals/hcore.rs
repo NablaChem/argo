@@ -3,6 +3,7 @@
 //! Kinetic energy from 1D Obara–Saika overlaps; nuclear attraction by the Obara–Saika vertical
 //! recurrence on [e|V_C|0] (summed over nuclei) and the horizontal recurrence.
 
+use crate::papers::{Paper, used};
 use std::f64::consts::PI;
 
 use super::boys::boys;
@@ -46,6 +47,7 @@ impl Edge for Hcore {
 
 /// The core Hamiltonian T + V.
 pub fn hcore(mol: &crate::input::Molecule, basis: &super::Basis) -> faer::Mat<f64> {
+    used(&[Paper::Boys1950, Paper::ObaraSaika1986]);
     let nuclei: Vec<(f64, [f64; 3])> =
         mol.charges().iter().zip(&mol.coords_bohr).map(|(&z, c)| (z as f64, *c)).collect();
     let (mut v, mut acc, mut h0, mut h1) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());

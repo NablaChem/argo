@@ -8,6 +8,7 @@
 //! not mix angular momenta, so each atomic SCF uses only the shells up to the highest occupied
 //! angular momentum (polarization functions stay empty).
 
+use crate::papers::{Paper, used};
 use std::collections::HashMap;
 
 use faer::{Mat, Scale};
@@ -96,6 +97,7 @@ pub(super) fn rank(charges: &[u32]) -> usize {
 
 /// The superposed atomic densities of `mol` in `basis`, scaled to its electron count.
 pub fn sad(mol: &Molecule, basis: &Basis) -> Result<Mat<f64>, String> {
+    used(&[Paper::Almlof1982, Paper::VanLenthe2006]);
     let n = basis.nbf;
     let mut d = Mat::zeros(n, n);
     let mut atomic: HashMap<String, Mat<f64>> = HashMap::new();
@@ -148,7 +150,7 @@ pub(super) fn atomic_density_up_to(symbol: &str, basis_name: &str, lmax: usize) 
         sh.start = map.len() - size;
         shells.push(sh);
     }
-    let basis = Basis { name: full.name.clone(), shells, nbf: map.len() };
+    let basis = Basis { name: full.name.clone(), shells, nbf: map.len(), papers: full.papers.clone() };
     let n = basis.nbf;
     let (s, h, eri) = (overlap(&basis), hcore(&atom, &basis), eri_s8(&basis));
     let x = crate::integrals::independent(&s);

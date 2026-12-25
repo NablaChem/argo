@@ -5,6 +5,7 @@
 //! [`Control`] decides from these numbers: extrapolate (DIIS), go on with second-order steps, check
 //! the stability of a converged solution, converge a soft one further, or stop.
 
+use crate::papers::{Paper, used};
 use faer::Mat;
 
 use super::determinant::{Determinant, Known, minus};
@@ -288,6 +289,11 @@ pub(super) fn iterate(
 ) -> Result<ScfResult, String> {
     let occupation = Occupation::of(mol);
     let nocc = &occupation.nocc;
+    match mol.reference {
+        Reference::Restricted => used(&[Paper::Roothaan1951, Paper::Hall1951]),
+        Reference::Unrestricted => used(&[Paper::PopleNesbet1954]),
+        Reference::RestrictedOpen => used(&[Paper::Roothaan1960]),
+    }
     if nocc[0] > x.ncols() {
         return Err(format!("{} occupied orbitals but only {} functions", nocc[0], x.ncols()));
     }

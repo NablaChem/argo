@@ -1,6 +1,7 @@
 //! Small dense helpers shared by the HF edges. Matrices are `faer::Mat<f64>` (column-major); for
 //! symmetric matrices column `i` equals row `i`, which the J/K kernel exploits via [`col`].
 
+use crate::papers::{Paper, used};
 use faer::{Mat, Side};
 
 /// Eigendecomposition of a symmetric matrix; eigenvalues ascending.
@@ -56,6 +57,7 @@ pub const fn pair(i: usize, j: usize) -> usize {
 /// Pivoted Cholesky factor L (n × rank) of a symmetric positive semidefinite matrix, A ≈ L Lᵀ,
 /// stopping when the largest remaining diagonal element is below 10⁻¹² of the largest one.
 pub fn pivoted_cholesky(a: &Mat<f64>) -> Mat<f64> {
+    used(&[Paper::Aquilante2006]);
     let n = a.nrows();
     let mut diag: Vec<f64> = (0..n).map(|i| a[(i, i)]).collect();
     let tol = 1e-12 * diag.iter().fold(0.0f64, |m, &x| m.max(x));

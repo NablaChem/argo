@@ -14,6 +14,7 @@
 //!   response, as from screened integrals, can stall the residual but not make it grow (as in conjugate
 //!   gradients). Three blocks of vectors are kept from one step to the next, whatever their number.
 
+use crate::papers::{Paper, used};
 use faer::linalg::matmul::matmul;
 use faer::{Accum, Mat, Side};
 
@@ -70,6 +71,7 @@ fn solve(
     if nx == 0 {
         return Ok((Mat::zeros(0, 0), 0.0));
     }
+    used(&[Paper::GerrattMills1968, Paper::Pople1979, Paper::OLeary1980, Paper::Stiefel1955]);
     let tol = tol * o.weight;
     let mut made = 0;
     let mut response = |us: Vec<Vec<Mat<f64>>>, quality: Quality| -> Result<Vec<Vec<Mat<f64>>>, String> {

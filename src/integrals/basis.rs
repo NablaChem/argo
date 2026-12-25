@@ -8,6 +8,7 @@
 
 use super::recur::{ncart, nfn};
 use crate::input::Molecule;
+use crate::papers::{self, Paper};
 
 /// Embedded basis set files (see tools/export_basis.py).
 const DATA: &[(&str, &str)] = &[
@@ -192,6 +193,8 @@ pub struct Basis {
     pub name: String,
     pub shells: Vec<Shell>,
     pub nbf: usize,
+    /// The papers its functions on these atoms come from.
+    pub papers: Vec<Paper>,
 }
 
 impl Basis {
@@ -215,7 +218,8 @@ impl Basis {
                 nbf += shell.nfunc();
             }
         }
-        Ok(Basis { name, shells, nbf })
+        let papers = elements.iter().flat_map(|(symbol, _)| cited(text, symbol)).collect();
+        Ok(Basis { name, shells, nbf, papers })
     }
 
     /// Smallest exponent on each atom (infinite without functions).
@@ -264,7 +268,7 @@ impl Basis {
             });
             nbf += columns.len() * (2 * l + 1);
         }
-        Basis { name: "custom".into(), shells: out, nbf }
+        Basis { name: "custom".into(), shells: out, nbf, papers: Vec::new() }
     }
 
     /// Σ over shells of primitives × Cartesian functions.
@@ -398,6 +402,15 @@ impl PairTable {
     fn at(&self, r2: f64) -> [f64; 3] {
         self.steps.get(self.steps.partition_point(|s| s.0 <= r2)).map_or([0.0; 3], |s| s.1)
     }
+}
+
+/// The papers of an element's functions, from the lines `# cite <DOI>: <elements>` of a basis set file.
+fn cited(text: &str, symbol: &str) -> Vec<Paper> {
+    let lines = text.lines().filter_map(|l| l.strip_prefix("# cite ")?.rsplit_once(':'));
+    lines
+        .filter(|(_, elements)| elements.split_whitespace().any(|e| e.eq_ignore_ascii_case(symbol)))
+        .filter_map(|(doi, _)| papers::of_doi(doi))
+        .collect()
 }
 
 /// The normalized shells of one element, not yet placed on an atom.
@@ -549,4 +562,34 @@ pub fn cart_to_sph(l: usize) -> Vec<Vec<f64>> {
         rows.push(row);
     }
     rows
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every element of every basis set has its papers, but for the few whose functions were published with a
+    /// program only, and every paper named is known.
+    #[test]
+    fn every_basis_set_names_its_papers() {
+        let mut failures = Vec::new();
+        for (name, text) in DATA {
+            for line in text.lines().filter_map(|l| l.strip_prefix("# cite ")) {
+                let doi = line.rsplit_once(':').unwrap().0;
+                if papers::of_doi(doi).is_none() {
+                    failures.push(format!("{name}: {doi} is not in papers.rs"));
+                }
+            }
+            let shells = text.lines().filter(|l| l.starts_with(|c: char| c.is_ascii_alphabetic()));
+            let mut elements: Vec<&str> = shells.map(|l| l.split_whitespace().next().unwrap()).collect();
+            elements.dedup();
+            for e in elements {
+                let program_only = name.starts_with("6-31") && ["He", "Ne"].contains(&e);
+                if cited(text, e).is_empty() && !program_only {
+                    failures.push(format!("{name}: no paper for {e}"));
+                }
+            }
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+    }
 }

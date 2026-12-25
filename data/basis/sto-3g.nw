@@ -1,5 +1,9 @@
 # STO-3G (version 1) from the Basis Set Exchange 0.11,
-# exported by tools/export_basis.py. Cite the original publications: bse get-refs 'STO-3G' txt
+# exported by tools/export_basis.py. The papers of its functions, by element:
+# cite 10.1063/1.1672392: H He Li Be B C N O F Ne
+# cite 10.1063/1.1673374: He Li Be B Ne Na Mg Al Si P S Cl Ar
+# cite 10.1021/ic50210a005: K Ca Ga Ge As Se Br Kr
+# cite 10.1002/jcc.540040215: Sc Ti V Cr Mn Fe Co Ni Cu Zn
 H S
   0.3425250914E+01  0.1543289673E+00
   0.6239137298E+00  0.5353281423E+00

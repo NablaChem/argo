@@ -98,6 +98,7 @@ target/release/argo run water.toml water.json  0.16s user 0.03s system 61% cpu 0
 ```
 $ jq .properties.energy.value water.json
 $ python -c 'import numpy; print(numpy.load("water.npz")["hessian"])'
+$ python -c 'import numpy; print(*numpy.load("water.npz")["papers"], sep="\n")'   # DOIs to cite
 ```
 
 The energy, −76.026772053392 Eh, is PySCF's

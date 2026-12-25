@@ -5,6 +5,7 @@
 //! Points are kept in Cartesian coordinates. Coordinates that change make the model anew from them:
 //! nothing learnt is lost.
 
+use crate::papers::{Paper, used};
 use faer::Mat;
 
 use super::Constraint;
@@ -122,8 +123,10 @@ impl Model {
         if shs.partial_cmp(&1e-16) != Some(std::cmp::Ordering::Greater) || !sy.is_finite() {
             return;
         }
+        used(&[Paper::Broyden1970, Paper::Fletcher1970, Paper::Goldfarb1970, Paper::Shanno1970]);
         // Curvature that is negative or much smaller than expected is taken in part only.
         let y = if sy < 0.2 * shs {
+            used(&[Paper::Powell1978]);
             let t = 0.8 * shs / (shs - sy);
             y.iter().zip(&hs).map(|(y, h)| t * y + (1.0 - t) * h).collect()
         } else {

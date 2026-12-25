@@ -21,6 +21,7 @@
 use super::Surface;
 use super::constraints::Active;
 use super::linalg::{Factor, axpy, dot, eigen, max_abs, minus, norm, project_out, scaled};
+use crate::papers::{Paper, used};
 use faer::Mat;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -89,6 +90,7 @@ pub fn check(
         let minimum = Minimum { nature: nature(curvature, ZERO), curvature };
         return Ok(Check { minimum, direction, evaluations: 0 });
     }
+    used(&[Paper::Lanczos1950, Paper::DeglmannFurche2002, Paper::Sharada2014]);
     // Errors of the gradients become errors of a curvature.
     let noise = surface.noise().gradient;
     let zero = ZERO.max(2.0 * noise / DISPLACEMENT);

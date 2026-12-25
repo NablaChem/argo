@@ -13,6 +13,7 @@
 //! That is a determinant with the right number of electrons, of every spin, whatever the coefficients
 //! are. It costs products of n × n_occ matrices.
 
+use crate::papers::{Paper, used};
 use std::collections::VecDeque;
 
 use faer::{Mat, Scale};
@@ -87,6 +88,9 @@ impl Restart {
         let origin = &self.known[nearest];
         let others: Vec<&Known> = (0..self.known.len()).filter(|&k| k != nearest).map(|k| &self.known[k]).collect();
         let a = coefficients(&origin.x, &others, &x);
+        if !others.is_empty() {
+            used(&[Paper::Polack2020, Paper::Kolafa2004]);
+        }
         let s = overlap(basis);
         let channels = origin.channels.len();
         let densities = (0..channels).map(|ch| {

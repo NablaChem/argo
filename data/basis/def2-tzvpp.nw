@@ -1,5 +1,6 @@
 # def2-TZVPP (version 1) from the Basis Set Exchange 0.11,
-# exported by tools/export_basis.py. Cite the original publications: bse get-refs 'def2-TZVPP' txt
+# exported by tools/export_basis.py. The papers of its functions, by element:
+# cite 10.1039/b508541a: H He Li Be B C N O F Ne Na Mg Al Si P S Cl Ar K Ca Sc Ti V Cr Mn Fe Co Ni Cu Zn Ga Ge As Se Br Kr
 H S
   34.0613410  0.60251978E-02
   5.1235746  0.45021094E-01

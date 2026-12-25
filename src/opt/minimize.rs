@@ -7,6 +7,7 @@ use super::minimum::{self, Minimum, Nature};
 use super::model::{History, Linear, Model, Seen};
 use super::step::{Free, place};
 use super::{Constraint, Coordinates, Internal, Options, Outcome, Surface};
+use crate::papers::{Paper, used};
 
 /// Trust radius: the length of a step in the internal coordinates together (bohr, radian). It grows with
 /// the size of the molecule beyond this many atoms, since steps in its parts add up.
@@ -89,6 +90,9 @@ impl<'a> Run<'a> {
         options: &'a Options,
     ) -> Result<Run<'a>, String> {
         let coords = Coords::build(charges, x, constraints, None);
+        if !constraints.is_empty() {
+            used(&[Paper::WangSong2016]);
+        }
         let mut run = Run {
             start: x.to_vec(),
             surface,

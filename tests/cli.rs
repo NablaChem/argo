@@ -57,6 +57,37 @@ fn numbers(archive: &Path, name: &str) -> (Vec<usize>, Vec<f64>) {
     match npz::array(archive, name).unwrap() {
         (shape, npz::Data::F64(v)) => (shape, v),
         (shape, npz::Data::I64(v)) => (shape, v.iter().map(|&i| i as f64).collect()),
+        (_, npz::Data::Text(v)) => panic!("{name} is text: {v:?}"),
+    }
+}
+
+/// The DOIs of the papers used.
+fn papers(archive: &Path) -> Vec<String> {
+    match npz::array(archive, "papers").unwrap() {
+        (_, npz::Data::Text(v)) => v,
+        other => panic!("not text: {other:?}"),
+    }
+}
+
+/// An optimization cites its own methods and those of the energies; a single energy does not cite the former. A
+/// failed calculation keeps what it used.
+#[test]
+fn the_papers_used_are_written() {
+    use argo::papers::Paper::*;
+    let has = |dois: &[String], p: argo::papers::Paper| dois.iter().any(|d| d == p.doi());
+    let (ok, _, archive) = run("papers-energy", &h2());
+    assert!(ok);
+    let energy = papers(&archive);
+    for p in [Roothaan1951, Pulay1980, ObaraSaika1986, Hehre1969] {
+        assert!(has(&energy, p), "{p:?}: {energy:?}");
+    }
+    let optimizer = [PulayFogarasi1992, Peng1996, FischerAlmlof1992, Broyden1970, MoreSorensen1983, Lanczos1950];
+    let held = "[optimize]\nangles = [{ atoms = [1, 0, 2] }]\n";
+    let (ok, _, archive) = run("papers-optimized", &input("hf", "sto-3g", held, (0, 1), WATER));
+    assert!(ok);
+    let all = papers(&archive);
+    for p in optimizer.into_iter().chain([DeglmannFurche2002, Sharada2014, WangSong2016, Pulay1969, Polack2020]) {
+        assert!(has(&all, p) && !has(&energy, p), "{p:?}: {all:?}");
     }
 }
 
@@ -239,7 +270,9 @@ fn everything_documented_is_written_and_nothing_else() {
             .collect();
         let described: BTreeSet<String> = summary["arrays"].as_object().unwrap().keys().cloned().collect();
         assert_eq!(kept, described, "{name}");
-        for array in &kept {
+        let dois = papers(&archive);
+        assert_eq!(summary["arrays"]["papers"]["shape"], json!([dois.len()]));
+        for array in kept.iter().filter(|a| *a != "papers") {
             let (shape, v) = numbers(&archive, array);
             assert_eq!(summary["arrays"][array]["shape"], json!(shape), "{name}: {array}");
             assert!(v.iter().all(|x| x.is_finite()), "{name}: {array}");
@@ -264,7 +297,7 @@ fn properties_not_asked_for_are_not_written() {
     let names: Vec<&String> = summary["properties"].as_object().unwrap().keys().collect();
     assert_eq!(names, ["energy"]);
     let files: Vec<String> = npz::read(&archive).unwrap().into_iter().map(|f| f.0).collect();
-    assert_eq!(files, [EVENTS]);
+    assert_eq!(files, ["papers.npy", EVENTS]);
 }
 
 /// The numbers written are those computed: the parts add up, the forces are the slopes of the energy.

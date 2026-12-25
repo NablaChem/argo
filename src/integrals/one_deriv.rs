@@ -8,6 +8,7 @@
 //!
 //! Coordinates are numbered x = 3·atom + direction.
 
+use crate::papers::{Paper, used};
 use std::f64::consts::PI;
 
 use faer::Mat;
@@ -175,6 +176,7 @@ unsafe fn scatter(a: &Shell, b: &Shell, cblock: &[f64], targets: &[usize], out: 
 /// coordinate: (S^x, H^x) for x = 0 .. 3N. Shell pairs fill disjoint blocks, so all cores write into
 /// the same matrices: the memory is that of the result, on any number of cores.
 pub fn first(mol: &Molecule, basis: &Basis) -> (Vec<Mat<f64>>, Vec<Mat<f64>>) {
+    used(&[Paper::Pulay1969, Paper::ObaraSaika1986]);
     let n = basis.nbf;
     let natm = mol.natm();
     let nuclei: Vec<(f64, [f64; 3])> =
@@ -261,6 +263,7 @@ pub fn first(mol: &Molecule, basis: &Basis) -> (Vec<Mat<f64>>, Vec<Mat<f64>>) {
 /// Second derivatives Σ_μν D_μν H^{xy}_μν − Σ_μν W_μν S^{xy}_μν for all coordinate pairs (3N × 3N),
 /// D and W symmetric.
 pub fn second_contracted(mol: &Molecule, basis: &Basis, d: &Mat<f64>, w: &Mat<f64>) -> Mat<f64> {
+    used(&[Paper::ObaraSaika1986]);
     let natm = mol.natm();
     let nuclei: Vec<(f64, [f64; 3])> =
         mol.charges().iter().zip(&mol.coords_bohr).map(|(&z, c)| (z as f64, *c)).collect();

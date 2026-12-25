@@ -3,18 +3,25 @@
 
 use std::path::Path;
 
-/// Numbers of an array, the last index running fastest.
+/// Numbers or strings of an array, the last index running fastest.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Data {
     F64(Vec<f64>),
     I64(Vec<i64>),
+    Text(Vec<String>),
+}
+
+/// The length NumPy gives every string of an array: that of the longest, at least 1.
+fn width(v: &[String]) -> usize {
+    v.iter().map(|s| s.chars().count()).max().unwrap_or(0).max(1)
 }
 
 /// A `.npy` file.
 pub fn npy(shape: &[usize], data: &Data) -> Vec<u8> {
     let (kind, length) = match data {
-        Data::F64(v) => ("<f8", v.len()),
-        Data::I64(v) => ("<i8", v.len()),
+        Data::F64(v) => ("<f8".to_string(), v.len()),
+        Data::I64(v) => ("<i8".to_string(), v.len()),
+        Data::Text(v) => (format!("<U{}", width(v)), v.len()),
     };
     assert_eq!(shape.iter().product::<usize>(), length, "shape {shape:?}");
     let sizes: Vec<String> = shape.iter().map(usize::to_string).collect();
@@ -32,6 +39,14 @@ pub fn npy(shape: &[usize], data: &Data) -> Vec<u8> {
     match data {
         Data::F64(v) => v.iter().for_each(|x| out.extend(x.to_le_bytes())),
         Data::I64(v) => v.iter().for_each(|x| out.extend(x.to_le_bytes())),
+        // Four bytes per character, filled up with zeros.
+        Data::Text(v) => {
+            let n = width(v);
+            for s in v {
+                let filled = s.chars().map(u32::from).chain(std::iter::repeat(0)).take(n);
+                filled.for_each(|c| out.extend(c.to_le_bytes()));
+            }
+        }
     }
     out
 }
@@ -108,7 +123,7 @@ pub fn read(path: &Path) -> Result<Vec<(String, Vec<u8>)>, String> {
     Ok(files)
 }
 
-/// Shape and numbers of the array `name` of an archive.
+/// Shape and content of the array `name` of an archive.
 pub fn array(path: &Path, name: &str) -> Result<(Vec<usize>, Data), String> {
     let files = read(path)?;
     let file = files.iter().find(|f| f.0 == format!("{name}.npy"));
@@ -117,6 +132,12 @@ pub fn array(path: &Path, name: &str) -> Result<(Vec<usize>, Data), String> {
     let header = String::from_utf8_lossy(&bytes[10..start]);
     let inside = |from: &str| header.split(from).nth(1).and_then(|h| h.split(')').next()).expect("a header");
     let shape = inside("'shape': (").split(',').filter_map(|n| n.trim().parse().ok()).collect();
+    if let Some(n) = header.split("'<U").nth(1).and_then(|h| h.split('\'').next()).and_then(|n| n.parse::<usize>().ok())
+    {
+        let character = |b: &[u8]| char::from_u32(u32::from_le_bytes(b.try_into().expect("4 bytes")));
+        let text = |b: &[u8]| b.chunks_exact(4).filter_map(character).take_while(|&c| c != '\0').collect();
+        return Ok((shape, Data::Text(bytes[start..].chunks_exact(4 * n).map(text).collect())));
+    }
     let numbers = bytes[start..].chunks_exact(8).map(|b| b.try_into().expect("8 bytes"));
     let data = match header.contains("<f8") {
         true => Data::F64(numbers.map(f64::from_le_bytes).collect()),
@@ -145,6 +166,15 @@ mod tests {
         assert_eq!(&bytes[128..136], &1f64.to_le_bytes());
         assert!(String::from_utf8_lossy(&npy(&[3], &Data::I64(vec![1, 2, 3]))).contains("'<i8'"));
         assert!(String::from_utf8_lossy(&npy(&[3], &Data::I64(vec![1, 2, 3]))).contains("'shape': (3,), }"));
+    }
+
+    /// Byte by byte what NumPy 2 writes for `numpy.array(["ab", "ö"])`.
+    #[test]
+    fn strings_as_numpy_saves_them() {
+        let bytes = npy(&[2], &Data::Text(vec!["ab".into(), "ö".into()]));
+        assert!(bytes[10..].starts_with(b"{'descr': '<U2', 'fortran_order': False, 'shape': (2,), }  "));
+        assert_eq!(&bytes[128..], b"a\0\0\0b\0\0\0\xf6\0\0\0\0\0\0\0");
+        assert!(String::from_utf8_lossy(&npy(&[0], &Data::Text(vec![]))).contains("'<U1'"));
     }
 
     #[test]

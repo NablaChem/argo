@@ -5,6 +5,7 @@ use std::time::Instant;
 
 use super::{Accuracy, Kind, Plan, Planner, Value};
 use crate::output::events;
+use crate::papers;
 
 /// What an algorithm may ask of the executor while it runs.
 pub struct RunCtx<'r, 'a> {
@@ -136,6 +137,9 @@ impl Planner<'_> {
                             .expect("planner bug: input neither given nor produced")
                     })
                     .collect();
+                for basis in inputs.iter().filter_map(|v| if let Value::Basis(b) = v { Some(b) } else { None }) {
+                    papers::used(&basis.papers);
+                }
                 // On the step's cores, dense matrix operations included.
                 let path = [path, &[step.id]].concat();
                 let mut ctx =

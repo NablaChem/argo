@@ -255,6 +255,7 @@ unzip -p water.npz events.jsonl | jq .message
 
 | Array | Dimensions | Unit | Meaning |
 |---|---|---|---|
+| `papers` | papers |  | DOIs of the papers whose algorithms and basis sets the calculation used so far; to cite |
 | `forces` | atoms, 3 | hartree/bohr | forces on the atoms |
 | `hessian` | 3 atoms, 3 atoms | hartree/bohr² | second derivatives; x, y, z of atom 0, then of atom 1, … |
 | `orbital_energies` | orbitals | hartree | energies of the orbitals, ascending; those of α electrons for UHF |

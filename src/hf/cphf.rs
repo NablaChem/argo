@@ -31,6 +31,7 @@
 //! stationary (Hylleraas) form, so the error is quadratic in the residual: the threshold may be the
 //! square root of the accuracy wanted.
 
+use crate::papers::{Paper, used};
 use faer::Mat;
 
 use super::orbitals::{Orbitals, antisym, axpy, dot, largest, over};
@@ -63,6 +64,7 @@ pub fn hessian_response(
     approximate: bool,
     mut vresp: impl FnMut(&[Vec<Mat<f64>>], Quality) -> Result<Vec<Vec<Mat<f64>>>, String>,
 ) -> Result<(Mat<f64>, usize), String> {
+    used(&[Paper::GerrattMills1968, Paper::Pople1979, Paper::HestenesStiefel1952]);
     let nx = f1.len();
     let nsets = o.sets.len();
     let tol = tol * o.weight;

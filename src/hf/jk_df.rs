@@ -7,6 +7,7 @@
 //! The error of the fit (about 10⁻⁵ hartree per atom in total energies) is acceptable for chemical
 //! and screening accuracy, not for spectroscopic.
 
+use crate::papers::{Paper, used};
 use faer::linalg::matmul::triangular::{BlockStructure, matmul};
 use faer::{Accum, Mat, MatMut, MatRef, Par};
 
@@ -92,6 +93,9 @@ pub fn cost(nbf: usize, naux: usize, nocc: usize, rank: usize, cores: usize) -> 
 /// J and K for a symmetric positive semidefinite density, K in single precision if `single`: one
 /// pass over the fitted integrals (rows on disk are read once).
 pub fn jk_df(t: &DfTensor, d: &Mat<f64>, single: bool) -> Result<(Mat<f64>, Mat<f64>), String> {
+    if single {
+        used(&[Paper::VysotskiyCederbaum2011]);
+    }
     if single { jk::<f32>(t, d) } else { jk::<f64>(t, d) }
 }
 
@@ -121,6 +125,7 @@ const BLOCK: usize = 1 << 22;
 /// K = Σ_P (B^P L)(B^P L)ᵀ with D = L Lᵀ: X[μ + n p, i] = (B^p L)_μi is the n × (m r) matrix
 /// Y[μ, p + m i], and K += Y Yᵀ (lower half, mirrored at the end).
 fn jk<T: Real>(t: &DfTensor, d: &Mat<f64>) -> Result<(Mat<f64>, Mat<f64>), String> {
+    used(&[Paper::Weigend2002]);
     let (n, na, np) = (t.nbf, t.naux, t.pairs.len());
     let w: Vec<f64> =
         t.pairs.iter().map(|&(mu, nu)| if mu == nu { 1.0 } else { 2.0 } * d[(mu as usize, nu as usize)]).collect();
@@ -215,6 +220,9 @@ pub fn response_df(
     single: bool,
 ) -> Result<Vec<Vec<Mat<f64>>>, String> {
     let blocks = blocks.map(Blocks::Kept);
+    if single {
+        used(&[Paper::VysotskiyCederbaum2011]);
+    }
     if single { responses::<f32>(t, cs, us, blocks) } else { responses::<f64>(t, cs, us, blocks) }
 }
 
@@ -246,6 +254,7 @@ fn responses<T: Real>(
     blocks: Option<Blocks>,
 ) -> Result<Vec<Vec<Mat<f64>>>, String> {
     let (n, np, nd) = (t.nbf, t.pairs.len(), us.len());
+    used(&[Paper::Weigend2002]);
     let kept = matches!(blocks, Some(Blocks::Kept(_)));
     // Coulomb: 2 tr(C_oᵀ Z_c) per spin, twice that for one spin standing for both.
     let weight = T::of(4.0 / cs.len() as f64);

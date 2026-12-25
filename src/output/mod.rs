@@ -11,6 +11,7 @@ use serde_json::{Value as Json, json};
 
 use crate::geometry::Optimized;
 use crate::input::{ANGSTROM_PER_BOHR, Geometry, Molecule, Request, atomic_number};
+use crate::papers;
 use crate::planner::{Kind, Value};
 use npz::Data;
 
@@ -82,6 +83,7 @@ pub const FIELDS: &[(&str, &str, &str)] = &[
 
 /// Every array: name, dimensions, unit, meaning.
 pub const ARRAYS: &[(&str, &str, &str, &str)] = &[
+    ("papers", "papers", "", "DOIs of the papers whose algorithms and basis sets the calculation used so far; to cite"),
     ("forces", "atoms, 3", "hartree/bohr", "forces on the atoms"),
     ("hessian", "3 atoms, 3 atoms", "hartree/bohr²", "second derivatives; x, y, z of atom 0, then of atom 1, …"),
     ("orbital_energies", "orbitals", "hartree", "energies of the orbitals, ascending; those of α electrons for UHF"),
@@ -102,9 +104,10 @@ pub struct Report {
 }
 
 impl Report {
-    /// The summary goes to `path`, the arrays next to it. Starts the log of events.
+    /// The summary goes to `path`, the arrays next to it. Starts the log of events and the list of papers.
     pub fn new(path: &Path) -> Report {
         events::start();
+        papers::clear();
         let mut r = Report { summary: json!({}), arrays: Vec::new(), path: path.into(), start: Instant::now() };
         r.set("status", "running");
         r.set("errors", json!([]));
@@ -275,6 +278,8 @@ impl Report {
         self.set("warnings", of("warning"));
         self.set("recommendations", of("recommendation"));
         self.set("wall_s", self.start.elapsed().as_secs_f64());
+        let dois: Vec<String> = papers::all_used().iter().map(|p| p.doi().to_string()).collect();
+        self.array("papers", vec![dois.len()], Data::Text(dois));
         let archive = self.beside("npz");
         self.set("array_file", archive.file_name().map(|n| n.to_string_lossy().into_owned()));
         self.summary["arrays"] = json!({});

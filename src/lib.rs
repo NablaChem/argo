@@ -11,6 +11,7 @@
 //! - `grid`      — molecular integration grids
 //! - `hf`        — Hartree-Fock edges
 //! - `machine`   — resources of the machine we run on
+//! - `papers`    — the papers behind the algorithms and basis sets, and which of them a run used
 //! - `par`       — the few parallel loops the heavy edges are built from
 //! - `scratch`   — nameless scratch files in the current directory, for data beyond memory
 
@@ -26,6 +27,7 @@ pub mod machine;
 pub mod manual;
 pub mod opt;
 pub mod output;
+pub mod papers;
 pub mod par;
 pub mod planner;
 #[cfg(test)]

@@ -11,6 +11,7 @@
 //! file: the planner picks the share kept in memory among the edge's variants, and the J/K
 //! builders read the rest once per build ([`DfTensor::for_row_blocks`]).
 
+use crate::papers::{Paper, used};
 use faer::prelude::*;
 use faer::{Accum, Mat, MatMut, MatRef, Par, Side};
 
@@ -308,6 +309,7 @@ pub(super) struct AuxMetric {
 }
 
 pub(super) fn metric(aux: &Basis) -> AuxMetric {
+    used(&[Paper::Whitten1973, Paper::Dunlap1979, Paper::Vahtras1993]);
     let pairs: Vec<Pair> = (0..aux.shells.len()).map(|p| Pair::with_unit(aux, p)).collect();
     let start: Vec<usize> = aux.shells.iter().map(|s| s.start).collect();
     // A row of shell blocks per item.

@@ -3,6 +3,7 @@
 //! computed again by every build), shell pairs for the potential integrals, and two grids: a fine
 //! one for the density and a coarse one for its small changes.
 
+use crate::papers::{Paper, used};
 use faer::linalg::solvers::Solve;
 use faer::{Mat, Scale, Side};
 
@@ -229,6 +230,7 @@ impl ExchangeGrid {
         specs: &[Spec],
         cutoff: f64,
     ) -> Result<ExchangeGrid, String> {
+        used(&[Paper::Neese2009, Paper::Laqua2020, Paper::ObaraSaika1986]);
         let extents = Extents::new(basis, cutoff);
         let ns = basis.shells.len();
         let pairs: Vec<Pair> = crate::par::map(ns, |a| {
@@ -386,6 +388,7 @@ fn overlap_error(m: &Mat<f64>) -> f64 {
 impl Fitting {
     /// With the overlap correction.
     fn corrected(self, s: &Mat<f64>, x: &Mat<f64>) -> Result<Fitted, String> {
+        used(&[Paper::IzsakNeese2011]);
         // P = S X (Xᵀ S_g X)⁻¹ Xᵀ, which is S S_g⁻¹ without the linearly dependent functions.
         let n = s.nrows();
         let llt = self.overlap.llt(Side::Lower).map_err(|_| refused(overlap_error(&self.overlap)))?;

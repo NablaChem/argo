@@ -12,6 +12,7 @@ mod lebedev;
 
 pub use derivs::WeightDerivatives;
 
+use crate::papers::{Paper, used};
 use std::f64::consts::{LN_2, PI};
 
 use crate::input::Molecule;
@@ -138,6 +139,7 @@ impl Grid {
 
     /// The same for nuclei of `charges` at `atoms`.
     pub fn around(atoms: &[[f64; 3]], charges: &[u32], spec: Spec, reach: &[f64]) -> Grid {
+        used(&[Paper::TreutlerAhlrichs1995, Paper::Lebedev1976, Paper::Stratmann1996]);
         let near = Neighbours::new(atoms);
         let mut points: Vec<Point> = crate::par::map(atoms.len(), |a| {
             let z = charges[a] as usize;

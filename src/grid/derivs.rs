@@ -8,6 +8,7 @@
 //! Z^x = Σ P_b L_b^x, Z^xy = Σ P_b (L_b^x L_b^y + L_b^xy).
 
 use super::{A, Grid, Neighbours, boundary, distance};
+use crate::papers::{Paper, used};
 
 /// Derivatives of a weight w: those of ln w with respect to the atoms it depends on.
 #[derive(Default)]
@@ -42,6 +43,7 @@ fn length(v: [f64; 3]) -> ([f64; 3], f64, M3) {
 impl Grid {
     /// The derivatives of the weight of point `i` of batch `b`, the second ones if `second`.
     pub fn weight_derivatives(&self, b: &super::Batch, i: usize, second: bool, out: &mut WeightDerivatives) {
+        used(&[Paper::Johnson1993]);
         let p = std::array::from_fn(|k| b.x[k][i]);
         self.cells.weight_derivatives(b.atom[i] as usize, &p, second, out);
     }

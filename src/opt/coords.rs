@@ -10,6 +10,7 @@
 //! What is bonded or linear depends on what it was before (hysteresis), so that a geometry at a limit
 //! does not change its coordinates back and forth.
 
+use crate::papers::{Paper, used};
 use faer::Mat;
 
 use super::constraints;
@@ -339,6 +340,7 @@ impl Coords {
 
     pub fn build(charges: &[u32], x: &[f64], constraints: &[Constraint], previous: Option<&Coords>) -> Coords {
         let n = charges.len();
+        used(&[Paper::PulayFogarasi1992, Paper::Peng1996, Paper::FischerAlmlof1992]);
         let was_bonded = |i: usize, j: usize| previous.is_some_and(|p| p.bonds.contains(&(i, j)));
         let ideal = |i: usize, j: usize| bond_length(charges[i], charges[j]);
         let bonds: Vec<(usize, usize)> = (0..n)

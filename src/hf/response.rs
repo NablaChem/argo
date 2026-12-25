@@ -9,6 +9,7 @@
 //! The Hessian follows as in Pople, Krishnan, Schlegel, Binkley, IJQC S13, 225 (1979); the
 //! expressions match PySCF's `hessian/rhf.py`. `cphf.rs` solves the same equations iteratively.
 
+use crate::papers::{Paper, used};
 use faer::linalg::matmul::matmul;
 use faer::linalg::triangular_solve::{solve_lower_triangular_in_place, solve_upper_triangular_in_place};
 use faer::reborrow::*;
@@ -279,6 +280,7 @@ pub fn hessian_response(
 ) -> Result<Mat<f64>, String> {
     let par = faer::get_global_parallelism();
     let nmo = c.ncols();
+    used(&[Paper::GerrattMills1968, Paper::Pople1979]);
     let nx = h1mo.len();
     let (npo, noo) = (nmo * nocc, nocc * nocc);
     let ResponseMatrices { a, aoo, boo } = m;

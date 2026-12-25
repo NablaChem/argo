@@ -18,6 +18,7 @@
 //! which never forms the derivative integrals in the spherical basis: Γ is transformed to the
 //! Cartesian functions once and the terms are summed there.
 
+use crate::papers::{Paper, used};
 use std::sync::OnceLock;
 
 use super::basis::cart;
@@ -75,6 +76,7 @@ const NONE: u32 = u32::MAX;
 
 fn class(la: usize, lb: usize, lc: usize, ld: usize, order: usize) -> &'static Class {
     const L: usize = LMAX + 1;
+    used(&[Paper::HeadGordonPople1988, Paper::DupuisRysKing1976, Paper::GolubWelsch1969]);
     // On the heap, built at first use: a static array would be stored in the binary.
     static C: OnceLock<Box<[OnceLock<Class>]>> = OnceLock::new();
     assert!(la.max(lb).max(lc).max(ld) <= LMAX && (1..=2).contains(&order), "derivative class out of range");

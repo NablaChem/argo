@@ -8,6 +8,7 @@
 //! Each integral is scaled by its permutational degeneracy and added to non-symmetric buffers;
 //! J = (Jt + Jtᵀ)/4 and K = (Kt + Ktᵀ)/8 at the end.
 
+use crate::papers::{Paper, used};
 use faer::Mat;
 
 use crate::integrals::{Direct, EriWork};
@@ -75,6 +76,7 @@ pub fn jk_direct(eri: &Direct, d: &Mat<f64>, threshold: f64) -> (Mat<f64>, Mat<f
 /// computed (or read from the cache) once and added into all of them. A quartet is skipped when
 /// it is negligible for every density.
 pub fn jk_direct_many(eri: &Direct, ds: &[&Mat<f64>], threshold: f64) -> Vec<(Mat<f64>, Mat<f64>)> {
+    used(&[Paper::Almlof1982, Paper::HaserAhlrichs1989]);
     let n = eri.nbf();
     let nd = ds.len();
     let shells = eri.shells();

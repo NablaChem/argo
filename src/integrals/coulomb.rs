@@ -12,6 +12,7 @@
 //! The only approximation is screening. Pairs of primitive pairs whose contribution is small enough
 //! are worked on in single precision.
 
+use crate::papers::{Paper, used};
 use std::sync::OnceLock;
 
 use super::boys::boys as boys_one;
@@ -221,6 +222,7 @@ impl Coulomb {
 
     /// J of a symmetric density, from contributions above `threshold`.
     pub fn build(&self, d: &faer::Mat<f64>, threshold: f64) -> faer::Mat<f64> {
+        used(&[Paper::McMurchieDavidson1978, Paper::AhmadiAlmlof1995, Paper::WhiteHeadGordon1996]);
         let (herm, dmax) = self.density(d);
         // Per group: largest density element of its shell pairs.
         let weight: Vec<Vec<f64>> = (self.classes.iter())

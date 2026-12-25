@@ -1,5 +1,7 @@
 # DZ (Dunning-Hay) (version 0) from the Basis Set Exchange 0.11,
-# exported by tools/export_basis.py. Cite the original publications: bse get-refs 'DZ (Dunning-Hay)' txt
+# exported by tools/export_basis.py. The papers of its functions, by element:
+# cite 10.1063/1.1674408: H B C N O F
+# cite 10.1007/978-1-4757-0887-5_1: Li Ne Al Si P S Cl
 H S
   19.2406  0.032828
   2.89920  0.231208

@@ -20,6 +20,7 @@
 //! and its model energy lies far below all others (benzene: by 3.5 Eh), so ADIIS chose it again and
 //! again until it left the history.
 
+use crate::papers::{Paper, used};
 use faer::{Mat, Scale};
 
 use super::linalg::{dot, max_abs};
@@ -61,7 +62,10 @@ impl Diis {
         match (cdiis, adiis) {
             (Some(c), None) => c,
             (None, Some(a)) => a,
-            (Some(c), Some(a)) => c * Scale(1.0 - w) + a * Scale(w),
+            (Some(c), Some(a)) => {
+                used(&[Paper::GarzaScuseria2012]);
+                c * Scale(1.0 - w) + a * Scale(w)
+            }
             (None, None) => unreachable!("one of them"),
         }
     }
@@ -85,6 +89,7 @@ impl Diis {
     /// the simplex by projected gradient steps (a few stored pairs: the cost is nothing beside the
     /// traces).
     fn adiis(&self) -> Mat<f64> {
+        used(&[Paper::HuYang2010]);
         let idx: Vec<usize> = (0..self.focks.len()).filter(|&k| self.densities[k].is_some()).collect();
         let m = idx.len();
         let n = m - 1;
@@ -132,6 +137,7 @@ impl Diis {
             if m == 1 {
                 return self.focks[0].clone();
             }
+            used(&[Paper::Pulay1980, Paper::Pulay1982]);
             // B c = rhs with a Lagrange row for Σ c = 1.
             let n = m + 1;
             let mut b = vec![0.0; n * n];

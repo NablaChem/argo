@@ -1,5 +1,12 @@
 # cc-pVQZ (version 1) from the Basis Set Exchange 0.11,
-# exported by tools/export_basis.py. Cite the original publications: bse get-refs 'cc-pVQZ' txt
+# exported by tools/export_basis.py. The papers of its functions, by element:
+# cite 10.1063/1.456153: H B C N O F Ne
+# cite 10.1063/1.466439: He
+# cite 10.1007/s00214-010-0764-0: Li Be Na Mg
+# cite 10.1063/1.464303: Al Si P S Cl Ar
+# cite 10.1021/jp026283u: Ca
+# cite 10.1063/1.1998907: Sc Ti V Cr Mn Fe Co Ni Cu Zn
+# cite 10.1063/1.478678: Ga Ge As Se Br Kr
 H S
   8.264000E+01  2.006000E-03  0.000000E+00  0.000000E+00  0.000000E+00
   1.241000E+01  1.534300E-02  0.000000E+00  0.000000E+00  0.000000E+00

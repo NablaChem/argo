@@ -31,5 +31,8 @@ The names of all fields and arrays are in `argo docs`. The code cannot write a n
 - **Events:** what argo decided on the way and why (plans, energy model, a changed solver, another starting point) and
   all warnings, with times. They are text of varying shape, so the archive holds them as `events.jsonl`, one JSON object
   per line: `unzip -p water.npz events.jsonl | jq`. The summary repeats only warnings and recommendations.
+- **Papers:** the array `papers` holds the DOIs of the papers whose algorithms and basis sets the run used, also those
+  of a step that was given up: its failure decided what came next. Code marks a paper where its idea runs
+  (`src/papers.rs`), so the list is that of the run, not of the plan. Basis sets cite by element.
 - **Units are atomic,** except positions, distances and angles, which are those of the input (Ångström, degrees). Every
   number that has a unit has it next to it or in the documentation. Atoms count from 0.

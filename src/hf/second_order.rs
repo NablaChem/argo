@@ -30,6 +30,7 @@
 //! trust-region Newton steps on the same orbital Hessian ([`newton`]) until converged, and hands
 //! back to DIIS, which confirms the solution and checks its stability.
 
+use crate::papers::{Paper, used};
 use faer::Mat;
 
 use super::determinant::{Determinant, Known, minus};
@@ -393,6 +394,7 @@ pub(super) fn instability(ctx: &mut RunCtx, o: &Orbitals, ints: Integrals, jk: &
     if pairs.is_empty() {
         return Ok(Curvature { lowest: f64::INFINITY, down: None, soft: Vec::new() });
     }
+    used(&[Paper::SeegerPople1977, Paper::Davidson1975]);
     pairs.sort_by(|a, b| a.0.total_cmp(&b.0));
     let zero = || o.rotation(|_, _, _| 0.0);
     let weighted = |s: usize, p: usize, q: usize| 1.0 / diag[s][(p, q)].abs().max(1e-2);
@@ -667,6 +669,7 @@ pub(super) fn stalled(history: &[(f64, f64)], enuc: f64) -> bool {
     if n < OSCILLATION_WINDOW + 1 {
         return false;
     }
+    used(&[Paper::DongLiu2026]);
     let window = &history[n - OSCILLATION_WINDOW..];
     let de: Vec<f64> = window.windows(2).map(|w| w[1].1 - w[0].1).collect();
     let turns =
@@ -759,6 +762,7 @@ pub(super) fn newton(
 ) -> Result<(Vec<Mat<f64>>, Option<Known>), String> {
     #[cfg(test)]
     tests::NEWTON_RUNS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    used(&[Paper::Bacskay1981, Paper::Steihaug1983]);
     let ints = ints.on_fine_grid();
     let whole = match ints {
         Integrals::Seminumerical { whole, .. } => Some(whole),
@@ -855,6 +859,7 @@ pub(super) fn newton(
             continue;
         }
         if !filtered && ratio < 0.75 {
+            used(&[Paper::Chamberlain1982]);
             watch = Some(Watch { cs, built, f, e, de, model: 2.0 * model, length, path });
             (cs, built, f, e) = (trial, new, f_new, e + de);
             continue;

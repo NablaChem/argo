@@ -1,4 +1,4 @@
-//! Geometry optimization on any energy surface. Depends on nothing else in argo: a surface is
+//! Geometry optimization on any energy surface. Depends on nothing else in argo but the list of papers: a surface is
 //! whatever implements [`Surface`]. See `intent.md` for the method, its reasons and all references; the
 //! algorithms are those of
 //!

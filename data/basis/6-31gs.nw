@@ -1,5 +1,14 @@
 # 6-31G* (version 1) from the Basis Set Exchange 0.11,
-# exported by tools/export_basis.py. Cite the original publications: bse get-refs '6-31G*' txt
+# exported by tools/export_basis.py. The papers of its functions, by element:
+# cite 10.1063/1.1674902: H
+# cite 10.1063/1.430801: Li B
+# cite 10.1063/1.433929: Be
+# cite 10.1063/1.1677527: C N O F
+# cite 10.1007/bf00533485: C N O F
+# cite 10.1021/ja00374a017: Na Mg Al Si P S Cl Ar
+# cite 10.1063/1.444267: Na Mg Al Si P S Cl Ar
+# cite 10.1002/jcc.1058: K Ca Ga Ge As Se Br Kr
+# cite 10.1063/1.476673: Sc Ti V Cr Mn Fe Co Ni Cu Zn
 H S
   0.1873113696E+02  0.3349460434E-01
   0.2825394365E+01  0.2347269535E+00

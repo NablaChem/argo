@@ -8,6 +8,7 @@
 //! gives d and X̃ (naux · n · r values), a second J. When X̃ does not fit, C is taken a block of
 //! columns at a time, a pass each (K is a sum over the columns of C).
 
+use crate::papers::{Paper, used};
 use faer::linalg::matmul::matmul;
 use faer::linalg::triangular_solve::solve_lower_triangular_in_place;
 use faer::{Accum, Mat, MatMut, MatRef, Par};
@@ -80,6 +81,7 @@ impl Edge for JkDfDirect {
 
 /// J and K for a symmetric positive semidefinite density, X̃ in at most half of `memory`.
 pub fn jk_df_direct(t: &DfDirect, d: &Mat<f64>, memory: u64) -> (Mat<f64>, Mat<f64>) {
+    used(&[Paper::Weigend2002]);
     let (n, na) = (t.basis.nbf, t.naux);
     let par = faer::get_global_parallelism();
     let c = pivoted_cholesky(d);

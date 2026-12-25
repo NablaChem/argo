@@ -9,6 +9,7 @@
 //! Primitive pairs with negligible Gaussian product prefactor are dropped when the pair data is
 //! built.
 
+use crate::papers::{Paper, used};
 use std::f64::consts::PI;
 
 use super::basis::{Basis, Shell};
@@ -201,8 +202,10 @@ enum Kernel {
 impl Kernel {
     fn new(la: usize, lb: usize, lc: usize, ld: usize) -> Kernel {
         if la.max(lc) <= vrr_gen::LMAX {
+            used(&[Paper::ObaraSaika1986, Paper::HeadGordonPople1988]);
             Kernel::Hgp(vrr_gen::get(la, lb, lc, ld), la + lb + lc + ld)
         } else {
+            used(&[Paper::HeadGordonPople1988, Paper::DupuisRysKing1976, Paper::GolubWelsch1969]);
             Kernel::Rys(rys::plan(la, lb, lc, ld))
         }
     }

@@ -1,5 +1,10 @@
 # 3-21G (version 1) from the Basis Set Exchange 0.11,
-# exported by tools/export_basis.py. Cite the original publications: bse get-refs '3-21G' txt
+# exported by tools/export_basis.py. The papers of its functions, by element:
+# cite 10.1021/ja00523a008: H He Li Be B C N O F Ne
+# cite 10.1021/ja00374a017: Na Mg Al Si P S Cl Ar
+# cite 10.1002/jcc.540070313: K Ca Ga Ge As Se Br Kr Rb Sr In Sn Sb Te I Xe
+# cite 10.1002/jcc.540080614: Sc Ti V Cr Mn Fe Co Ni Cu Zn
+# cite 10.1002/jcc.540080615: Y Zr Nb Mo Tc Ru Rh Pd Ag Cd
 H S
   0.5447178000E+01  0.1562849787E+00
   0.8245472400E+00  0.9046908767E+00

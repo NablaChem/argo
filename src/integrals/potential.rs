@@ -13,6 +13,7 @@
 //! precision; for these the common classes are straight-line code (`potential_gen.rs`), twice as
 //! fast. Everything else goes through one compact table-driven kernel, to keep the binary small.
 
+use crate::papers::{Paper, used};
 use std::f64::consts::PI;
 
 use std::sync::OnceLock;
@@ -382,6 +383,9 @@ impl Pair {
     ) {
         let double = self.prims.partition_point(|p| p.bound >= SINGLE * cutoff);
         let all = self.prims.partition_point(|p| p.bound >= cutoff);
+        if all > double {
+            used(&[Paper::Laqua2021]);
+        }
         self.part(run::<Any, f64>, &self.prims[..double], x, f, from, g, to, &mut w.double);
         self.part(single(self.la, self.lb), &self.prims[double..all], x, f, from, g, to, &mut w.single);
     }
@@ -503,6 +507,9 @@ impl Pair {
         }
         let double = self.prims.partition_point(|p| p.bound >= SINGLE * cutoff);
         let all = self.prims.partition_point(|p| p.bound >= cutoff);
+        if all > double {
+            used(&[Paper::Laqua2021]);
+        }
         self.block(basis, &self.prims[..double], x, &w.terms, &mut w.double, out);
         self.block(basis, &self.prims[double..all], x, &w.terms, &mut w.single, out);
     }
