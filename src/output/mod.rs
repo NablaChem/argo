@@ -110,6 +110,36 @@ pub const FIELDS: &[(&str, &str, &str)] = &[
     ("properties.hyperpolarizability.unit", "", "unit of it"),
     ("properties.raman_spectrum.array", "", "name of the array"),
     ("properties.raman_spectrum.unit", "", "unit of the array"),
+    ("excited_states.method", "", "as asked for"),
+    ("excited_states.energy_unit", "", "unit of the energies"),
+    ("excited_states.rotatory_strength_unit", "", "unit of the rotatory strengths"),
+    (
+        "excited_states.triplets_without_energy",
+        "",
+        "TD-HF triplets left out: the restricted ground state is unstable towards unrestricted orbitals",
+    ),
+    ("excited_states.states[].number", "", "from the bottom, singlets and triplets together; the lowest is 1"),
+    ("excited_states.states[].spin", "", "`singlet` or `triplet`; for closed shells of restricted orbitals"),
+    ("excited_states.states[].s_squared", "", "expectation value of S²; for unrestricted orbitals"),
+    ("excited_states.states[].energy", "hartree", "excitation energy, from the ground state at the same geometry"),
+    ("excited_states.states[].energy_ev", "eV", "the same"),
+    ("excited_states.states[].wavelength_nm", "nm", "of light of this energy"),
+    ("excited_states.states[].oscillator_strength_length", "", "in the length gauge; 0 for triplets"),
+    ("excited_states.states[].oscillator_strength_velocity", "", "in the velocity gauge: close to it in a good basis"),
+    (
+        "excited_states.states[].rotatory_strength_length",
+        "10⁻⁴⁰ erg·esu·cm/G",
+        "for ECD, in the length gauge, about the centre of the nuclear charge, which it depends on",
+    ),
+    (
+        "excited_states.states[].rotatory_strength_velocity",
+        "10⁻⁴⁰ erg·esu·cm/G",
+        "the same in the velocity gauge, which depends on no centre",
+    ),
+    ("excited_states.states[].excitations[].from", "", "occupied orbital, from 0; those of at least 5 %"),
+    ("excited_states.states[].excitations[].to", "", "empty orbital, from 0"),
+    ("excited_states.states[].excitations[].electron", "", "`alpha` or `beta`; for unrestricted orbitals"),
+    ("excited_states.states[].excitations[].weight", "", "share of the state; all shares add up to 1"),
     ("optimization.target", "", "as asked for"),
     ("optimization.convergence", "", "as asked for, or the default"),
     ("optimization.geometries", "", "geometries computed so far, without those of the check"),
@@ -167,6 +197,14 @@ pub const ARRAYS: &[(&str, &str, &str, &str)] = &[
     ("depolarization_ratios", "modes", "", "3 γ′² / (45 a′² + 4 γ′²), for linearly polarized light"),
     ("normal_modes", "modes, atoms, 3", "", "displacements of the atoms in each mode, x, y, z; each normalized to 1"),
     ("reduced_masses", "modes", "dalton", "of the normal modes"),
+    (
+        "transition_dipoles_length",
+        "states, 3",
+        "e·bohr",
+        "⟨0|r|n⟩ of the excited states; their sign is arbitrary, but the same in the three arrays",
+    ),
+    ("transition_dipoles_velocity", "states, 3", "1/bohr", "⟨0|∇|n⟩"),
+    ("transition_dipoles_magnetic", "states, 3", "", "⟨0|r × ∇|n⟩ about the centre of the nuclear charge"),
     ("atomic_numbers", "atoms", "", "the elements, with [optimize]"),
     ("positions", "atoms, 3", "Å", "the last geometry, with [optimize]; at the end the best one"),
     ("trajectory_positions", "geometries, atoms, 3", "Å", "every geometry on the way, with [optimize]"),
@@ -291,6 +329,9 @@ impl Report {
                 (_, Some(Value::Property(value, _))) => self.property(p.target.expect("requested"), value),
                 (name, _) => unreachable!("{name} has no output"),
             }
+        }
+        if let Some((_, Value::Property(value, _))) = values.iter().find(|(k, _)| *k == Kind::ExcitedStates) {
+            self.property(Kind::ExcitedStates, value);
         }
     }
 

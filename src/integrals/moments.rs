@@ -77,40 +77,78 @@ pub fn moments(basis: &Basis, d: &Mat<f64>, c: [f64; 3]) -> Moments {
     )
 }
 
-/// The matrices ⟨μ|(r − C)_k|ν⟩ for k = x, y, z.
-pub fn dipole(basis: &Basis, c: [f64; 3]) -> [Mat<f64>; 3] {
+/// The symmetric matrices of `N` operators from their integrals over a component pair of a primitive pair, `of(pair,
+/// a, b, B − C)`, on functions raised by `order` at most.
+fn matrices<const N: usize>(
+    basis: &Basis,
+    c: [f64; 3],
+    order: usize,
+    of: impl Fn(&PrimPair, Comp, Comp, [f64; 3]) -> [f64; N] + Sync + Send,
+) -> [Mat<f64>; N] {
     used(&[Paper::ObaraSaika1986]);
     let pairs = shell_pairs(basis);
     let t = tables();
-    let mut out: [Mat<f64>; 3] = std::array::from_fn(|_| Mat::zeros(basis.nbf, basis.nbf));
+    let targets: Vec<usize> = (0..N).collect();
+    let mut out: [Mat<f64>; N] = std::array::from_fn(|_| Mat::zeros(basis.nbf, basis.nbf));
     {
         let out: Vec<DisjointMat> = out.iter_mut().map(DisjointMat::new).collect();
         crate::par::for_each(pairs.len(), |ip| {
             let (a, b) = (&basis.shells[pairs[ip].0], &basis.shells[pairs[ip].1]);
             let (na, nb) = (ncart(a.l), ncart(b.l));
             let bc = from(c, b.center);
-            let mut block = vec![0.0; a.nctr * b.nctr * 3 * na * nb];
-            let mut prim = vec![0.0; 3 * na * nb];
-            for_prims(a, b, 0, |i, j, pp| {
+            let mut block = vec![0.0; a.nctr * b.nctr * N * na * nb];
+            let mut prim = vec![0.0; N * na * nb];
+            for_prims(a, b, order, |i, j, pp| {
                 for x in 0..na {
                     for y in 0..nb {
                         let (ca, cb) = (t.comp[ncum(a.l) + x], t.comp[ncum(b.l) + y]);
-                        let m = first(pp, ca.map(usize::from), cb.map(usize::from), bc);
+                        let m = of(pp, ca.map(usize::from), cb.map(usize::from), bc);
                         for (k, m) in m.into_iter().enumerate() {
                             prim[(k * na + x) * nb + y] = m;
                         }
                     }
                 }
-                for (o, block) in block.chunks_exact_mut(3 * na * nb).enumerate() {
+                for (o, block) in block.chunks_exact_mut(N * na * nb).enumerate() {
                     let f = a.coef(o / b.nctr)[i] * b.coef(o % b.nctr)[j];
                     block.iter_mut().zip(&prim).for_each(|(o, p)| *o += f * p);
                 }
             });
             // SAFETY: every pair of shells is one item.
-            unsafe { scatter(a, b, &block, &[0, 1, 2], &out, &mut Default::default()) };
+            unsafe { scatter(a, b, &block, &targets, &out, &mut Default::default()) };
         });
     }
     out
+}
+
+/// The matrices ⟨μ|(r − C)_k|ν⟩ for k = x, y, z.
+pub fn dipole(basis: &Basis, c: [f64; 3]) -> [Mat<f64>; 3] {
+    matrices(basis, c, 0, first)
+}
+
+/// The matrices of the gradient ⟨μ|∇_k|ν⟩ and of ⟨μ|((r − C) × ∇)_k|ν⟩ for k = x, y, z: −i times the first is the
+/// momentum, −i times the second the angular momentum about C. All are antisymmetric.
+pub fn gradient_and_rotation(basis: &Basis, c: [f64; 3]) -> [[Mat<f64>; 3]; 2] {
+    // The electron's ∇ on a function is −∂/∂B.
+    let on_b = |pp: &PrimPair, a, b, dir, get: &dyn Fn(Comp, Comp) -> f64| {
+        -apply(&[Op { center: 1, dir }], a, b, pp.alpha, pp.beta, &|x, y| get(x, y))
+    };
+    let all: [Mat<f64>; 6] = matrices(basis, c, 1, |pp, a, b, bc| {
+        // r_j ∇_k, for j ≠ k.
+        let turn = |j: usize, k: usize| on_b(pp, a, b, k, &|x, y| first(pp, x, y, bc)[j]);
+        std::array::from_fn(|k| match k {
+            0..3 => on_b(pp, a, b, k, &|x, y| pp.overlap(x, y)),
+            _ => turn((k + 1) % 3, (k + 2) % 3) - turn((k + 2) % 3, (k + 1) % 3),
+        })
+    });
+    // (`matrices` mirrors what it makes of a pair of shells: the lower half is right.)
+    let mut all = all.into_iter().map(|m| {
+        Mat::from_fn(m.nrows(), m.ncols(), |i, j| match i.cmp(&j) {
+            std::cmp::Ordering::Greater => m[(i, j)],
+            std::cmp::Ordering::Equal => 0.0,
+            std::cmp::Ordering::Less => -m[(j, i)],
+        })
+    });
+    std::array::from_fn(|_| std::array::from_fn(|_| all.next().expect("six matrices")))
 }
 
 /// Σ_μν D_μν ∂⟨μ|r_k|ν⟩/∂x for every nuclear coordinate x = 3·atom + direction and k: one row per x. (It does
@@ -174,6 +212,31 @@ mod tests {
         for k in 0..3 {
             let trace: f64 = (0..b.nbf).map(|j| (0..b.nbf).map(|i| d[(i, j)] * r[k][(i, j)]).sum::<f64>()).sum();
             assert!((trace - m.first[k]).abs() < 1e-11 * trace.abs().max(1.0), "{trace} {}", m.first[k]);
+        }
+    }
+
+    /// ⟨μ|∇|ν⟩ is how the overlap changes when μ moves, and a rotation about another centre C' differs from that about
+    /// C by (C − C') × ∇.
+    #[test]
+    fn gradient_and_rotation_follow_from_the_overlap_and_the_centre() {
+        let (mol, b) = water(0.0);
+        let (c, c2) = ([0.3, -0.2, 0.5], [-0.4, 0.9, 0.1]);
+        let ([g, l], [_, l2]) = (gradient_and_rotation(&b, c), gradient_and_rotation(&b, c2));
+        let (s1, _) = super::super::one_deriv::first(&mol, &b);
+        let atom: Vec<usize> = b.shells.iter().flat_map(|s| std::iter::repeat_n(s.atom, s.nctr * s.ncomp())).collect();
+        let shift: [f64; 3] = std::array::from_fn(|k| c[k] - c2[k]);
+        for i in 0..b.nbf {
+            for j in 0..b.nbf {
+                for k in 0..3 {
+                    if atom[i] != atom[j] {
+                        let want = s1[3 * atom[i] + k][(i, j)];
+                        assert!((g[k][(i, j)] - want).abs() < 1e-11, "{i} {j} {k}: {} {want}", g[k][(i, j)]);
+                    }
+                    let (m, n) = ((k + 1) % 3, (k + 2) % 3);
+                    let want = l[k][(i, j)] + shift[m] * g[n][(i, j)] - shift[n] * g[m][(i, j)];
+                    assert!((l2[k][(i, j)] - want).abs() < 1e-11, "{i} {j} {k}: {} {want}", l2[k][(i, j)]);
+                }
+            }
         }
     }
 

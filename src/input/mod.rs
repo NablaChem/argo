@@ -20,6 +20,7 @@ pub use molecule::{Molecule, Reference, atomic_number};
 pub use syntax::{EXAMPLE, PARAMETERS, PLANNED, PROPERTIES, Property};
 use values::{Nothing, Requested, System};
 
+use crate::hf::excited::{Spins, Wanted};
 use crate::opt::{Constraint, Convergence, Internal};
 use crate::planner::{Accuracy, Kind, Steering, Value};
 
@@ -51,6 +52,7 @@ pub struct Request {
     pub conditions: crate::prop::Conditions,
     /// Of the electrostatic potential (bohr).
     pub points: Vec<[f64; 3]>,
+    pub excited: Option<Wanted>,
     /// Optimize the geometry first.
     pub geometry: Option<Geometry>,
     pub molecule: Molecule,
@@ -76,6 +78,7 @@ impl Request {
         if self.targets().contains(&Kind::ElectrostaticPotential) {
             given.push((Kind::Points, Value::Points(self.points.clone())));
         }
+        given.extend(self.excited.map(|w| (Kind::StatesWanted, Value::StatesWanted(w))));
         Ok(given)
     }
 
@@ -87,6 +90,7 @@ impl Request {
                 targets.push(kind);
             }
         }
+        targets.extend(self.excited.map(|_| Kind::ExcitedStates));
         targets
     }
 
@@ -125,6 +129,30 @@ impl Request {
     pub fn accuracy_name(&self) -> &'static str {
         name_of(self.accuracy)
     }
+}
+
+/// The excited states asked for by the section `node`, if the reference has them.
+fn wanted_states(
+    states: &syntax::ExcitedStates,
+    node: &toml::Node,
+    reference: Reference,
+    r: &mut Reading,
+) -> Option<Wanted> {
+    let spins = match (reference, states.spin) {
+        (Reference::Restricted, spin) => spin.unwrap_or(Spins::Singlet),
+        (Reference::Unrestricted, None) => Spins::Mixed,
+        (Reference::Unrestricted, Some(_)) => {
+            let toml::Value::Table(t) = &node.value else { unreachable!("a section is a table") };
+            let message = "states of unrestricted orbitals are no pure singlets or triplets: leave it out, or use \
+                           method \"rhf\" for a closed shell";
+            return r.fail(t.get("spin").unwrap_or(node), "excited_states.spin", message);
+        }
+        (Reference::RestrictedOpen, _) => {
+            let message = "not defined for restricted open shells (ROHF): use method \"uhf\"";
+            return r.fail(node, "excited_states", message);
+        }
+    };
+    Some(Wanted { method: states.method, count: states.count.0, spins })
 }
 
 /// Everything about the fields of an input.
@@ -219,6 +247,15 @@ fn request(root: &toml::Node, input: syntax::Input, r: &mut Reading) -> Option<R
     properties.retain(|p| p.name != PROPERTIES[0].name);
     properties.insert(0, &PROPERTIES[0]);
     let (method, geometry) = (input.method.0?.0, geometry.map_or(Some(None), |g| g.map(Some))?);
+    let molecule = molecule.with_method(method).expect("the method is known");
+    let excited = match input.excited_states {
+        Some(states) => {
+            let toml::Value::Table(t) = &root.value else { unreachable!("the root is a table") };
+            let node = t.get("excited_states").expect("it was read");
+            Some(wanted_states(&states.0?, node, molecule.reference, r)?)
+        }
+        None => None,
+    };
     Some(Request {
         method: method.into(),
         basis: basis?.0,
@@ -226,8 +263,9 @@ fn request(root: &toml::Node, input: syntax::Input, r: &mut Reading) -> Option<R
         properties,
         conditions,
         points,
+        excited,
         geometry,
-        molecule: molecule.with_method(method).expect("the method is known"),
+        molecule,
         steering: Steering::default(),
         assumed,
     })

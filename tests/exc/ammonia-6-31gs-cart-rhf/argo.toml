@@ -1,0 +1,18 @@
+method = "rhf"
+basis = "6-31g*:cart"
+accuracy = "spectroscopic"
+
+[excited_states]
+method = "tdhf"
+count = 6
+spin = "both"
+
+[molecule]
+charge = 0
+multiplicity = 1
+xyz = """
+N   0.000000   0.000000   0.116000
+H   0.000000   0.939000  -0.271000
+H   0.813000  -0.469500  -0.271000
+H  -0.850000  -0.440000  -0.300000
+"""

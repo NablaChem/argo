@@ -140,6 +140,12 @@ pub fn tolerance(property: &str, reference: f64) -> f64 {
         "zero_point_energy" | "internal_energy" | "enthalpy" | "free_energy" => 1e-7,
         "entropy" | "heat_capacity" => 1e-10,
         "frequency_df" => 1e-1,
+        // Excited states: energies are quadratic in the residual of the states, but linear in that of the density.
+        _ if ["tdhf_", "cis_"].iter().any(|m| name.starts_with(m)) => {
+            let fitted = name.ends_with("_df");
+            let exact = if name.contains("energy") { 1e-7 } else { 1e-6 };
+            if fitted { 10.0 * exact } else { exact }
+        }
         "dipole" | "quadrupole" | "mulliken" | "mayer" | "wiberg" => 1e-6,
         _ => panic!("no tolerance for property '{property}'"),
     }

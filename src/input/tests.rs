@@ -75,9 +75,11 @@ fn accuracy_and_method_by_name() {
 #[test]
 fn documented_defaults_are_the_real_ones() {
     let explicit = "accuracy = \"chemical\"\n[optimize]\ntarget = \"minimum\"\nconvergence = \"tight\"\n\
-                    fixed_atoms = []\npositions = []\ndistances = []\nangles = []\ndihedrals = []\n";
-    let (a, b) = (parse(&with(explicit)).unwrap(), parse(&with("[optimize]")).unwrap());
-    assert_eq!((a.accuracy, a.geometry), (b.accuracy, b.geometry));
+                    fixed_atoms = []\npositions = []\ndistances = []\nangles = []\ndihedrals = []\n\
+                    [excited_states]\nmethod = \"cis\"\ncount = 1\nspin = \"singlet\"\n";
+    let short = "[optimize]\n[excited_states]\nmethod = \"cis\"\ncount = 1";
+    let (a, b) = (parse(&with(explicit)).unwrap(), parse(&with(short)).unwrap());
+    assert_eq!((a.accuracy, a.geometry, a.excited), (b.accuracy, b.geometry, b.excited));
     fn check(fields: &[field::About], text: &str) {
         for f in fields.iter().filter(|f| f.default.is_some_and(|d| d.starts_with(['"', '[']))) {
             let line = format!("{} = {}", f.name, f.default.unwrap());
@@ -286,7 +288,35 @@ fn wrong_properties() {
         assert!(e.contains(message), "{line}: {e}");
     }
     assert!(problem(&with("properties = [\"forces\"]")).contains("expected a table 'name = true', not a list"));
-    assert!(problem(&with("[excited_states]\ncount = 3")).contains("excited_states: not available yet"));
+}
+
+/// Excited states: the method and how many are said, the spin only where states have one.
+#[test]
+fn excited_states() {
+    use crate::hf::excited::{Method, Spins, Wanted};
+    let of = |method: &str, lines: &str| {
+        with(&format!("[excited_states]\n{lines}")).replace("method = \"hf\"", &format!("method = \"{method}\""))
+    };
+    let read = |method: &str, lines: &str| parse(&of(method, lines)).unwrap_or_else(|e| panic!("{e}"));
+    let r = read("hf", "method = \"tdhf\"\ncount = 3");
+    assert_eq!(r.excited, Some(Wanted { method: Method::Tdhf, count: 3, spins: Spins::Singlet }));
+    assert!(r.targets().contains(&crate::planner::Kind::ExcitedStates));
+    let r = read("rhf", "method = \"cis\"\ncount = 2\nspin = \"both\"");
+    assert_eq!(r.excited, Some(Wanted { method: Method::Cis, count: 2, spins: Spins::Both }));
+    let r = read("uhf", "method = \"cis\"\ncount = 2");
+    assert_eq!(r.excited, Some(Wanted { method: Method::Cis, count: 2, spins: Spins::Mixed }));
+    for (method, lines, message) in [
+        ("hf", "count = 3", "excited_states.method: missing"),
+        ("hf", "method = \"cis\"", "excited_states.count: missing"),
+        ("hf", "method = \"cis\"\ncount = 0", "excited_states.count: "),
+        ("hf", "method = \"tddft\"\ncount = 1", "not available yet"),
+        ("uhf", "method = \"cis\"\ncount = 1\nspin = \"triplet\"", "excited_states.spin: "),
+    ] {
+        let e = problem(&of(method, lines));
+        assert!(e.contains(message), "{method}, {lines}: {e}");
+    }
+    let open = of("rohf", "method = \"cis\"\ncount = 1").replace("[molecule]", "[molecule]\nmultiplicity = 3");
+    assert!(problem(&open).contains("excited_states: ") && problem(&open).contains("uhf"), "{}", problem(&open));
 }
 
 /// Everything wrong is said at once, in the order of the text, each mistake once.

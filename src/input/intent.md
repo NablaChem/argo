@@ -42,12 +42,14 @@ H   0.000000  -0.757200  -0.469200
   symmetry number is found from the geometry and reported, never asked for.
 - **No workflows.** No scans, no "first this, then that": whoever writes the inputs can chain them. The one exception:
   with `[optimize]`, the properties are those of the final geometry.
+- **Excited states** have a section of their own, which says how, which spins and how many. It does not say which one
+  matters: that is for `[optimize]`.
 - **Atoms count from 0,** as in the arrays argo writes. Psi4 and geomeTRIC count from 1, so a copied constraint can hit
   the wrong atom without being invalid; `argo check` therefore shows constraints with elements and present values.
 - **Defaults are said aloud.** The charge defaults to 0 and the multiplicity to the lowest one possible, which is wrong
   for O2. `argo check` and the result name everything that was assumed.
 - **Units are fixed:** Ångström and degrees.
-- **Planned is not unknown.** Names agreed on but not implemented (`dipole`, `[excited_states]`) are reported as not
+- **Planned is not unknown.** Names agreed on but not implemented (`nmr`, `optimize.state`) are reported as not
   available yet, misspelt ones as unknown, with the closest known name.
 
 ## Checking
@@ -72,7 +74,6 @@ reader, the message on unknown keys and the documentation. To add a field or a p
 
 ## Later
 
-- `[excited_states]` with a `method` of its own (`tdhf` and `cis` with Hartree-Fock, `tddft` and `tddft-tda` with a
-  functional; mixing them is an error), a `count`, and `[excited_states.properties]`, which apply to every state.
+- `tddft` and `tddft-tda` in `[excited_states]`, with a functional only (as `tdhf` and `cis` with Hartree-Fock only).
 - `target = "transition_state"` and `"reaction_path"` (with `product`) in `[optimize]`; `state` to optimize an excited one.
 - Ghost atoms (`@O`) in the geometry; solvent, external field and point charges in `[environment]`.

@@ -254,9 +254,10 @@ const EVERY_PROPERTY: &str = "[properties]\nenergy = true\nforces = true\nhessia
 #[test]
 fn everything_documented_is_written_and_nothing_else() {
     let held = "[optimize]\ndistances = [{ atoms = [0, 1] }]\n";
+    let states = |spin| format!("[excited_states]\nmethod = \"tdhf\"\ncount = 3\n{spin}\n{EVERY_PROPERTY}");
     let cases = [
-        ("all-closed", input("hf", "sto-3g", EVERY_PROPERTY, (0, 1), WATER)),
-        ("all-open", input("uhf", "sto-3g", EVERY_PROPERTY, (1, 2), WATER)),
+        ("all-closed", input("hf", "sto-3g", &states("spin = \"both\""), (0, 1), WATER)),
+        ("all-open", input("uhf", "sto-3g", &states(""), (1, 2), WATER)),
         ("all-optimized", input("hf", "sto-3g", &format!("{held}{EVERY_PROPERTY}"), (0, 1), WATER)),
     ];
     let (mut fields, mut arrays) = (BTreeSet::new(), BTreeSet::new());

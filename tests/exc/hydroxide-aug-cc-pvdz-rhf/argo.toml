@@ -1,0 +1,16 @@
+method = "rhf"
+basis = "aug-cc-pvdz"
+accuracy = "spectroscopic"
+
+[excited_states]
+method = "tdhf"
+count = 6
+spin = "both"
+
+[molecule]
+charge = -1
+multiplicity = 1
+xyz = """
+O   0.100000   0.000000   0.000000
+H   0.100000   0.000000   0.950000
+"""

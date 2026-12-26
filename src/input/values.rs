@@ -77,6 +77,18 @@ value!(Positive, "a positive number", |node, _| {
     finite(node).map(|x| x.and_then(positive))
 });
 
+/// How many, at least one.
+#[derive(Clone, Copy, Debug)]
+pub struct Count(pub usize);
+
+value!(Count, "an integer from 1", |node, _| match node.value {
+    Value::Integer(i) => Some(match usize::try_from(i) {
+        Ok(n) if n > 0 => Ok(Count(n)),
+        _ => Err(format!("must be at least 1, not {i}")),
+    }),
+    _ => None,
+});
+
 /// Points in space, kept in bohr.
 #[derive(Clone, Debug)]
 pub struct Points(pub Vec<[f64; 3]>);

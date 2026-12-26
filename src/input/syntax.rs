@@ -3,9 +3,10 @@
 
 use super::field::{About, Checked, Field, Later, Named, section};
 use super::values::{
-    Angle, Atom, Atoms, Basis, Distance, Multiplicity, Nothing, Points, Position, Positive, Requested, System, Torsion,
-    Xyz,
+    Angle, Atom, Atoms, Basis, Count, Distance, Multiplicity, Nothing, Points, Position, Positive, Requested, System,
+    Torsion, Xyz,
 };
+use crate::hf::excited::{Method as Excitation, Spins};
 use crate::opt::Convergence;
 use crate::planner::{Accuracy, Kind};
 
@@ -41,6 +42,8 @@ section! {
         molecule: Checked<Molecule>;
         /// Moves the atoms first. The properties are then those of the final geometry.
         optimize: Option<Later<System, Optimize>> = None, "";
+        /// Electronically excited states, at the final geometry.
+        excited_states: Option<Checked<ExcitedStates>> = None, "none";
         /// What to compute besides the energy.
         properties: Checked<Requested> = Checked(Some(Requested::default())), "";
     }
@@ -119,6 +122,20 @@ section! {
 }
 
 section! {
+    /// Excited states of the Hartree-Fock solution, those of lowest energy.
+    ExcitedStates in Nothing {
+        /// How they are computed.
+        method: Excitation;
+        /// How many: of each spin, where singlets and triplets are apart. States of the same energy as the last one
+        /// come in addition.
+        count: Count;
+        /// Which spins, for closed shells with restricted orbitals. (States of unrestricted ones have no definite
+        /// spin.)
+        spin: Option<Spins> = None, "\"singlet\"";
+    }
+}
+
+section! {
     /// Temperature and pressure of the thermochemistry. The number of rotations that leave the molecule as it is
     /// follows from its geometry and isotopes.
     Conditions in Nothing {
@@ -139,7 +156,6 @@ section! {
 
 /// Fields and sections agreed on that do not exist yet, by their place in the input.
 pub const PLANNED: &[(&str, &str)] = &[
-    ("excited_states", "a section: method, number of states, and their properties"),
     ("optimize.state", "the excited state whose geometry to optimize"),
     ("optimize.product", "the end of a reaction path"),
 ];
@@ -162,6 +178,27 @@ impl Named for Accuracy {
         ("screening", Some(Accuracy::Screening), "to rank many candidates quickly"),
         ("chemical", Some(Accuracy::Chemical), "for reaction and conformer energies"),
         ("spectroscopic", Some(Accuracy::Spectroscopic), "tight, for frequencies and spectra"),
+    ];
+}
+
+impl Named for Excitation {
+    const NAMES: &'static [(&'static str, Option<Self>, &'static str)] = &[
+        ("tdhf", Some(Excitation::Tdhf), "time-dependent Hartree-Fock (the random-phase approximation)"),
+        (
+            "cis",
+            Some(Excitation::Cis),
+            "configuration interaction of single excitations: TD-HF in the Tamm-Dancoff approximation",
+        ),
+        ("tddft", None, "time-dependent density functional theory"),
+        ("tddft-tda", None, "the same in the Tamm-Dancoff approximation"),
+    ];
+}
+
+impl Named for Spins {
+    const NAMES: &'static [(&'static str, Option<Self>, &'static str)] = &[
+        ("singlet", Some(Spins::Singlet), "singlets"),
+        ("triplet", Some(Spins::Triplet), "triplets"),
+        ("both", Some(Spins::Both), "singlets and triplets"),
     ];
 }
 

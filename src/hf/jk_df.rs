@@ -431,18 +431,24 @@ pub fn products_time(
 
 /// The [`MoTensor`] of the spins in `cs` (one for a closed shell), from one pass over B.
 pub fn mo_tensor(t: &DfTensor, cs: &[Channel]) -> Result<MoTensor, String> {
+    let made = orbital_integrals::<f32>(t, cs)?;
+    Ok(MoTensor { naux: t.naux, spins: made.into_iter().zip(cs).map(|(m, &(c, no))| (m, c.ncols(), no)).collect() })
+}
+
+/// C_sᵀ B^P C_s of the spins in `cs`: nmo × nmo per auxiliary function, column-major, in precision T.
+pub fn orbital_integrals<T: Real>(t: &DfTensor, cs: &[Channel]) -> Result<Vec<Vec<T>>, String> {
     let n = t.nbf;
     // C per spin over functions in the tensor's band order.
-    let cps: Vec<Mat<f32>> = cs.iter().map(|&(c, _)| t.in_band_order(c)).collect();
-    let out: Vec<std::sync::Mutex<Vec<f32>>> =
-        cs.iter().map(|&(c, _)| std::sync::Mutex::new(vec![0.0f32; t.naux * c.ncols() * c.ncols()])).collect();
+    let cps: Vec<Mat<T>> = cs.iter().map(|&(c, _)| cast(&t.in_band_order(c))).collect();
+    let out: Vec<std::sync::Mutex<Vec<T>>> =
+        cs.iter().map(|&(c, _)| std::sync::Mutex::new(vec![T::of(0.0); t.naux * c.ncols() * c.ncols()])).collect();
     let np = t.pairs.len();
     // Per core: B^P as a dense matrix, and per spin B^P C and Cᵀ B^P C.
     let zero = || {
         (
-            vec![0.0f32; n * n],
+            vec![T::of(0.0); n * n],
             cps.iter()
-                .map(|cp| (Mat::<f32>::zeros(n, cp.ncols()), Mat::<f32>::zeros(cp.ncols(), cp.ncols())))
+                .map(|cp| (Mat::<T>::zeros(n, cp.ncols()), Mat::<T>::zeros(cp.ncols(), cp.ncols())))
                 .collect::<Vec<_>>(),
         )
     };
@@ -459,7 +465,7 @@ pub fn mo_tensor(t: &DfTensor, cs: &[Channel]) -> Result<MoTensor, String> {
                         Accum::Replace,
                         cp.transpose(),
                         bc.as_ref(),
-                        1.0f32,
+                        T::of(1.0),
                         Par::Seq,
                     );
                     let nmo = cp.ncols();
@@ -473,14 +479,7 @@ pub fn mo_tensor(t: &DfTensor, cs: &[Channel]) -> Result<MoTensor, String> {
         },
         |_, _| {},
     )?;
-    Ok(MoTensor {
-        naux: t.naux,
-        spins: out
-            .into_iter()
-            .zip(cs)
-            .map(|(m, &(c, no))| (m.into_inner().expect("no panics"), c.ncols(), no))
-            .collect(),
-    })
+    Ok(out.into_iter().map(|m| m.into_inner().expect("no panics")).collect())
 }
 
 /// The responses of [`response_df`] (single precision) from a [`MoTensor`], for U whose

@@ -1,0 +1,261 @@
+//! `hf.exc.dense` and `hf.exc.dense.df`: excited states from the whole matrices A ± B.
+//!
+//! With M the number of excitations, A ± B take M² numbers each and their eigenvectors about 10 M³ operations, whatever
+//! the number of states: for small molecules, or many states. TD-HF is one symmetric eigenproblem: with the Cholesky
+//! factor A − B = L Lᵀ, Lᵀ (A + B) L T = ω² T, X + Y = L T / √ω and X − Y = (A + B)(X + Y)/ω.
+
+use faer::linalg::matmul::matmul;
+use faer::{Accum, Mat, MatRef, Side};
+
+use super::moments::Moments;
+use super::{Excited, Method, Spin, Wanted, with_degenerate};
+use crate::hf::ScfResult;
+use crate::hf::linalg::eigh;
+use crate::hf::{jk_df, mo_ints};
+use crate::input::Reference;
+use crate::papers::{Paper, used};
+use crate::planner::{Edge, Eri, EriLayout, Estimate, Kind, Model, PlanCtx, RunCtx, Shape, Value};
+
+/// The two-electron integrals of A ± B over orbitals.
+pub struct Integrals {
+    /// (ai|bj) for channels σ ≤ τ, at σ + τ: rows a + n_v i of σ, columns b + n_v j of τ.
+    pub coulomb: Vec<Mat<f64>>,
+    /// (ab|ij) of every channel: rows a + n_v b, columns i + n_o j.
+    pub exchange: Vec<Mat<f64>>,
+}
+
+/// Empty and occupied orbitals of every channel.
+type Sizes = Vec<(usize, usize)>;
+
+fn sizes(r: &ScfResult) -> Sizes {
+    r.channels().iter().map(|&(c, no)| (c.ncols() - no, no)).collect()
+}
+
+/// A + B and A − B (the latter without its zero blocks between spins) for states of `spin`.
+fn matrices(r: &ScfResult, ints: &Integrals, spin: Spin) -> (Mat<f64>, Mat<f64>) {
+    let sizes = sizes(r);
+    let starts: Vec<usize> = sizes
+        .iter()
+        .scan(0, |s, &(nv, no)| {
+            let start = *s;
+            *s += nv * no;
+            Some(start)
+        })
+        .collect();
+    let m = sizes.iter().map(|&(nv, no)| nv * no).sum();
+    let (mut plus, mut minus) = (Mat::<f64>::zeros(m, m), Mat::<f64>::zeros(m, m));
+    let j = 2.0 * spin.coulomb();
+    for (s, &(nv, no)) in sizes.iter().enumerate() {
+        let (w, v, s0) = (&ints.coulomb[2 * s], &ints.exchange[s], starts[s]);
+        let e = if s == 0 { &r.mo_energy } else { &r.beta.as_ref().expect("β orbitals").0 };
+        for j2 in 0..no {
+            for b in 0..nv {
+                let col = b + nv * j2;
+                for i in 0..no {
+                    for a in 0..nv {
+                        let direct = v[(a + nv * b, i + no * j2)];
+                        // (aj|ib).
+                        let crossed = w[(a + nv * j2, b + nv * i)];
+                        let gap = if a == b && i == j2 { e[no + a] - e[i] } else { 0.0 };
+                        let row = a + nv * i;
+                        plus[(s0 + row, s0 + col)] = gap + j * w[(row, col)] - direct - crossed;
+                        minus[(s0 + row, s0 + col)] = gap - direct + crossed;
+                    }
+                }
+            }
+        }
+    }
+    if let [s0, t0] = starts[..] {
+        let w = &ints.coulomb[1];
+        for col in 0..w.ncols() {
+            for row in 0..w.nrows() {
+                plus[(s0 + row, t0 + col)] = j * w[(row, col)];
+                plus[(t0 + col, s0 + row)] = j * w[(row, col)];
+            }
+        }
+    }
+    (plus, minus)
+}
+
+/// ω² below this (hartree²) is a zero mode: a rotation of a solution of broken symmetry, or its mirror image on
+/// the other side of zero, and no excitation.
+const ZERO: f64 = 1e-7;
+
+/// All solutions of A ± B: energies, X + Y and X − Y as columns, and how many have no real energy.
+pub fn solve(
+    plus: &Mat<f64>,
+    minus: &Mat<f64>,
+    method: Method,
+    spin: Spin,
+) -> Result<(Vec<f64>, Mat<f64>, Mat<f64>, usize), String> {
+    let par = faer::get_global_parallelism();
+    if method == Method::Cis {
+        let (e, x) = eigh(&((plus + minus) * faer::Scale(0.5)));
+        return Ok((e, x.clone(), x, 0));
+    }
+    let l = match minus.llt(Side::Lower) {
+        Ok(f) => f.L().to_owned(),
+        Err(_) => return Err(COMPLEX.into()),
+    };
+    let m = plus.nrows();
+    let mut t = Mat::<f64>::zeros(m, m);
+    matmul(t.as_mut(), Accum::Replace, plus, &l, 1.0, par);
+    let mut s = Mat::<f64>::zeros(m, m);
+    matmul(s.as_mut(), Accum::Replace, l.transpose(), &t, 1.0, par);
+    let (w2, u) = eigh(&s);
+    let unstable = w2.iter().filter(|w| **w < -ZERO).count();
+    if unstable > 0 && spin != Spin::Triplet {
+        return Err(NO_MINIMUM.into());
+    }
+    let first = w2.iter().filter(|w| **w < ZERO).count();
+    let e: Vec<f64> = w2[first..].iter().map(|w| w.sqrt()).collect();
+    let u = u.subcols(first, m - first);
+    let (mut xpy, mut xmy) = (Mat::<f64>::zeros(m, m - first), Mat::<f64>::zeros(m, m - first));
+    matmul(xpy.as_mut(), Accum::Replace, &l, u, 1.0, par);
+    matmul(xmy.as_mut(), Accum::Replace, &t, u, 1.0, par);
+    for (k, e) in e.iter().enumerate() {
+        xpy.col_as_slice_mut(k).iter_mut().for_each(|x| *x /= e.sqrt());
+        xmy.col_as_slice_mut(k).iter_mut().for_each(|x| *x /= e * e.sqrt());
+    }
+    Ok((e, xpy, xmy, unstable))
+}
+
+/// Why there are no states: A − B is not positive definite.
+pub const COMPLEX: &str = "TD-HF is not valid here: the Hartree-Fock solution is unstable, complex orbitals have a lower \
+                           energy, so no state has a well-defined energy. CIS (method \"cis\") still has one";
+/// The same: A + B of the solution's own kind is not.
+pub const NO_MINIMUM: &str = "TD-HF is not valid here: the Hartree-Fock solution is not a minimum of the energy, so its \
+                              excitations are not those of the ground state. CIS (method \"cis\") still gives states \
+                              relative to this solution";
+
+/// The states `wanted` from the integrals over orbitals.
+fn states(r: &ScfResult, ints: &Integrals, moments: &Moments, wanted: Wanted) -> Result<Excited, String> {
+    let sizes = sizes(r);
+    used(&[Paper::Casida1995]);
+    let mut out = Excited { method: wanted.method, states: Vec::new(), unstable: 0, model: r.model };
+    for &spin in wanted.spins.each() {
+        let (plus, minus) = matrices(r, ints, spin);
+        let (e, xpy, xmy, unstable) = solve(&plus, &minus, wanted.method, spin)?;
+        out.unstable += unstable;
+        let per_channel = |x: &Mat<f64>, k: usize| {
+            let mut x = x.col_as_slice(k);
+            sizes
+                .iter()
+                .map(|&(nv, no)| {
+                    let (own, rest) = x.split_at(nv * no);
+                    x = rest;
+                    Mat::from_fn(nv, no, |a, i| own[a + nv * i])
+                })
+                .collect::<Vec<_>>()
+        };
+        let state = |k: usize| moments.state(spin, e[k], per_channel(&xpy, k), per_channel(&xmy, k));
+        out.states.extend((0..with_degenerate(&e, wanted.count)).map(state));
+    }
+    out.states.sort_by(|a, b| a.energy.total_cmp(&b.energy));
+    Ok(out)
+}
+
+/// `hf.exc.dense` (exact) and `hf.exc.dense.df` (with the fitted integrals the SCF kept).
+pub struct Dense {
+    pub fitting: bool,
+}
+
+impl Edge for Dense {
+    fn id(&self) -> &'static str {
+        if self.fitting { "hf.exc.dense.df" } else { "hf.exc.dense" }
+    }
+
+    fn inputs(&self) -> &'static [Kind] {
+        const EXACT: &[Kind] = &[Kind::StatesWanted, Kind::Molecule, Kind::Basis, Kind::Scf];
+        const FITTED: &[Kind] = &[Kind::StatesWanted, Kind::Molecule, Kind::Basis, Kind::Scf, Kind::Eri];
+        if self.fitting { FITTED } else { EXACT }
+    }
+
+    fn output(&self) -> Kind {
+        Kind::ExcitedStates
+    }
+
+    fn estimate(&self, inputs: &[&Shape], ctx: &mut PlanCtx) -> Option<(Estimate, Shape)> {
+        let [
+            Shape::StatesWanted(wanted),
+            _,
+            Shape::Basis { screened_pair_work: w, .. },
+            Shape::Scf { nbf, nmo, nocc, reference, model, .. },
+            eri @ ..,
+        ] = inputs
+        else {
+            return None;
+        };
+        if *model != if self.fitting { Model::Fitted } else { Model::Exact } {
+            return None;
+        }
+        let channels = if *reference == Reference::Restricted { 1.0 } else { 2.0 };
+        let (n, no, nv) = (*nbf as f64, *nocc as f64, (*nmo - *nocc) as f64);
+        let m = channels * nv * no;
+        // Per spin: matrices, Cholesky factor, products and eigenvectors.
+        let solve = wanted.spins.each().len() as f64 * EIGENVECTORS * m * m * m;
+        let (flops, ints, made) = match eri {
+            [] => {
+                // One pass over all quartets; the half-transformed integrals as rows and as a matrix.
+                let columns = channels * no * (nv + no);
+                let flops = channels * 2.0 * n * n * n * n * no + columns * 2.0 * n * n * (no + nv);
+                (flops, crate::integrals::SECONDS_PER_WORK2 * w * w, n * (n + 1.0) * columns)
+            }
+            [Shape::Eri(e)] if e.layout == EriLayout::Df => {
+                let naux = e.aux as f64;
+                let flops = naux * (channels * 4.0 * n * n * n + 2.0 * m * m + channels * 2.0 * (nv * no).powi(2));
+                (flops, 0.0, channels * naux * (n - no) * (n + no))
+            }
+            _ => return None,
+        };
+        let serial = ints + crate::integrals::SECONDS_PER_FLOP * (flops + solve);
+        // (ai|bj) and (ab|ij) next to what makes them, then to A ± B and the matrices of the solution.
+        let held = m * m + channels * (nv * no).powi(2);
+        let cost = Estimate {
+            time_s: 1e-4 + crate::par::wall_time(serial, ctx.cores(), 0.6),
+            memory_bytes: 8 * (made + held).max(held + 7.0 * m * m) as u64,
+            disk_bytes: 0,
+        };
+        let numbers = wanted.count * wanted.spins.each().len() * 2 * m as usize;
+        Some((cost, Shape::Property { numbers, model: *model }))
+    }
+
+    fn run(&self, inputs: &[&Value], ctx: &mut RunCtx) -> Result<Value, String> {
+        let [Value::StatesWanted(wanted), mol, basis, Value::Scf(r), eri @ ..] = inputs else { unreachable!() };
+        let (mol, basis, channels) = (mol.molecule(), basis.basis(), r.channels());
+        let t = std::time::Instant::now();
+        let ints = match eri {
+            [Value::Eri(Eri::Df(t))] => fitted(&jk_df::orbital_integrals(t, &channels)?, t.naux, &sizes(r)),
+            _ => mo_ints::excitations(basis, &channels),
+        };
+        ctx.progress(&format!("  MO integrals {:.2} s", t.elapsed().as_secs_f64()));
+        Ok(states(r, &ints, &Moments::new(mol, basis, r), *wanted)?.finish(ctx))
+    }
+}
+
+/// Operations of the eigenvectors and the products around them, per M³.
+const EIGENVECTORS: f64 = 16.0;
+
+/// The integrals from C_σᵀ B^P C_σ (nmo × nmo per auxiliary function) of every channel.
+fn fitted(b: &[Vec<f64>], naux: usize, sizes: &Sizes) -> Integrals {
+    let par = faer::get_global_parallelism();
+    let block = |s: usize, (p0, np): (usize, usize), (q0, nq): (usize, usize)| {
+        let nmo = sizes[s].0 + sizes[s].1;
+        Mat::from_fn(np * nq, naux, |pq, aux| b[s][(aux * nmo + q0 + pq / np) * nmo + p0 + pq % np])
+    };
+    let product = |a: MatRef<f64>, b: MatRef<f64>| {
+        let mut out = Mat::zeros(a.nrows(), b.nrows());
+        matmul(out.as_mut(), Accum::Replace, a, b.transpose(), 1.0, par);
+        out
+    };
+    let vo: Vec<Mat<f64>> = sizes.iter().enumerate().map(|(s, &(nv, no))| block(s, (no, nv), (0, no))).collect();
+    let mut coulomb = Vec::new();
+    for t in 0..vo.len() {
+        coulomb.extend((0..=t).map(|s| product(vo[s].as_ref(), vo[t].as_ref())));
+    }
+    drop(vo);
+    let of = |(s, &(nv, no)): (usize, &(usize, usize))| {
+        product(block(s, (no, nv), (no, nv)).as_ref(), block(s, (0, no), (0, no)).as_ref())
+    };
+    Integrals { coulomb, exchange: sizes.iter().enumerate().map(of).collect() }
+}

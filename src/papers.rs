@@ -49,6 +49,9 @@ papers! {
     Polack2020 = "10.1080/00268976.2020.1779834", "guess extrapolated over earlier geometries";
     Kolafa2004 = "10.1002/jcc.10385", "extrapolated densities applied to occupied orbitals";
 
+    // Excited states.
+    Casida1995 = "10.1142/9789812830586_0005", "excitation energies from (A - B)(A + B)";
+
     // Convergence of the SCF.
     Pulay1980 = "10.1016/0009-2614(80)80396-4", "DIIS";
     Pulay1982 = "10.1002/jcc.540030413", "DIIS on the commutator of Fock and density matrix";

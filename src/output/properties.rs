@@ -4,6 +4,7 @@ use serde_json::json;
 
 use super::npz::Data;
 use super::{Report, rows};
+use crate::hf::excited::{Spin, State, Transition};
 use crate::input::ANGSTROM_PER_BOHR;
 use crate::planner::Kind;
 use crate::prop::Property;
@@ -94,6 +95,24 @@ impl Report {
                 self.set("properties.thermochemistry.symmetry_number", t.symmetry_number);
                 self.set("properties.thermochemistry.unit", "hartree");
             }
+            (_, Property::Excited(e)) => {
+                self.set("excited_states.method", format!("{:?}", e.method).to_lowercase());
+                self.set("excited_states.energy_unit", "hartree");
+                self.set("excited_states.rotatory_strength_unit", "10⁻⁴⁰ erg·esu·cm/G");
+                if e.states.iter().any(|s| s.spin == Spin::Triplet) || e.unstable > 0 {
+                    self.set("excited_states.triplets_without_energy", e.unstable);
+                }
+                let states: Vec<_> = e.states.iter().enumerate().map(|(i, s)| state(i + 1, s)).collect();
+                self.set("excited_states.states", states);
+                for (name, of) in [
+                    ("transition_dipoles_length", (|t| t.length) as fn(&Transition) -> [f64; 3]),
+                    ("transition_dipoles_velocity", |t| t.velocity),
+                    ("transition_dipoles_magnetic", |t| t.rotation),
+                ] {
+                    let numbers = e.states.iter().flat_map(|s| of(&s.transition)).collect();
+                    self.array(name, vec![e.states.len(), 3], Data::F64(numbers));
+                }
+            }
             (_, Property::PolarizabilityDerivatives(_)) => unreachable!("never asked for"),
             (_, Property::BondOrders(b)) => {
                 let (field, array) = match kind {
@@ -105,4 +124,39 @@ impl Report {
             }
         }
     }
+}
+
+/// Hartree in eV, and the wavelength (nm) of light of one hartree (CODATA 2018).
+const EV: f64 = 27.211386245988;
+const NM: f64 = 45.563352529;
+/// The atomic unit of rotatory strengths, e·bohr · eħ/mₑ, in 10⁻⁴⁰ erg·esu·cm/G.
+const ROTATORY: f64 = 471.4436;
+/// Excitations of at least this share of a state are written.
+const LEAST: f64 = 0.05;
+
+/// The state of this number.
+fn state(number: usize, s: &State) -> serde_json::Value {
+    let mut out = json!({
+        "number": number,
+        "energy": s.energy,
+        "energy_ev": s.energy * EV,
+        "wavelength_nm": NM / s.energy,
+        "oscillator_strength_length": s.oscillator_length(),
+        "oscillator_strength_velocity": s.oscillator_velocity(),
+        "rotatory_strength_length": ROTATORY * s.rotatory_length(),
+        "rotatory_strength_velocity": ROTATORY * s.rotatory_velocity(),
+    });
+    match s.spin {
+        Spin::Mixed => out["s_squared"] = s.s2.into(),
+        spin => out["spin"] = format!("{spin:?}").to_lowercase().into(),
+    }
+    let excitation = |c: &crate::hf::excited::Contribution| {
+        let mut out = json!({ "from": c.from, "to": c.to, "weight": c.weight });
+        if s.spin == Spin::Mixed {
+            out["electron"] = ["alpha", "beta"][c.channel].into();
+        }
+        out
+    };
+    out["excitations"] = s.contributions(LEAST).iter().map(excitation).collect();
+    out
 }

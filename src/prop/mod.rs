@@ -99,6 +99,7 @@ pub enum Property {
     /// ∂²μ_i/∂F_j∂F_k.
     Hyperpolarizability([[[f64; 3]; 3]; 3]),
     Raman(Raman),
+    Excited(crate::hf::excited::Excited),
     /// Per point, hartree/e.
     Potential(Vec<f64>),
     /// Per atom, without the trace.

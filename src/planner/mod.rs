@@ -59,6 +59,9 @@ pub enum Kind {
     Hyperpolarizability,
     RamanSpectrum,
     HirshfeldCharges,
+    /// Which excited states are asked for (given).
+    StatesWanted,
+    ExcitedStates,
     /// Where the electrostatic potential is asked for (given).
     Points,
     ElectrostaticPotential,
@@ -229,6 +232,7 @@ pub enum Shape {
     Conditions,
     /// So many.
     Points(usize),
+    StatesWanted(crate::hf::excited::Wanted),
     FieldResponse {
         nbf: usize,
         nmo: usize,
@@ -261,6 +265,7 @@ impl Shape {
             Shape::Hessian { natm, .. } => mat(3 * natm, 3 * natm),
             Shape::Property { numbers, .. } => (*numbers * 8) as u64,
             Shape::Conditions => 16,
+            Shape::StatesWanted(_) => 0,
             Shape::Points(points) => mat(3, *points),
             Shape::FieldResponse { nbf, nmo, nocc, channels, extent, .. } => {
                 let first = mat(3 * channels * nmo, *nocc);
@@ -338,6 +343,7 @@ pub enum Value {
     /// In bohr.
     Points(Vec<[f64; 3]>),
     FieldResponse(Box<crate::hf::field::FieldResponse>),
+    StatesWanted(crate::hf::excited::Wanted),
 }
 
 impl Value {
@@ -475,6 +481,7 @@ impl Value {
             Value::Gradient { gradient, model, .. } => Shape::Gradient { natm: gradient.len(), model: *model },
             Value::Hessian { hessian, model, .. } => Shape::Hessian { natm: hessian.nrows() / 3, model: *model },
             Value::Conditions(_) => Shape::Conditions,
+            Value::StatesWanted(w) => Shape::StatesWanted(*w),
             Value::Points(p) => Shape::Points(p.len()),
             Value::Property(..) | Value::FieldResponse(_) => unreachable!("no plan starts from a property"),
         }
@@ -537,6 +544,7 @@ impl Value {
             Value::Hessian { .. } => "Hessian",
             Value::Property(..) => "Property",
             Value::Conditions(_) => "Conditions",
+            Value::StatesWanted(_) => "StatesWanted",
             Value::Points(_) => "Points",
             Value::FieldResponse(_) => "FieldResponse",
         }

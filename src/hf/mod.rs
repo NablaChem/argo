@@ -63,6 +63,7 @@ mod determinant;
 mod df_derivs;
 mod diis;
 mod dipole_derivs;
+pub mod excited;
 pub(crate) mod field;
 mod grad;
 mod guess_core;
@@ -148,6 +149,8 @@ pub fn edges() -> Vec<Box<dyn Edge>> {
         Box::new(hess_snk::HessSnk { fused: false, block: false }),
         Box::new(hess_snk::HessSnk { fused: true, block: false }),
         Box::new(hess_snk::HessSnk { fused: true, block: true }),
+        Box::new(excited::dense::Dense { fitting: false }),
+        Box::new(excited::dense::Dense { fitting: true }),
         Box::new(field::FieldJk),
         Box::new(field::FieldDirect),
         Box::new(field::FieldDf),
