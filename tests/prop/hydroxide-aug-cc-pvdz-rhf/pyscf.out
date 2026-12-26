@@ -1,0 +1,17 @@
+# PySCF 2.15.1
+dipole_0 -1.021576323e-16
+dipole_1 -2.830459111e-16
+dipole_2 0.6100109053
+quadrupole_0 -7.430901992
+quadrupole_1 -3.316795684e-15
+quadrupole_2 1.108218207e-15
+quadrupole_3 -3.316795684e-15
+quadrupole_4 -7.430901992
+quadrupole_5 5.744217697e-16
+quadrupole_6 1.108218207e-15
+quadrupole_7 5.744217697e-16
+quadrupole_8 -5.780908941
+mulliken_0 -0.9720917918
+mulliken_1 -0.02790820817
+mayer_0 1.17587859
+wiberg_0 1.794877388

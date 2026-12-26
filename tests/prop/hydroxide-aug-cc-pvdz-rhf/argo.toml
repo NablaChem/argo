@@ -1,0 +1,18 @@
+method = "rhf"
+basis = "aug-cc-pvdz"
+accuracy = "spectroscopic"
+
+[properties]
+dipole = true
+quadrupole = true
+atomic_charges.mulliken = true
+bond_orders.mayer = true
+bond_orders.wiberg = true
+
+[molecule]
+charge = -1
+multiplicity = 1
+xyz = """
+O   0.100000   0.000000   0.000000
+H   0.100000   0.000000   0.950000
+"""

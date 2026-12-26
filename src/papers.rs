@@ -98,6 +98,12 @@ papers! {
     Stiefel1955 = "10.1007/bf02564277", "conjugate residuals";
     OLeary1980 = "10.1016/0024-3795(80)90247-5", "block methods for many right-hand sides";
 
+    // Properties.
+    Mulliken1955 = "10.1063/1.1740588", "charges from the overlap populations";
+    Mayer1983 = "10.1016/0009-2614(83)80005-0", "bond orders over functions that are not orthogonal";
+    Wiberg1968 = "10.1016/0040-4020(68)88057-3", "bond orders over orthogonal functions";
+    Lowdin1950 = "10.1063/1.1747632", "symmetric orthogonalization";
+
     // Geometry optimization.
     PulayFogarasi1992 = "10.1063/1.462844", "redundant internal coordinates";
     Peng1996 = "10.1002/(sici)1096-987x(19960115)17:1<49::aid-jcc5>3.0.co;2-0", "redundant internal coordinates, constraints";

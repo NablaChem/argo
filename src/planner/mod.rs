@@ -17,6 +17,7 @@ use serde_json::{Value as Json, json};
 use crate::hf::ScfResult;
 use crate::input::{Molecule, Reference};
 use crate::integrals::Basis;
+use crate::prop::Property;
 
 pub use execute::RunCtx;
 pub use solve::{NoPlan, Outcome, Plan, PlanCtx, Planner, Step, Trace};
@@ -39,6 +40,12 @@ pub enum Kind {
     Gradient,
     /// Second derivatives of the energy with respect to the nuclear coordinates.
     Hessian,
+    // What is made of these: see `src/prop/mod.rs`.
+    Dipole,
+    Quadrupole,
+    MullikenCharges,
+    MayerBondOrders,
+    WibergBondOrders,
 }
 
 /// Which energy an SCF solution, and every derivative of it, belongs to. Derivatives must
@@ -192,6 +199,11 @@ pub enum Shape {
         natm: usize,
         model: Model,
     },
+    /// A property of `numbers` values.
+    Property {
+        numbers: usize,
+        model: Model,
+    },
 }
 
 impl Shape {
@@ -209,6 +221,7 @@ impl Shape {
             Shape::Scf { nbf, nmo, .. } => mat(*nbf, *nmo) + (*nmo * 8) as u64,
             Shape::Gradient { natm, .. } => (*natm * 24) as u64,
             Shape::Hessian { natm, .. } => mat(3 * natm, 3 * natm),
+            Shape::Property { numbers, .. } => (*numbers * 8) as u64,
         }
     }
 
@@ -225,7 +238,10 @@ impl Shape {
     pub fn model(&self) -> Option<Model> {
         match self {
             Shape::Eri(e) => Some(e.layout.model()),
-            Shape::Scf { model, .. } | Shape::Gradient { model, .. } | Shape::Hessian { model, .. } => Some(*model),
+            Shape::Scf { model, .. }
+            | Shape::Gradient { model, .. }
+            | Shape::Hessian { model, .. }
+            | Shape::Property { model, .. } => Some(*model),
             _ => None,
         }
     }
@@ -264,6 +280,7 @@ pub enum Value {
         hessian: Mat<f64>,
         model: Model,
     },
+    Property(Property, Model),
 }
 
 impl Value {
@@ -303,7 +320,7 @@ impl Value {
             Value::Eri(Eri::Df(_) | Eri::DfDirect(_)) => Some(Model::Fitted),
             Value::Eri(Eri::DfGrid(_)) => Some(Model::Seminumerical),
             Value::Scf(r) => Some(r.model),
-            Value::Gradient { model, .. } | Value::Hessian { model, .. } => Some(*model),
+            Value::Gradient { model, .. } | Value::Hessian { model, .. } | Value::Property(_, model) => Some(*model),
             _ => None,
         }
     }
@@ -399,6 +416,7 @@ impl Value {
             },
             Value::Gradient { gradient, model, .. } => Shape::Gradient { natm: gradient.len(), model: *model },
             Value::Hessian { hessian, model, .. } => Shape::Hessian { natm: hessian.nrows() / 3, model: *model },
+            Value::Property(..) => unreachable!("no plan starts from a property"),
         }
     }
 
@@ -456,6 +474,7 @@ impl Value {
             Value::Scf(_) => "Scf",
             Value::Gradient { .. } => "Gradient",
             Value::Hessian { .. } => "Hessian",
+            Value::Property(..) => "Property",
         }
     }
 }

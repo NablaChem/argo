@@ -1,0 +1,17 @@
+# Psi4 1.11
+dipole_0 1.747590782e-16
+dipole_1 5.056109945e-16
+dipole_2 0.6100109045
+quadrupole_0 -7.430901993
+quadrupole_1 1.575895709e-15
+quadrupole_2 -1.273132845e-15
+quadrupole_3 1.575895709e-15
+quadrupole_4 -7.430901993
+quadrupole_5 -5.879162663e-16
+quadrupole_6 -1.273132845e-15
+quadrupole_7 -5.879162663e-16
+quadrupole_8 -5.780908941
+mulliken_0 -0.9720917926
+mulliken_1 -0.02790820741
+mayer_0 1.175878588
+wiberg_0 1.794877388

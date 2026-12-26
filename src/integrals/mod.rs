@@ -34,6 +34,7 @@ pub mod eri_grid;
 mod eri_s8;
 mod hcore;
 mod lanes;
+pub mod moments;
 pub mod one_deriv;
 mod overlap;
 pub mod potential;

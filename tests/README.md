@@ -27,6 +27,9 @@ Each case directory holds text files only:
 | `run_pyscf.py`, `run_psi4.py` | self-contained inputs computing the module's properties |
 | `pyscf.out`, `psi4.out` | their output: `# <code> <version>`, then `<property> <value>` lines |
 
+Module `prop` holds properties made of a solution, against both codes. PySCF's responses are finite differences in
+electric fields and over displaced atoms, for every reference; Psi4 adds analytic ones where it has them.
+
 Modules `integrals` and `hf` (restricted energies) are compared with PySCF and Psi4; module `scf`
 with PySCF only. An `scf` case names its method (`hf`, `rhf`, `uhf`, `rohf`; the case name ends in
 the reference argo solves for, `-rhf`, `-uhf` or `-rohf`) and its properties (`forces`,

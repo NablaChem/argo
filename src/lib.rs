@@ -10,6 +10,7 @@
 //! - `integrals` — edges that produce overlap, core Hamiltonian and two-electron integrals
 //! - `grid`      — molecular integration grids
 //! - `hf`        — Hartree-Fock edges
+//! - `prop`      — edges from a solution and its derivatives to properties
 //! - `machine`   — resources of the machine we run on
 //! - `papers`    — the papers behind the algorithms and basis sets, and which of them a run used
 //! - `par`       — the few parallel loops the heavy edges are built from
@@ -30,6 +31,7 @@ pub mod output;
 pub mod papers;
 pub mod par;
 pub mod planner;
+pub mod prop;
 #[cfg(test)]
 mod reference;
 pub mod scratch;
@@ -40,5 +42,6 @@ use planner::Edge;
 pub fn edges() -> Vec<Box<dyn Edge>> {
     let mut all = integrals::edges();
     all.extend(hf::edges());
+    all.extend(prop::edges());
     all
 }

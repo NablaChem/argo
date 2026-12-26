@@ -135,8 +135,8 @@ Each is requested with `name = true`. Where there are several flavours, `name = 
 | `forces` | Forces on the atoms. |  |
 | `hessian` | Second derivatives of the energy with respect to the positions. |  |
 | `orbital_energies` | Energies of all orbitals. |  |
-| `dipole` | Dipole moment. | not available yet |
-| `quadrupole` | Quadrupole moment. | not available yet |
+| `dipole` | Dipole moment about the centre of the nuclear charge (matters for ions). |  |
+| `quadrupole` | Second moments of the charge about its nuclear centre, with their trace. |  |
 | `polarizability.static` | Polarizability at frequency zero. | default, not available yet |
 | `polarizability.dynamic` | Polarizability at given wavelengths. | not available yet |
 | `hyperpolarizability` | First hyperpolarizability at frequency zero. | not available yet |
@@ -147,9 +147,9 @@ Each is requested with `name = true`. Where there are several flavours, `name = 
 | `nmr.shieldings` | NMR shieldings of all nuclei. | default, not available yet |
 | `nmr.couplings` | Spin-spin couplings of all nuclei. | not available yet |
 | `atomic_charges.hirshfeld` | Hirshfeld charges. | default, not available yet |
-| `atomic_charges.mulliken` | Mulliken charges. | not available yet |
-| `bond_orders.mayer` | Mayer bond orders. | default, not available yet |
-| `bond_orders.wiberg` | Wiberg bond orders. | not available yet |
+| `atomic_charges.mulliken` | Mulliken charges. |  |
+| `bond_orders.mayer` | Mayer bond orders. | default |
+| `bond_orders.wiberg` | Wiberg bond orders, over symmetrically orthogonalized functions. |  |
 | `electrostatic_potential` | Electrostatic potential at given points. | not available yet |
 | `electric_field_gradients` | Electric field gradients at all nuclei. | not available yet |
 | `magnetizability` | Magnetizability. | not available yet |
@@ -229,6 +229,16 @@ unzip -p water.npz events.jsonl | jq .message
 | `properties.orbital_energies.unit` |  | unit of the numbers here |
 | `properties.orbital_energies.highest_occupied` | hartree | of either spin |
 | `properties.orbital_energies.lowest_unoccupied` | hartree | of either spin; `null` if all are occupied |
+| `properties.dipole.value[]` | e·bohr | x, y, z; from negative to positive charge |
+| `properties.dipole.unit` |  | unit of the value |
+| `properties.dipole.origin[]` | Å | what it refers to: the centre of the nuclear charge |
+| `properties.quadrupole.value[][]` | e·bohr² | Σ q r r of all charges, with its trace; rows and columns x, y, z |
+| `properties.quadrupole.unit` |  | unit of the value |
+| `properties.quadrupole.origin[]` | Å | what it refers to: the centre of the nuclear charge |
+| `properties.atomic_charges.mulliken.array` |  | name of the array |
+| `properties.atomic_charges.mulliken.unit` |  | unit of the array |
+| `properties.bond_orders.mayer.array` |  | name of the array |
+| `properties.bond_orders.wiberg.array` |  | name of the array |
 | `optimization.target` |  | as asked for |
 | `optimization.convergence` |  | as asked for, or the default |
 | `optimization.geometries` |  | geometries computed so far, without those of the check |
@@ -260,6 +270,9 @@ unzip -p water.npz events.jsonl | jq .message
 | `hessian` | 3 atoms, 3 atoms | hartree/bohr² | second derivatives; x, y, z of atom 0, then of atom 1, … |
 | `orbital_energies` | orbitals | hartree | energies of the orbitals, ascending; those of α electrons for UHF |
 | `orbital_energies_beta` | orbitals | hartree | energies of the orbitals of β electrons; for UHF |
+| `mulliken_charges` | atoms | e | Mulliken charges |
+| `mayer_bond_orders` | atoms, atoms |  | Mayer bond orders; 0 on the diagonal |
+| `wiberg_bond_orders` | atoms, atoms |  | Wiberg bond orders; 0 on the diagonal |
 | `atomic_numbers` | atoms |  | the elements, with [optimize] |
 | `positions` | atoms, 3 | Å | the last geometry, with [optimize]; at the end the best one |
 | `trajectory_positions` | geometries, atoms, 3 | Å | every geometry on the way, with [optimize] |

@@ -94,13 +94,21 @@ pub(super) struct PrimPair {
     pub beta: f64,
     /// exp(−μ R²), and (π/p)^{3/2} times it.
     pub ex: f64,
-    pref: f64,
+    pub pref: f64,
     s: [Table1d; 3],
 }
 
 impl PrimPair {
     pub fn overlap(&self, a: Comp, b: Comp) -> f64 {
         self.pref * (self.s[0][a[0]][b[0]] * self.s[1][a[1]][b[1]] * self.s[2][a[2]][b[2]])
+    }
+
+    /// ⟨i|(x − C)^n|j⟩ along axis `k` for n = 0, 1, 2, over the overlap of the s functions, with `bc` = B − C.
+    /// Raises the function on b by n.
+    #[inline(always)]
+    pub fn moments_1d(&self, k: usize, i: usize, j: usize, bc: f64) -> [f64; 3] {
+        let s = &self.s[k][i];
+        [s[j], s[j + 1] + bc * s[j], s[j + 2] + bc * (2.0 * s[j + 1] + bc * s[j])]
     }
 
     pub fn kinetic(&self, a: Comp, b: Comp) -> f64 {

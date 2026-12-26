@@ -40,6 +40,11 @@ const EXPECTED: &[(&str, &[Paper])] = &[
     ("hf.hess.snk.fused", &[GerrattMills1968, HestenesStiefel1952, Neese2009, Johnson1993, Manzer2015]),
     ("hf.hess.exact.block", &[GerrattMills1968, Pople1979, OLeary1980, Stiefel1955]),
     ("hf.hess.df.block", &[GerrattMills1968, Pople1979, OLeary1980, Stiefel1955, Vahtras1993]),
+    ("prop.dipole", &[ObaraSaika1986]),
+    ("prop.quadrupole", &[ObaraSaika1986]),
+    ("prop.charges.mulliken", &[Mulliken1955]),
+    ("prop.bonds.mayer", &[Mayer1983]),
+    ("prop.bonds.wiberg", &[Wiberg1968, Lowdin1950]),
     ("hf.hess.snk.block", &[GerrattMills1968, OLeary1980, Stiefel1955, Neese2009, Manzer2015]),
 ];
 const FIT: &[Paper] = &[Whitten1973, Dunlap1979, Vahtras1993, Weigend2008];
@@ -96,6 +101,7 @@ fn every_route_cites_its_papers() {
         };
         let target = match edge.output() {
             k @ (Kind::Gradient | Kind::Hessian) => k,
+            k if id.starts_with("prop.") => k,
             _ => Kind::Scf,
         };
         let levels = [Accuracy::Chemical, Accuracy::Spectroscopic, Accuracy::Screening];

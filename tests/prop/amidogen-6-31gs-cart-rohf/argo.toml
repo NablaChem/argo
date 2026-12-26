@@ -1,0 +1,19 @@
+method = "rohf"
+basis = "6-31g*:cart"
+accuracy = "spectroscopic"
+
+[properties]
+dipole = true
+quadrupole = true
+atomic_charges.mulliken = true
+bond_orders.mayer = true
+bond_orders.wiberg = true
+
+[molecule]
+charge = 0
+multiplicity = 2
+xyz = """
+N   0.000000   0.000000   0.140000
+H   0.000000   0.800000  -0.480000
+H   0.050000  -0.810000  -0.470000
+"""

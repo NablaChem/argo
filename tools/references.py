@@ -20,6 +20,11 @@ and the properties (`forces`, `hessian`) in `argo.toml`; every case is computed 
 exact integrals and with density fitting (argo's fitting basis, def2-universal-JKFIT, embedded
 like the orbital basis; properties with the suffix `_df`).
 
+Module `prop` compares what is made of a solution. PySCF's response properties are finite differences:
+of dipoles and gradients in electric fields, and of gradients over displaced atoms, so that they exist
+for every reference and with density fitting. Psi4 adds analytic ones where it has them. Codes of
+this module may lack a property.
+
 Usage: python tools/references.py [module[/case] ...]    (needs pyscf and psi4; default: all)
 """
 import pathlib
@@ -36,6 +41,7 @@ CODES = {
     "integrals": ["PySCF", "Psi4"],
     "hf": ["PySCF", "Psi4"],
     "scf": ["PySCF"],
+    "prop": ["PySCF", "Psi4"],
 }
 
 # Basis set of density fitting (argo's integrals::JKFIT).
@@ -55,6 +61,8 @@ DOC = {
     "energies ({orbitals}), and as requested the energy gradient (gradient_<x>, x = 3 atom + direction,\n"
     "hartree/bohr) and the Hessian (hessian_<x>_<y>, x <= y, hartree/bohr^2). Then the energy and the\n"
     "same derivatives with density fitting (suffix _df).{hessian_note}\n",
+    "prop": "Properties of a Hartree-Fock ({method}) solution, as argo.toml asks for them, in argo's units and\n"
+    "conventions; responses also with density fitting (suffix _df). See tools/references.py.\n",
 }
 
 # Frontier orbitals per reference.
@@ -74,6 +82,78 @@ HESSIAN_NOTE = {
     "gradients, symmetrized: PySCF's analytic UHF Hessian differs from them by 1.4e-6 for HO2 in\n"
     "6-31G (also with 300 CPHF cycles), and fails without β electrons.",
 }
+
+# How PySCF solves, for the modules `scf` and `prop`.
+SOLVE = '''def solve(mol, fitted, dm0=None, field=None):
+    mf = {{"rhf": scf.RHF, "uhf": scf.UHF, "rohf": scf.ROHF}}[METHOD](mol)
+    if fitted:
+        mf = mf.density_fit(auxbasis=aux)
+    if field is not None:
+        # The electrons (charge -1) in a uniform field: + F r.
+        h = scf.hf.get_hcore(mol) + np.einsum("k,kij->ij", field, mol.intor_symmetric("int1e_r"))
+        mf.get_hcore = lambda *_: h
+    mf.conv_tol = 1e-12
+    mf.conv_tol_grad = 1e-10
+    mf.conv_tol_cpscf = 1e-12
+    mf.direct_scf_tol = 1e-14
+    # A saddle point (triplet O2 ROHF from the default guess) is no reference: follow internal
+    # instabilities, as argo does, to a minimum of the same reference. DIIS may hover at a saddle
+    # point without converging (stretched N2 RHF): it is left all the same.
+    dm = dm0
+    for _ in range(6):
+        converge(mf, dm)
+        status = mf.stability(return_status=True)
+        if status[2]:
+            # Converged: PySCF's criteria, or (where its solvers stall just above them, at 1e-9
+            # for C2 and TiO) argo's own: the largest orbital gradient element below 1e-8. The
+            # energy error is quadratic in it, the gradient's linear.
+            g = np.abs(mf.get_grad(mf.mo_coeff, mf.mo_occ)).max()
+            assert mf.converged or g < 1e-8, "not converged: orbital gradient %.1e" % g
+            return mf
+        dm = mf.make_rdm1(status[0], mf.mo_occ)
+    raise RuntimeError("still unstable after six rotations")
+
+
+def converge(mf, dm0):
+    mf.max_cycle = 200
+    mf.kernel(dm0)
+    if not mf.converged:
+        # DIIS stalls (stretched N2 after an instability): PySCF's second-order solver, then DIIS
+        # again from its solution, which checks it.
+        so = mf.newton()
+        so.max_cycle = 200
+        so.kernel(mf.mo_coeff, mf.mo_occ)
+        mf.kernel(so.make_rdm1())
+    if not mf.converged:
+        # DIIS crawls just above conv_tol_grad (ROHF HO2, displaced; PySCF's second-order solver
+        # stalls there at 3e-9): more of the same from where it stopped.
+        mf.max_cycle = 2000
+        mf.kernel(mf.make_rdm1())
+
+
+'''
+
+HESSIAN = '''def hessian(mf, fitted):
+    n = 3 * mol.natm
+    x0 = mol.atom_coords()
+    dm0 = mf.make_rdm1()
+    rows = []
+    for x in range(n):
+        g = {{}}
+        for k in (1, -1, 2, -2):
+            c = x0.copy()
+            c[x // 3, x % 3] += k * STEP
+            g[k] = solve(mol.set_geom_(c, unit="Bohr", inplace=False), fitted, dm0).nuc_grad_method().kernel().ravel()
+        rows.append((8 * (g[1] - g[-1]) - (g[2] - g[-2])) / (12 * STEP))
+    h = np.array(rows)
+    return 0.5 * (h + h.T)
+
+
+def show(name, value):
+    print(name, repr(float(value)))
+
+
+'''
 
 PYSCF = {
     "integrals": '''import numpy as np
@@ -127,70 +207,7 @@ aux = {{symbol: gto.basis.parse(text) for symbol, text in AUX.items()}}
 mol = gto.M(atom={atom!r}, unit="Bohr", basis=basis, charge={charge}, spin={spin}, cart={cart}, verbose=0)
 
 
-def solve(mol, fitted, dm0=None):
-    mf = {{"rhf": scf.RHF, "uhf": scf.UHF, "rohf": scf.ROHF}}[METHOD](mol)
-    if fitted:
-        mf = mf.density_fit(auxbasis=aux)
-    mf.conv_tol = 1e-12
-    mf.conv_tol_grad = 1e-10
-    mf.conv_tol_cpscf = 1e-12
-    mf.direct_scf_tol = 1e-14
-    # A saddle point (triplet O2 ROHF from the default guess) is no reference: follow internal
-    # instabilities, as argo does, to a minimum of the same reference. DIIS may hover at a saddle
-    # point without converging (stretched N2 RHF): it is left all the same.
-    dm = dm0
-    for _ in range(6):
-        converge(mf, dm)
-        status = mf.stability(return_status=True)
-        if status[2]:
-            # Converged: PySCF's criteria, or (where its solvers stall just above them, at 1e-9
-            # for C2 and TiO) argo's own: the largest orbital gradient element below 1e-8. The
-            # energy error is quadratic in it, the gradient's linear.
-            g = np.abs(mf.get_grad(mf.mo_coeff, mf.mo_occ)).max()
-            assert mf.converged or g < 1e-8, "not converged: orbital gradient %.1e" % g
-            return mf
-        dm = mf.make_rdm1(status[0], mf.mo_occ)
-    raise RuntimeError("still unstable after six rotations")
-
-
-def converge(mf, dm0):
-    mf.max_cycle = 200
-    mf.kernel(dm0)
-    if not mf.converged:
-        # DIIS stalls (stretched N2 after an instability): PySCF's second-order solver, then DIIS
-        # again from its solution, which checks it.
-        so = mf.newton()
-        so.max_cycle = 200
-        so.kernel(mf.mo_coeff, mf.mo_occ)
-        mf.kernel(so.make_rdm1())
-    if not mf.converged:
-        # DIIS crawls just above conv_tol_grad (ROHF HO2, displaced; PySCF's second-order solver
-        # stalls there at 3e-9): more of the same from where it stopped.
-        mf.max_cycle = 2000
-        mf.kernel(mf.make_rdm1())
-
-
-def hessian(mf, fitted):
-    n = 3 * mol.natm
-    x0 = mol.atom_coords()
-    dm0 = mf.make_rdm1()
-    rows = []
-    for x in range(n):
-        g = {{}}
-        for k in (1, -1, 2, -2):
-            c = x0.copy()
-            c[x // 3, x % 3] += k * STEP
-            g[k] = solve(mol.set_geom_(c, unit="Bohr", inplace=False), fitted, dm0).nuc_grad_method().kernel().ravel()
-        rows.append((8 * (g[1] - g[-1]) - (g[2] - g[-2])) / (12 * STEP))
-    h = np.array(rows)
-    return 0.5 * (h + h.T)
-
-
-def show(name, value):
-    print(name, repr(float(value)))
-
-
-print(f"# PySCF {{pyscf.__version__}}")
+''' + SOLVE + HESSIAN + '''print(f"# PySCF {{pyscf.__version__}}")
 for fitted, suffix in ((False, ""), (True, "_df")):
     mf = solve(mol, fitted)
     show("energy" + suffix, mf.e_tot)
@@ -227,6 +244,195 @@ for fitted, suffix in ((False, ""), (True, "_df")):
         for x in range(h.shape[0]):
             for y in range(x, h.shape[0]):
                 show(f"hessian{{suffix}}_{{x}}_{{y}}", h[x, y])
+''',
+    "prop": '''import numpy as np
+import pyscf
+from pyscf import dft, gto, scf
+from pyscf.data import nist
+from pyscf.hessian import thermo
+
+BASIS = {pyscf_basis}
+AUX = {aux_basis}
+METHOD = {method!r}
+WANTED = {wanted!r}
+MASSES = np.array({masses!r})
+# Step of the finite differences (bohr), and of those in the field (atomic units).
+STEP = 1e-3
+FIELD = 4e-3
+
+basis = {{symbol: gto.basis.parse(text) for symbol, text in BASIS.items()}}
+aux = {{symbol: gto.basis.parse(text) for symbol, text in AUX.items()}}
+mol = gto.M(atom={atom!r}, unit="Bohr", basis=basis, charge={charge}, spin={spin}, cart={cart}, verbose=0)
+mol.atom_mass_list = lambda *_, **__: MASSES
+Z, R = mol.atom_charges(), mol.atom_coords()
+# Moments refer to the centre of the nuclear charge.
+ORIGIN = Z @ R / Z.sum()
+
+
+''' + SOLVE + HESSIAN + '''def total(mf):
+    dm = mf.make_rdm1()
+    return dm if dm.ndim == 2 else dm[0] + dm[1]
+
+
+def dipole(mf):
+    with mol.with_common_origin(ORIGIN):
+        return Z @ (R - ORIGIN) - np.einsum("kij,ji->k", mol.intor("int1e_r"), total(mf))
+
+
+def gradient(mf, f):
+    # Of the energy in the field f: PySCF's own part lacks the change of the dipole integrals.
+    g = mf.nuc_grad_method().kernel()
+    r = mol.intor("int1e_irp").reshape(3, 3, mol.nao, mol.nao)
+    dm = total(mf)
+    for a, (_, _, p, q) in enumerate(mol.aoslice_by_atom()):
+        g[a] -= 2 * np.einsum("k,klij,ij->l", f, r[:, :, :, p:q], dm[:, p:q]) + Z[a] * f
+    return g
+
+
+def in_field(mf, fitted, of):
+    # First derivatives of `of` for the field along x, y, z, and second ones for xx, yy, zz, xy, xz, yz:
+    # five-point central differences.
+    dm0, zero = mf.make_rdm1(), of(mf, np.zeros(3))
+
+    def along(d):
+        v = {{k: of(solve(mol, fitted, dm0, k * FIELD * d), k * FIELD * d) for k in (-2, -1, 1, 2)}}
+        first = (8 * (v[1] - v[-1]) - (v[2] - v[-2])) / (12 * FIELD)
+        return first, (16 * (v[1] + v[-1]) - v[2] - v[-2] - 30 * zero) / (12 * FIELD**2)
+
+    e = np.eye(3)
+    one = [along(e[i]) for i in range(3)]
+    second = [o[1] for o in one]
+    if any(w in WANTED for w in ("raman_spectrum", "hyperpolarizability")):
+        for i, j in ((0, 1), (0, 2), (1, 2)):
+            second.append(0.5 * (along(e[i] + e[j])[1] - second[i] - second[j]))
+    return np.array([o[0] for o in one]), np.array(second)
+
+
+def show(name, value):
+    print(name, f"{{float(value):.10g}}")
+
+
+def show_all(name, values):
+    for i, v in enumerate(np.ravel(values)):
+        show(f"{{name}}_{{i}}", v)
+
+
+def free_atoms():
+    # Spherical atoms on the molecule's functions: one density matrix per atom.
+    out = []
+    for a in range(mol.natm):
+        m = gto.M(atom=[(mol.atom_symbol(a), R[a])], unit="Bohr", basis=basis, spin=None, cart=mol.cart, verbose=0)
+        dm = scf.hf.init_guess_by_atom(m)
+        out.append((m, dm if dm.ndim == 2 else dm[0] + dm[1]))
+    return out
+
+
+def density_properties(mf):
+    dm, s = total(mf), mol.intor("int1e_ovlp")
+    spins = mf.make_rdm1()
+    spins = [dm / 2, dm / 2] if spins.ndim == 2 else spins
+    atoms = [slice(p, q) for _, _, p, q in mol.aoslice_by_atom()]
+    pairs = [(a, b) for a in range(mol.natm) for b in range(a)]
+    if "dipole" in WANTED:
+        show_all("dipole", dipole(mf))
+    if "quadrupole" in WANTED:
+        with mol.with_common_origin(ORIGIN):
+            rr = mol.intor("int1e_rr").reshape(3, 3, mol.nao, mol.nao)
+        q = np.einsum("a,ai,aj->ij", Z, R - ORIGIN, R - ORIGIN) - np.einsum("klij,ji->kl", rr, dm)
+        show_all("quadrupole", q)
+    if "atomic_charges.mulliken" in WANTED:
+        ds = np.einsum("ij,ji->i", dm, s)
+        show_all("mulliken", [Z[a] - ds[p].sum() for a, p in enumerate(atoms)])
+    if "bond_orders.mayer" in WANTED:
+        ps = [d @ s for d in spins]
+        show_all("mayer", [2 * sum(np.sum(x[atoms[a], atoms[b]] * x[atoms[b], atoms[a]].T) for x in ps) for a, b in pairs])
+    if "bond_orders.wiberg" in WANTED:
+        # The orthogonal functions depend on the normalization: as in Psi4 and argo, with xx, but not xy, of
+        # norm 1 (PySCF's Cartesian shells have another factor).
+        norm = np.concatenate([np.full(q - p, np.sqrt(np.diag(s)[p:q].max())) for p, q in zip(mol.ao_loc, mol.ao_loc[1:])])
+        w, u = np.linalg.eigh(s / np.outer(norm, norm))
+        half = u * np.sqrt(w) @ u.T * norm
+        ps = [half @ d @ half.T for d in spins]
+        show_all("wiberg", [2 * sum(np.sum(x[atoms[a], atoms[b]] ** 2) for x in ps) for a, b in pairs])
+    if "atomic_charges.hirshfeld" in WANTED:
+        grids = dft.gen_grid.Grids(mol)
+        grids.level = 8
+        grids.prune = None
+        grids.build()
+        c, w = grids.coords, grids.weights
+
+        def rho(m, d):
+            ao = dft.numint.eval_ao(m, c)
+            return np.einsum("gi,ij,gj->g", ao, d, ao, optimize=True)
+
+        free = np.array([rho(m, d) for m, d in free_atoms()])
+        share = free / np.maximum(free.sum(axis=0), 1e-300)
+        show_all("hirshfeld", Z - share @ (w * rho(mol, dm)))
+    if "electrostatic_potential" in WANTED:
+        v = []
+        for c in np.array({points!r}):
+            with mol.with_rinv_origin(c):
+                v.append(np.sum(Z / np.linalg.norm(R - c, axis=1)) - np.sum(mol.intor("int1e_rinv") * dm))
+        show_all("potential", v)
+    if "electric_field_gradients" in WANTED:
+        efg = []
+        for a in range(mol.natm):
+            with mol.with_rinv_origin(R[a]):
+                n = mol.nao
+                h = mol.intor("int1e_ipiprinv").reshape(3, 3, n, n), mol.intor("int1e_iprinvip").reshape(3, 3, n, n)
+            v = -2 * sum(np.einsum("klij,ij->kl", x, dm) for x in h)
+            v = 0.5 * (v + v.T)
+            v -= np.eye(3) * np.trace(v) / 3
+            for b in range(mol.natm):
+                if b != a:
+                    r = R[b] - R[a]
+                    d = np.linalg.norm(r)
+                    v += Z[b] * (3 * np.outer(r, r) - np.eye(3) * d * d) / d**5
+            efg.append(v)
+        show_all("field_gradient", efg)
+
+
+def response_properties(mf, fitted, suffix):
+    if "polarizability.static" in WANTED or "hyperpolarizability" in WANTED:
+        alpha, beta = in_field(mf, fitted, lambda m, _: dipole(m))
+        if "polarizability.static" in WANTED:
+            show_all("polarizability" + suffix, 0.5 * (alpha + alpha.T))
+        if "hyperpolarizability" in WANTED:
+            # xx, yy, zz, xy, xz, yz (fields) times x, y, z (dipole).
+            show_all("hyperpolarizability" + suffix, beta)
+    spectra = [w for w in ("ir_frequencies", "thermochemistry", "ir_spectrum.harmonic", "raman_spectrum") if w in WANTED]
+    if not spectra:
+        return
+    n = mol.natm
+    h = hessian(mf, fitted).reshape(n, 3, n, 3).transpose(0, 2, 1, 3)
+    modes = thermo.harmonic_analysis(mol, h, imaginary_freq=False, mass=MASSES)
+    show_all("frequency" + suffix, modes["freq_wavenumber"])
+    if "thermochemistry" in WANTED and not suffix:
+        t = thermo.thermo(mf, modes["freq_au"], {temperature}, {pressure} * 101325)
+        show("symmetry_number", t["sym_number"][0])
+        for name, key in (("zero_point_energy", "ZPE"), ("internal_energy", "E_tot"), ("enthalpy", "H_tot"),
+                          ("entropy", "S_tot"), ("free_energy", "G_tot"), ("heat_capacity", "Cv_tot")):
+            show(name, t[key][0])
+    if "ir_spectrum.harmonic" in WANTED or "raman_spectrum" in WANTED:
+        first, second = in_field(mf, fitted, gradient)
+        q = modes["norm_mode"]
+        if "ir_spectrum.harmonic" in WANTED:
+            # km/mol from (e / sqrt(amu))^2.
+            unit = nist.AVOGADRO * nist.E_CHARGE**2 / (12e3 * nist.E0_SI * nist.LIGHT_SPEED_SI**2 * nist.ATOMIC_MASS)
+            show_all("ir_intensity" + suffix, unit * np.sum(np.einsum("kax,iax->ik", first, q) ** 2, axis=1))
+        if "raman_spectrum" in WANTED:
+            xx, yy, zz, xy, xz, yz = np.einsum("kax,iax->ki", second, q) * nist.BOHR**2
+            mean = (xx + yy + zz) / 3
+            spread = ((xx - yy) ** 2 + (yy - zz) ** 2 + (zz - xx) ** 2) / 2 + 3 * (xy**2 + xz**2 + yz**2)
+            show_all("raman_activity" + suffix, 45 * mean**2 + 7 * spread)
+
+
+print(f"# PySCF {{pyscf.__version__}}")
+for fitted, suffix in ((False, ""), (True, "_df")):
+    mf = solve(mol, fitted)
+    if not fitted:
+        density_properties(mf)
+    response_properties(mf, fitted, suffix)
 ''',
 }
 
@@ -265,22 +471,90 @@ print("one_electron_energy", repr(float(psi4.variable("ONE-ELECTRON ENERGY"))))
 print("homo", repr(float(eps[nocc - 1])))
 print("lumo", repr(float(eps[nocc])))
 ''',
+    "prop": '''WANTED = {wanted!r}
+METHOD = {method!r}
+psi4.set_options({{"reference": METHOD, "solver_convergence": 1e-9}})
+for a, m in enumerate({masses!r}):
+    mol.set_mass(a, m)
+energy, wfn = psi4.energy("scf", return_wfn=True)
+# Follow no instability: PySCF's energy is the check that both are the same solution.
+R, Z = mol.geometry().np, np.array([mol.Z(a) for a in range(mol.natom())])
+ORIGIN = Z @ R / Z.sum()
+
+
+def show_all(name, values):
+    for i, v in enumerate(np.ravel(values)):
+        print(f"{{name}}_{{i}}", f"{{float(v):.10g}}")
+
+
+pairs = [(a, b) for a in range(len(Z)) for b in range(a)]
+mints = psi4.core.MintsHelper(wfn.basisset())
+dm = wfn.Da().np + wfn.Db().np
+psi4.oeprop(wfn, "MULLIKEN_CHARGES", "MAYER_INDICES", "WIBERG_LOWDIN_INDICES")
+if "dipole" in WANTED or "quadrupole" in WANTED:
+    m = [x.np for x in mints.ao_multipoles(2, list(ORIGIN))]
+    x = R - ORIGIN
+if "dipole" in WANTED:
+    show_all("dipole", Z @ x + [np.sum(m[k] * dm) for k in range(3)])
+if "quadrupole" in WANTED:
+    # xx, xy, xz, yy, yz, zz
+    e = [np.sum(v * dm) for v in m[3:9]]
+    show_all("quadrupole", np.einsum("a,ai,aj->ij", Z, x, x) + np.array(e)[[[0, 1, 2], [1, 3, 4], [2, 4, 5]]])
+if "atomic_charges.mulliken" in WANTED:
+    show_all("mulliken", wfn.variable("MULLIKEN CHARGES"))
+if "bond_orders.mayer" in WANTED:
+    show_all("mayer", [wfn.variable("MAYER INDICES").np[p] for p in pairs])
+if "bond_orders.wiberg" in WANTED:
+    show_all("wiberg", [wfn.variable("WIBERG LOWDIN INDICES").np[p] for p in pairs])
+if "electrostatic_potential" in WANTED:
+    points = psi4.core.Matrix.from_array(np.array({points!r}))
+    show_all("potential", psi4.core.ESPPropCalc(wfn).compute_esp_over_grid_in_memory(points).np)
+if "polarizability.static" in WANTED and METHOD == "rhf":
+    _, w = psi4.properties("scf", properties=["DIPOLE_POLARIZABILITIES"], return_wfn=True)
+    show_all("polarizability", [[w.variable("DIPOLE POLARIZABILITY " + a + b) for b in "XYZ"] for a in "XYZ"])
+if ("ir_frequencies" in WANTED or "ir_spectrum.harmonic" in WANTED) and METHOD != "rohf":
+    _, w = psi4.frequency("scf", return_wfn=True, dertype=2)
+    info = w.frequency_analysis
+    vib = [i for i, t in enumerate(info["TRV"].data) if t == "V"]
+    f = np.array([info["omega"].data[i] for i in vib])
+    show_all("frequency", f.real - abs(f.imag))
+    if "ir_spectrum.harmonic" in WANTED:
+        show_all("ir_intensity", [info["IR_intensity"].data[i].real for i in vib])
+''',
 }
 
 
 def read_argo(path):
-    """Method, basis, accuracy, properties, charge, multiplicity and atoms (symbol, bohr coordinates) of an
-    argo input file."""
+    """Method, basis, accuracy, properties (`name` or `name.flavour`, with their parameters), charge,
+    multiplicity, atoms (symbol, bohr coordinates) and masses of an argo input file."""
     inp = tomllib.loads(path.read_text())
     molecule = inp["molecule"]
-    properties = [name for name, wanted in inp.get("properties", {}).items() if wanted]
-    atoms = []
+    properties = {}
+    for name, wanted in inp.get("properties", {}).items():
+        if isinstance(wanted, dict) and all(isinstance(v, bool) for v in wanted.values()):
+            properties.update({f"{name}.{flavour}": True for flavour in wanted})
+        else:
+            properties[name] = wanted
+    atoms, masses = [], []
     for l in molecule["xyz"].strip().splitlines():
-        s, *xyz = l.split()
+        label, *xyz = l.split()
+        s = label.lstrip("0123456789")
+        masses.append(mass(label))
         atoms.append((s, tuple(float(x) / ANGSTROM_PER_BOHR for x in xyz)))
     charge = molecule.get("charge", 0)
     return (inp["method"], inp["basis"], inp.get("accuracy", "chemical"), properties, charge,
-            molecule["multiplicity"], atoms)
+            molecule["multiplicity"], atoms, masses)
+
+
+def mass(label):
+    """The mass (dalton) of an atom labelled `H` (most abundant isotope) or `2H`, from argo's table."""
+    symbol = label.lstrip("0123456789")
+    number = label[: len(label) - len(symbol)]
+    for line in (BASIS_DIR.parent / "isotopes.txt").read_text().splitlines():
+        words = line.split("#")[0].split()
+        if words and words[0] == symbol and (words[1] == number or not number and words[3:] == ["*"]):
+            return float(words[2])
+    sys.exit(f"no mass of {label}")
 
 
 def reference(method, mult):
@@ -340,9 +614,13 @@ def psi4_basis(shells, pure):
 
 
 def write_inputs(module, case_dir):
-    method, basis, _, properties, charge, mult, atoms = read_argo(case_dir / "argo.toml")
+    method, basis, _, properties, charge, mult, atoms, masses = read_argo(case_dir / "argo.toml")
     method = reference(method, mult)
     basis, cart = (basis[: -len(":cart")], True) if basis.endswith(":cart") else (basis, False)
+    thermochemistry = properties.get("thermochemistry")
+    thermochemistry = thermochemistry if isinstance(thermochemistry, dict) else {}
+    points = properties.get("electrostatic_potential")
+    points = [[x / ANGSTROM_PER_BOHR for x in p] for p in points["points"]] if points else []
     symbols = list(dict.fromkeys(s for s, _ in atoms))
     shells = read_basis(basis, symbols)
     case = case_dir.name
@@ -354,7 +632,7 @@ def write_inputs(module, case_dir):
         text = head + body.format(
             atom=atoms,
             pyscf_basis=pyscf_basis(shells),
-            aux_basis=pyscf_basis(read_basis(AUX_BASIS, symbols)) if module == "scf" else None,
+            aux_basis=pyscf_basis(read_basis(AUX_BASIS, symbols)) if module in ("scf", "prop") else None,
             psi4_basis=psi4_basis(shells, not cart),
             cart=cart,
             pure=not cart,
@@ -365,6 +643,11 @@ def write_inputs(module, case_dir):
             method=method,
             forces="forces" in properties,
             hessian="hessian" in properties,
+            wanted=list(properties),
+            masses=masses,
+            points=points,
+            temperature=thermochemistry.get("temperature", 298.15),
+            pressure=thermochemistry.get("pressure", 1.0),
         )
         (case_dir / f"run_{code.lower()}.py").write_text(text)
 

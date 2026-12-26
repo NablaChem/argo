@@ -22,14 +22,14 @@ use crate::par::DisjointMat;
 
 /// A derivative step: center (0 = a, 1 = b, 2 = the nucleus of V) and direction.
 #[derive(Clone, Copy)]
-struct Op {
-    center: usize,
-    dir: usize,
+pub(super) struct Op {
+    pub center: usize,
+    pub dir: usize,
 }
 
 /// Σ over the terms of ops applied to the integral `get(a, b)` of a primitive pair with
 /// exponents (α, β). Ops on the nucleus are rewritten as −(on a) − (on b).
-fn apply(ops: &[Op], a: Comp, b: Comp, alpha: f64, beta: f64, get: &impl Fn(Comp, Comp) -> f64) -> f64 {
+pub(super) fn apply(ops: &[Op], a: Comp, b: Comp, alpha: f64, beta: f64, get: &impl Fn(Comp, Comp) -> f64) -> f64 {
     let Some((op, rest)) = ops.split_first() else { return get(a, b) };
     let k = op.dir;
     match op.center {
@@ -84,7 +84,7 @@ impl NuclearTable {
 }
 
 /// Shell pairs (a ≥ b) in an order that balances work over cores: larger shells first.
-fn shell_pairs(basis: &Basis) -> Vec<(usize, usize)> {
+pub(super) fn shell_pairs(basis: &Basis) -> Vec<(usize, usize)> {
     let mut v: Vec<(usize, usize)> = (0..basis.shells.len()).flat_map(|a| (0..=a).map(move |b| (a, b))).collect();
     let cost = |&(a, b): &(usize, usize)| {
         let (x, y) = (&basis.shells[a], &basis.shells[b]);
@@ -144,7 +144,14 @@ fn nuclear(
 /// # Safety
 /// No other core works on the same shell pair, in either order: the blocks (a, b) and (b, a) are
 /// the only elements touched.
-unsafe fn scatter(a: &Shell, b: &Shell, cblock: &[f64], targets: &[usize], out: &[DisjointMat], t: &mut [Vec<f64>; 3]) {
+pub(super) unsafe fn scatter(
+    a: &Shell,
+    b: &Shell,
+    cblock: &[f64],
+    targets: &[usize],
+    out: &[DisjointMat],
+    t: &mut [Vec<f64>; 3],
+) {
     let (na, nb) = (ncart(a.l), ncart(b.l));
     let (sa, sb) = (a.ncomp(), b.ncomp());
     let ncomp = targets.len();
@@ -342,7 +349,7 @@ pub fn second_contracted(mol: &Molecule, basis: &Basis, d: &Mat<f64>, w: &Mat<f6
 
 /// The block of the symmetric matrix m for shells a, b, transformed to Cartesian functions per
 /// contraction pair and scaled by f: [ca·ncb + cb][a][b].
-fn to_cart(a: &Shell, b: &Shell, m: &Mat<f64>, f: f64) -> Vec<f64> {
+pub(super) fn to_cart(a: &Shell, b: &Shell, m: &Mat<f64>, f: f64) -> Vec<f64> {
     let (na, nb) = (ncart(a.l), ncart(b.l));
     let (sa, sb) = (a.ncomp(), b.ncomp());
     let rows_a = super::recur::sph_rows(a.l);
@@ -367,6 +374,15 @@ fn to_cart(a: &Shell, b: &Shell, m: &Mat<f64>, f: f64) -> Vec<f64> {
         }
     }
     out
+}
+
+/// The Cartesian block `c` of a contracted shell pair ([`to_cart`]) in the primitives i of a and j of b: [a][b] in `out`.
+pub(super) fn prim_weights(a: &Shell, b: &Shell, i: usize, j: usize, c: &[f64], out: &mut [f64]) {
+    out.fill(0.0);
+    for (o, c) in c.chunks_exact(out.len()).enumerate() {
+        let f = a.coef(o / b.nctr)[i] * b.coef(o % b.nctr)[j];
+        out.iter_mut().zip(c).for_each(|(o, c)| *o += f * c);
+    }
 }
 
 /// Gradient of the nuclear repulsion (N × 3, row = atom).

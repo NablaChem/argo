@@ -1,0 +1,19 @@
+method = "rhf"
+basis = "6-31g"
+accuracy = "spectroscopic"
+
+[properties]
+dipole = true
+quadrupole = true
+atomic_charges.mulliken = true
+bond_orders.mayer = true
+bond_orders.wiberg = true
+
+[molecule]
+charge = 0
+multiplicity = 1
+xyz = """
+H   0.000000   0.000000  -1.060000
+C   0.000000   0.000000   0.000000
+N   0.000000   0.000000   1.146000
+"""

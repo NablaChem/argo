@@ -79,7 +79,7 @@ mod restart;
 #[cfg(test)]
 mod restart_tests;
 #[cfg(test)]
-mod routes;
+pub(crate) mod routes;
 mod scf;
 mod scf_df_refined;
 mod scf_grid_refined;
@@ -105,6 +105,8 @@ use determinant::{Energy, density};
 use orbitals::{Channel, weight};
 use reference::{Occupation, Solved};
 pub use restart::{Guess, Restart};
+#[cfg(test)]
+pub(crate) use routes::Route;
 
 use crate::input::Reference;
 use crate::planner::{Edge, Eri, Estimate, Kept, Kind, Model, PlanCtx, RunCtx, Shape, Value};
@@ -206,6 +208,11 @@ impl ScfResult {
     fn densities(&self) -> Vec<Mat<f64>> {
         let channels = self.channels();
         channels.iter().map(|&(c, n)| density(c, n, weight(channels.len()))).collect()
+    }
+
+    /// The density of all electrons.
+    pub(crate) fn density(&self) -> Mat<f64> {
+        self.densities().into_iter().reduce(|a, b| a + b).expect("a channel")
     }
 
     /// The solution of orbitals `solved` (per set) with the Fock matrices `focks` (per channel).

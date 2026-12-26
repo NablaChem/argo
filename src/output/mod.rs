@@ -3,6 +3,7 @@
 
 pub mod events;
 pub mod npz;
+mod properties;
 
 use std::path::{Path, PathBuf};
 use std::time::Instant;
@@ -58,6 +59,16 @@ pub const FIELDS: &[(&str, &str, &str)] = &[
     ("properties.orbital_energies.unit", "", "unit of the numbers here"),
     ("properties.orbital_energies.highest_occupied", "hartree", "of either spin"),
     ("properties.orbital_energies.lowest_unoccupied", "hartree", "of either spin; `null` if all are occupied"),
+    ("properties.dipole.value[]", "e·bohr", "x, y, z; from negative to positive charge"),
+    ("properties.dipole.unit", "", "unit of the value"),
+    ("properties.dipole.origin[]", "Å", "what it refers to: the centre of the nuclear charge"),
+    ("properties.quadrupole.value[][]", "e·bohr²", "Σ q r r of all charges, with its trace; rows and columns x, y, z"),
+    ("properties.quadrupole.unit", "", "unit of the value"),
+    ("properties.quadrupole.origin[]", "Å", "what it refers to: the centre of the nuclear charge"),
+    ("properties.atomic_charges.mulliken.array", "", "name of the array"),
+    ("properties.atomic_charges.mulliken.unit", "", "unit of the array"),
+    ("properties.bond_orders.mayer.array", "", "name of the array"),
+    ("properties.bond_orders.wiberg.array", "", "name of the array"),
     ("optimization.target", "", "as asked for"),
     ("optimization.convergence", "", "as asked for, or the default"),
     ("optimization.geometries", "", "geometries computed so far, without those of the check"),
@@ -88,6 +99,9 @@ pub const ARRAYS: &[(&str, &str, &str, &str)] = &[
     ("hessian", "3 atoms, 3 atoms", "hartree/bohr²", "second derivatives; x, y, z of atom 0, then of atom 1, …"),
     ("orbital_energies", "orbitals", "hartree", "energies of the orbitals, ascending; those of α electrons for UHF"),
     ("orbital_energies_beta", "orbitals", "hartree", "energies of the orbitals of β electrons; for UHF"),
+    ("mulliken_charges", "atoms", "e", "Mulliken charges"),
+    ("mayer_bond_orders", "atoms, atoms", "", "Mayer bond orders; 0 on the diagonal"),
+    ("wiberg_bond_orders", "atoms, atoms", "", "Wiberg bond orders; 0 on the diagonal"),
     ("atomic_numbers", "atoms", "", "the elements, with [optimize]"),
     ("positions", "atoms, 3", "Å", "the last geometry, with [optimize]; at the end the best one"),
     ("trajectory_positions", "geometries, atoms, 3", "Å", "every geometry on the way, with [optimize]"),
@@ -190,8 +204,7 @@ impl Report {
                     self.set("properties.hessian.array", "hessian");
                     self.set("properties.hessian.unit", "hartree/bohr²");
                     let n = hessian.nrows();
-                    let numbers = (0..n * n).map(|k| hessian[(k / n, k % n)]).collect();
-                    self.array("hessian", vec![n, n], Data::F64(numbers));
+                    self.array("hessian", vec![n, n], Data::F64(rows(hessian)));
                 }
                 ("orbital_energies", Some(Value::Scf(s))) => {
                     let (a, b) = (&s.mo_energy, s.beta.as_ref().map(|b| &b.0));
@@ -210,6 +223,7 @@ impl Report {
                         self.array("orbital_energies_beta", vec![b.len()], Data::F64(b.clone()));
                     }
                 }
+                (_, Some(Value::Property(value, _))) => self.property(p.target.expect("requested"), value),
                 (name, _) => unreachable!("{name} has no output"),
             }
         }
@@ -293,6 +307,11 @@ impl Report {
         replace(&archive, &npz::zip(&files)?)?;
         replace(&self.path, format!("{:#}\n", self.summary).as_bytes())
     }
+}
+
+/// The numbers of a matrix, row by row.
+fn rows(m: &faer::Mat<f64>) -> Vec<f64> {
+    (0..m.nrows()).flat_map(|i| (0..m.ncols()).map(move |j| m[(i, j)])).collect()
 }
 
 /// Writes a file so that it is never seen half-written.
