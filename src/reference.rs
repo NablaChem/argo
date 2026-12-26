@@ -138,6 +138,9 @@ pub fn tolerance(property: &str, reference: f64) -> f64 {
         // element at the wavelength.
         "beta" | "beta_imag" | "tensor" | "tensor_imag" => 1e-5,
         "beta_df" | "beta_imag_df" | "tensor_df" | "tensor_imag_df" => 3e-4,
+        // ppm; linear in the residuals of the SCF and of the response.
+        "shielding" => 1e-3,
+        "shielding_df" => 1e-2,
         "raman_activity" => 1e-1,
         "raman_activity_df" => 5e-1,
         "symmetry_number" => 0.0,
@@ -220,6 +223,7 @@ mod tests {
         ("scf", &["pyscf"]),
         ("prop", &["pyscf", "psi4"]),
         ("rotation", &["pyscf"]),
+        ("nmr", &["pyscf"]),
     ];
 
     /// The case directories hold small text files only: an argo input, and per reference code a

@@ -45,6 +45,7 @@ CODES = {
     "prop": ["PySCF", "Psi4"],
     "exc": ["PySCF", "Psi4"],
     "rotation": ["PySCF"],
+    "nmr": ["PySCF"],
 }
 
 # Basis set of density fitting (argo's integrals::JKFIT).
@@ -75,6 +76,9 @@ DOC = {
     "tensor G, d<r_a> = G_ab dB_b/dt of the electrons about the centre of nuclear charge (atomic units), and beta, a\n"
     "third of its trace, real and imaginary parts at each wavelength; also with density fitting (suffix _df). PySCF\n"
     "gives the integrals; the linear equations are solved with the whole matrices.\n",
+    "nmr": "NMR shielding tensors of a Hartree-Fock ({method}) solution over London orbitals (ppm): rows are the direction\n"
+    "of the field, columns that of the nuclear moment; for open shells the part of the orbitals only; also with density\n"
+    "fitting (suffix _df). PySCF gives the integrals; the linear equations are solved with the whole matrices.\n",
 }
 
 # Frontier orbitals per reference.
@@ -666,6 +670,75 @@ for fitted, suffix in ((False, ""), (True, "_df")):
     show("energy" + suffix, mf.e_tot)
     rotation(mf, fitted, suffix)
 ''',
+    "nmr": '''import numpy as np
+import pyscf
+from pyscf import df, gto, scf
+
+BASIS = {pyscf_basis}
+AUX = {aux_basis}
+METHOD = {method!r}
+PPM = 1e6 / 137.035999084**2
+
+basis = {{symbol: gto.basis.parse(text) for symbol, text in BASIS.items()}}
+aux = {{symbol: gto.basis.parse(text) for symbol, text in AUX.items()}}
+mol = gto.M(atom={atom!r}, unit="Bohr", basis=basis, charge={charge}, spin={spin}, cart={cart}, verbose=0)
+
+
+''' + SOLVE + '''def show(name, value):
+    print(name, f"{{float(value):.13g}}", flush=True)
+
+
+def shieldings(mf, fitted, suffix):
+    n = mol.nao
+    # i S^k, i h^k and i (mn|ls)^k are the derivatives with respect to the field.
+    s1 = -mol.intor("int1e_igovlp", 3)
+    h1 = -mol.intor("int1e_igkin", 3) - mol.intor("int1e_ignuc", 3) - mol.intor("int1e_giao_irjxp", 3) / 2
+    if fitted:
+        fit = df.addons.make_auxmol(mol, aux)
+        whole = mol + fit
+        part = (0, mol.nbas, 0, mol.nbas, mol.nbas, mol.nbas + fit.nbas)
+        three = whole.intor("int3c2e", shls_slice=part)
+        solved = np.linalg.solve(fit.intor("int2c2e"), three.reshape(n * n, -1).T).T.reshape(three.shape)
+        eri = np.einsum("mnp,lsp->mnls", three, solved, optimize=True)
+        g1 = -np.einsum("kmnp,lsp->kmnls", whole.intor("int3c2e_ig1", 3, shls_slice=part), solved, optimize=True)
+    else:
+        eri, g1 = mol.intor("int2e"), -mol.intor("int2e_ig1", 3).reshape(3, n, n, n, n)
+    if METHOD == "uhf":
+        spins, factor = list(zip(mf.mo_coeff, mf.mo_energy, mf.nelec)), 1
+    else:
+        spins, factor = [(mf.mo_coeff, mf.mo_energy, mol.nelectron // 2)], 2
+    total = sum(factor * c[:, :no] @ c[:, :no].T for c, _, no in spins)
+    j1 = np.einsum("kmnls,ls->kmn", g1, total, optimize=True)
+    # i times the first-order density of all electrons.
+    change = np.zeros((3, n, n))
+    for c, e, no in spins:
+        o, v = c[:, :no], c[:, no:]
+        k1 = np.einsum("kmlsn,ls->kmn", g1, o @ o.T, optimize=True)
+        kept = o @ (o.T @ s1 @ o) @ o.T
+        k1 = k1 - k1.transpose(0, 2, 1) - np.einsum("mlsn,kls->kmn", eri, kept, optimize=True)
+        b = (v.T @ (h1 + j1 - k1) @ o - v.T @ s1 @ o * e[:no]).reshape(3, -1)
+        size = b.shape[1]
+        direct = np.einsum("mnls,ma,nb,li,sj->aibj", eri, v, v, o, o, optimize=True).reshape(size, size)
+        crossed = np.einsum("mnls,ma,nj,lb,si->aibj", eri, v, o, v, o, optimize=True).reshape(size, size)
+        minus = np.diag((e[no:, None] - e[None, :no]).ravel()) - direct + crossed
+        u = v @ -np.linalg.solve(minus, b.T).T.reshape(3, len(c[0]) - no, no) @ o.T
+        change += factor * (u - u.transpose(0, 2, 1) - kept)
+    for atom in range(mol.natm):
+        with mol.with_rinv_origin(mol.atom_coord(atom)):
+            dia = np.einsum("xmn,mn->x", mol.intor("int1e_giao_a11part", 9), total).reshape(3, 3)
+            dia = dia - np.eye(3) * np.trace(dia)
+            dia += np.einsum("xmn,mn->x", mol.intor("int1e_a01gp", 9), total).reshape(3, 3)
+            para = -np.einsum("kmn,lmn->kl", change, mol.intor("int1e_prinvxp", 3))
+        for x, value in enumerate((PPM * (dia + para)).ravel()):
+            show(f"shielding{{suffix}}_{{atom}}_{{x}}", value)
+
+
+print(f"# PySCF {{pyscf.__version__}}")
+for fitted, suffix in ((False, ""), (True, "_df")):
+    mf = solve(mol, fitted)
+    show("energy" + suffix, mf.e_tot)
+    shieldings(mf, fitted, suffix)
+''',
 }
 
 PSI4 = {
@@ -931,7 +1004,7 @@ def write_inputs(module, case_dir):
         text = head + body.format(
             atom=atoms,
             pyscf_basis=pyscf_basis(shells),
-            aux_basis=pyscf_basis(read_basis(AUX_BASIS, symbols)) if module in ("scf", "prop", "exc", "rotation") else None,
+            aux_basis=pyscf_basis(read_basis(AUX_BASIS, symbols)) if module in ("scf", "prop", "exc", "rotation", "nmr") else None,
             psi4_basis=psi4_basis(shells, not cart),
             cart=cart,
             pure=not cart,

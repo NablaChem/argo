@@ -168,7 +168,7 @@ Each is requested with `name = true`. Where there are several flavours, `name = 
 | `ir_spectrum.anharmonic` | The same with anharmonic corrections. | not available yet |
 | `raman_spectrum` | Raman activities and depolarization ratios of the harmonic frequencies. |  |
 | `thermochemistry` | Zero-point energy, enthalpy, entropy and free energy of the ideal gas. |  |
-| `nmr.shieldings` | NMR shieldings of all nuclei. | default, not available yet |
+| `nmr.shieldings` | NMR shieldings of all nuclei, and the signals they give: shifts and intensities. | default |
 | `nmr.couplings` | Spin-spin couplings of all nuclei. | not available yet |
 | `atomic_charges.hirshfeld` | Hirshfeld charges. | default |
 | `atomic_charges.mulliken` | Mulliken charges. |  |
@@ -205,6 +205,14 @@ Each is requested with `name = true`. Where there are several flavours, `name = 
 | `wavelengths_nm` | a list, each a positive number | none | The wavelengths (nm), in place of a range. |
 | `range_nm` | [from, to, step], positive numbers (nm) | the visible, [380, 780, 10], and the sodium D line, 589.3 | The first and last wavelength and the step between them (nm). |
 | `broadening_ev` | a positive number | `0.1` | The width of the lines of the excitations (eV): half of that at half their height. It keeps the rotation finite where the molecule absorbs. |
+
+`nmr.shieldings` can take a table in place of `true`:
+
+### `[properties.nmr.shieldings]`
+
+| Field | Value | Default | Meaning |
+|---|---|---|---|
+| `reference_ppm` | a table of numbers (ppm) by element, { H = 32.1 } | none | Shieldings (ppm) of the nuclei of reference compounds, such as H and C of tetramethylsilane, from a calculation with the same method and basis. The elements given get shifts. |
 
 ### Not available yet
 
@@ -323,6 +331,13 @@ unzip -p water.npz events.jsonl | jq .message
 | `properties.optical_rotation.sodium_d` | deg/(dm·g/mL) | that at the sodium D line, or `null` |
 | `properties.optical_rotation.broadening_ev` | eV | half the width of the lines at half their height |
 | `properties.optical_rotation.origin[]` | Å | centre of the nuclear charge, which the tensors depend on |
+| `properties.nmr.shieldings.array` |  | name of the array; the tensors are in another |
+| `properties.nmr.shieldings.unit` |  | unit of the shieldings and shifts |
+| `properties.nmr.shieldings.signals[].element` |  | of the nuclei |
+| `properties.nmr.shieldings.signals[].atoms[]` |  | atoms, from 0, whose signals coincide: of equal shieldings, or in a methyl group, which turns fast |
+| `properties.nmr.shieldings.signals[].intensity` |  | how many nuclei they are: relative area of the signal among those of the element; couplings split it further |
+| `properties.nmr.shieldings.signals[].shielding` | ppm | isotropic, their average |
+| `properties.nmr.shieldings.signals[].shift` | ppm | from the reference given for the element, or `null` |
 | `excited_states.method` |  | as asked for |
 | `excited_states.energy_unit` |  | unit of the energies |
 | `excited_states.rotatory_strength_unit` |  | unit of the rotatory strengths |
@@ -395,6 +410,8 @@ unzip -p water.npz events.jsonl | jq .message
 | `circular_dichroism` | wavelengths | L/(mol·cm) | electronic circular dichroism Δε = ε_L − ε_R |
 | `optical_rotation_beta` | wavelengths, 2 | atomic units | β, a third of the trace of the tensor, real and imaginary part; both arrays above are proportional to it |
 | `optical_rotation_tensors` | wavelengths, 2, 3, 3 | atomic units | G, real and imaginary part: rows electric, columns magnetic field; about the centre of the nuclear charge, which its elements depend on, unlike its trace |
+| `nmr_shieldings` | atoms | ppm | isotropic NMR shieldings: a third of the trace of the tensors |
+| `nmr_shielding_tensors` | atoms, 3, 3 | ppm | rows: direction of the field; columns: of the nuclear moment |
 | `atomic_numbers` | atoms |  | the elements, with [optimize] |
 | `positions` | atoms, 3 | Å | the last geometry, with [optimize]; at the end the best one |
 | `trajectory_positions` | geometries, atoms, 3 | Å | every geometry on the way, with [optimize] |

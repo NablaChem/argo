@@ -88,7 +88,7 @@ pub struct Coulomb {
 }
 
 /// E^{ij}_t of x_A^i x_B^j exp(−p x_P²) in Hermite Gaussians along one axis.
-fn expansion(la: usize, lb: usize, pa: f64, pb: f64, p: f64) -> Vec<f64> {
+pub(super) fn expansion(la: usize, lb: usize, pa: f64, pb: f64, p: f64) -> Vec<f64> {
     let nt = la + lb + 1;
     let at = |i: usize, j: usize, t: usize| (i * (lb + 1) + j) * nt + t;
     let mut e = vec![0.0; (la + 1) * (lb + 1) * nt];
@@ -501,7 +501,7 @@ fn odd(c: usize) -> bool {
 
 /// `scale` times R_e = ∂^e F_0(α X²) for all |e| ≤ l of `rec`, at `rec.at[e]` of `r`.
 #[inline(always)]
-fn hermite<T: Real>(rec: &Recurrence, alpha: V<T>, mut scale: V<T>, x: &[V<T>; 3], r: &mut [V<T>]) {
+pub(super) fn hermite<T: Real>(rec: &Recurrence, alpha: V<T>, mut scale: V<T>, x: &[V<T>; 3], r: &mut [V<T>]) {
     let l = rec.l;
     let t = alpha * x[2].fma(x[2], x[1].fma(x[1], x[0] * x[0]));
     let mut f = [V::<T>::default(); 4 * LMAX + 1];

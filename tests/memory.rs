@@ -93,7 +93,7 @@ impl Edge for Measured {
 }
 
 /// Edges whose memory is tested: those with these outputs.
-const TESTED: [Kind; 10] = [
+const TESTED: [Kind; 12] = [
     Kind::Gradient,
     Kind::Hessian,
     Kind::Scf,
@@ -104,6 +104,8 @@ const TESTED: [Kind; 10] = [
     Kind::MagneticField,
     Kind::DynamicResponse,
     Kind::OpticalRotation,
+    Kind::MagneticResponse,
+    Kind::NmrShieldings,
 ];
 
 /// Held by the test that runs.
@@ -301,6 +303,25 @@ fn no_optical_rotation_route_takes_more_memory_than_planned() {
     let target = Kind::OpticalRotation;
     let kinds = [Kind::MagneticField, Kind::DynamicResponse, target];
     for edge in argo::edges().iter().filter(|e| kinds.contains(&e.output())) {
+        check(&[edge.id()], [target, edge.output()], &cases, &mut failures);
+    }
+    assert!(failures.is_empty(), "{} failures:\n{}", failures.len(), failures.join("\n"));
+}
+
+/// The response to a magnetic field and the shieldings made of it.
+#[test]
+#[cfg_attr(not(feature = "slow-tests"), ignore = "slow")]
+fn no_nmr_route_takes_more_memory_than_planned() {
+    let _alone = ALONE.lock().unwrap_or_else(|e| e.into_inner());
+    let mut failures = Vec::new();
+    let with_nmr = |atoms: usize, method: &str, radical: bool| {
+        let mut r = alkane(atoms, "cc-pvdz", method, radical);
+        r.properties.extend(argo::input::PROPERTIES.iter().filter(|p| p.flavour == Some("shieldings")));
+        r
+    };
+    let cases = [("closed shell", with_nmr(4, "rhf", false)), ("open shell", with_nmr(3, "uhf", true))];
+    let target = Kind::NmrShieldings;
+    for edge in argo::edges().iter().filter(|e| [Kind::MagneticResponse, target].contains(&e.output())) {
         check(&[edge.id()], [target, edge.output()], &cases, &mut failures);
     }
     assert!(failures.is_empty(), "{} failures:\n{}", failures.len(), failures.join("\n"));

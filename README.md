@@ -148,6 +148,21 @@ optical_rotation = { range_nm = [200, 400, 2], broadening_ev = 0.15 }   # or wav
 All wavelengths come from one calculation; more of them cost little. Use a basis set with diffuse functions, such as
 `aug-cc-pvdz`.
 
+## NMR shifts
+
+`nmr.shieldings = true` under `[properties]` gives the shielding tensors of all nuclei, for Hartree-Fock over London
+orbitals: they do not depend on where the molecule is. Shifts are differences from a reference compound. Calculate it once
+with the same method and basis, tetramethylsilane for H and C, and give its shieldings:
+
+```toml
+[properties]
+nmr.shieldings = { reference_ppm = { H = 32.0, C = 195.0 } }   # numbers of your own calculation
+```
+
+The summary lists the signals: which atoms they come from, their shielding and shift, and their intensity, which is the
+number of nuclei. The three H of a methyl group count as one signal. Couplings, which split signals further, are not
+available yet; neither is the part of unpaired electrons in open shells.
+
 ## The plan
 
 `target/release/argo plan water.toml` prints every algorithm argo considered, with its estimated

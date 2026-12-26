@@ -7,7 +7,7 @@ use super::{Report, rows};
 use crate::hf::excited::{Spin, State, Transition};
 use crate::input::ANGSTROM_PER_BOHR;
 use crate::planner::Kind;
-use crate::prop::{Property, SODIUM};
+use crate::prop::{Property, SODIUM, Signal};
 
 impl Report {
     pub(super) fn property(&mut self, kind: Kind, p: &Property) {
@@ -86,6 +86,21 @@ impl Report {
                 });
                 let tensors = o.tensors.iter().flat_map(|g| g.as_flattened().as_flattened().to_vec()).collect();
                 self.array("optical_rotation_tensors", vec![n, 2, 3, 3], Data::F64(tensors));
+            }
+            (_, Property::Shieldings(s)) => {
+                let n = s.tensors.len();
+                self.set("properties.nmr.shieldings.array", "nmr_shieldings");
+                self.set("properties.nmr.shieldings.unit", "ppm");
+                let signal = |x: &Signal| {
+                    json!({
+                        "element": x.element, "atoms": x.atoms, "intensity": x.atoms.len(),
+                        "shielding": x.shielding, "shift": x.shift,
+                    })
+                };
+                self.set("properties.nmr.shieldings.signals", s.signals.iter().map(signal).collect::<Vec<_>>());
+                self.array("nmr_shieldings", vec![n], Data::F64(s.isotropic()));
+                let tensors = s.tensors.as_flattened().as_flattened().to_vec();
+                self.array("nmr_shielding_tensors", vec![n, 3, 3], Data::F64(tensors));
             }
             (_, Property::Polarizability(a)) => {
                 self.set("properties.polarizability.static.value", a.to_vec());

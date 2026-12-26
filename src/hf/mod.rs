@@ -31,6 +31,7 @@
 //! | `hf.hess.snk.fused`  | Molecule, Basis, Scf, Eri                     | Hessian         | `hess_snk.rs`      |
 //! | `hf.hess.snk.block`  | Molecule, Basis, Scf, Eri                     | Hessian         | `hess_snk.rs`      |
 //! | `hf.magnetic.*`      | see `magnetic.rs`    | MagneticField | |
+//! | `hf.resp.magnetic.*` | see `excited/magnetic_response.rs` | MagneticResponse | |
 //! | `hf.dynamic.*`       | see `excited/dynamic.rs` | DynamicResponse | |
 //! | `hf.exc.*`           | see `excited/mod.rs` and `excited/gradient.rs` | ExcitedStates, RelaxedState, StateGradient | |
 //! | `hf.resp.field.jk`, `.direct`, `.df` | Molecule, Basis, Scf, Eri      | FieldResponse   | `field.rs`         |
@@ -173,6 +174,11 @@ pub fn edges() -> Vec<Box<dyn Edge>> {
         Box::new(excited::dynamic::Direct),
         Box::new(excited::dynamic::Kept),
         Box::new(excited::dynamic::Builds),
+        Box::new(excited::magnetic_response::Dense { fitting: false }),
+        Box::new(excited::magnetic_response::Dense { fitting: true }),
+        Box::new(excited::magnetic_response::Direct),
+        Box::new(excited::magnetic_response::Kept),
+        Box::new(excited::magnetic_response::Builds),
         Box::new(field::FieldJk),
         Box::new(field::FieldDirect),
         Box::new(field::FieldDf),

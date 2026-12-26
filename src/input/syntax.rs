@@ -3,8 +3,8 @@
 
 use super::field::{About, Checked, Field, Later, Named, section};
 use super::values::{
-    Angle, Atom, Atoms, Basis, Count, Distance, Multiplicity, Nothing, Points, Position, Positive, Range, Requested,
-    System, Torsion, Xyz,
+    Angle, Atom, Atoms, Basis, Count, Distance, Multiplicity, Nothing, Points, Position, Positive, Range,
+    ReferenceShieldings, Requested, System, Torsion, Xyz,
 };
 use crate::hf::excited::{Method as Excitation, Spins};
 use crate::opt::Convergence;
@@ -172,6 +172,15 @@ section! {
     }
 }
 
+section! {
+    /// What NMR shifts are counted from.
+    Shieldings in Nothing {
+        /// Shieldings (ppm) of the nuclei of reference compounds, such as H and C of tetramethylsilane, from a calculation
+        /// with the same method and basis. The elements given get shifts.
+        reference_ppm: ReferenceShieldings = Default::default(), "none";
+    }
+}
+
 /// Fields and sections agreed on that do not exist yet, by their place in the input.
 pub const PLANNED: &[(&str, &str)] = &[("optimize.product", "the end of a reaction path")];
 
@@ -255,6 +264,7 @@ pub const PARAMETERS: &[(&str, bool, fn() -> Vec<About>)] = &[
     ("thermochemistry", false, <Conditions as Field<Nothing>>::fields),
     ("electrostatic_potential", true, <Potential as Field<Nothing>>::fields),
     ("optical_rotation", false, <Rotation as Field<Nothing>>::fields),
+    ("nmr.shieldings", false, <Shieldings as Field<Nothing>>::fields),
 ];
 
 /// A property, or one flavour of it.
@@ -317,7 +327,12 @@ pub const PROPERTIES: &[Property] = &[
         Some(Kind::Thermochemistry),
         "Zero-point energy, enthalpy, entropy and free energy of the ideal gas.",
     ),
-    property("nmr", "shieldings", None, "NMR shieldings of all nuclei."),
+    property(
+        "nmr",
+        "shieldings",
+        Some(Kind::NmrShieldings),
+        "NMR shieldings of all nuclei, and the signals they give: shifts and intensities.",
+    ),
     property("nmr", "couplings", None, "Spin-spin couplings of all nuclei."),
     property("atomic_charges", "hirshfeld", Some(Kind::HirshfeldCharges), "Hirshfeld charges."),
     property("atomic_charges", "mulliken", Some(Kind::MullikenCharges), "Mulliken charges."),

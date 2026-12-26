@@ -22,10 +22,10 @@ use faer::{Accum, Mat, MatMut, MatRef, Par, Scale};
 
 use super::davidson::{self, Products, Search};
 use super::dense::EFFICIENCY_EIGENVECTORS;
-use super::dynamic;
 use super::model;
 use super::moments::Moments;
 use super::{Excited, Method, Spin, Wanted};
+use super::{dynamic, magnetic_response};
 use crate::hf::jk_direct::{Symmetry, interleaved, jk_direct_mixed};
 use crate::hf::orbitals::Channel;
 use crate::hf::second_order::change_on_grid;
@@ -82,6 +82,20 @@ impl<'a> Space<'a> {
     /// Channels with excitations.
     fn occupied(&self) -> Vec<usize> {
         (0..self.parts.len()).filter(|&s| self.parts[s].1 * self.parts[s].2 > 0).collect()
+    }
+
+    /// −C_vᵀ K[T] C_o of `n` columns, from K[T] of each column and each channel of [`Self::occupied`].
+    fn collect_odd(&self, n: usize, built: Vec<Mat<f64>>) -> Mat<f64> {
+        let mut out = Mat::zeros(self.gaps.len(), n);
+        let mut built = built.into_iter();
+        for k in 0..n {
+            for s in self.occupied() {
+                let (c, no) = self.channels[s];
+                let half = built.next().expect("K of every channel") * c.subcols(0, no);
+                self.part_mut(&mut out, k, s).copy_from(-(c.subcols(no, c.ncols() - no).transpose() * half));
+            }
+        }
+        out
     }
 
     /// The products of all columns from J[S], K[S] and K[T] of each and each channel of [`Self::occupied`].
@@ -163,6 +177,8 @@ pub(super) enum Task {
     States(Wanted),
     /// The response to light of so many wavelengths (`dynamic.rs`).
     Light(usize),
+    /// The response to a magnetic field (`magnetic_response.rs`), which takes A − B alone.
+    Magnetic,
 }
 
 /// The sizes of a calculation, for the estimates.
@@ -181,6 +197,7 @@ impl Sizes {
         let task = match task {
             Shape::StatesWanted(wanted) => Task::States(*wanted),
             Shape::Light(wavelengths) => Task::Light(*wavelengths),
+            Shape::MagneticField { .. } => Task::Magnetic,
             _ => return None,
         };
         Some(Sizes {
@@ -200,14 +217,23 @@ impl Sizes {
     fn method(&self) -> Method {
         match self.task {
             Task::States(wanted) => wanted.method,
-            Task::Light(_) => Method::Tdhf,
+            Task::Light(_) | Task::Magnetic => Method::Tdhf,
         }
+    }
+
+    /// Matrices J and K are made of per product and channel.
+    fn matrices(&self) -> f64 {
+        if matches!(self.task, Task::Magnetic) { 1.0 } else { 2.0 }
     }
 
     /// Iterations and products of all spins together.
     fn search(&self) -> (f64, f64) {
-        let Task::States(wanted) = self.task else {
-            return (dynamic::ITERATIONS, dynamic::PRODUCTS.min(self.excitations()));
+        let wanted = match self.task {
+            Task::States(wanted) => wanted,
+            Task::Light(_) => return (dynamic::ITERATIONS, dynamic::PRODUCTS.min(self.excitations())),
+            Task::Magnetic => {
+                return (magnetic_response::ITERATIONS, magnetic_response::PRODUCTS.min(self.excitations()));
+            }
         };
         let spins = wanted.spins.each().len() as f64;
         let followed = (wanted.count + davidson::guards(wanted.count)) as f64;
@@ -232,6 +258,7 @@ impl Sizes {
                 (if wanted.method == Method::Tdhf { 2.0 } else { 1.0 }) * followed + 4.0
             }
             Task::Light(_) => dynamic::PRODUCTS / dynamic::ITERATIONS * 1.5,
+            Task::Magnetic => 3.0,
         };
         vectors.min(self.excitations())
     }
@@ -240,7 +267,7 @@ impl Sizes {
     fn made_again(&self) -> f64 {
         match self.task {
             Task::States(w) => (w.count * w.spins.each().len() * if w.method == Method::Cis { 1 } else { 2 }) as f64,
-            Task::Light(_) => 0.0,
+            Task::Light(_) | Task::Magnetic => 0.0,
         }
     }
 
@@ -249,6 +276,7 @@ impl Sizes {
         match self.task {
             Task::States(wanted) => davidson::vectors(wanted.method, wanted.count) as f64,
             Task::Light(_) => 1.5 * dynamic::PRODUCTS,
+            Task::Magnetic => 1.5 * magnetic_response::PRODUCTS,
         }
     }
 
@@ -261,8 +289,12 @@ impl Sizes {
                 (8 * w.spins.each().len() * (w.count + davidson::guards(w.count))) as f64,
             ),
             Task::Light(wavelengths) => (3.0, (dynamic::COLUMNS * wavelengths) as f64),
+            Task::Magnetic => (2.0, 18.0),
         };
-        self.excitations() * (sets * 1.5 * vectors + results)
+        // (The model's matrix, its eigenvectors and what they are made with: little next to many vectors.)
+        let size = self.excitations().min(model::SIZE as f64);
+        let model = if matches!(self.task, Task::Magnetic) { 5.0 * size * size } else { 0.0 };
+        self.excitations() * (sets * 1.5 * vectors + results) + model
     }
 
     /// Time of the algebra of the trial vectors.
@@ -277,6 +309,7 @@ impl Sizes {
                 let small = 25.0 * columns.powi(3) + 4.0 * size * size * columns;
                 (3.0 * products * columns + 2.0 * columns * columns, 1.0, iterations * small)
             }
+            Task::Magnetic => (30.0 * products, 1.0, 0.0),
         };
         let vectors = iterations * self.excitations() * each;
         // The model: its integrals, about a function per three of the basis, and its solution.
@@ -292,6 +325,7 @@ impl Sizes {
                 Shape::Property { numbers, model: self.model }
             }
             Task::Light(wavelengths) => dynamic::shape(self.excitations(), self.search().1, wavelengths, self.model),
+            Task::Magnetic => magnetic_response::shape(self.excitations(), self.model),
         }
     }
 }
@@ -348,6 +382,27 @@ pub(super) fn direct(
     space.collect(method, spin, &built)
 }
 
+/// The products with A − B alone, which take K[T] only.
+pub(super) fn direct_odd(eri: &Direct, space: &Space, per_pass: usize, threshold: f64, b: &Mat<f64>) -> Mat<f64> {
+    let occupied = space.occupied();
+    let mut built = Vec::new();
+    // (Of S there is nothing: twice as many vectors fit.)
+    let columns: Vec<usize> = (0..b.ncols()).collect();
+    for some in columns.chunks(2 * per_pass) {
+        let ds: Vec<Mat<f64>> = (some.iter())
+            .flat_map(|&k| occupied.iter().map(move |&s| (k, s)))
+            .map(|(k, s)| {
+                let (x, co) = space.factors(b, k, s);
+                let d = x * co.transpose();
+                &d - d.transpose()
+            })
+            .collect();
+        let refs: Vec<_> = ds.iter().map(|d| (d, Symmetry::Odd)).collect();
+        built.extend(jk_direct_mixed(eri, &refs, threshold).into_iter().map(|(_, k)| k));
+    }
+    space.collect_odd(b.ncols(), built)
+}
+
 /// The estimate of a task from its inputs: the task, Molecule, Basis, Scf, Eri.
 pub(super) fn estimate_direct(inputs: &[&Shape], ctx: &mut PlanCtx) -> Option<(Estimate, Shape)> {
     let [wanted, _, Shape::Basis { screened_pair_work: w, screened_pair_functions: spf, .. }, scf, Shape::Eri(e)] =
@@ -364,12 +419,12 @@ pub(super) fn estimate_direct(inputs: &[&Shape], ctx: &mut PlanCtx) -> Option<(E
     let per_pass = vectors_per_pass(e.nbf, channels, ctx.cores(), ctx.memory_bytes());
     // Every iteration has a pass that is not full.
     let passes = iterations + products / per_pass as f64;
-    let matrices = 2.0 * z.channels * products;
+    let matrices = z.matrices() * z.channels * products;
     let integrals = (1.0 - e.cached_fraction) * crate::integrals::SECONDS_PER_WORK2 * w * w / 2.0;
     let serial = passes * integrals
         + matrices * spf * spf / 2.0 * crate::hf::hess_cphf::SECONDS_PER_DIGEST
         + SECONDS_PER_FLOP * matrices * 6.0 * z.nbf * z.nbf * z.nocc;
-    let in_pass = interleaved((2 * channels * per_pass).min((2.0 * z.channels * products) as usize));
+    let in_pass = interleaved((2 * channels * per_pass).min(matrices as usize));
     let cost = Estimate {
         time_s: z.algebra(ctx.cores()) + crate::par::wall_time(serial, ctx.cores(), crate::hf::grad::EFFICIENCY),
         memory_bytes: 8 * (z.held() + in_pass as f64 * z.nbf * z.nbf * (2 * ctx.cores() + 4) as f64) as u64,
@@ -422,14 +477,19 @@ pub(super) fn estimate_builds(inputs: &[&Shape], ctx: &mut PlanCtx) -> Option<(E
     }
     let (_, products) = z.search();
     // S and T; fitted, S is the difference of two densities, and T takes the time of two (see `jk_df_direct.rs`).
-    let each = if eri.layout == EriLayout::DfDirect { 4.0 } else { 2.0 };
+    let each = if eri.layout == EriLayout::DfDirect { 2.0 * z.matrices() } else { z.matrices() };
     // On grids those of the states themselves are made on the fine one too.
     let fine = if eri.layout == EriLayout::DfGrid { z.made_again() } else { 0.0 };
     let builds = z.channels * each * (products + fine);
     // (That of a fitted build is C Cᵀ of as many columns as there are occupied orbitals.)
     let nocc = z.nocc as usize;
     let rank = if eri.layout == EriLayout::DfDirect { nocc } else { 2 * nocc };
-    let iterations = (eri.fine_builds as f64 * (products + fine) / fine.max(1.0)).round().max(1.0) as usize;
+    let iterations = if matches!(z.task, Task::Magnetic) {
+        // (All of them are on the fine grid.)
+        eri.fine_builds.max(1)
+    } else {
+        (eri.fine_builds as f64 * (products + fine) / fine.max(1.0)).round().max(1.0) as usize
+    };
     let density = Shape::Density { nbf: eri.nbf, nocc, rank, scf_iterations: iterations };
     let given = [(Kind::Eri, Shape::Eri(eri.clone())), (Kind::Density, density)];
     let jk = ctx.subplan(Kind::Jk, &given, builds as usize)?;
@@ -496,6 +556,18 @@ pub(super) fn by_builds(
         built.push(of);
     }
     Ok(space.collect(method, spin, &built))
+}
+
+/// The products with A − B alone from the inner plan for J and K, on the fine grid if there are two.
+pub(super) fn by_builds_odd(ctx: &mut RunCtx, eri: &Value, space: &Space, b: &Mat<f64>) -> Result<Mat<f64>, String> {
+    let mut built = Vec::new();
+    for k in 0..b.ncols() {
+        for s in space.occupied() {
+            let (x, co) = space.factors(b, k, s);
+            built.push(inner_jk(ctx, eri, &x, &co, Symmetry::Odd, true)?.1);
+        }
+    }
+    Ok(space.collect_odd(b.ncols(), built))
 }
 
 /// J and K of U Vᵀ + V Uᵀ or U Vᵀ − V Uᵀ from the inner plan for J and K; `fine`: on the fine grid, if there are two.

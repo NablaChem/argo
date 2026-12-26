@@ -466,3 +466,36 @@ fn light_of_the_optical_rotation() {
     assert!(parse(&open("uhf")).is_ok());
     assert!(problem(&open("rohf")).contains("use method \"uhf\""));
 }
+
+/// NMR shieldings, with or without those of the reference compounds that shifts are counted from.
+#[test]
+fn reference_shieldings_of_the_nmr_shifts() {
+    let text = |line: &str| with(&format!("[properties]\n{line}"));
+    let of = |line: &str| parse(&text(line)).unwrap();
+    for line in ["nmr = true", "nmr.shieldings = true"] {
+        let r = of(line);
+        assert!(names(&r).contains(&"nmr") && r.standards.0.is_empty(), "{line}");
+    }
+    let r = of("nmr.shieldings = { reference_ppm = { H = 32.1, c = 195 } }");
+    assert_eq!(r.standards.of("H"), Some(32.1));
+    assert_eq!(r.standards.of("C"), Some(195.0));
+    assert_eq!(r.standards.of("O"), None);
+    for (line, message) in [
+        ("nmr.shieldings = { reference_ppm = { Xx = 1 } }", "unknown element"),
+        ("nmr.shieldings = { reference_ppm = { H = 1, h = 2 } }", "given twice"),
+        ("nmr.shieldings = { reference_ppm = { H = \"a\" } }", "expected a number"),
+        ("nmr.shieldings = { reference_ppm = 3 }", "expected a table"),
+        ("nmr.shieldings = { reference = 3 }", "reference_ppm"),
+        ("nmr.shieldings = false", "expected true"),
+    ] {
+        let e = problem(&text(line));
+        assert!(e.contains(message), "{line}: {e}");
+    }
+    let open = |method: &str| {
+        text("nmr = true")
+            .replace("\"hf\"", &format!("\"{method}\""))
+            .replace("[molecule]\n", "[molecule]\ncharge = 1\n")
+    };
+    assert!(parse(&open("uhf")).is_ok());
+    assert!(problem(&open("rohf")).contains("use method \"uhf\""));
+}

@@ -1,0 +1,16 @@
+method = "uhf"
+basis = "cc-pvdz"
+accuracy = "spectroscopic"
+
+[properties]
+nmr.shieldings = true
+
+[molecule]
+charge = 0
+multiplicity = 2
+xyz = """
+N   0.000000   0.000000   0.050000
+O   0.000000   1.370000   0.000000
+H   0.950000  -0.300000   0.100000
+H  -0.400000   1.600000   0.800000
+"""

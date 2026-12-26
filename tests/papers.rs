@@ -75,6 +75,12 @@ const EXPECTED: &[(&str, &[Paper])] = &[
     ("hf.dynamic.direct", &[Norman2001, Olsen1988, ZhouParker2024]),
     ("hf.dynamic.df", &[Norman2001, Olsen1988, ZhouParker2024, Weigend2002]),
     ("hf.dynamic.jk", &[Norman2001, Olsen1988, ZhouParker2024]),
+    ("hf.resp.magnetic.dense", &[Ditchfield1974]),
+    ("hf.resp.magnetic.dense.df", &[Ditchfield1974, Vahtras1993]),
+    ("hf.resp.magnetic.direct", &[Ditchfield1974, Pople1979, ZhouParker2024]),
+    ("hf.resp.magnetic.df", &[Ditchfield1974, Pople1979, ZhouParker2024, Weigend2002]),
+    ("hf.resp.magnetic.jk", &[Ditchfield1974, Pople1979, ZhouParker2024]),
+    ("prop.nmr.shieldings", &[Ditchfield1974, London1937, McMurchieDavidson1978]),
     ("prop.optical_rotation", &[Rosenfeld1929, Cheeseman2000]),
     ("prop.charges.hirshfeld", &[Hirshfeld1977]),
     ("prop.potential", &[McMurchieDavidson1978]),
@@ -135,6 +141,9 @@ fn cited(
     if target == Kind::OpticalRotation {
         given.push((Kind::Light, Value::Light(argo::prop::Light::default())));
     }
+    if target == Kind::NmrShieldings {
+        given.push((Kind::NmrStandards, Value::NmrStandards(argo::prop::Standards::default())));
+    }
     let shapes: Vec<_> = given.iter().map(|(k, v)| (*k, v.shape())).collect();
     let plan = planner.solve(&shapes, &[target]);
     assert_eq!(papers::all_used(), [], "planning runs nothing, so it uses no paper");
@@ -159,6 +168,7 @@ fn every_route_cites_its_papers() {
             k @ (Kind::ExcitedStates | Kind::RelaxedState | Kind::StateGradient) => k,
             Kind::FieldResponse => Kind::Polarizability,
             Kind::MagneticField | Kind::DynamicResponse => Kind::OpticalRotation,
+            Kind::MagneticResponse => Kind::NmrShieldings,
             Kind::PolarizabilityDerivatives => Kind::RamanSpectrum,
             k if id.starts_with("prop.") => k,
             _ => Kind::Scf,
@@ -188,7 +198,9 @@ fn every_route_cites_its_papers() {
                     || ids.contains(&"hf.exc.direct")
                     || ids.contains(&"hf.exc.jk")
                     || ids.contains(&"hf.dynamic.direct")
-                    || ids.contains(&"hf.dynamic.jk"),
+                    || ids.contains(&"hf.dynamic.jk")
+                    || ids.contains(&"hf.resp.magnetic.direct")
+                    || ids.contains(&"hf.resp.magnetic.jk"),
                 "density fitting",
             ),
             (GRID, uses("snk") || uses("grid") || uses("hirshfeld"), "grids"),

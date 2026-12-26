@@ -28,11 +28,11 @@ use crate::papers::{Paper, used};
 use crate::par::DisjointMat;
 
 /// ½ V × x, whose component k is ½ (V_{k+1} x_{k+2} − V_{k+2} x_{k+1}).
-fn half_cross(v: [f64; 3], x: impl Fn(usize) -> f64) -> [f64; 3] {
+pub(super) fn half_cross(v: [f64; 3], x: impl Fn(usize) -> f64) -> [f64; 3] {
     std::array::from_fn(|k| 0.5 * (v[(k + 1) % 3] * x((k + 2) % 3) - v[(k + 2) % 3] * x((k + 1) % 3)))
 }
 
-fn minus(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+pub(super) fn minus(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
     std::array::from_fn(|k| a[k] - b[k])
 }
 

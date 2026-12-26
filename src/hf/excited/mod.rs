@@ -37,6 +37,7 @@ pub mod dynamic;
 pub mod follow;
 pub mod gradient;
 pub mod iterative;
+pub mod magnetic_response;
 mod model;
 mod moments;
 pub mod relaxed;

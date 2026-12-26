@@ -19,6 +19,7 @@
 //! | `prop.raman.geometries`, `.df` | Molecule, Basis, Scf, Frequencies (AuxBasis); inside: polarizabilities | RamanSpectrum | `raman.rs` |
 //! | `prop.raman.field`, `.df` | the same and the SCF's matrices and integrals; inside: SCFs and gradients | RamanSpectrum | `raman.rs` |
 //! | `prop.optical_rotation` | Light, Molecule, Basis, Scf, MagneticField, DynamicResponse | OpticalRotation | `rotation.rs` |
+//! | `prop.nmr.shieldings`   | NmrStandards, Molecule, Basis, Scf, MagneticField, MagneticResponse | NmrShieldings | `shieldings.rs` |
 //! | `prop.raman.analytic`   | Molecule, Frequencies, PolarizabilityDerivatives | RamanSpectrum | `raman.rs` |
 //!
 //! Conventions:
@@ -35,6 +36,7 @@ mod populations;
 mod potentials;
 mod raman;
 mod rotation;
+mod shieldings;
 #[cfg(test)]
 mod tests;
 mod thermochemistry;
@@ -45,6 +47,7 @@ use faer::Mat;
 pub use infrared::Infrared;
 pub use raman::Raman;
 pub use rotation::{Light, OpticalRotation, SODIUM, VISIBLE};
+pub use shieldings::{Shieldings, Signal, Standards};
 pub use thermochemistry::{Conditions, Thermochemistry};
 pub use vibrations::Vibrations;
 
@@ -73,6 +76,7 @@ pub fn edges() -> Vec<Box<dyn Edge>> {
         Box::new(raman::Fields { fitting: true }),
         Box::new(raman::Analytic),
         Box::new(rotation::Rotation),
+        Box::new(shieldings::Nmr),
     ]
 }
 
@@ -104,6 +108,7 @@ pub enum Property {
     Hyperpolarizability([[[f64; 3]; 3]; 3]),
     Raman(Raman),
     OpticalRotation(OpticalRotation),
+    Shieldings(Shieldings),
     Excited(crate::hf::excited::Excited),
     /// Per point, hartree/e.
     Potential(Vec<f64>),

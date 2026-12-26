@@ -54,6 +54,13 @@ pub struct MagneticField {
     pub model: Model,
 }
 
+impl MagneticField {
+    pub fn shape(&self) -> Shape {
+        let excitations = self.right.iter().map(|b| b[0].nrows() * b[0].ncols()).sum();
+        Shape::MagneticField { nbf: self.overlap[0].nrows(), excitations, model: self.model }
+    }
+}
+
 /// Contributions of a pair of shells bounded by this share of the integral threshold are left out.
 const SCREEN: f64 = 1.0;
 

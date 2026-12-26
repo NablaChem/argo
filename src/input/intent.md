@@ -50,7 +50,7 @@ H   0.000000  -0.757200  -0.469200
 - **Defaults are said aloud.** The charge defaults to 0 and the multiplicity to the lowest one possible, which is wrong
   for O2. `argo check` and the result name everything that was assumed.
 - **Units are fixed:** Ångström and degrees.
-- **Planned is not unknown.** Names agreed on but not implemented (`nmr`, `optimize.product`) are reported as not
+- **Planned is not unknown.** Names agreed on but not implemented (`nmr.couplings`, `optimize.product`) are reported as not
   available yet, misspelt ones as unknown, with the closest known name.
 
 ## Checking

@@ -1,0 +1,15 @@
+method = "rhf"
+basis = "cc-pvtz"
+accuracy = "spectroscopic"
+
+[properties]
+nmr.shieldings = true
+
+[molecule]
+charge = 0
+multiplicity = 1
+xyz = """
+O   0.000000   0.050000   0.100000
+H   0.000000   0.850000  -0.450000
+H   0.050000  -0.700000  -0.500000
+"""

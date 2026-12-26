@@ -87,7 +87,7 @@ fn times(a: MatRef<f64>, b: MatRef<f64>) -> Mat<f64> {
     out
 }
 
-fn append(a: &mut Mat<f64>, b: &Mat<f64>) {
+pub(super) fn append(a: &mut Mat<f64>, b: &Mat<f64>) {
     let (m, k) = (a.ncols(), b.ncols());
     a.resize_with(b.nrows(), m + k, |i, j| b[(i, j - m)]);
 }

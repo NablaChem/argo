@@ -74,6 +74,11 @@ pub enum Kind {
     FieldGradients,
     /// The first-order equations of the orbitals in a uniform magnetic field, over London orbitals.
     MagneticField,
+    /// The response of the orbitals to it.
+    MagneticResponse,
+    /// Shieldings of the nuclei in reference compounds (given).
+    NmrStandards,
+    NmrShieldings,
     /// Wavelengths of light, and the broadening of excitations (given).
     Light,
     /// The response of the orbitals to light's electric field.
@@ -258,6 +263,11 @@ pub enum Shape {
         excitations: usize,
         model: Model,
     },
+    MagneticResponse {
+        excitations: usize,
+        model: Model,
+    },
+    NmrStandards,
     /// Wavelengths.
     Light(usize),
     /// Numbers kept.
@@ -305,6 +315,8 @@ impl Shape {
             Shape::Points(points) => mat(3, *points),
             Shape::Light(wavelengths) => mat(1, *wavelengths),
             Shape::MagneticField { nbf, excitations, .. } => 3 * (mat(*nbf, *nbf) + mat(1, *excitations)),
+            Shape::MagneticResponse { excitations, .. } => mat(3, *excitations),
+            Shape::NmrStandards => 0,
             Shape::DynamicResponse { numbers, .. } => (*numbers * 8) as u64,
             Shape::FieldResponse { nbf, nmo, nocc, channels, extent, .. } => {
                 let first = mat(3 * channels * nmo, *nocc);
@@ -338,6 +350,7 @@ impl Shape {
             | Shape::FieldResponse { model, .. }
             | Shape::RelaxedState { model, .. }
             | Shape::MagneticField { model, .. }
+            | Shape::MagneticResponse { model, .. }
             | Shape::DynamicResponse { model, .. }
             | Shape::Property { model, .. } => Some(*model),
             _ => None,
@@ -405,6 +418,8 @@ pub enum Value {
     RelaxedState(Box<crate::hf::excited::gradient::RelaxedState>),
     Light(crate::prop::Light),
     MagneticField(Box<crate::hf::magnetic::MagneticField>),
+    MagneticResponse(Box<crate::hf::excited::magnetic_response::MagneticResponse>),
+    NmrStandards(crate::prop::Standards),
     DynamicResponse(Box<crate::hf::excited::dynamic::DynamicResponse>),
 }
 
@@ -449,6 +464,7 @@ impl Value {
             Value::FieldResponse(r) => Some(r.model),
             Value::RelaxedState(r) => Some(r.model),
             Value::MagneticField(r) => Some(r.model),
+            Value::MagneticResponse(r) => Some(r.model),
             Value::DynamicResponse(r) => Some(r.model),
             _ => None,
         }
@@ -553,11 +569,13 @@ impl Value {
             Value::StatesWanted(w) => Shape::StatesWanted(*w),
             Value::Points(p) => Shape::Points(p.len()),
             Value::Light(l) => Shape::Light(l.wavelengths.len()),
+            Value::NmrStandards(_) => Shape::NmrStandards,
             Value::Followed(_) => Shape::Followed,
             Value::Property(..)
             | Value::FieldResponse(_)
             | Value::RelaxedState(_)
             | Value::MagneticField(_)
+            | Value::MagneticResponse(_)
             | Value::DynamicResponse(_) => {
                 unreachable!("no plan starts from a property")
             }
@@ -627,6 +645,8 @@ impl Value {
             Value::Points(_) => "Points",
             Value::Light(_) => "Light",
             Value::MagneticField(_) => "MagneticField",
+            Value::MagneticResponse(_) => "MagneticResponse",
+            Value::NmrStandards(_) => "NmrStandards",
             Value::DynamicResponse(_) => "DynamicResponse",
             Value::FieldResponse(_) => "FieldResponse",
         }

@@ -1,9 +1,10 @@
 //! The kinds of values in an input. A value that exists is valid.
 
 use super::field::{Field, NOT_YET, Reading, join, unknown};
-use super::syntax::{Conditions, PROPERTIES, Potential, Property, Rotation};
+use super::syntax::{Conditions, PROPERTIES, Potential, Property, Rotation, Shieldings};
 use super::toml::{At, Node, Value};
 use super::{ANGSTROM_PER_BOHR, atomic_number, isotopes};
+use crate::planner::Kind;
 
 /// What a section can know that is read first: nothing.
 #[derive(Clone, Debug)]
@@ -100,6 +101,35 @@ value!(Range, "[from, to, step], positive numbers (nm)", |node, _| {
         Ok(Range([from, to, step]))
     })
 });
+
+/// Shieldings (ppm) by element.
+#[derive(Clone, Debug, Default)]
+pub struct ReferenceShieldings(pub crate::prop::Standards);
+
+impl<C> Field<C> for ReferenceShieldings {
+    fn read(node: &Node, key: &str, _: &C, r: &mut Reading) -> Option<Self> {
+        let Value::Table(table) = &node.value else {
+            return r.wrong_type(node, key, &<Self as Field<C>>::expects());
+        };
+        let mut out = crate::prop::Standards::default();
+        let before = r.problems.0.len();
+        for e in &table.entries {
+            let key = join(key, &e.key);
+            match (atomic_number(&e.key), finite(&e.node)) {
+                (None, _) => r.problems.add(e.at, &key, format!("unknown element '{}'", e.key)),
+                (_, None) => r.problems.add(e.node.at, &key, format!("expected a number, not {}", e.node.value.name())),
+                (_, Some(Err(message))) => r.problems.add(e.node.at, &key, message),
+                _ if out.of(&e.key).is_some() => r.problems.add(e.at, &key, "given twice"),
+                (_, Some(Ok(x))) => out.0.push((e.key.clone(), x)),
+            }
+        }
+        (r.problems.0.len() == before).then_some(ReferenceShieldings(out))
+    }
+
+    fn expects() -> String {
+        "a table of numbers (ppm) by element, { H = 32.1 }".into()
+    }
+}
 
 /// How many, at least one.
 #[derive(Clone, Copy, Debug)]
@@ -342,6 +372,8 @@ pub struct Requested {
     pub points: Vec<[f64; 3]>,
     /// Of the optical rotation.
     pub light: crate::prop::Light,
+    /// Of the NMR shifts.
+    pub standards: crate::prop::Standards,
 }
 
 /// The light of the section `s`, or that of an optical rotation that says nothing.
@@ -367,6 +399,7 @@ impl<C> Field<C> for Requested {
         };
         let (mut found, mut conditions, mut points) = (Vec::new(), Default::default(), Vec::new());
         let mut asked = crate::prop::Light::default();
+        let mut standards = crate::prop::Standards::default();
         for e in &table.entries {
             let key = join(key, &e.key);
             let flavours: Vec<&'static Property> = PROPERTIES.iter().filter(|p| p.name == e.key).collect();
@@ -408,6 +441,12 @@ impl<C> Field<C> for Requested {
                         let key = join(&key, &f.key);
                         match (flavours.iter().find(|p| p.flavour == Some(&f.key)), &f.node.value) {
                             (Some(p), Value::Boolean(true)) => found.extend(available(p, &f.node, &key, r)),
+                            (Some(p), Value::Table(_)) if p.target == Some(Kind::NmrShieldings) => {
+                                if let Some(s) = <Shieldings as Field<Nothing>>::read(&f.node, &key, &Nothing, r) {
+                                    standards = s.reference_ppm.0;
+                                    found.push(p);
+                                }
+                            }
                             // (Its parameters are not known yet.)
                             (Some(p), Value::Table(_)) if p.target.is_none() => {
                                 r.problems.add(f.at, &key, NOT_YET);
@@ -426,7 +465,7 @@ impl<C> Field<C> for Requested {
                 _ => r.problems.add(e.node.at, &key, TRUE),
             }
         }
-        Some(Requested { properties: found, conditions, points, light: asked })
+        Some(Requested { properties: found, conditions, points, light: asked, standards })
     }
 
     fn expects() -> String {

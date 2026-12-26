@@ -181,7 +181,9 @@ pub(super) fn estimate(fitting: bool, inputs: &[&Shape], ctx: &mut PlanCtx) -> O
     let m = channels * nv * no;
     let spins = if let Shape::StatesWanted(w) = task { w.spins.each().len() } else { 1 };
     // Per spin: matrices, Cholesky factor, products and eigenvectors.
-    let solve = spins as f64 * EIGENVECTORS * m * m * m;
+    // (Of the response to a magnetic field: one Cholesky factor.)
+    let each = if matches!(task, Shape::MagneticField { .. }) { 1.0 / 3.0 } else { EIGENVECTORS };
+    let solve = spins as f64 * each * m * m * m;
     let (flops, ints, made) = match eri {
         [] => {
             // One pass over all quartets; the half-transformed integrals as rows and as a matrix.
@@ -209,6 +211,7 @@ pub(super) fn estimate(fitting: bool, inputs: &[&Shape], ctx: &mut PlanCtx) -> O
     let shape = match task {
         Shape::StatesWanted(w) => Shape::Property { numbers: w.count * spins * 2 * m as usize, model: *model },
         Shape::Light(wavelengths) => super::dynamic::shape(m, m, *wavelengths, *model),
+        Shape::MagneticField { .. } => super::magnetic_response::shape(m, *model),
         _ => return None,
     };
     Some((cost, shape))
