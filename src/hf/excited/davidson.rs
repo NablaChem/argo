@@ -93,7 +93,7 @@ fn append(a: &mut Mat<f64>, b: &Mat<f64>) {
 }
 
 /// The part of the columns of `new` outside of the orthonormal `v`, orthonormal.
-fn orthonormal(v: &Mat<f64>, mut new: Mat<f64>) -> Mat<f64> {
+pub(super) fn orthonormal(v: &Mat<f64>, mut new: Mat<f64>) -> Mat<f64> {
     for x in 0..new.ncols() {
         let norm = new.col(x).norm_l2();
         new.col_as_slice_mut(x).iter_mut().for_each(|x| *x /= norm.max(1e-300));

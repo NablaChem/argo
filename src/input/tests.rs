@@ -435,3 +435,34 @@ fn conditions_of_the_thermochemistry() {
         assert!(e.contains(message), "{line}: {e}");
     }
 }
+
+/// The light of the optical rotation: the visible, a list or a range.
+#[test]
+fn light_of_the_optical_rotation() {
+    let text = |line: &str| with(&format!("[properties]\noptical_rotation = {line}"));
+    let of = |line: &str| parse(&text(line)).unwrap();
+    assert_eq!(of("true").light, crate::prop::Light::default());
+    assert_eq!(of("{ broadening_ev = 0.2 }").light.broadening, 0.2);
+    assert_eq!(of("{ wavelengths_nm = [589.3, 365] }").light.wavelengths, [589.3, 365.0]);
+    let r = of("{ range_nm = [400, 420, 10] }");
+    assert_eq!(r.light.wavelengths, [400.0, 410.0, 420.0]);
+    assert!(names(&r).contains(&"optical_rotation"));
+    for (line, message) in [
+        ("{ wavelengths_nm = [400], range_nm = [400, 500, 10] }", "not both"),
+        ("{ wavelengths_nm = [] }", "no wavelengths"),
+        ("{ wavelengths_nm = [-1] }", "must be positive"),
+        ("{ range_nm = [500, 400, 10] }", "is below the first"),
+        ("{ range_nm = [400, 500] }", "expected three numbers"),
+        ("{ range_nm = [400, 500, 0] }", "must be positive"),
+        ("{ broadening_ev = 0 }", "must be positive"),
+        ("false", "expected true"),
+    ] {
+        let e = problem(&text(line));
+        assert!(e.contains(message), "{line}: {e}");
+    }
+    let open = |method: &str| {
+        text("true").replace("\"hf\"", &format!("\"{method}\"")).replace("[molecule]\n", "[molecule]\ncharge = 1\n")
+    };
+    assert!(parse(&open("uhf")).is_ok());
+    assert!(problem(&open("rohf")).contains("use method \"uhf\""));
+}

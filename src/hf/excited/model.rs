@@ -108,6 +108,25 @@ impl Model {
 }
 
 impl Solved {
+    /// The columns of `x` over excitations as those over the model's solutions, where it has them; and back.
+    pub fn turned(&self, x: &Mat<f64>, back: bool) -> Mat<f64> {
+        let inside = Mat::from_fn(self.places.len(), x.ncols(), |k, j| x[(self.places[k], j)]);
+        let v = if back { self.vectors.as_ref() } else { self.vectors.transpose() };
+        let turned = v * inside;
+        let mut out = x.clone();
+        for j in 0..x.ncols() {
+            self.places.iter().enumerate().for_each(|(k, &i)| out[(i, j)] = turned[(k, j)]);
+        }
+        out
+    }
+
+    /// The energies that go with [`Self::turned`] vectors; `gaps` where the model has none.
+    pub fn all_energies(&self, gaps: &[f64]) -> Vec<f64> {
+        let mut out = gaps.to_vec();
+        self.places.iter().zip(&self.energies).for_each(|(&i, e)| out[i] = *e);
+        out
+    }
+
     /// Divides the vector `r` by A − `shift`: by that of the model where it has one, by `gaps` − `shift` elsewhere.
     pub fn divide(&self, r: &[f64], gaps: &[f64], shift: f64) -> Vec<f64> {
         let mut out: Vec<f64> = r.iter().zip(gaps).map(|(r, g)| r / away(g - shift)).collect();

@@ -67,6 +67,15 @@ const EXPECTED: &[(&str, &[Paper])] = &[
     ("hf.dpol.df", &[Frisch1986, GerrattMills1968, DupuisRysKing1976, Vahtras1993]),
     ("hf.dpol.snk", &[Frisch1986, GerrattMills1968, Neese2009, Johnson1993]),
     ("hf.dpol.snk.potential", &[Frisch1986, GerrattMills1968, Neese2009, IzsakNeese2011, Manzer2015]),
+    ("hf.magnetic.exact", &[London1937, Ditchfield1974, ObaraSaika1986]),
+    ("hf.magnetic.df", &[London1937, Ditchfield1974, Vahtras1993, Weigend2002]),
+    ("hf.magnetic.snk", &[London1937, Ditchfield1974, Neese2009, Vahtras1993]),
+    ("hf.dynamic.dense", &[Norman2001, Casida1995]),
+    ("hf.dynamic.dense.df", &[Norman2001, Casida1995, Vahtras1993]),
+    ("hf.dynamic.direct", &[Norman2001, Olsen1988, ZhouParker2024]),
+    ("hf.dynamic.df", &[Norman2001, Olsen1988, ZhouParker2024, Weigend2002]),
+    ("hf.dynamic.jk", &[Norman2001, Olsen1988, ZhouParker2024]),
+    ("prop.optical_rotation", &[Rosenfeld1929, Cheeseman2000]),
     ("prop.charges.hirshfeld", &[Hirshfeld1977]),
     ("prop.potential", &[McMurchieDavidson1978]),
     ("prop.field_gradients", &[McMurchieDavidson1978]),
@@ -123,6 +132,9 @@ fn cited(
     if target == Kind::ElectrostaticPotential {
         given.push((Kind::Points, Value::Points(vec![[0.0, 0.0, 5.0]])));
     }
+    if target == Kind::OpticalRotation {
+        given.push((Kind::Light, Value::Light(argo::prop::Light::default())));
+    }
     let shapes: Vec<_> = given.iter().map(|(k, v)| (*k, v.shape())).collect();
     let plan = planner.solve(&shapes, &[target]);
     assert_eq!(papers::all_used(), [], "planning runs nothing, so it uses no paper");
@@ -146,6 +158,7 @@ fn every_route_cites_its_papers() {
             k @ (Kind::Gradient | Kind::Hessian) => k,
             k @ (Kind::ExcitedStates | Kind::RelaxedState | Kind::StateGradient) => k,
             Kind::FieldResponse => Kind::Polarizability,
+            Kind::MagneticField | Kind::DynamicResponse => Kind::OpticalRotation,
             Kind::PolarizabilityDerivatives => Kind::RamanSpectrum,
             k if id.starts_with("prop.") => k,
             _ => Kind::Scf,
@@ -173,7 +186,9 @@ fn every_route_cites_its_papers() {
                     || uses(".snk")
                     || uses("exc.relaxed")
                     || ids.contains(&"hf.exc.direct")
-                    || ids.contains(&"hf.exc.jk"),
+                    || ids.contains(&"hf.exc.jk")
+                    || ids.contains(&"hf.dynamic.direct")
+                    || ids.contains(&"hf.dynamic.jk"),
                 "density fitting",
             ),
             (GRID, uses("snk") || uses("grid") || uses("hirshfeld"), "grids"),

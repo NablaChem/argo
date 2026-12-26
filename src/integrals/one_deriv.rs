@@ -67,14 +67,14 @@ pub(super) fn apply(ops: &[Op], a: Comp, b: Comp, alpha: f64, beta: f64, get: &i
 
 /// Nuclear attraction of one nucleus over Cartesian components of all levels the derivatives
 /// need, for one primitive pair.
-struct NuclearTable {
+pub(super) struct NuclearTable {
     /// Per (level of a, level of b): the block [a][b], or empty.
     blocks: Vec<Vec<f64>>,
     lmax: usize,
 }
 
 impl NuclearTable {
-    fn get(&self, a: Comp, b: Comp) -> f64 {
+    pub(super) fn get(&self, a: Comp, b: Comp) -> f64 {
         let (la, lb) = (a[0] + a[1] + a[2], b[0] + b[1] + b[2]);
         let blk = &self.blocks[la * (self.lmax + 1) + lb];
         let ia = super::recur::index(a) - ncum(la);
@@ -96,7 +96,7 @@ pub(super) fn shell_pairs(basis: &Basis) -> Vec<(usize, usize)> {
 
 /// Nuclear attraction of the nucleus (z, c) for a primitive pair of shells a, b: Cartesian blocks
 /// for levels la − order ..= la + order and lb − order ..= lb + order.
-fn nuclear(
+pub(super) fn nuclear(
     a: &Shell,
     b: &Shell,
     pp: &PrimPair,

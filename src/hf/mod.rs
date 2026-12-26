@@ -30,6 +30,8 @@
 //! | `hf.hess.snk`        | Molecule, Basis, Scf, Eri                     | Hessian         | `hess_snk.rs`      |
 //! | `hf.hess.snk.fused`  | Molecule, Basis, Scf, Eri                     | Hessian         | `hess_snk.rs`      |
 //! | `hf.hess.snk.block`  | Molecule, Basis, Scf, Eri                     | Hessian         | `hess_snk.rs`      |
+//! | `hf.magnetic.*`      | see `magnetic.rs`    | MagneticField | |
+//! | `hf.dynamic.*`       | see `excited/dynamic.rs` | DynamicResponse | |
 //! | `hf.exc.*`           | see `excited/mod.rs` and `excited/gradient.rs` | ExcitedStates, RelaxedState, StateGradient | |
 //! | `hf.resp.field.jk`, `.direct`, `.df` | Molecule, Basis, Scf, Eri      | FieldResponse   | `field.rs`         |
 //! | `hf.dpol.exact`      | Molecule, Basis, Scf, FieldResponse           | PolarizabilityDerivatives | `polarizability_derivs.rs` |
@@ -77,6 +79,7 @@ mod jk_direct;
 mod jk_s8;
 pub(crate) mod jk_snk;
 mod linalg;
+pub mod magnetic;
 mod mo_ints;
 mod orbitals;
 mod orthogonalize;
@@ -162,6 +165,14 @@ pub fn edges() -> Vec<Box<dyn Edge>> {
         Box::new(excited::gradient::StateGradient(excited::gradient::Integrals::Fitted)),
         Box::new(excited::gradient::StateGradient(excited::gradient::Integrals::Seminumerical { fused: false })),
         Box::new(excited::gradient::StateGradient(excited::gradient::Integrals::Seminumerical { fused: true })),
+        Box::new(magnetic::Exact),
+        Box::new(magnetic::FittedField),
+        Box::new(magnetic::GridField),
+        Box::new(excited::dynamic::Dense { fitting: false }),
+        Box::new(excited::dynamic::Dense { fitting: true }),
+        Box::new(excited::dynamic::Direct),
+        Box::new(excited::dynamic::Kept),
+        Box::new(excited::dynamic::Builds),
         Box::new(field::FieldJk),
         Box::new(field::FieldDirect),
         Box::new(field::FieldDf),

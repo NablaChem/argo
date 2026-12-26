@@ -176,6 +176,7 @@ Each is requested with `name = true`. Where there are several flavours, `name = 
 | `bond_orders.wiberg` | Wiberg bond orders, over symmetrically orthogonalized functions. |  |
 | `electrostatic_potential` | Electrostatic potential at given points (a table, see below). |  |
 | `electric_field_gradients` | Electric field gradients at all nuclei, without their trace. |  |
+| `optical_rotation` | Optical rotation and electronic circular dichroism of TD-HF over the visible, or at given wavelengths. |  |
 | `magnetizability` | Magnetizability. | not available yet |
 
 `thermochemistry` can take a table in place of `true`:
@@ -194,6 +195,16 @@ Each is requested with `name = true`. Where there are several flavours, `name = 
 | Field | Value | Default | Meaning |
 |---|---|---|---|
 | `points` | a list of [x, y, z] (Å), or a file with a line 'x y z' (Å) for each | required | The points. |
+
+`optical_rotation` can take a table in place of `true`:
+
+### `[properties.optical_rotation]`
+
+| Field | Value | Default | Meaning |
+|---|---|---|---|
+| `wavelengths_nm` | a list, each a positive number | none | The wavelengths (nm), in place of a range. |
+| `range_nm` | [from, to, step], positive numbers (nm) | the visible, [380, 780, 10], and the sodium D line, 589.3 | The first and last wavelength and the step between them (nm). |
+| `broadening_ev` | a positive number | `0.1` | The width of the lines of the excitations (eV): half of that at half their height. It keeps the rotation finite where the molecule absorbs. |
 
 ### Not available yet
 
@@ -307,6 +318,11 @@ unzip -p water.npz events.jsonl | jq .message
 | `properties.hyperpolarizability.unit` |  | unit of it |
 | `properties.raman_spectrum.array` |  | name of the array |
 | `properties.raman_spectrum.unit` |  | unit of the array |
+| `properties.optical_rotation.array` |  | name of the array; circular dichroism and tensors are in others |
+| `properties.optical_rotation.unit` |  | unit of the array |
+| `properties.optical_rotation.sodium_d` | deg/(dm·g/mL) | that at the sodium D line, or `null` |
+| `properties.optical_rotation.broadening_ev` | eV | half the width of the lines at half their height |
+| `properties.optical_rotation.origin[]` | Å | centre of the nuclear charge, which the tensors depend on |
 | `excited_states.method` |  | as asked for |
 | `excited_states.energy_unit` |  | unit of the energies |
 | `excited_states.rotatory_strength_unit` |  | unit of the rotatory strengths |
@@ -374,6 +390,11 @@ unzip -p water.npz events.jsonl | jq .message
 | `transition_dipoles_length` | states, 3 | e·bohr | ⟨0|r|n⟩ of the excited states; their sign is arbitrary, but the same in the three arrays |
 | `transition_dipoles_velocity` | states, 3 | 1/bohr | ⟨0|∇|n⟩ |
 | `transition_dipoles_magnetic` | states, 3 |  | ⟨0|r × ∇|n⟩ about the centre of the nuclear charge |
+| `wavelengths` | wavelengths | nm | of the light of the next four arrays |
+| `optical_rotations` | wavelengths | deg/(dm·g/mL) | specific rotation of an isotropic sample, without the effect of a solvent |
+| `circular_dichroism` | wavelengths | L/(mol·cm) | electronic circular dichroism Δε = ε_L − ε_R |
+| `optical_rotation_beta` | wavelengths, 2 | atomic units | β, a third of the trace of the tensor, real and imaginary part; both arrays above are proportional to it |
+| `optical_rotation_tensors` | wavelengths, 2, 3, 3 | atomic units | G, real and imaginary part: rows electric, columns magnetic field; about the centre of the nuclear charge, which its elements depend on, unlike its trace |
 | `atomic_numbers` | atoms |  | the elements, with [optimize] |
 | `positions` | atoms, 3 | Å | the last geometry, with [optimize]; at the end the best one |
 | `trajectory_positions` | geometries, atoms, 3 | Å | every geometry on the way, with [optimize] |

@@ -100,9 +100,8 @@ impl Edge for JkSnk {
         if let Value::Antisymmetric(a) = d {
             let d = a.matrix();
             let grid = t.k.grid(ctx.tolerance() >= COARSE_TOLERANCE);
-            // (K̃_μν has μ with the second index of D: it is half of Kᵀ.)
-            let k = corrected(&t.k, grid, &d, threshold(ctx.accuracy()) * share(&d));
-            return Ok(Value::Jk { j: Mat::zeros(d.nrows(), d.nrows()), k: (k.transpose() - &k) * Scale(0.5) });
+            let k = exchange_antisymmetric(&t.k, grid, &d, threshold(ctx.accuracy()));
+            return Ok(Value::Jk { j: Mat::zeros(d.nrows(), d.nrows()), k });
         }
         Ok(Value::Jk { j: coulomb(t, d.mat()), k: build(&t.k, d.mat(), ctx, threshold(ctx.accuracy())) })
     }
@@ -309,6 +308,13 @@ pub(super) fn largest_of_shells(basis: &Basis, d: &Mat<f64>) -> Mat<f64> {
 pub fn exchange(t: &ExchangeGrid, grid: &Fitted, d: &Mat<f64>, threshold: f64) -> Mat<f64> {
     let k = corrected(t, grid, d, threshold);
     (&k + k.transpose()) * Scale(0.5)
+}
+
+/// K of an antisymmetric matrix in place of a density; `full` is the threshold of a whole density.
+pub(super) fn exchange_antisymmetric(t: &ExchangeGrid, grid: &Fitted, d: &Mat<f64>, full: f64) -> Mat<f64> {
+    // (K̃_μν has μ with the second index of D: it is half of Kᵀ.)
+    let k = corrected(t, grid, d, full * share(d));
+    (k.transpose() - &k) * Scale(0.5)
 }
 
 /// K̃ with the correction Q of φ, before it gets the symmetry of D.

@@ -3,8 +3,8 @@
 
 use super::field::{About, Checked, Field, Later, Named, section};
 use super::values::{
-    Angle, Atom, Atoms, Basis, Count, Distance, Multiplicity, Nothing, Points, Position, Positive, Requested, System,
-    Torsion, Xyz,
+    Angle, Atom, Atoms, Basis, Count, Distance, Multiplicity, Nothing, Points, Position, Positive, Range, Requested,
+    System, Torsion, Xyz,
 };
 use crate::hf::excited::{Method as Excitation, Spins};
 use crate::opt::Convergence;
@@ -159,6 +159,19 @@ section! {
     }
 }
 
+section! {
+    /// The light of the optical rotation and the circular dichroism.
+    Rotation in Nothing {
+        /// The wavelengths (nm), in place of a range.
+        wavelengths_nm: Option<Vec<Positive>> = None, "";
+        /// The first and last wavelength and the step between them (nm).
+        range_nm: Option<Range> = None, "the visible, [380, 780, 10], and the sodium D line, 589.3";
+        /// The width of the lines of the excitations (eV): half of that at half their height. It keeps the rotation finite
+        /// where the molecule absorbs.
+        broadening_ev: Positive = Positive(0.1), "0.1";
+    }
+}
+
 /// Fields and sections agreed on that do not exist yet, by their place in the input.
 pub const PLANNED: &[(&str, &str)] = &[("optimize.product", "the end of a reaction path")];
 
@@ -241,6 +254,7 @@ impl Named for Axis {
 pub const PARAMETERS: &[(&str, bool, fn() -> Vec<About>)] = &[
     ("thermochemistry", false, <Conditions as Field<Nothing>>::fields),
     ("electrostatic_potential", true, <Potential as Field<Nothing>>::fields),
+    ("optical_rotation", false, <Rotation as Field<Nothing>>::fields),
 ];
 
 /// A property, or one flavour of it.
@@ -325,6 +339,12 @@ pub const PROPERTIES: &[Property] = &[
         "",
         Some(Kind::FieldGradients),
         "Electric field gradients at all nuclei, without their trace.",
+    ),
+    property(
+        "optical_rotation",
+        "",
+        Some(Kind::OpticalRotation),
+        "Optical rotation and electronic circular dichroism of TD-HF over the visible, or at given wavelengths.",
     ),
     property("magnetizability", "", None, "Magnetizability."),
 ];

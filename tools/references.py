@@ -44,6 +44,7 @@ CODES = {
     "scf": ["PySCF"],
     "prop": ["PySCF", "Psi4"],
     "exc": ["PySCF", "Psi4"],
+    "rotation": ["PySCF"],
 }
 
 # Basis set of density fitting (argo's integrals::JKFIT).
@@ -70,6 +71,10 @@ DOC = {
     "velocity gauge and rotatory strengths in both (atomic units, about the centre of nuclear charge), averaged\n"
     "over degenerate states; the total energy gradient of the lowest state unless degenerate. PySCF's\n"
     "matrices are diagonalized in full, so no state is missed; also with density fitting (suffix _df).\n",
+    "rotation": "Optical rotation of a Hartree-Fock ({method}) solution by TD-HF with London orbitals and damping: the\n"
+    "tensor G, d<r_a> = G_ab dB_b/dt of the electrons about the centre of nuclear charge (atomic units), and beta, a\n"
+    "third of its trace, real and imaginary parts at each wavelength; also with density fitting (suffix _df). PySCF\n"
+    "gives the integrals; the linear equations are solved with the whole matrices.\n",
 }
 
 # Frontier orbitals per reference.
@@ -316,7 +321,7 @@ def in_field(mf, fitted, of):
 
 
 def show(name, value):
-    print(name, f"{{float(value):.10g}}")
+    print(name, f"{{float(value):.13g}}")
 
 
 def show_all(name, values):
@@ -460,7 +465,7 @@ ORIGIN = Z @ R / Z.sum()
 
 
 ''' + SOLVE + '''def show(name, value):
-    print(name, f"{{float(value):.10g}}", flush=True)
+    print(name, f"{{float(value):.13g}}", flush=True)
 
 
 def averaged(e, x):
@@ -560,6 +565,106 @@ for fitted, suffix in ((False, ""), (True, "_df")):
         else:
             states(mf, method + "_singlet", suffix, tda, False)
             states(mf, method + "_triplet", suffix, tda, True)
+''',
+    "rotation": '''import numpy as np
+import pyscf
+from pyscf import df, gto, scf
+
+BASIS = {pyscf_basis}
+AUX = {aux_basis}
+METHOD = {method!r}
+WAVELENGTHS = {wavelengths!r}
+BROADENING = {broadening!r}
+
+basis = {{symbol: gto.basis.parse(text) for symbol, text in BASIS.items()}}
+aux = {{symbol: gto.basis.parse(text) for symbol, text in AUX.items()}}
+mol = gto.M(atom={atom!r}, unit="Bohr", basis=basis, charge={charge}, spin={spin}, cart={cart}, verbose=0)
+# The centre of the nuclear charge becomes the origin.
+Z, R = mol.atom_charges(), mol.atom_coords()
+mol = mol.set_geom_(R - Z @ R / Z.sum(), unit="Bohr", inplace=False)
+
+
+''' + SOLVE + '''def show(name, value):
+    print(name, f"{{float(value):.13g}}", flush=True)
+
+
+def turned(v, r):
+    # (v_mn x <m|r|n>) for a vector v of every pair of functions.
+    return np.stack([v[..., (k + 1) % 3] * r[(k + 2) % 3] - v[..., (k + 2) % 3] * r[(k + 1) % 3] for k in range(3)])
+
+
+def rotation(mf, fitted, suffix):
+    n = mol.nao
+    centre = mol.atom_coords()[[label[0] for label in mol.ao_labels(fmt=None)]]
+    r = mol.intor("int1e_r")
+    # i S^k, i h^k and i (mn|ls)^k are the derivatives with respect to the field: S^k = 1/2 <m|(R_mn x r)_k|n>.
+    s1 = turned(centre[:, None] - centre[None], r) / 2
+    assert np.abs(s1 + mol.intor("int1e_igovlp", 3)).max() < 1e-12
+    h1 = -mol.intor("int1e_igkin", 3) - mol.intor("int1e_ignuc", 3) - mol.intor("int1e_giao_irjxp", 3) / 2
+    assert np.abs(h1 + h1.transpose(0, 2, 1)).max() < 1e-10
+    if fitted:
+        fit = df.addons.make_auxmol(mol, aux)
+        metric = fit.intor("int2c2e")
+        whole = mol + fit
+        part = (0, mol.nbas, 0, mol.nbas, mol.nbas, mol.nbas + fit.nbas)
+        three = whole.intor("int3c2e", shls_slice=part)
+        solved = np.linalg.solve(metric, three.reshape(n * n, -1).T).T.reshape(three.shape)
+        eri = np.einsum("mnp,lsp->mnls", three, solved, optimize=True)
+        g1 = -np.einsum("kmnp,lsp->kmnls", whole.intor("int3c2e_ig1", 3, shls_slice=part), solved, optimize=True)
+    else:
+        eri, g1 = mol.intor("int2e"), -mol.intor("int2e_ig1", 3).reshape(3, n, n, n, n)
+    if METHOD == "uhf":
+        spins, factor = list(zip(mf.mo_coeff, mf.mo_energy, mf.nelec)), 1
+    else:
+        spins, factor = [(mf.mo_coeff, mf.mo_energy, mol.nelectron // 2)], 2
+    total = sum(factor * c[:, :no] @ c[:, :no].T for c, _, no in spins)
+    j1 = np.einsum("kmnls,ls->kmn", g1, total, optimize=True)
+    rs, bs, ss, gaps, blocks = [], [], [], [], []
+    # Functions change with the field in time, too: -<m|d/dB|n> = -1/2 <m|R_n x r|n>.
+    moving = -turned(np.broadcast_to(centre[None], (n, n, 3)), r) / 2
+    for c, e, no in spins:
+        o, v = c[:, :no], c[:, no:]
+        k1 = np.einsum("kmlsn,ls->kmn", g1, o @ o.T, optimize=True)
+        soo = o.T @ s1 @ o
+        # K of the change of the density that keeps the orbitals orthonormal, -C S C^T.
+        k1 = k1 - k1.transpose(0, 2, 1) - np.einsum("mlsn,kls->kmn", eri, o @ soo @ o.T, optimize=True)
+        f1 = h1 + j1 - k1
+        rs.append((v.T @ r @ o).reshape(3, -1))
+        bs.append((v.T @ f1 @ o - v.T @ s1 @ o * e[:no]).reshape(3, -1))
+        ss.append((v.T @ moving @ o).reshape(3, -1))
+        gaps.append((e[no:, None] - e[None, :no]).ravel())
+        blocks.append((o, v))
+    r, b, s = (np.concatenate(x, 1) for x in (rs, bs, ss))
+    rows = []
+    minus = np.zeros((len(r[0]),) * 2)
+    at = 0
+    for p, (o, v) in enumerate(blocks):
+        half = np.einsum("mnls,ma,ni->ails", eri, v, o, optimize=True)
+        rows.append([2 * factor * np.einsum("ails,lb,sj->aibj", half, w, q, optimize=True).reshape(len(gaps[p]), -1)
+                     for q, w in blocks])
+        size = len(gaps[p])
+        crossed = np.einsum("ajls,lb,si->aibj", np.einsum("mnls,ma,nj->ajls", eri, v, o, optimize=True), v, o,
+                            optimize=True).reshape(size, size)
+        direct = np.einsum("mnls,ma,nb,li,sj->aibj", eri, v, v, o, o, optimize=True).reshape(size, size)
+        rows[p][p] += np.diag(gaps[p]) - direct - crossed
+        minus[at:at + size, at:at + size] = np.diag(gaps[p]) - direct + crossed
+        at += size
+    plus = np.block(rows)
+    for i, wavelength in enumerate(WAVELENGTHS):
+        w = 45.563352529 / wavelength + 1j * BROADENING / 27.211386245988
+        y = np.linalg.solve(plus @ minus - w**2 * np.eye(len(plus)), r.T)
+        g = 2 * factor * (y.T @ b.T - (minus @ y).T @ s.T)
+        for part, of in (("", np.real), ("_imag", np.imag)):
+            show(f"beta{{part}}{{suffix}}_{{i}}", of(np.trace(g)) / 3)
+            for ab, value in enumerate(of(g).ravel()):
+                show(f"tensor{{part}}{{suffix}}_{{i}}_{{ab}}", value)
+
+
+print(f"# PySCF {{pyscf.__version__}}")
+for fitted, suffix in ((False, ""), (True, "_df")):
+    mf = solve(mol, fitted)
+    show("energy" + suffix, mf.e_tot)
+    rotation(mf, fitted, suffix)
 ''',
 }
 
@@ -814,6 +919,7 @@ def write_inputs(module, case_dir):
     points = properties.get("electrostatic_potential")
     points = [[x / ANGSTROM_PER_BOHR for x in p] for p in points["points"]] if points else []
     states = tomllib.loads((case_dir / "argo.toml").read_text()).get("excited_states", {})
+    rotation = properties.get("optical_rotation", {})
     symbols = list(dict.fromkeys(s for s, _ in atoms))
     shells = read_basis(basis, symbols)
     case = case_dir.name
@@ -825,7 +931,7 @@ def write_inputs(module, case_dir):
         text = head + body.format(
             atom=atoms,
             pyscf_basis=pyscf_basis(shells),
-            aux_basis=pyscf_basis(read_basis(AUX_BASIS, symbols)) if module in ("scf", "prop", "exc") else None,
+            aux_basis=pyscf_basis(read_basis(AUX_BASIS, symbols)) if module in ("scf", "prop", "exc", "rotation") else None,
             psi4_basis=psi4_basis(shells, not cart),
             cart=cart,
             pure=not cart,
@@ -838,6 +944,8 @@ def write_inputs(module, case_dir):
             hessian="hessian" in properties,
             wanted=list(properties),
             count=states.get("count"),
+            wavelengths=rotation.get("wavelengths_nm"),
+            broadening=rotation.get("broadening_ev", 0.1),
             masses=masses,
             points=points,
             temperature=thermochemistry.get("temperature", 298.15),

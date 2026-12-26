@@ -7,7 +7,7 @@ use super::{Report, rows};
 use crate::hf::excited::{Spin, State, Transition};
 use crate::input::ANGSTROM_PER_BOHR;
 use crate::planner::Kind;
-use crate::prop::Property;
+use crate::prop::{Property, SODIUM};
 
 impl Report {
     pub(super) fn property(&mut self, kind: Kind, p: &Property) {
@@ -69,6 +69,23 @@ impl Report {
                 self.array("ir_frequencies", vec![n], Data::F64(s.wavenumbers.clone()));
                 self.array("raman_activities", vec![n], Data::F64(s.activities.clone()));
                 self.array("depolarization_ratios", vec![n], Data::F64(s.depolarization.clone()));
+            }
+            (_, Property::OpticalRotation(o)) => {
+                let n = o.light.wavelengths.len();
+                self.set("properties.optical_rotation.array", "optical_rotations");
+                self.set("properties.optical_rotation.unit", "deg/(dm·g/mL)");
+                self.set("properties.optical_rotation.broadening_ev", o.light.broadening);
+                self.set("properties.optical_rotation.origin", position(&o.origin));
+                let sodium = o.light.wavelengths.iter().position(|l| (l - SODIUM).abs() < 0.5);
+                self.set("properties.optical_rotation.sodium_d", sodium.map(|k| o.specific()[k]));
+                self.array("wavelengths", vec![n], Data::F64(o.light.wavelengths.clone()));
+                self.array("optical_rotations", vec![n], Data::F64(o.specific()));
+                self.array("circular_dichroism", vec![n], Data::F64(o.dichroism()));
+                self.array("optical_rotation_beta", vec![n, 2], {
+                    Data::F64(o.beta(0).into_iter().zip(o.beta(1)).flat_map(|(re, im)| [re, im]).collect())
+                });
+                let tensors = o.tensors.iter().flat_map(|g| g.as_flattened().as_flattened().to_vec()).collect();
+                self.array("optical_rotation_tensors", vec![n, 2, 3, 3], Data::F64(tensors));
             }
             (_, Property::Polarizability(a)) => {
                 self.set("properties.polarizability.static.value", a.to_vec());

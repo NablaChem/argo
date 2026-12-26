@@ -22,6 +22,7 @@ use faer::{Accum, Mat, MatMut, MatRef, Par, Scale};
 
 use super::davidson::{self, Products, Search};
 use super::dense::EFFICIENCY_EIGENVECTORS;
+use super::dynamic;
 use super::model;
 use super::moments::Moments;
 use super::{Excited, Method, Spin, Wanted};
@@ -38,7 +39,7 @@ use crate::planner::{
 };
 
 /// The excitations of a solution as one vector: channel by channel, empty orbitals fastest.
-pub(super) struct Space<'a> {
+pub struct Space<'a> {
     pub channels: Vec<Channel<'a>>,
     /// Per channel: where its excitations start, empty and occupied orbitals.
     pub parts: Vec<(usize, usize, usize)>,
@@ -156,20 +157,31 @@ fn states(
 /// Residual at which the search goes from the coarse grid to the fine one: about the difference between them.
 const COARSE_RESIDUAL: f64 = 1e-3;
 
+/// What products are made for.
+#[derive(Clone, Copy)]
+pub(super) enum Task {
+    States(Wanted),
+    /// The response to light of so many wavelengths (`dynamic.rs`).
+    Light(usize),
+}
+
 /// The sizes of a calculation, for the estimates.
-struct Sizes {
+pub(super) struct Sizes {
     nbf: f64,
     nocc: f64,
     empty: f64,
     channels: f64,
-    model: Model,
-    wanted: Wanted,
+    pub model: Model,
+    task: Task,
 }
 
 impl Sizes {
-    fn of(wanted: &Shape, scf: &Shape) -> Option<Sizes> {
-        let (Shape::StatesWanted(wanted), Shape::Scf { nbf, nmo, nocc, model, reference, .. }) = (wanted, scf) else {
-            return None;
+    pub fn of(task: &Shape, scf: &Shape) -> Option<Sizes> {
+        let Shape::Scf { nbf, nmo, nocc, model, reference, .. } = scf else { return None };
+        let task = match task {
+            Shape::StatesWanted(wanted) => Task::States(*wanted),
+            Shape::Light(wavelengths) => Task::Light(*wavelengths),
+            _ => return None,
         };
         Some(Sizes {
             nbf: *nbf as f64,
@@ -177,48 +189,110 @@ impl Sizes {
             empty: (*nmo - *nocc) as f64,
             channels: if *reference == Reference::Restricted { 1.0 } else { 2.0 },
             model: *model,
-            wanted: *wanted,
+            task,
         })
     }
 
-    fn excitations(&self) -> f64 {
+    pub fn excitations(&self) -> f64 {
         self.channels * self.nocc * self.empty
+    }
+
+    fn method(&self) -> Method {
+        match self.task {
+            Task::States(wanted) => wanted.method,
+            Task::Light(_) => Method::Tdhf,
+        }
     }
 
     /// Iterations and products of all spins together.
     fn search(&self) -> (f64, f64) {
-        let spins = self.wanted.spins.each().len() as f64;
-        let followed = (self.wanted.count + davidson::guards(self.wanted.count)) as f64;
-        let (iterations, each) = match self.wanted.method {
+        let Task::States(wanted) = self.task else {
+            return (dynamic::ITERATIONS, dynamic::PRODUCTS.min(self.excitations()));
+        };
+        let spins = wanted.spins.each().len() as f64;
+        let followed = (wanted.count + davidson::guards(wanted.count)) as f64;
+        let (iterations, each) = match wanted.method {
             Method::Cis => (ITERATIONS_CIS, PRODUCTS_CIS),
             Method::Tdhf => (ITERATIONS_TDHF, PRODUCTS_TDHF),
         };
         (spins * iterations, spins * (each * followed + 2.0).min(self.excitations()))
     }
 
+    /// Whether products are made in single precision. (Not for the response to light: at a resonance it is much larger
+    /// than its right side, which the residual is measured against.)
+    fn single(&self, accuracy: Accuracy) -> bool {
+        matches!(self.task, Task::States(_)) && single(accuracy)
+    }
+
+    /// Vectors of an iteration.
+    fn together(&self) -> f64 {
+        let vectors = match self.task {
+            Task::States(wanted) => {
+                let followed = (wanted.count + davidson::guards(wanted.count)) as f64;
+                (if wanted.method == Method::Tdhf { 2.0 } else { 1.0 }) * followed + 4.0
+            }
+            Task::Light(_) => dynamic::PRODUCTS / dynamic::ITERATIONS * 1.5,
+        };
+        vectors.min(self.excitations())
+    }
+
+    /// Of routes with a coarse and a fine grid: products on the fine one after those of the search.
+    fn made_again(&self) -> f64 {
+        match self.task {
+            Task::States(w) => (w.count * w.spins.each().len() * if w.method == Method::Cis { 1 } else { 2 }) as f64,
+            Task::Light(_) => 0.0,
+        }
+    }
+
+    /// Trial vectors at most.
+    fn vectors(&self) -> f64 {
+        match self.task {
+            Task::States(wanted) => davidson::vectors(wanted.method, wanted.count) as f64,
+            Task::Light(_) => 1.5 * dynamic::PRODUCTS,
+        }
+    }
+
     /// Trial vectors held, with their products and copies of them.
     fn held(&self) -> f64 {
-        let (count, method) = (self.wanted.count, self.wanted.method);
-        let vectors = (davidson::vectors(method, count) as f64).min(self.excitations());
-        let states = (self.wanted.spins.each().len() * (count + davidson::guards(count))) as f64;
-        self.excitations() * ((if method == Method::Cis { 2.0 } else { 3.0 }) * 1.5 * vectors + 8.0 * states)
+        let vectors = self.vectors().min(self.excitations());
+        let (sets, results) = match self.task {
+            Task::States(w) => (
+                if w.method == Method::Cis { 2.0 } else { 3.0 },
+                (8 * w.spins.each().len() * (w.count + davidson::guards(w.count))) as f64,
+            ),
+            Task::Light(wavelengths) => (3.0, (dynamic::COLUMNS * wavelengths) as f64),
+        };
+        self.excitations() * (sets * 1.5 * vectors + results)
     }
 
     /// Time of the algebra of the trial vectors.
     fn algebra(&self, cores: usize) -> f64 {
         let (iterations, products) = self.search();
-        let vectors = iterations * 8.0 * self.excitations() * products * self.wanted.count as f64;
-        // The model: its integrals, about a function per three of the basis, and its solution.
         let size = self.excitations().min(model::SIZE as f64);
-        let spins = self.wanted.spins.each().len() as f64;
+        let (each, spins, small) = match self.task {
+            Task::States(w) => (8.0 * products * w.count as f64, w.spins.each().len() as f64, 0.0),
+            // Residuals, corrections and the overlap of these; its eigenvectors, and the corrections in the model.
+            Task::Light(wavelengths) => {
+                let columns = (dynamic::COLUMNS / 2 * wavelengths) as f64;
+                let small = 25.0 * columns.powi(3) + 4.0 * size * size * columns;
+                (3.0 * products * columns + 2.0 * columns * columns, 1.0, iterations * small)
+            }
+        };
+        let vectors = iterations * self.excitations() * each;
+        // The model: its integrals, about a function per three of the basis, and its solution.
         let made = 2.0 * self.nbf * self.nbf * (self.nbf / 3.0) * (self.nocc + self.empty).min(100.0) * self.channels;
-        let serial = SECONDS_PER_FLOP * (vectors + made + spins * 25.0 * size.powi(3));
+        let serial = SECONDS_PER_FLOP * (vectors + small + made + spins * 25.0 * size.powi(3));
         crate::par::wall_time(serial, cores, EFFICIENCY_EIGENVECTORS) + iterations * SECONDS_PER_ITERATION
     }
 
     fn shape(&self) -> Shape {
-        let numbers = self.wanted.count * self.wanted.spins.each().len() * 2 * self.excitations() as usize;
-        Shape::Property { numbers, model: self.model }
+        match self.task {
+            Task::States(w) => {
+                let numbers = w.count * w.spins.each().len() * 2 * self.excitations() as usize;
+                Shape::Property { numbers, model: self.model }
+            }
+            Task::Light(wavelengths) => dynamic::shape(self.excitations(), self.search().1, wavelengths, self.model),
+        }
     }
 }
 
@@ -235,7 +309,7 @@ pub struct ExcDirect;
 
 /// Vectors of `channels` channels a pass takes within `memory`: per matrix, buffers of J and K on every core, itself,
 /// J and K.
-fn vectors_per_pass(nbf: usize, channels: usize, cores: usize, memory: u64) -> usize {
+pub(super) fn vectors_per_pass(nbf: usize, channels: usize, cores: usize, memory: u64) -> usize {
     let each = (nbf * nbf * 8 * (2 * cores + 4) * 2 * channels) as u64;
     ((memory / 2 / each.max(1)) as usize).clamp(1, 24)
 }
@@ -274,6 +348,36 @@ pub(super) fn direct(
     space.collect(method, spin, &built)
 }
 
+/// The estimate of a task from its inputs: the task, Molecule, Basis, Scf, Eri.
+pub(super) fn estimate_direct(inputs: &[&Shape], ctx: &mut PlanCtx) -> Option<(Estimate, Shape)> {
+    let [wanted, _, Shape::Basis { screened_pair_work: w, screened_pair_functions: spf, .. }, scf, Shape::Eri(e)] =
+        inputs
+    else {
+        return None;
+    };
+    let z = Sizes::of(wanted, scf)?;
+    if e.layout != EriLayout::Direct {
+        return None;
+    }
+    let (iterations, products) = z.search();
+    let channels = z.channels as usize;
+    let per_pass = vectors_per_pass(e.nbf, channels, ctx.cores(), ctx.memory_bytes());
+    // Every iteration has a pass that is not full.
+    let passes = iterations + products / per_pass as f64;
+    let matrices = 2.0 * z.channels * products;
+    let integrals = (1.0 - e.cached_fraction) * crate::integrals::SECONDS_PER_WORK2 * w * w / 2.0;
+    let serial = passes * integrals
+        + matrices * spf * spf / 2.0 * crate::hf::hess_cphf::SECONDS_PER_DIGEST
+        + SECONDS_PER_FLOP * matrices * 6.0 * z.nbf * z.nbf * z.nocc;
+    let in_pass = interleaved((2 * channels * per_pass).min((2.0 * z.channels * products) as usize));
+    let cost = Estimate {
+        time_s: z.algebra(ctx.cores()) + crate::par::wall_time(serial, ctx.cores(), crate::hf::grad::EFFICIENCY),
+        memory_bytes: 8 * (z.held() + in_pass as f64 * z.nbf * z.nbf * (2 * ctx.cores() + 4) as f64) as u64,
+        disk_bytes: 0,
+    };
+    Some((cost, z.shape()))
+}
+
 impl Edge for ExcDirect {
     fn id(&self) -> &'static str {
         "hf.exc.direct"
@@ -288,32 +392,7 @@ impl Edge for ExcDirect {
     }
 
     fn estimate(&self, inputs: &[&Shape], ctx: &mut PlanCtx) -> Option<(Estimate, Shape)> {
-        let [wanted, _, Shape::Basis { screened_pair_work: w, screened_pair_functions: spf, .. }, scf, Shape::Eri(e)] =
-            inputs
-        else {
-            return None;
-        };
-        let z = Sizes::of(wanted, scf)?;
-        if e.layout != EriLayout::Direct {
-            return None;
-        }
-        let (iterations, products) = z.search();
-        let channels = z.channels as usize;
-        let per_pass = vectors_per_pass(e.nbf, channels, ctx.cores(), ctx.memory_bytes());
-        // Every iteration has a pass that is not full.
-        let passes = iterations + products / per_pass as f64;
-        let matrices = 2.0 * z.channels * products;
-        let integrals = (1.0 - e.cached_fraction) * crate::integrals::SECONDS_PER_WORK2 * w * w / 2.0;
-        let serial = passes * integrals
-            + matrices * spf * spf / 2.0 * crate::hf::hess_cphf::SECONDS_PER_DIGEST
-            + SECONDS_PER_FLOP * matrices * 6.0 * z.nbf * z.nbf * z.nocc;
-        let in_pass = interleaved((2 * channels * per_pass).min((2.0 * z.channels * products) as usize));
-        let cost = Estimate {
-            time_s: z.algebra(ctx.cores()) + crate::par::wall_time(serial, ctx.cores(), crate::hf::grad::EFFICIENCY),
-            memory_bytes: 8 * (z.held() + in_pass as f64 * z.nbf * z.nbf * (2 * ctx.cores() + 4) as f64) as u64,
-            disk_bytes: 0,
-        };
-        Some((cost, z.shape()))
+        estimate_direct(inputs, ctx)
     }
 
     fn run(&self, inputs: &[&Value], ctx: &mut RunCtx) -> Result<Value, String> {
@@ -333,6 +412,37 @@ impl Edge for ExcDirect {
 /// `hf.exc.jk`.
 pub struct ExcJk;
 
+/// The estimate of a task from its inputs: the task, Molecule, Basis, Scf, Eri.
+pub(super) fn estimate_builds(inputs: &[&Shape], ctx: &mut PlanCtx) -> Option<(Estimate, Shape)> {
+    let [wanted, _, _, scf, Shape::Eri(eri)] = inputs else { return None };
+    let z = Sizes::of(wanted, scf)?;
+    // (Kept fitted integrals have a route of their own.)
+    if eri.layout == EriLayout::Df {
+        return None;
+    }
+    let (_, products) = z.search();
+    // S and T; fitted, S is the difference of two densities, and T takes the time of two (see `jk_df_direct.rs`).
+    let each = if eri.layout == EriLayout::DfDirect { 4.0 } else { 2.0 };
+    // On grids those of the states themselves are made on the fine one too.
+    let fine = if eri.layout == EriLayout::DfGrid { z.made_again() } else { 0.0 };
+    let builds = z.channels * each * (products + fine);
+    // (That of a fitted build is C Cᵀ of as many columns as there are occupied orbitals.)
+    let nocc = z.nocc as usize;
+    let rank = if eri.layout == EriLayout::DfDirect { nocc } else { 2 * nocc };
+    let iterations = (eri.fine_builds as f64 * (products + fine) / fine.max(1.0)).round().max(1.0) as usize;
+    let density = Shape::Density { nbf: eri.nbf, nocc, rank, scf_iterations: iterations };
+    let given = [(Kind::Eri, Shape::Eri(eri.clone())), (Kind::Density, density)];
+    let jk = ctx.subplan(Kind::Jk, &given, builds as usize)?;
+    let serial = SECONDS_PER_FLOP * builds * 8.0 * z.nbf * z.nbf * z.nocc;
+    let matrices = z.channels * (4.0 + z.vectors()) * z.nbf * z.nbf;
+    let own = Estimate {
+        time_s: crate::par::wall_time(serial, ctx.cores(), 0.6) + z.algebra(ctx.cores()),
+        memory_bytes: jk.memory_bytes + 8 * (z.held() + matrices) as u64,
+        disk_bytes: 0,
+    };
+    Some((jk.then(own), z.shape()))
+}
+
 impl Edge for ExcJk {
     fn id(&self) -> &'static str {
         "hf.exc.jk"
@@ -351,37 +461,7 @@ impl Edge for ExcJk {
     }
 
     fn estimate(&self, inputs: &[&Shape], ctx: &mut PlanCtx) -> Option<(Estimate, Shape)> {
-        let [wanted, _, _, scf, Shape::Eri(eri)] = inputs else { return None };
-        let z = Sizes::of(wanted, scf)?;
-        // (Kept fitted integrals have a route of their own.)
-        if eri.layout == EriLayout::Df {
-            return None;
-        }
-        let (_, products) = z.search();
-        // S and T; fitted, S is the difference of two densities, and T takes the time of two (see `jk_df_direct.rs`).
-        let each = if eri.layout == EriLayout::DfDirect { 4.0 } else { 2.0 };
-        // On grids those of the states themselves are made on the fine one too.
-        let own = z.wanted.count * z.wanted.spins.each().len() * if z.wanted.method == Method::Cis { 1 } else { 2 };
-        let fine = if eri.layout == EriLayout::DfGrid { own as f64 } else { 0.0 };
-        let builds = z.channels * each * (products + fine);
-        // (That of a fitted build is C Cᵀ of as many columns as there are occupied orbitals.)
-        let nocc = z.nocc as usize;
-        let rank = if eri.layout == EriLayout::DfDirect { nocc } else { 2 * nocc };
-        let iterations = (eri.fine_builds as f64 * (products + fine) / fine.max(1.0)).round().max(1.0) as usize;
-        let density = Shape::Density { nbf: eri.nbf, nocc, rank, scf_iterations: iterations };
-        let given = [(Kind::Eri, Shape::Eri(eri.clone())), (Kind::Density, density)];
-        let jk = ctx.subplan(Kind::Jk, &given, builds as usize)?;
-        let serial = SECONDS_PER_FLOP * builds * 8.0 * z.nbf * z.nbf * z.nocc;
-        let matrices = (4.0 * z.channels
-            + 3.0 * z.channels * davidson::vectors(z.wanted.method, z.wanted.count) as f64 / 3.0)
-            * z.nbf
-            * z.nbf;
-        let own = Estimate {
-            time_s: crate::par::wall_time(serial, ctx.cores(), 0.6) + z.algebra(ctx.cores()),
-            memory_bytes: jk.memory_bytes + 8 * (z.held() + matrices) as u64,
-            disk_bytes: 0,
-        };
-        Some((jk.then(own), z.shape()))
+        estimate_builds(inputs, ctx)
     }
 
     fn run(&self, inputs: &[&Value], ctx: &mut RunCtx) -> Result<Value, String> {
@@ -389,21 +469,33 @@ impl Edge for ExcJk {
         let grid = matches!(eri, Value::Eri(Eri::DfGrid(_)));
         let given = (mol.molecule(), basis.basis(), &**r);
         let found = states(ctx, given, *wanted, grid, |ctx, space, spin, fine, b| {
-            let mut built = Vec::new();
-            for k in 0..b.ncols() {
-                let mut of = Vec::new();
-                for s in space.occupied() {
-                    let (x, co) = space.factors(b, k, s);
-                    let (j, k) = inner_jk(ctx, eri, &x, &co, Symmetry::Even, fine)?;
-                    let (_, antisymmetric) = inner_jk(ctx, eri, &x, &co, Symmetry::Odd, fine)?;
-                    of.push(Built { j, k, antisymmetric });
-                }
-                built.push(of);
-            }
-            Ok(space.collect(wanted.method, spin, &built))
+            by_builds(ctx, eri, space, (wanted.method, spin), fine, b)
         })?;
         Ok(found.finish(ctx))
     }
+}
+
+/// The products of `b` from the inner plan for J and K.
+pub(super) fn by_builds(
+    ctx: &mut RunCtx,
+    eri: &Value,
+    space: &Space,
+    (method, spin): (Method, Spin),
+    fine: bool,
+    b: &Mat<f64>,
+) -> Result<[Mat<f64>; 2], String> {
+    let mut built = Vec::new();
+    for k in 0..b.ncols() {
+        let mut of = Vec::new();
+        for s in space.occupied() {
+            let (x, co) = space.factors(b, k, s);
+            let (j, k) = inner_jk(ctx, eri, &x, &co, Symmetry::Even, fine)?;
+            let (_, antisymmetric) = inner_jk(ctx, eri, &x, &co, Symmetry::Odd, fine)?;
+            of.push(Built { j, k, antisymmetric });
+        }
+        built.push(of);
+    }
+    Ok(space.collect(method, spin, &built))
 }
 
 /// J and K of U Vᵀ + V Uᵀ or U Vᵀ − V Uᵀ from the inner plan for J and K; `fine`: on the fine grid, if there are two.
@@ -464,10 +556,8 @@ impl FittedWay {
     fn of(z: &Sizes, naux: usize, on_disk: bool, kept: u64, single: bool, cores: usize, memory: u64) -> FittedWay {
         let (n, no, nv, ch) = (z.nbf, z.nocc, z.empty, z.channels);
         let (nmo, naux, cores) = (no + nv, naux as f64, cores as f64);
-        let tdhf = z.wanted.method == Method::Tdhf;
-        let followed = (z.wanted.count + davidson::guards(z.wanted.count)) as f64;
-        // Vectors of an iteration.
-        let vectors = (if tdhf { 2.0 } else { 1.0 } * followed + 4.0).min(z.excitations());
+        let tdhf = z.method() == Method::Tdhf;
+        let vectors = z.together();
         let (iterations, products) = z.search();
         let small = products * 2.0 * nv * no * no * if tdhf { 3.0 } else { 1.0 };
         let results = vectors * nv * no * if tdhf { 4.0 } else { 2.0 };
@@ -705,6 +795,42 @@ pub(super) fn fitted<T: Real>(
     Ok([plus, minus])
 }
 
+/// The estimate of a task from its inputs: the task, Molecule, Basis, Scf, Eri.
+pub(super) fn estimate_fitted(inputs: &[&Shape], ctx: &mut PlanCtx) -> Option<(Estimate, Shape)> {
+    let [wanted, _, _, scf, eri @ Shape::Eri(e)] = inputs else { return None };
+    let z = Sizes::of(wanted, scf)?;
+    if e.layout != EriLayout::Df {
+        return None;
+    }
+    let read = match (e.disk_values, ctx.disk_speed()) {
+        (0, _) => 0.0,
+        (_, None) => return None,
+        (values, Some(speed)) => values as f64 * 8.0 * speed.read_s_per_byte,
+    };
+    let way = FittedWay::of(
+        &z,
+        e.aux,
+        e.disk_values > 0,
+        eri.bytes(),
+        z.single(ctx.accuracy()),
+        ctx.cores(),
+        ctx.memory_bytes(),
+    );
+    let wall = |serial: f64| crate::par::wall_time(serial, ctx.cores(), EFFICIENCY_FITTED);
+    let passes = if way.orbitals { 1.0 } else { z.search().0 };
+    let time = wall(SECONDS_PER_FLOP * (way.once + way.every)).max(passes * read);
+    let cost = Estimate { time_s: 1e-4 + time + z.algebra(ctx.cores()), memory_bytes: way.bytes, disk_bytes: 0 };
+    Some((cost, z.shape()))
+}
+
+/// Whether the fitted integrals `eri` are best taken over orbitals first, for this task.
+pub(super) fn over_orbitals(task: &Shape, scf: &Shape, eri: &Value, ctx: &RunCtx) -> bool {
+    let Value::Eri(Eri::Df(t)) = eri else { unreachable!("kept integrals") };
+    let z = Sizes::of(task, scf).expect("a solution");
+    let (kept, single) = (eri.shape().bytes(), z.single(ctx.accuracy()));
+    FittedWay::of(&z, t.naux, t.disk.is_some(), kept, single, ctx.cores(), ctx.memory_bytes()).orbitals
+}
+
 impl Edge for ExcDf {
     fn id(&self) -> &'static str {
         "hf.exc.df"
@@ -719,30 +845,7 @@ impl Edge for ExcDf {
     }
 
     fn estimate(&self, inputs: &[&Shape], ctx: &mut PlanCtx) -> Option<(Estimate, Shape)> {
-        let [wanted, _, _, scf, eri @ Shape::Eri(e)] = inputs else { return None };
-        let z = Sizes::of(wanted, scf)?;
-        if e.layout != EriLayout::Df {
-            return None;
-        }
-        let read = match (e.disk_values, ctx.disk_speed()) {
-            (0, _) => 0.0,
-            (_, None) => return None,
-            (values, Some(speed)) => values as f64 * 8.0 * speed.read_s_per_byte,
-        };
-        let way = FittedWay::of(
-            &z,
-            e.aux,
-            e.disk_values > 0,
-            eri.bytes(),
-            single(ctx.accuracy()),
-            ctx.cores(),
-            ctx.memory_bytes(),
-        );
-        let wall = |serial: f64| crate::par::wall_time(serial, ctx.cores(), EFFICIENCY_FITTED);
-        let passes = if way.orbitals { 1.0 } else { z.search().0 };
-        let time = wall(SECONDS_PER_FLOP * (way.once + way.every)).max(passes * read);
-        let cost = Estimate { time_s: 1e-4 + time + z.algebra(ctx.cores()), memory_bytes: way.bytes, disk_bytes: 0 };
-        Some((cost, z.shape()))
+        estimate_fitted(inputs, ctx)
     }
 
     fn run(&self, inputs: &[&Value], ctx: &mut RunCtx) -> Result<Value, String> {
@@ -750,15 +853,12 @@ impl Edge for ExcDf {
         else {
             unreachable!()
         };
-        let z = Sizes::of(&Shape::StatesWanted(*wanted), &scf.shape()).expect("a solution");
-        let kept = eri.shape().bytes();
-        let way =
-            FittedWay::of(&z, t.naux, t.disk.is_some(), kept, single(ctx.accuracy()), ctx.cores(), ctx.memory_bytes());
+        let orbitals = over_orbitals(&Shape::StatesWanted(*wanted), &scf.shape(), eri, ctx);
         let given = (mol.molecule(), basis.basis(), &**r);
         let found = if single(ctx.accuracy()) {
-            fitted_states::<f32>(ctx, t, given, *wanted, way.orbitals)?
+            fitted_states::<f32>(ctx, t, given, *wanted, orbitals)?
         } else {
-            fitted_states::<f64>(ctx, t, given, *wanted, way.orbitals)?
+            fitted_states::<f64>(ctx, t, given, *wanted, orbitals)?
         };
         Ok(found.finish(ctx))
     }
@@ -766,8 +866,8 @@ impl Edge for ExcDf {
 
 pub(super) const EFFICIENCY_FITTED: f64 = 0.6;
 
-/// Whether single precision, which costs half, is enough: rounding leaves relative errors of about 1e-6 in a product,
-/// well below the residuals asked for.
+/// Whether single precision, which costs half, is enough for states: rounding leaves relative errors of about 1e-6 in a
+/// product, well below the residuals asked for.
 pub(super) fn single(accuracy: Accuracy) -> bool {
     davidson::residual(accuracy) >= 1e-5
 }

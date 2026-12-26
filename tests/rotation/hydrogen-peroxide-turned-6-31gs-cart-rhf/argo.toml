@@ -1,0 +1,16 @@
+method = "rhf"
+basis = "6-31g*:cart"
+accuracy = "spectroscopic"
+
+[properties]
+optical_rotation = { wavelengths_nm = [400.0, 150.0], broadening_ev = 0.3 }
+
+[molecule]
+charge = 0
+multiplicity = 1
+xyz = """
+H   1.150000   1.000000   0.450000
+O   0.200000   0.900000   0.100000
+O   0.300000  -0.500000   0.000000
+H  -0.500000  -0.800000   0.600000
+"""

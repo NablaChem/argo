@@ -13,6 +13,7 @@ use crate::hf::ScfResult;
 use crate::hf::linalg::eigh;
 use crate::hf::{jk_df, mo_ints};
 use crate::input::Reference;
+use crate::integrals::Basis;
 use crate::papers::{Paper, used};
 use crate::planner::{Edge, Eri, EriLayout, Estimate, Kind, Model, PlanCtx, RunCtx, Shape, Value};
 
@@ -32,7 +33,7 @@ fn sizes(r: &ScfResult) -> Sizes {
 }
 
 /// A + B and A − B (the latter without its zero blocks between spins) for states of `spin`.
-fn matrices(r: &ScfResult, ints: &Integrals, spin: Spin) -> (Mat<f64>, Mat<f64>) {
+pub(super) fn matrices(r: &ScfResult, ints: &Integrals, spin: Spin) -> (Mat<f64>, Mat<f64>) {
     let sizes = sizes(r);
     let starts: Vec<usize> = sizes
         .iter()
@@ -160,6 +161,59 @@ pub struct Dense {
     pub fitting: bool,
 }
 
+/// The estimate of a task from its inputs: the task, Molecule, Basis, Scf and, for `fitting`, Eri.
+pub(super) fn estimate(fitting: bool, inputs: &[&Shape], ctx: &mut PlanCtx) -> Option<(Estimate, Shape)> {
+    let [
+        task,
+        _,
+        Shape::Basis { screened_pair_work: w, .. },
+        Shape::Scf { nbf, nmo, nocc, reference, model, .. },
+        eri @ ..,
+    ] = inputs
+    else {
+        return None;
+    };
+    if *model != if fitting { Model::Fitted } else { Model::Exact } {
+        return None;
+    }
+    let channels = if *reference == Reference::Restricted { 1.0 } else { 2.0 };
+    let (n, no, nv) = (*nbf as f64, *nocc as f64, (*nmo - *nocc) as f64);
+    let m = channels * nv * no;
+    let spins = if let Shape::StatesWanted(w) = task { w.spins.each().len() } else { 1 };
+    // Per spin: matrices, Cholesky factor, products and eigenvectors.
+    let solve = spins as f64 * EIGENVECTORS * m * m * m;
+    let (flops, ints, made) = match eri {
+        [] => {
+            // One pass over all quartets; the half-transformed integrals as rows and as a matrix.
+            let columns = channels * no * (nv + no);
+            let flops = channels * 2.0 * n * n * n * n * no + columns * 2.0 * n * n * (no + nv);
+            (flops, crate::integrals::SECONDS_PER_WORK2 * w * w, n * (n + 1.0) * columns)
+        }
+        [Shape::Eri(e)] if e.layout == EriLayout::Df => {
+            let naux = e.aux as f64;
+            let flops = naux * (channels * 4.0 * n * n * n + 2.0 * m * m + channels * 2.0 * (nv * no).powi(2));
+            (flops, 0.0, channels * naux * (n - no) * (n + no))
+        }
+        _ => return None,
+    };
+    let flop = |x: f64| crate::integrals::SECONDS_PER_FLOP * x;
+    // (ai|bj) and (ab|ij) next to what makes them, then to A ± B and the matrices of the solution.
+    let held = m * m + channels * (nv * no).powi(2);
+    let cost = Estimate {
+        time_s: 1e-4
+            + crate::par::wall_time(ints + flop(flops), ctx.cores(), 0.6)
+            + crate::par::wall_time(flop(solve), ctx.cores(), EFFICIENCY_EIGENVECTORS),
+        memory_bytes: 8 * (made + held).max(held + 7.0 * m * m) as u64,
+        disk_bytes: 0,
+    };
+    let shape = match task {
+        Shape::StatesWanted(w) => Shape::Property { numbers: w.count * spins * 2 * m as usize, model: *model },
+        Shape::Light(wavelengths) => super::dynamic::shape(m, m, *wavelengths, *model),
+        _ => return None,
+    };
+    Some((cost, shape))
+}
+
 impl Edge for Dense {
     fn id(&self) -> &'static str {
         if self.fitting { "hf.exc.dense.df" } else { "hf.exc.dense" }
@@ -176,63 +230,26 @@ impl Edge for Dense {
     }
 
     fn estimate(&self, inputs: &[&Shape], ctx: &mut PlanCtx) -> Option<(Estimate, Shape)> {
-        let [
-            Shape::StatesWanted(wanted),
-            _,
-            Shape::Basis { screened_pair_work: w, .. },
-            Shape::Scf { nbf, nmo, nocc, reference, model, .. },
-            eri @ ..,
-        ] = inputs
-        else {
-            return None;
-        };
-        if *model != if self.fitting { Model::Fitted } else { Model::Exact } {
-            return None;
-        }
-        let channels = if *reference == Reference::Restricted { 1.0 } else { 2.0 };
-        let (n, no, nv) = (*nbf as f64, *nocc as f64, (*nmo - *nocc) as f64);
-        let m = channels * nv * no;
-        // Per spin: matrices, Cholesky factor, products and eigenvectors.
-        let solve = wanted.spins.each().len() as f64 * EIGENVECTORS * m * m * m;
-        let (flops, ints, made) = match eri {
-            [] => {
-                // One pass over all quartets; the half-transformed integrals as rows and as a matrix.
-                let columns = channels * no * (nv + no);
-                let flops = channels * 2.0 * n * n * n * n * no + columns * 2.0 * n * n * (no + nv);
-                (flops, crate::integrals::SECONDS_PER_WORK2 * w * w, n * (n + 1.0) * columns)
-            }
-            [Shape::Eri(e)] if e.layout == EriLayout::Df => {
-                let naux = e.aux as f64;
-                let flops = naux * (channels * 4.0 * n * n * n + 2.0 * m * m + channels * 2.0 * (nv * no).powi(2));
-                (flops, 0.0, channels * naux * (n - no) * (n + no))
-            }
-            _ => return None,
-        };
-        let flop = |x: f64| crate::integrals::SECONDS_PER_FLOP * x;
-        // (ai|bj) and (ab|ij) next to what makes them, then to A ± B and the matrices of the solution.
-        let held = m * m + channels * (nv * no).powi(2);
-        let cost = Estimate {
-            time_s: 1e-4
-                + crate::par::wall_time(ints + flop(flops), ctx.cores(), 0.6)
-                + crate::par::wall_time(flop(solve), ctx.cores(), EFFICIENCY_EIGENVECTORS),
-            memory_bytes: 8 * (made + held).max(held + 7.0 * m * m) as u64,
-            disk_bytes: 0,
-        };
-        let numbers = wanted.count * wanted.spins.each().len() * 2 * m as usize;
-        Some((cost, Shape::Property { numbers, model: *model }))
+        estimate(self.fitting, inputs, ctx)
     }
 
     fn run(&self, inputs: &[&Value], ctx: &mut RunCtx) -> Result<Value, String> {
         let [Value::StatesWanted(wanted), mol, basis, Value::Scf(r), eri @ ..] = inputs else { unreachable!() };
-        let (mol, basis, channels) = (mol.molecule(), basis.basis(), r.channels());
-        let t = std::time::Instant::now();
-        let ints = match eri {
-            [Value::Eri(Eri::Df(t))] => fitted(&jk_df::orbital_integrals(t, &channels)?, t.naux, &sizes(r)),
-            _ => mo_ints::excitations(basis, &channels),
-        };
-        ctx.progress(&format!("  MO integrals {:.2} s", t.elapsed().as_secs_f64()));
+        let (mol, basis) = (mol.molecule(), basis.basis());
+        let ints = integrals(ctx, basis, r, eri)?;
         Ok(states(r, &ints, &Moments::new(mol, basis, r), *wanted)?.finish(ctx))
     }
+}
+
+/// The integrals over orbitals: from the fitted ones `eri`, or exact.
+pub(super) fn integrals(ctx: &mut RunCtx, basis: &Basis, r: &ScfResult, eri: &[&Value]) -> Result<Integrals, String> {
+    let (t, channels) = (std::time::Instant::now(), r.channels());
+    let ints = match eri {
+        [Value::Eri(Eri::Df(t))] => fitted(&jk_df::orbital_integrals(t, &channels)?, t.naux, &sizes(r)),
+        _ => mo_ints::excitations(basis, &channels),
+    };
+    ctx.progress(&format!("  MO integrals {:.2} s", t.elapsed().as_secs_f64()));
+    Ok(ints)
 }
 
 /// Operations of the eigenvectors and the products around them, per M³.

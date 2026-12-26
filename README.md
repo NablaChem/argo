@@ -135,6 +135,19 @@ Argo checks that it is a minimum and leaves saddle points. The method and its so
 With `[excited_states]`, `state = 2` optimizes the second excited state instead, counted from the lowest at the start geometry. Argo
 follows its kind of excitation when states cross, and says which number it has at the end.
 
+## Optical rotation and circular dichroism
+
+`optical_rotation = true` under `[properties]` gives both over the visible, for Hartree-Fock over London orbitals: they do not
+depend on where the molecule is. Wavelengths and the width of the absorption lines can be chosen:
+
+```toml
+[properties]
+optical_rotation = { range_nm = [200, 400, 2], broadening_ev = 0.15 }   # or wavelengths_nm = [589.3, 365]
+```
+
+All wavelengths come from one calculation; more of them cost little. Use a basis set with diffuse functions, such as
+`aug-cc-pvdz`.
+
 ## The plan
 
 `target/release/argo plan water.toml` prints every algorithm argo considered, with its estimated

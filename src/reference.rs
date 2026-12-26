@@ -134,6 +134,10 @@ pub fn tolerance(property: &str, reference: f64) -> f64 {
         "polarizability_df" => 1e-4,
         "hyperpolarizability" => 1e-3,
         "hyperpolarizability_df" => 1e-2,
+        // Linear in the residual of the SCF, which a resonance magnifies like the response itself: times the largest
+        // element at the wavelength.
+        "beta" | "beta_imag" | "tensor" | "tensor_imag" => 1e-5,
+        "beta_df" | "beta_imag_df" | "tensor_df" | "tensor_imag_df" => 3e-4,
         "raman_activity" => 1e-1,
         "raman_activity_df" => 5e-1,
         "symmetry_number" => 0.0,
@@ -169,6 +173,11 @@ impl Report {
 
     /// Compare argo's `value` of `property` with every code that computed it.
     pub fn compare(&mut self, case: &Case, property: &str, value: f64) {
+        self.compare_scaled(case, property, value, 1.0);
+    }
+
+    /// The same with `scale` times the tolerance.
+    pub fn compare_scaled(&mut self, case: &Case, property: &str, value: f64, scale: f64) {
         let Some(refs) = case.values.get(property) else {
             self.failures.push(format!("{}: no reference for {property}", case.name));
             return;
@@ -177,7 +186,7 @@ impl Report {
         let mut row = json!({ "case": case.name, "property": property, "argo": value });
         for (code, &r) in refs {
             row[code] = r.into();
-            let tol = tolerance(property, r);
+            let tol = scale * tolerance(property, r);
             if (value - r).abs() > tol {
                 self.failures.push(format!(
                     "{}: {property} = {value:.12} vs {code} {r:.12} (diff {:.1e}, tolerance {tol:.0e})",
@@ -210,6 +219,7 @@ mod tests {
         ("hf", &["pyscf", "psi4"]),
         ("scf", &["pyscf"]),
         ("prop", &["pyscf", "psi4"]),
+        ("rotation", &["pyscf"]),
     ];
 
     /// The case directories hold small text files only: an argo input, and per reference code a

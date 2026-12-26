@@ -56,6 +56,13 @@ papers! {
     FurcheAhlrichs2002 = "10.1063/1.1508368", "gradients of excited states";
     ZhouParker2024 = "10.1021/acs.jctc.4c00577", "trial vectors and corrections from a minimal auxiliary basis";
 
+    // Magnetic fields and optical activity.
+    London1937 = "10.1051/jphysrad:01937008010039700", "orbitals with the phase of a magnetic field";
+    Ditchfield1974 = "10.1080/00268977400100711", "integrals and first-order equations over London orbitals";
+    Rosenfeld1929 = "10.1007/bf01342393", "optical rotation from electric and magnetic transition moments";
+    Cheeseman2000 = "10.1021/jp993424s", "optical rotation of Hartree-Fock over London orbitals, without an origin";
+    Norman2001 = "10.1063/1.1415081", "damped response: finite at resonance, with absorption as its imaginary part";
+
     // Convergence of the SCF.
     Pulay1980 = "10.1016/0009-2614(80)80396-4", "DIIS";
     Pulay1982 = "10.1002/jcc.540030413", "DIIS on the commutator of Fock and density matrix";

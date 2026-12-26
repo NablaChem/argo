@@ -28,10 +28,12 @@
 //! | `hf.exc.df`       | fitted, the kept ones of the SCF | products with trial vectors | `iterative.rs` |
 //! | `hf.exc.jk`       | those of any J/K build | products with trial vectors | `iterative.rs` |
 //!
-//! Their gradients are in `gradient.rs`.
+//! Their gradients are in `gradient.rs`. The response to light of a given frequency has the same equations with a right
+//! side, and the same five routes: `dynamic.rs`.
 
 pub mod davidson;
 pub mod dense;
+pub mod dynamic;
 pub mod follow;
 pub mod gradient;
 pub mod iterative;

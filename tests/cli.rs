@@ -248,7 +248,8 @@ const EVERY_PROPERTY: &str = "[properties]\nenergy = true\nforces = true\nhessia
      dipole = true\nquadrupole = true\natomic_charges = { mulliken = true, hirshfeld = true }\n\
      bond_orders = { mayer = true, wiberg = true }\nir_frequencies = true\nir_spectrum.harmonic = true\n\
      raman_spectrum = true\nthermochemistry = true\npolarizability.static = true\nhyperpolarizability = true\n\
-     electrostatic_potential = { points = [[0, 0, 3], [1, 2, 3]] }\nelectric_field_gradients = true";
+     electrostatic_potential = { points = [[0, 0, 3], [1, 2, 3]] }\nelectric_field_gradients = true\n\
+     optical_rotation = true";
 
 /// Every declared field and array is written by a calculation it applies to, and nothing else is.
 #[test]

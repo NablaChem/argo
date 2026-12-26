@@ -77,7 +77,7 @@ impl Pair {
         Pair::of(sa, &unit, a, usize::MAX)
     }
 
-    fn of(sa: &Shell, sb: &Shell, a: usize, b: usize) -> Pair {
+    pub(super) fn of(sa: &Shell, sb: &Shell, a: usize, b: usize) -> Pair {
         let ab: [f64; 3] = std::array::from_fn(|k| sa.center[k] - sb.center[k]);
         let r2 = ab[0] * ab[0] + ab[1] * ab[1] + ab[2] * ab[2];
         let mut prims = Vec::new();

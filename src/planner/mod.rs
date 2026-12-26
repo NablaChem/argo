@@ -72,6 +72,13 @@ pub enum Kind {
     Points,
     ElectrostaticPotential,
     FieldGradients,
+    /// The first-order equations of the orbitals in a uniform magnetic field, over London orbitals.
+    MagneticField,
+    /// Wavelengths of light, and the broadening of excitations (given).
+    Light,
+    /// The response of the orbitals to light's electric field.
+    DynamicResponse,
+    OpticalRotation,
 }
 
 /// Which energy an SCF solution, and every derivative of it, belongs to. Derivatives must
@@ -246,6 +253,18 @@ pub enum Shape {
         channels: usize,
         model: Model,
     },
+    MagneticField {
+        nbf: usize,
+        excitations: usize,
+        model: Model,
+    },
+    /// Wavelengths.
+    Light(usize),
+    /// Numbers kept.
+    DynamicResponse {
+        numbers: usize,
+        model: Model,
+    },
     FieldResponse {
         nbf: usize,
         nmo: usize,
@@ -284,6 +303,9 @@ impl Shape {
                 mat((5 * channels + 2) * nbf, *nbf) + mat(5 * channels * nbf, *nocc)
             }
             Shape::Points(points) => mat(3, *points),
+            Shape::Light(wavelengths) => mat(1, *wavelengths),
+            Shape::MagneticField { nbf, excitations, .. } => 3 * (mat(*nbf, *nbf) + mat(1, *excitations)),
+            Shape::DynamicResponse { numbers, .. } => (*numbers * 8) as u64,
             Shape::FieldResponse { nbf, nmo, nocc, channels, extent, .. } => {
                 let first = mat(3 * channels * nmo, *nocc);
                 let potentials = mat(3 * channels * nbf, *nbf);
@@ -315,6 +337,8 @@ impl Shape {
             | Shape::Hessian { model, .. }
             | Shape::FieldResponse { model, .. }
             | Shape::RelaxedState { model, .. }
+            | Shape::MagneticField { model, .. }
+            | Shape::DynamicResponse { model, .. }
             | Shape::Property { model, .. } => Some(*model),
             _ => None,
         }
@@ -379,6 +403,9 @@ pub enum Value {
     StatesWanted(crate::hf::excited::Wanted),
     Followed(crate::hf::excited::follow::Followed),
     RelaxedState(Box<crate::hf::excited::gradient::RelaxedState>),
+    Light(crate::prop::Light),
+    MagneticField(Box<crate::hf::magnetic::MagneticField>),
+    DynamicResponse(Box<crate::hf::excited::dynamic::DynamicResponse>),
 }
 
 impl Value {
@@ -421,6 +448,8 @@ impl Value {
             Value::Gradient { model, .. } | Value::Hessian { model, .. } | Value::Property(_, model) => Some(*model),
             Value::FieldResponse(r) => Some(r.model),
             Value::RelaxedState(r) => Some(r.model),
+            Value::MagneticField(r) => Some(r.model),
+            Value::DynamicResponse(r) => Some(r.model),
             _ => None,
         }
     }
@@ -523,8 +552,13 @@ impl Value {
             Value::Conditions(_) => Shape::Conditions,
             Value::StatesWanted(w) => Shape::StatesWanted(*w),
             Value::Points(p) => Shape::Points(p.len()),
+            Value::Light(l) => Shape::Light(l.wavelengths.len()),
             Value::Followed(_) => Shape::Followed,
-            Value::Property(..) | Value::FieldResponse(_) | Value::RelaxedState(_) => {
+            Value::Property(..)
+            | Value::FieldResponse(_)
+            | Value::RelaxedState(_)
+            | Value::MagneticField(_)
+            | Value::DynamicResponse(_) => {
                 unreachable!("no plan starts from a property")
             }
         }
@@ -591,6 +625,9 @@ impl Value {
             Value::Followed(_) => "Followed",
             Value::RelaxedState(_) => "RelaxedState",
             Value::Points(_) => "Points",
+            Value::Light(_) => "Light",
+            Value::MagneticField(_) => "MagneticField",
+            Value::DynamicResponse(_) => "DynamicResponse",
             Value::FieldResponse(_) => "FieldResponse",
         }
     }

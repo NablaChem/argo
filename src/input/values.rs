@@ -1,7 +1,7 @@
 //! The kinds of values in an input. A value that exists is valid.
 
 use super::field::{Field, NOT_YET, Reading, join, unknown};
-use super::syntax::{Conditions, PROPERTIES, Potential, Property};
+use super::syntax::{Conditions, PROPERTIES, Potential, Property, Rotation};
 use super::toml::{At, Node, Value};
 use super::{ANGSTROM_PER_BOHR, atomic_number, isotopes};
 
@@ -75,6 +75,30 @@ pub struct Positive(pub f64);
 value!(Positive, "a positive number", |node, _| {
     let positive = |x| if x > 0.0 { Ok(Positive(x)) } else { Err(format!("must be positive, not {x}")) };
     finite(node).map(|x| x.and_then(positive))
+});
+
+/// Wavelengths from one to another in equal steps.
+#[derive(Clone, Copy, Debug)]
+pub struct Range(pub [f64; 3]);
+
+/// Wavelengths of a range at most.
+const MOST: f64 = 10_000.0;
+
+value!(Range, "[from, to, step], positive numbers (nm)", |node, _| {
+    let Value::Array(items) = &node.value else { return None };
+    let numbers: Vec<f64> = items.iter().filter_map(finite).filter_map(Result::ok).collect();
+    let Ok([from, to, step]) = <[f64; 3]>::try_from(numbers) else {
+        return Some(Err("expected three numbers [from, to, step]".into()));
+    };
+    Some(if from <= 0.0 || step <= 0.0 {
+        Err("the wavelengths and the step must be positive".into())
+    } else if to < from {
+        Err(format!("the last wavelength, {to}, is below the first, {from}"))
+    } else if (to - from) / step >= MOST {
+        Err(format!("more than {MOST} wavelengths"))
+    } else {
+        Ok(Range([from, to, step]))
+    })
 });
 
 /// How many, at least one.
@@ -316,6 +340,24 @@ pub struct Requested {
     pub conditions: crate::prop::Conditions,
     /// Of the electrostatic potential (bohr).
     pub points: Vec<[f64; 3]>,
+    /// Of the optical rotation.
+    pub light: crate::prop::Light,
+}
+
+/// The light of the section `s`, or that of an optical rotation that says nothing.
+fn light(s: Rotation, node: &Node, key: &str, r: &mut Reading) -> Option<crate::prop::Light> {
+    use crate::prop::Light;
+    let broadening = s.broadening_ev.0;
+    let wavelengths = match (s.wavelengths_nm, s.range_nm) {
+        (Some(_), Some(_)) => return r.fail(node, key, "give wavelengths_nm or range_nm, not both"),
+        (Some(list), None) if list.is_empty() => {
+            return r.fail(node, &join(key, "wavelengths_nm"), "no wavelengths");
+        }
+        (Some(list), None) => list.iter().map(|l| l.0).collect(),
+        (None, Some(range)) => Light::range(range.0),
+        (None, None) => Light::default().wavelengths,
+    };
+    Some(Light { wavelengths, broadening })
 }
 
 impl<C> Field<C> for Requested {
@@ -324,6 +366,7 @@ impl<C> Field<C> for Requested {
             return r.wrong_type(node, key, &<Self as Field<C>>::expects());
         };
         let (mut found, mut conditions, mut points) = (Vec::new(), Default::default(), Vec::new());
+        let mut asked = crate::prop::Light::default();
         for e in &table.entries {
             let key = join(key, &e.key);
             let flavours: Vec<&'static Property> = PROPERTIES.iter().filter(|p| p.name == e.key).collect();
@@ -336,6 +379,13 @@ impl<C> Field<C> for Requested {
                 Value::Table(_) if e.key == "thermochemistry" => {
                     if let Some(c) = <Conditions as Field<Nothing>>::read(&e.node, &key, &Nothing, r) {
                         conditions = crate::prop::Conditions { temperature: c.temperature.0, pressure: c.pressure.0 };
+                        found.push(flavours[0]);
+                    }
+                }
+                Value::Table(_) if e.key == "optical_rotation" => {
+                    let read = <Rotation as Field<Nothing>>::read(&e.node, &key, &Nothing, r);
+                    if let Some(l) = read.and_then(|s| light(s, &e.node, &key, r)) {
+                        asked = l;
                         found.push(flavours[0]);
                     }
                 }
@@ -376,7 +426,7 @@ impl<C> Field<C> for Requested {
                 _ => r.problems.add(e.node.at, &key, TRUE),
             }
         }
-        Some(Requested { properties: found, conditions, points })
+        Some(Requested { properties: found, conditions, points, light: asked })
     }
 
     fn expects() -> String {

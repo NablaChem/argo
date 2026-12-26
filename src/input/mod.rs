@@ -54,6 +54,8 @@ pub struct Request {
     pub conditions: crate::prop::Conditions,
     /// Of the electrostatic potential (bohr).
     pub points: Vec<[f64; 3]>,
+    /// Of the optical rotation.
+    pub light: crate::prop::Light,
     pub excited: Option<Wanted>,
     /// Optimize the geometry first.
     pub geometry: Option<Geometry>,
@@ -79,6 +81,9 @@ impl Request {
         }
         if self.targets().contains(&Kind::ElectrostaticPotential) {
             given.push((Kind::Points, Value::Points(self.points.clone())));
+        }
+        if self.targets().contains(&Kind::OpticalRotation) {
+            given.push((Kind::Light, Value::Light(self.light.clone())));
         }
         given.extend(self.excited.map(|w| (Kind::StatesWanted, Value::StatesWanted(w))));
         Ok(given)
@@ -246,11 +251,21 @@ fn request(root: &toml::Node, input: syntax::Input, r: &mut Reading) -> Option<R
         return r.fail(node, "basis", e);
     }
 
-    let Requested { mut properties, conditions, points } = input.properties.0?;
+    let Requested { mut properties, conditions, points, light } = input.properties.0?;
     properties.retain(|p| p.name != PROPERTIES[0].name);
     properties.insert(0, &PROPERTIES[0]);
     let (method, geometry) = (input.method.0?.0, geometry.map_or(Some(None), |g| g.map(Some))?);
     let molecule = molecule.with_method(method).expect("the method is known");
+    if molecule.reference == Reference::RestrictedOpen
+        && properties.iter().any(|p| p.target == Some(Kind::OpticalRotation))
+    {
+        let toml::Value::Table(t) = &root.value else { unreachable!("the root is a table") };
+        let node = t.get("properties").expect("it was read");
+        let node =
+            if let toml::Value::Table(p) = &node.value { p.get("optical_rotation") } else { None }.unwrap_or(node);
+        let message = "not defined for restricted open shells (ROHF): use method \"uhf\"";
+        return r.fail(node, "properties.optical_rotation", message);
+    }
     let excited = match input.excited_states {
         Some(states) => {
             let toml::Value::Table(t) = &root.value else { unreachable!("the root is a table") };
@@ -283,6 +298,7 @@ fn request(root: &toml::Node, input: syntax::Input, r: &mut Reading) -> Option<R
         properties,
         conditions,
         points,
+        light,
         excited,
         geometry,
         molecule,

@@ -93,7 +93,7 @@ impl Edge for Measured {
 }
 
 /// Edges whose memory is tested: those with these outputs.
-const TESTED: [Kind; 7] = [
+const TESTED: [Kind; 10] = [
     Kind::Gradient,
     Kind::Hessian,
     Kind::Scf,
@@ -101,6 +101,9 @@ const TESTED: [Kind; 7] = [
     Kind::PolarizabilityDerivatives,
     Kind::RelaxedState,
     Kind::StateGradient,
+    Kind::MagneticField,
+    Kind::DynamicResponse,
+    Kind::OpticalRotation,
 ];
 
 /// Held by the test that runs.
@@ -278,6 +281,26 @@ fn no_state_gradient_route_takes_more_memory_than_planned() {
     ];
     let target = Kind::StateGradient;
     for edge in argo::edges().iter().filter(|e| [Kind::RelaxedState, target].contains(&e.output())) {
+        check(&[edge.id()], [target, edge.output()], &cases, &mut failures);
+    }
+    assert!(failures.is_empty(), "{} failures:\n{}", failures.len(), failures.join("\n"));
+}
+
+/// The magnetic field, the response to light over the visible, and what is made of them.
+#[test]
+#[cfg_attr(not(feature = "slow-tests"), ignore = "slow")]
+fn no_optical_rotation_route_takes_more_memory_than_planned() {
+    let _alone = ALONE.lock().unwrap_or_else(|e| e.into_inner());
+    let mut failures = Vec::new();
+    let with_light = |atoms: usize, method: &str, radical: bool| {
+        let mut r = alkane(atoms, "cc-pvdz", method, radical);
+        r.properties.extend(argo::input::PROPERTIES.iter().filter(|p| p.name == "optical_rotation"));
+        r
+    };
+    let cases = [("closed shell", with_light(4, "rhf", false)), ("open shell", with_light(3, "uhf", true))];
+    let target = Kind::OpticalRotation;
+    let kinds = [Kind::MagneticField, Kind::DynamicResponse, target];
+    for edge in argo::edges().iter().filter(|e| kinds.contains(&e.output())) {
         check(&[edge.id()], [target, edge.output()], &cases, &mut failures);
     }
     assert!(failures.is_empty(), "{} failures:\n{}", failures.len(), failures.join("\n"));
