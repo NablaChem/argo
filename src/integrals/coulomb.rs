@@ -21,6 +21,8 @@ use super::lanes::{LANES, Lanes, NMAX, Real, V, boys};
 use super::recur::{Recurrence, index, ncart, ncum, recurrence, sph_rows, tables};
 use super::{Basis, PairInfo};
 
+pub mod sites;
+
 /// Highest angular momentum of a basis function: [p|q] then needs R up to 4 times this, which the
 /// tables of `recur.rs` hold.
 pub const LMAX: usize = 4;
@@ -307,69 +309,10 @@ impl Coulomb {
         (herm, parts.into_iter().map(|p| p.1).collect())
     }
 
-    /// ∫ ρ(r') / |r' − C| at every point C of the density of `d`, or with `N` = 6 its second derivatives with
-    /// respect to C (xx, xy, xz, yy, yz, zz). What is left out stays below about `threshold`.
+    /// ∫ ρ(r') / |r' − C| at every point C of the density of `d`, or its derivatives with respect to C: see
+    /// [`Coulomb::at_sites`].
     pub fn at_points<const N: usize>(&self, d: &faer::Mat<f64>, points: &[[f64; 3]], threshold: f64) -> Vec<[f64; N]> {
-        used(&[Paper::McMurchieDavidson1978]);
-        const { assert!(N == 1 || N == 6) };
-        let order = if N == 6 { 2 } else { 0 };
-        let (mut herm, _) = self.density(d);
-        // [p|C] = 2π/p R_p(p, P − C), the pairs' k has √2 π^{5/4}/p.
-        let factor = std::f64::consts::SQRT_2 * std::f64::consts::PI.powf(-0.25);
-        herm.as_flattened_mut().iter_mut().for_each(|h| *h *= factor);
-        let level = &tables().level;
-        // Per class: its groups with the largest value they can add, those that matter.
-        let groups: usize = self.classes.iter().map(|c| c.p.len()).sum();
-        let cut = threshold / groups.max(1) as f64;
-        let matter: Vec<Vec<usize>> = (self.classes.iter())
-            .map(|c| {
-                let nh = c.functions();
-                let largest = |g: &usize| {
-                    // |R_t| is at most about (2p)^{|t|/2}, whatever the point.
-                    let of = |i: usize| -> f64 {
-                        let root = (2.0 * c.p[*g][i]).sqrt();
-                        let h = &herm[c.start + g * nh..][..nh];
-                        h.iter().enumerate().map(|(t, h)| h[i].abs() * root.powi(level[t] as i32 + order)).sum()
-                    };
-                    (0..LANES).map(of).sum::<f64>()
-                };
-                (0..c.p.len()).filter(|g| largest(g) > cut).collect()
-            })
-            .collect();
-        let components: [usize; N] = std::array::from_fn(|k| {
-            const PAIRS: [[usize; 3]; 6] = [[2, 0, 0], [1, 1, 0], [1, 0, 1], [0, 2, 0], [0, 1, 1], [0, 0, 2]];
-            if N == 1 { 0 } else { index(PAIRS[k]) }
-        });
-        // Places of R_{t + component}, per class.
-        let places: Vec<Vec<[usize; N]>> = (self.classes.iter())
-            .map(|c| {
-                let r = recurrence(c.l + order as usize);
-                let comp = &tables().comp;
-                let sum =
-                    |t: usize, k: usize| index(std::array::from_fn(|x| (comp[t][x] + comp[components[k]][x]) as usize));
-                (0..c.functions()).map(|t| std::array::from_fn(|k| r.at[sum(t, k)])).collect()
-            })
-            .collect();
-        crate::par::map(points.len(), |i| {
-            let mut total = [V::<f64>::default(); N];
-            let mut r: Vec<V<f64>> = Vec::new();
-            for ((c, matter), places) in self.classes.iter().zip(&matter).zip(&places) {
-                let rec = recurrence(c.l + order as usize);
-                r.resize(r.len().max(rec.size), V::default());
-                let nh = c.functions();
-                for &g in matter {
-                    let x: [V<f64>; 3] = std::array::from_fn(|k| V::from_fn(|l| c.center[k][g][l] - points[i][k]));
-                    hermite(rec, V::of(&c.p[g]), V::splat(1.0), &x, &mut r);
-                    for (h, at) in herm[c.start + g * nh..][..nh].iter().zip(places) {
-                        let h = V::of(h);
-                        for (total, &at) in total.iter_mut().zip(at) {
-                            *total = h.fma(r[at], *total);
-                        }
-                    }
-                }
-            }
-            total.map(|t| t.0.iter().sum())
-        })
+        self.at_sites(&[d], sites::Sites { at: points, zeta: None }, threshold).pop().expect("one density")
     }
 
     /// J from the potentials V of the Hermite functions.
