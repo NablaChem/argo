@@ -121,11 +121,11 @@ H D
 """,
 }
 METHOD = 'uhf'
-WANTED = ['dipole', 'quadrupole', 'atomic_charges.mulliken', 'bond_orders.mayer', 'bond_orders.wiberg', 'ir_frequencies', 'ir_spectrum.harmonic']
+WANTED = ['dipole', 'quadrupole', 'atomic_charges.hirshfeld', 'atomic_charges.mulliken', 'bond_orders.mayer', 'bond_orders.wiberg', 'ir_frequencies', 'ir_spectrum.harmonic', 'polarizability.static', 'hyperpolarizability', 'raman_spectrum', 'electrostatic_potential', 'electric_field_gradients']
 MASSES = np.array([14.00307400443, 1.00782503223, 1.00782503223])
 # Step of the finite differences (bohr), and of those in the field (atomic units).
 STEP = 1e-3
-FIELD = 4e-3
+FIELD = 1e-3
 
 basis = {symbol: gto.basis.parse(text) for symbol, text in BASIS.items()}
 aux = {symbol: gto.basis.parse(text) for symbol, text in AUX.items()}
@@ -304,7 +304,7 @@ def density_properties(mf):
         show_all("hirshfeld", Z - share @ (w * rho(mol, dm)))
     if "electrostatic_potential" in WANTED:
         v = []
-        for c in np.array([]):
+        for c in np.array([[0.0, 0.0, 5.669178373877311], [2.8345891869386555, -1.8897261246257702, 0.9448630623128851], [0.7558904498503082, 0.18897261246257704, 0.566917837387731]]):
             with mol.with_rinv_origin(c):
                 v.append(np.sum(Z / np.linalg.norm(R - c, axis=1)) - np.sum(mol.intor("int1e_rinv") * dm))
         show_all("potential", v)

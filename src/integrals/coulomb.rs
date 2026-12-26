@@ -25,6 +25,9 @@ use super::{Basis, PairInfo};
 /// tables of `recur.rs` hold.
 pub const LMAX: usize = 4;
 
+/// Seconds per unit of screened pair work for the potential at a point, single core.
+pub const SECONDS_PER_POINT: f64 = 2.4e-9;
+
 /// Contributions to J below this times the threshold are left out: many of them add up.
 const SCREEN: f64 = 0.1;
 
@@ -304,6 +307,71 @@ impl Coulomb {
         (herm, parts.into_iter().map(|p| p.1).collect())
     }
 
+    /// ∫ ρ(r') / |r' − C| at every point C of the density of `d`, or with `N` = 6 its second derivatives with
+    /// respect to C (xx, xy, xz, yy, yz, zz). What is left out stays below about `threshold`.
+    pub fn at_points<const N: usize>(&self, d: &faer::Mat<f64>, points: &[[f64; 3]], threshold: f64) -> Vec<[f64; N]> {
+        used(&[Paper::McMurchieDavidson1978]);
+        const { assert!(N == 1 || N == 6) };
+        let order = if N == 6 { 2 } else { 0 };
+        let (mut herm, _) = self.density(d);
+        // [p|C] = 2π/p R_p(p, P − C), the pairs' k has √2 π^{5/4}/p.
+        let factor = std::f64::consts::SQRT_2 * std::f64::consts::PI.powf(-0.25);
+        herm.as_flattened_mut().iter_mut().for_each(|h| *h *= factor);
+        let level = &tables().level;
+        // Per class: its groups with the largest value they can add, those that matter.
+        let groups: usize = self.classes.iter().map(|c| c.p.len()).sum();
+        let cut = threshold / groups.max(1) as f64;
+        let matter: Vec<Vec<usize>> = (self.classes.iter())
+            .map(|c| {
+                let nh = c.functions();
+                let largest = |g: &usize| {
+                    // |R_t| is at most about (2p)^{|t|/2}, whatever the point.
+                    let of = |i: usize| -> f64 {
+                        let root = (2.0 * c.p[*g][i]).sqrt();
+                        let h = &herm[c.start + g * nh..][..nh];
+                        h.iter().enumerate().map(|(t, h)| h[i].abs() * root.powi(level[t] as i32 + order)).sum()
+                    };
+                    (0..LANES).map(of).sum::<f64>()
+                };
+                (0..c.p.len()).filter(|g| largest(g) > cut).collect()
+            })
+            .collect();
+        let components: [usize; N] = std::array::from_fn(|k| {
+            const PAIRS: [[usize; 3]; 6] = [[2, 0, 0], [1, 1, 0], [1, 0, 1], [0, 2, 0], [0, 1, 1], [0, 0, 2]];
+            if N == 1 { 0 } else { index(PAIRS[k]) }
+        });
+        // Places of R_{t + component}, per class.
+        let places: Vec<Vec<[usize; N]>> = (self.classes.iter())
+            .map(|c| {
+                let r = recurrence(c.l + order as usize);
+                let comp = &tables().comp;
+                let sum =
+                    |t: usize, k: usize| index(std::array::from_fn(|x| (comp[t][x] + comp[components[k]][x]) as usize));
+                (0..c.functions()).map(|t| std::array::from_fn(|k| r.at[sum(t, k)])).collect()
+            })
+            .collect();
+        crate::par::map(points.len(), |i| {
+            let mut total = [V::<f64>::default(); N];
+            let mut r: Vec<V<f64>> = Vec::new();
+            for ((c, matter), places) in self.classes.iter().zip(&matter).zip(&places) {
+                let rec = recurrence(c.l + order as usize);
+                r.resize(r.len().max(rec.size), V::default());
+                let nh = c.functions();
+                for &g in matter {
+                    let x: [V<f64>; 3] = std::array::from_fn(|k| V::from_fn(|l| c.center[k][g][l] - points[i][k]));
+                    hermite(rec, V::of(&c.p[g]), V::splat(1.0), &x, &mut r);
+                    for (h, at) in herm[c.start + g * nh..][..nh].iter().zip(places) {
+                        let h = V::of(h);
+                        for (total, &at) in total.iter_mut().zip(at) {
+                            *total = h.fma(r[at], *total);
+                        }
+                    }
+                }
+            }
+            total.map(|t| t.0.iter().sum())
+        })
+    }
+
     /// J from the potentials V of the Hermite functions.
     fn matrix(&self, v: &[Lanes]) -> faer::Mat<f64> {
         let blocks = crate::par::map(self.pairs.len(), |i| {
@@ -431,6 +499,47 @@ fn odd(c: usize) -> bool {
     tables().level[c] % 2 == 1
 }
 
+/// `scale` times R_e = ∂^e F_0(α X²) for all |e| ≤ l of `rec`, at `rec.at[e]` of `r`.
+#[inline(always)]
+fn hermite<T: Real>(rec: &Recurrence, alpha: V<T>, mut scale: V<T>, x: &[V<T>; 3], r: &mut [V<T>]) {
+    let l = rec.l;
+    let t = alpha * x[2].fma(x[2], x[1].fma(x[1], x[0] * x[0]));
+    let mut f = [V::<T>::default(); 4 * LMAX + 1];
+    if l <= NMAX {
+        boys(l, T::table(l), t, T::of(1.0), &mut f);
+    } else {
+        let mut one = [0.0; 4 * LMAX + 1];
+        for i in 0..LANES {
+            boys_one(l, t.0[i].f64(), &mut one);
+            for (f, o) in f[..=l].iter_mut().zip(&one) {
+                f.0[i] = T::of(*o);
+            }
+        }
+    }
+    // R^(n)_0 = (−2α)^n F_n(α R²).
+    let step = alpha * V::splat(T::of(-2.0));
+    for (r, f) in r[..=l].iter_mut().zip(&f) {
+        *r = *f * scale;
+        scale = scale * step;
+    }
+    // R^(n)_{e+1_i} = X_i R^(n+1)_e + e_i R^(n+1)_{e−1_i}.
+    for s in &rec.steps {
+        let (done, rest) = r.split_at_mut(s.to);
+        let from = &done[s.from + 1..][..s.orders];
+        let x = x[s.axis];
+        if s.count == 0.0 {
+            for (o, v) in rest[..s.orders].iter_mut().zip(from) {
+                *o = x * *v;
+            }
+        } else {
+            let c = V::splat(T::of(s.count));
+            for ((o, v), low) in rest[..s.orders].iter_mut().zip(from).zip(&done[s.low + 1..]) {
+                *o = x.fma(*v, c * *low);
+            }
+        }
+    }
+}
+
 impl<T: Real> Part<T> {
     fn start(&mut self, d: &[Lanes], lane: usize) {
         self.d.clear();
@@ -449,49 +558,14 @@ impl<T: Real> Part<T> {
     /// theirs.
     #[inline(never)]
     fn add(&mut self, rec: &Recurrence, sums: &[u32], bra: &Bra, ket: &Ket, d: &[Lanes], back: Option<&mut [Lanes]>) {
-        let l = rec.l;
         // In double precision: centres may be close to each other and far from the origin.
         let x: [V<T>; 3] = std::array::from_fn(|k| V::from_fn(|i| T::of(bra.x[k] - ket.x[k][i])));
         let sum: V<f64> = V::from_fn(|i| bra.p + ket.p[i]);
         let alpha: V<T> = V::from_fn(|i| T::of(bra.p * ket.p[i] / sum.0[i]));
-        let mut scale: V<T> = V::from_fn(|i| T::of(1.0 / sum.0[i].sqrt()));
-        let t = alpha * x[2].fma(x[2], x[1].fma(x[1], x[0] * x[0]));
-        let mut f = [V::<T>::default(); 4 * LMAX + 1];
-        if l <= NMAX {
-            boys(l, T::table(l), t, T::of(1.0), &mut f);
-        } else {
-            let mut one = [0.0; 4 * LMAX + 1];
-            for i in 0..LANES {
-                boys_one(l, t.0[i].f64(), &mut one);
-                for (f, o) in f[..=l].iter_mut().zip(&one) {
-                    f.0[i] = T::of(*o);
-                }
-            }
-        }
-        // R^(n)_0 = (−2α)^n F_n(α R²).
-        let step = alpha * V::splat(T::of(-2.0));
+        let scale: V<T> = V::from_fn(|i| T::of(1.0 / sum.0[i].sqrt()));
         self.r.resize(self.r.len().max(rec.size), V::default());
         let r = &mut self.r[..rec.size];
-        for (r, f) in r[..=l].iter_mut().zip(&f) {
-            *r = *f * scale;
-            scale = scale * step;
-        }
-        // R^(n)_{e+1_i} = X_i R^(n+1)_e + e_i R^(n+1)_{e−1_i}.
-        for s in &rec.steps {
-            let (done, rest) = r.split_at_mut(s.to);
-            let from = &done[s.from + 1..][..s.orders];
-            let x = x[s.axis];
-            if s.count == 0.0 {
-                for (o, v) in rest[..s.orders].iter_mut().zip(from) {
-                    *o = x * *v;
-                }
-            } else {
-                let c = V::splat(T::of(s.count));
-                for ((o, v), low) in rest[..s.orders].iter_mut().zip(from).zip(&done[s.low + 1..]) {
-                    *o = x.fma(*v, c * *low);
-                }
-            }
-        }
+        hermite(rec, alpha, scale, &x, r);
         // V_p = Σ_q (−1)^|q| R_{p+q} D_q and V_q = (−1)^|q| Σ_p R_{p+q} D_p.
         let t = tables();
         let na = self.d.len();

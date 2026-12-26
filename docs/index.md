@@ -137,22 +137,22 @@ Each is requested with `name = true`. Where there are several flavours, `name = 
 | `orbital_energies` | Energies of all orbitals. |  |
 | `dipole` | Dipole moment about the centre of the nuclear charge (matters for ions). |  |
 | `quadrupole` | Second moments of the charge about its nuclear centre, with their trace. |  |
-| `polarizability.static` | Polarizability at frequency zero. | default, not available yet |
+| `polarizability.static` | Polarizability at frequency zero. | default |
 | `polarizability.dynamic` | Polarizability at given wavelengths. | not available yet |
-| `hyperpolarizability` | First hyperpolarizability at frequency zero. | not available yet |
+| `hyperpolarizability` | First hyperpolarizability at frequency zero. |  |
 | `ir_frequencies` | Harmonic vibrational frequencies and normal modes. |  |
 | `ir_spectrum.harmonic` | Vibrational frequencies and infrared intensities. | default |
 | `ir_spectrum.anharmonic` | The same with anharmonic corrections. | not available yet |
-| `raman_spectrum` | Raman activities. | not available yet |
+| `raman_spectrum` | Raman activities and depolarization ratios of the harmonic frequencies. |  |
 | `thermochemistry` | Zero-point energy, enthalpy, entropy and free energy of the ideal gas. |  |
 | `nmr.shieldings` | NMR shieldings of all nuclei. | default, not available yet |
 | `nmr.couplings` | Spin-spin couplings of all nuclei. | not available yet |
-| `atomic_charges.hirshfeld` | Hirshfeld charges. | default, not available yet |
+| `atomic_charges.hirshfeld` | Hirshfeld charges. | default |
 | `atomic_charges.mulliken` | Mulliken charges. |  |
 | `bond_orders.mayer` | Mayer bond orders. | default |
 | `bond_orders.wiberg` | Wiberg bond orders, over symmetrically orthogonalized functions. |  |
-| `electrostatic_potential` | Electrostatic potential at given points. | not available yet |
-| `electric_field_gradients` | Electric field gradients at all nuclei. | not available yet |
+| `electrostatic_potential` | Electrostatic potential at given points (a table, see below). |  |
+| `electric_field_gradients` | Electric field gradients at all nuclei, without their trace. |  |
 | `magnetizability` | Magnetizability. | not available yet |
 
 `thermochemistry` can take a table in place of `true`:
@@ -163,6 +163,14 @@ Each is requested with `name = true`. Where there are several flavours, `name = 
 |---|---|---|---|
 | `temperature` | a positive number | `298.15` | The temperature (K). |
 | `pressure` | a positive number | `1` | The pressure (atm). |
+
+`electrostatic_potential` needs a table in place of `true`:
+
+### `[properties.electrostatic_potential]`
+
+| Field | Value | Default | Meaning |
+|---|---|---|---|
+| `points` | a list of [x, y, z] (Å), or a file with a line 'x y z' (Å) for each | required | The points. |
 
 ### Not available yet
 
@@ -245,6 +253,12 @@ unzip -p water.npz events.jsonl | jq .message
 | `properties.quadrupole.value[][]` | e·bohr² | Σ q r r of all charges, with its trace; rows and columns x, y, z |
 | `properties.quadrupole.unit` |  | unit of the value |
 | `properties.quadrupole.origin[]` | Å | what it refers to: the centre of the nuclear charge |
+| `properties.atomic_charges.hirshfeld.array` |  | name of the array |
+| `properties.atomic_charges.hirshfeld.unit` |  | unit of the array |
+| `properties.electrostatic_potential.array` |  | name of the array |
+| `properties.electrostatic_potential.unit` |  | unit of the array |
+| `properties.electric_field_gradients.array` |  | name of the array |
+| `properties.electric_field_gradients.unit` |  | unit of the array |
 | `properties.atomic_charges.mulliken.array` |  | name of the array |
 | `properties.atomic_charges.mulliken.unit` |  | unit of the array |
 | `properties.bond_orders.mayer.array` |  | name of the array |
@@ -265,6 +279,13 @@ unzip -p water.npz events.jsonl | jq .message
 | `properties.thermochemistry.free_energy` | hartree | Gibbs energy, enthalpy − T · entropy |
 | `properties.thermochemistry.entropy` | hartree/K | of translation, rotation, vibrations and the spin |
 | `properties.thermochemistry.heat_capacity` | hartree/K | at constant volume |
+| `properties.polarizability.static.value[][]` |  | ∂μ/∂F, rows and columns x, y, z |
+| `properties.polarizability.static.isotropic` |  | a third of its trace |
+| `properties.polarizability.static.unit` |  | unit of these |
+| `properties.hyperpolarizability.value[][][]` |  | ∂²μ/∂F∂F of a static field, each index x, y, z: the dipole's first |
+| `properties.hyperpolarizability.unit` |  | unit of it |
+| `properties.raman_spectrum.array` |  | name of the array |
+| `properties.raman_spectrum.unit` |  | unit of the array |
 | `optimization.target` |  | as asked for |
 | `optimization.convergence` |  | as asked for, or the default |
 | `optimization.geometries` |  | geometries computed so far, without those of the check |
@@ -300,7 +321,12 @@ unzip -p water.npz events.jsonl | jq .message
 | `mayer_bond_orders` | atoms, atoms |  | Mayer bond orders; 0 on the diagonal |
 | `wiberg_bond_orders` | atoms, atoms |  | Wiberg bond orders; 0 on the diagonal |
 | `ir_frequencies` | modes | cm⁻¹ | harmonic frequencies, ascending; imaginary ones as negative numbers |
+| `hirshfeld_charges` | atoms | e | Hirshfeld charges |
+| `electrostatic_potential` | points | hartree/e | electrostatic potential at the points asked for, in their order |
+| `electric_field_gradients` | atoms, 3, 3 | hartree/(e·bohr²) | second derivatives of the electrostatic potential at the nuclei, each without its own part and the trace |
 | `ir_intensities` | modes | km/mol | integrated infrared absorption of each of `ir_frequencies` |
+| `raman_activities` | modes | Å⁴/dalton | Raman activity of each of `ir_frequencies`, 45 a′² + 7 γ′² of the static polarizability |
+| `depolarization_ratios` | modes |  | 3 γ′² / (45 a′² + 4 γ′²), for linearly polarized light |
 | `normal_modes` | modes, atoms, 3 |  | displacements of the atoms in each mode, x, y, z; each normalized to 1 |
 | `reduced_masses` | modes | dalton | of the normal modes |
 | `atomic_numbers` | atoms |  | the elements, with [optimize] |

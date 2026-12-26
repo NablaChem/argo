@@ -245,7 +245,10 @@ fn paths(at: &str, value: &Json, out: &mut BTreeSet<String>) {
 
 const WATER: &str = "O 0 0.05 0.10\nH 0 0.85 -0.45\nH 0.05 -0.70 -0.50";
 const EVERY_PROPERTY: &str = "[properties]\nenergy = true\nforces = true\nhessian = true\norbital_energies = true\n\
-     dipole = true\nir_frequencies = true\nir_spectrum.harmonic = true\nthermochemistry = true\nquadrupole = true\natomic_charges.mulliken = true\nbond_orders = { mayer = true, wiberg = true }";
+     dipole = true\nquadrupole = true\natomic_charges = { mulliken = true, hirshfeld = true }\n\
+     bond_orders = { mayer = true, wiberg = true }\nir_frequencies = true\nir_spectrum.harmonic = true\n\
+     raman_spectrum = true\nthermochemistry = true\npolarizability.static = true\nhyperpolarizability = true\n\
+     electrostatic_potential = { points = [[0, 0, 3], [1, 2, 3]] }\nelectric_field_gradients = true";
 
 /// Every declared field and array is written by a calculation it applies to, and nothing else is.
 #[test]

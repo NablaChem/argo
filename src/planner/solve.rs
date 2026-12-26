@@ -6,6 +6,7 @@
 //! same interface.
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::fmt;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -151,6 +152,8 @@ pub struct Planner<'a> {
     forced: Vec<&'static str>,
     /// When set, every cost estimate made while solving is recorded here.
     pub(super) trace: Mutex<Option<Vec<Trace>>>,
+    /// Inner plans found in the current search, by where and from what they were asked for (see [`Planner::inner`]).
+    inner: Mutex<HashMap<String, Option<Plan>>>,
     /// Wall time of every step run, by path of edge ids (see [`Planner::timings`]).
     pub(super) timings: Mutex<Vec<(Vec<&'static str>, f64)>>,
 }
@@ -225,10 +228,32 @@ impl PlanCtx<'_, '_> {
     /// Cheapest way to produce `target` from `given`, repeated `repetitions` times (e.g. once per
     /// SCF iteration). The chosen inner plan is kept with the calling step.
     pub fn subplan(&mut self, target: Kind, given: &[(Kind, Shape)], repetitions: usize) -> Option<Estimate> {
+        self.subplan_with(None, target, given, repetitions)
+    }
+
+    /// [`Self::subplan`] of plans of the energy model `model` only: for steps that start from geometries or
+    /// integrals and so could be of another one than the caller's inputs.
+    pub fn subplan_of(
+        &mut self,
+        model: Model,
+        target: Kind,
+        given: &[(Kind, Shape)],
+        repetitions: usize,
+    ) -> Option<Estimate> {
+        self.subplan_with(Some(model), target, given, repetitions)
+    }
+
+    fn subplan_with(
+        &mut self,
+        model: Option<Model>,
+        target: Kind,
+        given: &[(Kind, Shape)],
+        repetitions: usize,
+    ) -> Option<Estimate> {
         let owner = &self.planner.edges[self.owner];
         assert!(owner.inner().contains(&target), "edge {} plans undeclared inner kind {target:?}", owner.id());
-        let context = Context { owner: owner.id(), inputs: owner.inputs(), via: self.via.clone() };
-        let plan = self.planner.with_context(context, || self.planner.best(given, &[target]))?;
+        let context = Context { owner: owner.id(), inputs: owner.inputs(), via: self.via.clone(), model };
+        let plan = self.planner.with_context(context, || self.planner.inner(given, target))?;
         let cost = plan.cost().times(repetitions);
         self.sub.push((target, plan, repetitions));
         Some(cost)
@@ -236,10 +261,13 @@ impl PlanCtx<'_, '_> {
 }
 
 /// A composite edge whose inner sub-problem is being planned.
+#[derive(Debug)]
 struct Context {
     owner: &'static str,
     inputs: &'static [Kind],
     via: Vec<&'static str>,
+    /// The only energy model allowed inside, if any.
+    model: Option<Model>,
 }
 
 thread_local! {
@@ -310,6 +338,7 @@ impl<'a> Planner<'a> {
             allowed,
             forced,
             trace: Mutex::new(None),
+            inner: Mutex::new(HashMap::new()),
             timings: Mutex::new(Vec::new()),
         })
     }
@@ -426,6 +455,7 @@ impl<'a> Planner<'a> {
             allowed: self.allowed.clone(),
             forced: self.forced.clone(),
             trace: Mutex::new(None),
+            inner: Mutex::new(HashMap::new()),
             timings: Mutex::new(Vec::new()),
         }
     }
@@ -450,13 +480,16 @@ impl<'a> Planner<'a> {
     /// Best plan: fewest unused forced edges first, then least time. Inner plans use this too, so a
     /// forced edge inside a loop is preferred there.
     fn best(&self, given: &[(Kind, Shape)], targets: &[Kind]) -> Option<Plan> {
+        // Values given to an inner plan belong to the composite edge and are counted outside.
+        let outer = CONTEXT.with(|c| c.borrow().is_empty());
+        if outer {
+            self.inner.lock().unwrap().clear(); // the disk may be offered now
+        }
         let mut partials = vec![Partial { known: given.to_vec(), steps: Vec::new() }];
         let mut stack = Vec::new();
         for &target in targets {
             partials = partials.into_iter().flat_map(|p| self.expand(target, p, &mut stack)).collect();
         }
-        // Values given to an inner plan belong to the composite edge and are counted outside.
-        let outer = CONTEXT.with(|c| c.borrow().is_empty());
         let given_bytes = if outer { given.iter().map(|(_, s)| s.bytes()).sum() } else { 0 };
         let plans = partials.into_iter().map(|p| Plan { targets: targets.to_vec(), steps: p.steps, given_bytes });
         plans.filter(|p| p.cost().memory_bytes <= self.memory_bytes && p.cost().disk_bytes <= self.disk()).min_by(
@@ -466,8 +499,25 @@ impl<'a> Planner<'a> {
         )
     }
 
+    /// [`Self::best`] of an inner sub-problem. Many outer plans ask for the same one: it is searched for once,
+    /// unless every estimate is to be recorded.
+    fn inner(&self, given: &[(Kind, Shape)], target: Kind) -> Option<Plan> {
+        if self.trace.lock().unwrap().is_some() {
+            return self.best(given, &[target]);
+        }
+        let key = CONTEXT.with(|c| format!("{target:?} {given:?} {:?}", c.borrow()));
+        if let Some(plan) = self.inner.lock().unwrap().get(&key) {
+            return plan.clone();
+        }
+        let plan = self.best(given, &[target]);
+        self.inner.lock().unwrap().insert(key, plan.clone());
+        plan
+    }
+
     fn allows(&self, shape: &Shape) -> bool {
-        self.model.is_none() || shape.model().is_none() || shape.model() == self.model
+        let Some(model) = shape.model() else { return true };
+        self.model.is_none_or(|m| m == model)
+            && CONTEXT.with(|c| c.borrow().iter().all(|x| x.model.is_none_or(|m| m == model)))
     }
 
     fn missing(&self, plan: &Plan) -> Vec<&'static str> {

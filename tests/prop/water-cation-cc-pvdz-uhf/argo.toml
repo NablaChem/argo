@@ -5,11 +5,17 @@ accuracy = "spectroscopic"
 [properties]
 dipole = true
 quadrupole = true
+atomic_charges.hirshfeld = true
 atomic_charges.mulliken = true
 bond_orders.mayer = true
 bond_orders.wiberg = true
 ir_frequencies = true
 ir_spectrum.harmonic = true
+polarizability.static = true
+hyperpolarizability = true
+raman_spectrum = true
+electrostatic_potential = { points = [[0.0, 0.0, 3.0], [1.5, -1.0, 0.5], [0.4, 0.1, 0.3]] }
+electric_field_gradients = true
 
 [molecule]
 charge = 1

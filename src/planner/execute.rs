@@ -13,6 +13,8 @@ pub struct RunCtx<'r, 'a> {
     cores: usize,
     sub: &'r [(Kind, Plan, usize)],
     tolerance: f64,
+    /// Share of the accuracy level's SCF commutator that the SCFs of this step may have.
+    tightened: f64,
     /// Edge ids from the outermost step down to this one.
     path: Vec<&'static str>,
     /// The output shape the plan chose for this step.
@@ -56,6 +58,18 @@ impl RunCtx<'_, '_> {
         self.tolerance = tolerance;
     }
 
+    /// Largest element of the SCF commutator at which an SCF is converged: the accuracy level's
+    /// ([`Accuracy::scf_gradient`]), unless a composite edge asks its inner steps for less.
+    pub fn scf_gradient(&self) -> f64 {
+        self.tightened * self.accuracy().scf_gradient()
+    }
+
+    /// Have the SCFs among the inner steps run next converge to `share` of the accuracy level's commutator, for
+    /// steps that divide differences of their results by small numbers.
+    pub fn tighten(&mut self, share: f64) {
+        self.tightened = share;
+    }
+
     /// Human-readable progress line on stdout.
     pub fn progress(&mut self, line: &str) {
         if !self.planner.quiet {
@@ -80,7 +94,7 @@ impl RunCtx<'_, '_> {
             .iter()
             .find(|(k, _, _)| *k == target)
             .ok_or_else(|| format!("planner bug: no inner plan for {target:?}"))?;
-        let mut out = self.planner.run(plan, given, &self.path, self.tolerance)?;
+        let mut out = self.planner.run(plan, given, &self.path, self.tolerance, self.tightened)?;
         Ok(out.remove(0).1)
     }
 }
@@ -91,7 +105,7 @@ impl Planner<'_> {
     pub fn execute(&self, plan: &Plan, given: Vec<(Kind, Value)>) -> Result<Vec<(Kind, Value)>, String> {
         let refs: Vec<(Kind, &Value)> = given.iter().map(|(k, v)| (*k, v)).collect();
         self.timings.lock().unwrap().clear();
-        self.pool(self.cores)?.install(|| self.run(plan, &refs, &[], 0.0))
+        self.pool(self.cores)?.install(|| self.run(plan, &refs, &[], 0.0, 1.0))
     }
 
     /// Wall time of every step run by the last `execute`, inner steps included, by the path of edge
@@ -117,6 +131,7 @@ impl Planner<'_> {
         given: &[(Kind, &Value)],
         path: &[&'static str],
         tolerance: f64,
+        tightened: f64,
     ) -> Result<Vec<(Kind, Value)>, String> {
         let mut produced: Vec<(Kind, Value)> = Vec::new();
         for (i, step) in plan.steps.iter().enumerate() {
@@ -142,8 +157,8 @@ impl Planner<'_> {
                 }
                 // On the step's cores, dense matrix operations included.
                 let path = [path, &[step.id]].concat();
-                let mut ctx =
-                    RunCtx { planner: self, cores: step.cores, sub: &step.sub, tolerance, path, shape: &step.shape };
+                let (cores, sub, shape) = (step.cores, &step.sub, &step.shape);
+                let mut ctx = RunCtx { planner: self, cores, sub, tolerance, tightened, path, shape };
                 let outer = faer::get_global_parallelism();
                 faer::set_global_parallelism(if step.cores == 1 {
                     faer::Par::Seq

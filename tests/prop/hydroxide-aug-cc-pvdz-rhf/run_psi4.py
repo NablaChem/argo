@@ -80,7 +80,7 @@ P 1 1.00
 psi4.set_options({"puream": True, "scf_type": "pk", "ints_tolerance": 1e-14,
                   "e_convergence": 1e-12, "d_convergence": 1e-10, "reference": "rhf"})
 print(f"# Psi4 {psi4.__version__}")
-WANTED = ['dipole', 'quadrupole', 'atomic_charges.mulliken', 'bond_orders.mayer', 'bond_orders.wiberg', 'ir_frequencies', 'ir_spectrum.harmonic']
+WANTED = ['dipole', 'quadrupole', 'atomic_charges.hirshfeld', 'atomic_charges.mulliken', 'bond_orders.mayer', 'bond_orders.wiberg', 'ir_frequencies', 'ir_spectrum.harmonic', 'polarizability.static', 'hyperpolarizability', 'raman_spectrum', 'electrostatic_potential', 'electric_field_gradients']
 METHOD = 'rhf'
 psi4.set_options({"reference": METHOD, "solver_convergence": 1e-9})
 for a, m in enumerate([15.99491461957, 1.00782503223]):
@@ -116,11 +116,11 @@ if "bond_orders.mayer" in WANTED:
 if "bond_orders.wiberg" in WANTED:
     show_all("wiberg", [wfn.variable("WIBERG LOWDIN INDICES").np[p] for p in pairs])
 if "electrostatic_potential" in WANTED:
-    points = psi4.core.Matrix.from_array(np.array([]))
+    points = psi4.core.Matrix.from_array(np.array([[0.0, 0.0, 5.669178373877311], [2.8345891869386555, -1.8897261246257702, 0.9448630623128851], [0.7558904498503082, 0.18897261246257704, 0.566917837387731]]))
     show_all("potential", psi4.core.ESPPropCalc(wfn).compute_esp_over_grid_in_memory(points).np)
 if "polarizability.static" in WANTED and METHOD == "rhf":
-    _, w = psi4.properties("scf", properties=["DIPOLE_POLARIZABILITIES"], return_wfn=True)
-    show_all("polarizability", [[w.variable("DIPOLE POLARIZABILITY " + a + b) for b in "XYZ"] for a in "XYZ"])
+    psi4.properties("scf", properties=["DIPOLE_POLARIZABILITIES"])
+    show_all("polarizability", [[psi4.variable("DIPOLE POLARIZABILITY " + a + b) for b in "XYZ"] for a in "XYZ"])
 if {"ir_frequencies", "ir_spectrum.harmonic", "thermochemistry"} & set(WANTED) and METHOD != "rohf":
     with contextlib.redirect_stdout(io.StringIO()):  # it warns about low frequencies
         _, w = psi4.frequency("scf", return_wfn=True, dertype=2)

@@ -291,7 +291,7 @@ impl Edge for GridRefined {
             ctx.set_tolerance(0.0);
             ctx.warn(&format!("all builds from four-index integrals: {e}"));
             let [mol, _, s, h, eri, x, d0] = inputs else { unreachable!() };
-            let conv = ctx.accuracy().scf_gradient();
+            let conv = ctx.scf_gradient();
             iterate(ctx, [mol, s, h, x, d0], conv, Integrals::Exact, scf::First::of(d0).analysis(), |ctx, d| {
                 four_index(ctx, eri, d.clone())
             })
@@ -315,7 +315,7 @@ fn iterate(
 fn on_grids(inputs: &[&Value], ctx: &mut RunCtx) -> Result<ScfResult, String> {
     let [mol, basis, s, h, eri, x, d0] = inputs else { unreachable!() };
     let t = grids(mol.molecule(), basis.basis())?;
-    let conv = ctx.accuracy().scf_gradient();
+    let conv = ctx.scf_gradient();
     let solve = |ctx: &mut RunCtx, conv: f64, ints: Integrals, analysis: Analysis| {
         iterate(ctx, [mol, s, h, x, d0], conv, ints, analysis, |ctx, d| {
             let j = t.j.build(d, ctx.accuracy().integral_threshold());

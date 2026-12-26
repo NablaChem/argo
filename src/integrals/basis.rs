@@ -198,6 +198,13 @@ pub struct Basis {
 }
 
 impl Basis {
+    /// The same functions with the atoms at `coords` (bohr).
+    pub fn moved(&self, coords: &[[f64; 3]]) -> Basis {
+        let mut b = self.clone();
+        b.shells.iter_mut().for_each(|s| s.center = coords[s.atom]);
+        b
+    }
+
     /// Place the named basis set on the atoms of `mol`.
     pub fn new(mol: &Molecule, name: &str) -> Result<Self, String> {
         let (text, pure) = lookup(name)?;

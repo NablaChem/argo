@@ -11,6 +11,13 @@
 //! | `prop.frequencies`      | Molecule, Gradient, Hessian   | Frequencies       | `vibrations.rs` |
 //! | `prop.thermochemistry`  | Molecule, Conditions, Scf, Frequencies | Thermochemistry | `thermochemistry.rs` |
 //! | `prop.ir.harmonic`      | Frequencies, Hessian | InfraredSpectrum | `infrared.rs` |
+//! | `prop.polarizability`   | FieldResponse | Polarizability | `polarizabilities.rs` |
+//! | `prop.hyperpolarizability` | Molecule, Basis, Scf, FieldResponse | Hyperpolarizability | the same |
+//! | `prop.charges.hirshfeld` | Molecule, Basis, Scf | HirshfeldCharges | `hirshfeld.rs` |
+//! | `prop.potential`        | Molecule, Basis, Scf, Points | ElectrostaticPotential | `potentials.rs` |
+//! | `prop.field_gradients`  | Molecule, Basis, Scf | FieldGradients | `potentials.rs` |
+//! | `prop.raman.geometries`, `.df` | Molecule, Basis, Scf, Frequencies (AuxBasis); inside: polarizabilities | RamanSpectrum | `raman.rs` |
+//! | `prop.raman.field`, `.df` | the same and the SCF's matrices and integrals; inside: SCFs and gradients | RamanSpectrum | `raman.rs` |
 //!
 //! Conventions:
 //! - Moments refer to the centre of the nuclear charge ([`charge_centre`]): they move with the molecule, and do
@@ -18,9 +25,13 @@
 //! - The quadrupole is the plain second moment Σ q r r, its trace included.
 //! - Properties carry the energy model of what they are made of.
 
+mod hirshfeld;
 mod infrared;
 mod multipoles;
+mod polarizabilities;
 mod populations;
+mod potentials;
+mod raman;
 #[cfg(test)]
 mod tests;
 mod thermochemistry;
@@ -29,6 +40,7 @@ mod vibrations;
 use faer::Mat;
 
 pub use infrared::Infrared;
+pub use raman::Raman;
 pub use thermochemistry::{Conditions, Thermochemistry};
 pub use vibrations::Vibrations;
 
@@ -43,9 +55,18 @@ pub fn edges() -> Vec<Box<dyn Edge>> {
         Box::new(populations::Mulliken),
         Box::new(populations::BondOrders { wiberg: false }),
         Box::new(populations::BondOrders { wiberg: true }),
+        Box::new(hirshfeld::Hirshfeld),
+        Box::new(potentials::Potential),
+        Box::new(potentials::FieldGradients),
         Box::new(vibrations::Frequencies),
         Box::new(thermochemistry::IdealGas),
         Box::new(infrared::Harmonic),
+        Box::new(polarizabilities::Polarizability),
+        Box::new(polarizabilities::Hyperpolarizability),
+        Box::new(raman::Geometries { fitting: false }),
+        Box::new(raman::Geometries { fitting: true }),
+        Box::new(raman::Fields { fitting: false }),
+        Box::new(raman::Fields { fitting: true }),
     ]
 }
 
@@ -69,6 +90,15 @@ pub enum Property {
     Vibrations(Vibrations),
     Thermochemistry(Thermochemistry),
     Infrared(Infrared),
+    /// ∂μ_i/∂F_j.
+    Polarizability([[f64; 3]; 3]),
+    /// ∂²μ_i/∂F_j∂F_k.
+    Hyperpolarizability([[[f64; 3]; 3]; 3]),
+    Raman(Raman),
+    /// Per point, hartree/e.
+    Potential(Vec<f64>),
+    /// Per atom, without the trace.
+    FieldGradients(Vec<[[f64; 3]; 3]>),
 }
 
 /// The centre of the nuclear charge (bohr), which moments refer to.

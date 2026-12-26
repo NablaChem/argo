@@ -271,6 +271,23 @@ fn response(
         Integrals::Fitted { t, .. } => return super::jk_df::response_df(t, &o.channels(), None, us, single),
         _ => {}
     }
+    // (One at a time: the potentials are large.)
+    let mut out = Vec::with_capacity(us.len());
+    for u in us {
+        let g = potentials(ctx, o, std::slice::from_ref(u), ints, jk)?.remove(0);
+        out.push(g.iter().enumerate().map(|(c, g)| o.occupied_columns(c, g)).collect());
+    }
+    Ok(out)
+}
+
+/// The potentials J − K_c over the functions of every channel for every U (see [`response`]), from J/K builds.
+pub(super) fn potentials(
+    ctx: &mut RunCtx,
+    o: &Orbitals,
+    us: &[Vec<Mat<f64>>],
+    ints: Integrals,
+    jk: &mut JkFn,
+) -> Result<Vec<Vec<Mat<f64>>>, String> {
     let mut of_channel = |(c, n): Channel, u: &Mat<f64>| -> Result<(Mat<f64>, Mat<f64>), String> {
         let (x, co) = (c * u, c.subcols(0, n));
         if matches!(ints, Integrals::FittedDirect) {
@@ -291,7 +308,7 @@ fn response(
             let channels = o.channels().into_iter().zip(u);
             let jks: Result<_, String> =
                 channels.map(|(c, u)| if c.1 == 0 { Ok(None) } else { of_channel(c, u).map(Some) }).collect();
-            Ok(o.response(jks?))
+            Ok(o.potentials(jks?))
         })
         .collect()
 }

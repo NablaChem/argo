@@ -126,6 +126,16 @@ pub fn tolerance(property: &str, reference: f64) -> f64 {
         "frequency" => 1e-2,
         "ir_intensity" => 1e-2,
         "ir_intensity_df" => 1e-1,
+        // (The grids of the references; free atoms converged to 1e-6.)
+        "hirshfeld" => 1e-5,
+        "potential" | "field_gradient" => 1e-6,
+        "polarizability" => 1e-5,
+        // Densities are first order in the residual of the SCF.
+        "polarizability_df" => 1e-4,
+        "hyperpolarizability" => 1e-3,
+        "hyperpolarizability_df" => 1e-2,
+        "raman_activity" => 1e-1,
+        "raman_activity_df" => 5e-1,
         "symmetry_number" => 0.0,
         "zero_point_energy" | "internal_energy" | "enthalpy" | "free_energy" => 1e-7,
         "entropy" | "heat_capacity" => 1e-10,

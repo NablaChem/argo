@@ -172,19 +172,25 @@ impl<'a> Orbitals<'a> {
         self.channels().into_iter().zip(u).map(density).collect()
     }
 
-    /// v_c = Cᵀ (J − K_c) C_o of every channel (nmo × n_c), J of both spins, from the Coulomb and
-    /// exchange matrices of the channels' [`Self::densities`].
+    /// The Fock matrix of channel `c` in the orbitals of its set.
+    pub(super) fn fock(&self, c: usize) -> &Mat<f64> {
+        &self.fmo[c]
+    }
+
+    /// v_c = Cᵀ (J − K_c) C_o of every channel (nmo × n_c) for the same matrices as [`Self::potentials`].
     pub(super) fn response(&self, jk: ChannelJk) -> Vec<Mat<f64>> {
+        self.potentials(jk).iter().enumerate().map(|(c, g)| self.occupied_columns(c, g)).collect()
+    }
+
+    /// J − K_c of every channel over the functions, J of both spins, from the Coulomb and exchange matrices of
+    /// the channels' [`Self::densities`].
+    pub(super) fn potentials(&self, jk: ChannelJk) -> Vec<Mat<f64>> {
         let nbf = self.sets[0].nrows();
         let mut jt = Mat::<f64>::zeros(nbf, nbf);
         for (j, _) in jk.iter().flatten() {
             jt += j * Scale(self.weight);
         }
-        let of_channel = |(c, jk): (usize, Option<(Mat<f64>, Mat<f64>)>)| match jk {
-            Some((_, k)) => self.occupied_columns(c, &(&jt - k)),
-            None => self.occupied_columns(c, &jt),
-        };
-        jk.into_iter().enumerate().map(of_channel).collect()
+        jk.into_iter().map(|jk| jk.map_or_else(|| jt.clone(), |(_, k)| &jt - k)).collect()
     }
 
     /// The columns of the occupied orbitals of every channel of U (one U per set).

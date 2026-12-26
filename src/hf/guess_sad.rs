@@ -98,10 +98,29 @@ pub(super) fn rank(charges: &[u32]) -> usize {
 /// The superposed atomic densities of `mol` in `basis`, scaled to its electron count.
 pub fn sad(mol: &Molecule, basis: &Basis) -> Result<Mat<f64>, String> {
     used(&[Paper::Almlof1982, Paper::VanLenthe2006]);
+    let protons: u32 = mol.charges().iter().sum();
+    Ok(superpose(mol, basis, atomic_density)? * Scale(mol.nelec() as f64 / f64::from(protons)))
+}
+
+/// The densities of the free neutral atoms of `mol`, a block for each.
+pub(super) fn free_atoms(mol: &Molecule, basis: &Basis) -> Result<Mat<f64>, String> {
+    superpose(mol, basis, |symbol, name| match crate::input::atomic_number(symbol) {
+        // The closed-shell equations let half of an electron repel the other half: harmless in a guess, but a
+        // single electron has the lowest orbital of the nucleus alone.
+        Some(1) => atomic_density_up_to(symbol, name, 0, false),
+        _ => atomic_density(symbol, name),
+    })
+}
+
+/// The densities that `atomic` gives for the elements, each in the block of its atom.
+fn superpose(
+    mol: &Molecule,
+    basis: &Basis,
+    atomic_density: impl Fn(&str, &str) -> Result<Mat<f64>, String>,
+) -> Result<Mat<f64>, String> {
     let n = basis.nbf;
     let mut d = Mat::zeros(n, n);
     let mut atomic: HashMap<String, Mat<f64>> = HashMap::new();
-    let mut protons = 0.0;
     for (atom, symbol) in mol.symbols.iter().enumerate() {
         let key = symbol.to_ascii_lowercase();
         if !atomic.contains_key(&key) {
@@ -114,9 +133,8 @@ pub fn sad(mol: &Molecule, basis: &Basis) -> Result<Mat<f64>, String> {
                 d[(start + i, start + j)] = da[(i, j)];
             }
         }
-        protons += crate::input::atomic_number(symbol).unwrap() as f64;
     }
-    Ok(d * Scale(mol.nelec() as f64 / protons))
+    Ok(d)
 }
 
 /// Spherically averaged density of a neutral atom (total density, trace(DS) = Z).
@@ -126,11 +144,16 @@ fn atomic_density(symbol: &str, basis_name: &str) -> Result<Mat<f64>, String> {
         21..=56 => 2,
         _ => 3,
     };
-    atomic_density_up_to(symbol, basis_name, lmax)
+    atomic_density_up_to(symbol, basis_name, lmax, true)
 }
 
-/// The atomic density from the shells up to angular momentum `lmax`.
-pub(super) fn atomic_density_up_to(symbol: &str, basis_name: &str, lmax: usize) -> Result<Mat<f64>, String> {
+/// The atomic density from the shells up to angular momentum `lmax`, of electrons that repel each other or do not.
+pub(super) fn atomic_density_up_to(
+    symbol: &str,
+    basis_name: &str,
+    lmax: usize,
+    repulsion: bool,
+) -> Result<Mat<f64>, String> {
     let atom = Molecule {
         symbols: vec![symbol.to_string()],
         isotopes: vec![None],
@@ -180,7 +203,7 @@ pub(super) fn atomic_density_up_to(symbol: &str, basis_name: &str, lmax: usize) 
     let (e, c) = orthogonalize::solve(&x, &h);
     let mut d = occupy(&e, &c);
     let mut diis = Diis::new(8);
-    for _ in 0..100 {
+    for _ in 0..if repulsion { 100 } else { 0 } {
         let (mut jt, mut kt) = (vec![0.0; n * n], vec![0.0; n * n]);
         jk_s8(n, &eri, &d, &mut jt, &mut kt);
         let f = &h + sym_from_accumulator(&jt, n) - sym_from_accumulator(&kt, n) * Scale(0.5);

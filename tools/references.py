@@ -259,7 +259,7 @@ WANTED = {wanted!r}
 MASSES = np.array({masses!r})
 # Step of the finite differences (bohr), and of those in the field (atomic units).
 STEP = 1e-3
-FIELD = 4e-3
+FIELD = 1e-3
 
 basis = {{symbol: gto.basis.parse(text) for symbol, text in BASIS.items()}}
 aux = {{symbol: gto.basis.parse(text) for symbol, text in AUX.items()}}
@@ -514,8 +514,8 @@ if "electrostatic_potential" in WANTED:
     points = psi4.core.Matrix.from_array(np.array({points!r}))
     show_all("potential", psi4.core.ESPPropCalc(wfn).compute_esp_over_grid_in_memory(points).np)
 if "polarizability.static" in WANTED and METHOD == "rhf":
-    _, w = psi4.properties("scf", properties=["DIPOLE_POLARIZABILITIES"], return_wfn=True)
-    show_all("polarizability", [[w.variable("DIPOLE POLARIZABILITY " + a + b) for b in "XYZ"] for a in "XYZ"])
+    psi4.properties("scf", properties=["DIPOLE_POLARIZABILITIES"])
+    show_all("polarizability", [[psi4.variable("DIPOLE POLARIZABILITY " + a + b) for b in "XYZ"] for a in "XYZ"])
 if {{"ir_frequencies", "ir_spectrum.harmonic", "thermochemistry"}} & set(WANTED) and METHOD != "rohf":
     with contextlib.redirect_stdout(io.StringIO()):  # it warns about low frequencies
         _, w = psi4.frequency("scf", return_wfn=True, dertype=2)

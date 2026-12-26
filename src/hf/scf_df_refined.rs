@@ -140,7 +140,7 @@ pub(super) fn variants(inputs: &[&Shape], ctx: &mut PlanCtx, builds: usize) -> O
 pub(super) fn refine(inputs: &[&Value], ctx: &mut RunCtx, grid: Option<&CoulombGrid>) -> Result<Value, String> {
     let [mol, basis, aux, s, h, eri, x, d0] = inputs else { unreachable!() };
     let (mol, basis, s, h, x) = (mol.molecule(), basis.basis(), s.mat(), h.mat(), x.mat());
-    let conv = ctx.accuracy().scf_gradient();
+    let conv = ctx.scf_gradient();
     let t = eri_df::build(basis, aux.basis(), ctx.accuracy().integral_threshold(), 1.0, 0)?;
     ctx.progress(&format!("  fitted SCF ({} auxiliary functions)", t.naux));
     let occupation = Occupation::of(mol);

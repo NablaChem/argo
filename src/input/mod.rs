@@ -49,6 +49,8 @@ pub struct Request {
     pub properties: Vec<&'static Property>,
     /// Of the thermochemistry.
     pub conditions: crate::prop::Conditions,
+    /// Of the electrostatic potential (bohr).
+    pub points: Vec<[f64; 3]>,
     /// Optimize the geometry first.
     pub geometry: Option<Geometry>,
     pub molecule: Molecule,
@@ -70,6 +72,9 @@ impl Request {
         }
         if self.targets().contains(&Kind::Thermochemistry) {
             given.push((Kind::Conditions, Value::Conditions(self.conditions)));
+        }
+        if self.targets().contains(&Kind::ElectrostaticPotential) {
+            given.push((Kind::Points, Value::Points(self.points.clone())));
         }
         Ok(given)
     }
@@ -210,7 +215,7 @@ fn request(root: &toml::Node, input: syntax::Input, r: &mut Reading) -> Option<R
         return r.fail(node, "basis", e);
     }
 
-    let Requested { mut properties, conditions } = input.properties.0?;
+    let Requested { mut properties, conditions, points } = input.properties.0?;
     properties.retain(|p| p.name != PROPERTIES[0].name);
     properties.insert(0, &PROPERTIES[0]);
     let (method, geometry) = (input.method.0?.0, geometry.map_or(Some(None), |g| g.map(Some))?);
@@ -220,6 +225,7 @@ fn request(root: &toml::Node, input: syntax::Input, r: &mut Reading) -> Option<R
         accuracy: input.accuracy.0?,
         properties,
         conditions,
+        points,
         geometry,
         molecule: molecule.with_method(method).expect("the method is known"),
         steering: Steering::default(),

@@ -43,6 +43,18 @@ const EXPECTED: &[(&str, &[Paper])] = &[
     ("prop.frequencies", &[]),
     ("prop.thermochemistry", &[]),
     ("prop.ir.harmonic", &[]),
+    ("hf.resp.field.jk", &[GerrattMills1968, Pople1979, HestenesStiefel1952]),
+    ("hf.resp.field.direct", &[GerrattMills1968, Pople1979, HestenesStiefel1952]),
+    ("hf.resp.field.df", &[GerrattMills1968, Pople1979, HestenesStiefel1952]),
+    ("prop.raman.geometries", &[]),
+    ("prop.raman.geometries.df", &[]),
+    ("prop.raman.field", &[KomornickiMcIver1979]),
+    ("prop.raman.field.df", &[KomornickiMcIver1979]),
+    ("prop.charges.hirshfeld", &[Hirshfeld1977]),
+    ("prop.potential", &[McMurchieDavidson1978]),
+    ("prop.field_gradients", &[McMurchieDavidson1978]),
+    ("prop.polarizability", &[]),
+    ("prop.hyperpolarizability", &[KarnaDupuis1991]),
     ("prop.dipole", &[ObaraSaika1986]),
     ("prop.quadrupole", &[ObaraSaika1986]),
     ("prop.charges.mulliken", &[Mulliken1955]),
@@ -86,6 +98,9 @@ fn cited(
     if target == Kind::Thermochemistry {
         given.push((Kind::Conditions, Value::Conditions(request.conditions)));
     }
+    if target == Kind::ElectrostaticPotential {
+        given.push((Kind::Points, Value::Points(vec![[0.0, 0.0, 5.0]])));
+    }
     let shapes: Vec<_> = given.iter().map(|(k, v)| (*k, v.shape())).collect();
     let plan = planner.solve(&shapes, &[target]);
     assert_eq!(papers::all_used(), [], "planning runs nothing, so it uses no paper");
@@ -107,6 +122,7 @@ fn every_route_cites_its_papers() {
         };
         let target = match edge.output() {
             k @ (Kind::Gradient | Kind::Hessian) => k,
+            Kind::FieldResponse => Kind::Polarizability,
             k if id.starts_with("prop.") => k,
             _ => Kind::Scf,
         };
@@ -125,9 +141,10 @@ fn every_route_cites_its_papers() {
             failures.push(format!("{id}: papers of the basis set: {found:?}"));
         }
         let uses = |part: &str| ids.iter().any(|i| i.contains(part));
-        for (papers, used, what) in
-            [(FIT, uses(".df") || uses(".snk"), "density fitting"), (GRID, uses("snk") || uses("grid"), "grids")]
-        {
+        for (papers, used, what) in [
+            (FIT, uses(".df") || uses(".snk"), "density fitting"),
+            (GRID, uses("snk") || uses("grid") || uses("hirshfeld"), "grids"),
+        ] {
             let wrong: Vec<_> = papers.iter().filter(|p| !used && found.contains(p)).collect();
             if !wrong.is_empty() {
                 failures.push(format!("{id}: no {what} in {ids:?}, but cited: {wrong:?}"));

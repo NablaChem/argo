@@ -1,7 +1,7 @@
 //! The kinds of values in an input. A value that exists is valid.
 
 use super::field::{Field, NOT_YET, Reading, join, unknown};
-use super::syntax::{Conditions, PROPERTIES, Property};
+use super::syntax::{Conditions, PROPERTIES, Potential, Property};
 use super::toml::{At, Node, Value};
 use super::{ANGSTROM_PER_BOHR, atomic_number, isotopes};
 
@@ -75,6 +75,52 @@ pub struct Positive(pub f64);
 value!(Positive, "a positive number", |node, _| {
     let positive = |x| if x > 0.0 { Ok(Positive(x)) } else { Err(format!("must be positive, not {x}")) };
     finite(node).map(|x| x.and_then(positive))
+});
+
+/// Points in space, kept in bohr.
+#[derive(Clone, Debug)]
+pub struct Points(pub Vec<[f64; 3]>);
+
+value!(Points, "a list of [x, y, z] (Å), or a file with a line 'x y z' (Å) for each", |node, r| {
+    let bohr = |p: [f64; 3]| p.map(|x| x / super::ANGSTROM_PER_BOHR);
+    let some = |p: Vec<[f64; 3]>| if p.is_empty() { Err("no points".to_string()) } else { Ok(Points(p)) };
+    let point = |numbers: Vec<f64>| <[f64; 3]>::try_from(numbers).ok().filter(|p| p.iter().all(|x| x.is_finite()));
+    match &node.value {
+        Value::Array(list) => {
+            let mut points = Vec::with_capacity(list.len());
+            for (i, p) in list.iter().enumerate() {
+                let Value::Array(xyz) = &p.value else {
+                    return Some(Err(format!("point {}: expected [x, y, z]", i + 1)));
+                };
+                let numbers: Vec<f64> = xyz.iter().filter_map(finite).filter_map(Result::ok).collect();
+                match point(numbers) {
+                    Some(p) if xyz.len() == 3 => points.push(bohr(p)),
+                    _ => return Some(Err(format!("point {}: expected three numbers [x, y, z]", i + 1))),
+                }
+            }
+            Some(some(points))
+        }
+        Value::Text(name, _) => {
+            let path = r.directory.join(name.trim());
+            let text = match std::fs::read_to_string(&path) {
+                Ok(text) => text,
+                Err(e) => return Some(Err(format!("cannot read {}: {e}", path.display()))),
+            };
+            let mut points = Vec::new();
+            for (no, line) in text.lines().enumerate().filter(|(_, l)| !l.trim().is_empty()) {
+                let words: Vec<&str> = line.split_whitespace().collect();
+                match point(words.iter().filter_map(|w| w.parse().ok()).collect()) {
+                    Some(p) if words.len() == 3 => points.push(bohr(p)),
+                    _ => {
+                        let what = format!("{}, line {}: expected 'x y z' (Å)", path.display(), no + 1);
+                        return Some(Err(what));
+                    }
+                }
+            }
+            Some(some(points))
+        }
+        _ => None,
+    }
 });
 
 /// A distance (Å).
@@ -256,6 +302,8 @@ impl<const N: usize> Field<System> for Atoms<N> {
 pub struct Requested {
     pub properties: Vec<&'static Property>,
     pub conditions: crate::prop::Conditions,
+    /// Of the electrostatic potential (bohr).
+    pub points: Vec<[f64; 3]>,
 }
 
 impl<C> Field<C> for Requested {
@@ -263,7 +311,7 @@ impl<C> Field<C> for Requested {
         let Value::Table(table) = &node.value else {
             return r.wrong_type(node, key, &<Self as Field<C>>::expects());
         };
-        let (mut found, mut conditions) = (Vec::new(), Default::default());
+        let (mut found, mut conditions, mut points) = (Vec::new(), Default::default(), Vec::new());
         for e in &table.entries {
             let key = join(key, &e.key);
             let flavours: Vec<&'static Property> = PROPERTIES.iter().filter(|p| p.name == e.key).collect();
@@ -276,6 +324,18 @@ impl<C> Field<C> for Requested {
                 Value::Table(_) if e.key == "thermochemistry" => {
                     if let Some(c) = <Conditions as Field<Nothing>>::read(&e.node, &key, &Nothing, r) {
                         conditions = crate::prop::Conditions { temperature: c.temperature.0, pressure: c.pressure.0 };
+                        found.push(flavours[0]);
+                    }
+                }
+                Value::Table(_) | Value::Boolean(true) if e.key == "electrostatic_potential" => {
+                    if let Value::Boolean(_) = e.node.value {
+                        r.problems.add(
+                            e.node.at,
+                            &key,
+                            "say where: { points = [[x, y, z], …] } (Å), or a file with them",
+                        );
+                    } else if let Some(p) = <Potential as Field<Nothing>>::read(&e.node, &key, &Nothing, r) {
+                        points = p.points.0;
                         found.push(flavours[0]);
                     }
                 }
@@ -304,7 +364,7 @@ impl<C> Field<C> for Requested {
                 _ => r.problems.add(e.node.at, &key, TRUE),
             }
         }
-        Some(Requested { properties: found, conditions })
+        Some(Requested { properties: found, conditions, points })
     }
 
     fn expects() -> String {

@@ -3,7 +3,8 @@
 
 use super::field::{About, Checked, Field, Later, Named, section};
 use super::values::{
-    Angle, Atom, Atoms, Basis, Distance, Multiplicity, Nothing, Position, Positive, Requested, System, Torsion, Xyz,
+    Angle, Atom, Atoms, Basis, Distance, Multiplicity, Nothing, Points, Position, Positive, Requested, System, Torsion,
+    Xyz,
 };
 use crate::opt::Convergence;
 use crate::planner::{Accuracy, Kind};
@@ -128,6 +129,14 @@ section! {
     }
 }
 
+section! {
+    /// Where the electrostatic potential is wanted.
+    Potential in Nothing {
+        /// The points.
+        points: Points;
+    }
+}
+
 /// Fields and sections agreed on that do not exist yet, by their place in the input.
 pub const PLANNED: &[(&str, &str)] = &[
     ("excited_states", "a section: method, number of states, and their properties"),
@@ -189,8 +198,11 @@ impl Named for Axis {
         &[("x", Some(Axis::X), ""), ("y", Some(Axis::Y), ""), ("z", Some(Axis::Z), "")];
 }
 
-/// Properties that take a table of parameters in place of `true`, with its fields.
-pub const PARAMETERS: &[(&str, fn() -> Vec<About>)] = &[("thermochemistry", <Conditions as Field<Nothing>>::fields)];
+/// Properties that take a table of parameters in place of `true`, whether they need it, and its fields.
+pub const PARAMETERS: &[(&str, bool, fn() -> Vec<About>)] = &[
+    ("thermochemistry", false, <Conditions as Field<Nothing>>::fields),
+    ("electrostatic_potential", true, <Potential as Field<Nothing>>::fields),
+];
 
 /// A property, or one flavour of it.
 #[derive(Debug, PartialEq)]
@@ -224,9 +236,14 @@ pub const PROPERTIES: &[Property] = &[
         Some(Kind::Quadrupole),
         "Second moments of the charge about its nuclear centre, with their trace.",
     ),
-    property("polarizability", "static", None, "Polarizability at frequency zero."),
+    property("polarizability", "static", Some(Kind::Polarizability), "Polarizability at frequency zero."),
     property("polarizability", "dynamic", None, "Polarizability at given wavelengths."),
-    property("hyperpolarizability", "", None, "First hyperpolarizability at frequency zero."),
+    property(
+        "hyperpolarizability",
+        "",
+        Some(Kind::Hyperpolarizability),
+        "First hyperpolarizability at frequency zero.",
+    ),
     property("ir_frequencies", "", Some(Kind::Frequencies), "Harmonic vibrational frequencies and normal modes."),
     property(
         "ir_spectrum",
@@ -235,7 +252,12 @@ pub const PROPERTIES: &[Property] = &[
         "Vibrational frequencies and infrared intensities.",
     ),
     property("ir_spectrum", "anharmonic", None, "The same with anharmonic corrections."),
-    property("raman_spectrum", "", None, "Raman activities."),
+    property(
+        "raman_spectrum",
+        "",
+        Some(Kind::RamanSpectrum),
+        "Raman activities and depolarization ratios of the harmonic frequencies.",
+    ),
     property(
         "thermochemistry",
         "",
@@ -244,7 +266,7 @@ pub const PROPERTIES: &[Property] = &[
     ),
     property("nmr", "shieldings", None, "NMR shieldings of all nuclei."),
     property("nmr", "couplings", None, "Spin-spin couplings of all nuclei."),
-    property("atomic_charges", "hirshfeld", None, "Hirshfeld charges."),
+    property("atomic_charges", "hirshfeld", Some(Kind::HirshfeldCharges), "Hirshfeld charges."),
     property("atomic_charges", "mulliken", Some(Kind::MullikenCharges), "Mulliken charges."),
     property("bond_orders", "mayer", Some(Kind::MayerBondOrders), "Mayer bond orders."),
     property(
@@ -253,7 +275,17 @@ pub const PROPERTIES: &[Property] = &[
         Some(Kind::WibergBondOrders),
         "Wiberg bond orders, over symmetrically orthogonalized functions.",
     ),
-    property("electrostatic_potential", "", None, "Electrostatic potential at given points."),
-    property("electric_field_gradients", "", None, "Electric field gradients at all nuclei."),
+    property(
+        "electrostatic_potential",
+        "",
+        Some(Kind::ElectrostaticPotential),
+        "Electrostatic potential at given points (a table, see below).",
+    ),
+    property(
+        "electric_field_gradients",
+        "",
+        Some(Kind::FieldGradients),
+        "Electric field gradients at all nuclei, without their trace.",
+    ),
     property("magnetizability", "", None, "Magnetizability."),
 ];

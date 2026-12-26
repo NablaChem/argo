@@ -58,6 +58,7 @@ mod determinant;
 mod df_derivs;
 mod diis;
 mod dipole_derivs;
+pub(crate) mod field;
 mod grad;
 mod guess_core;
 mod guess_sad;
@@ -140,6 +141,9 @@ pub fn edges() -> Vec<Box<dyn Edge>> {
         Box::new(hess_snk::HessSnk { fused: false, block: false }),
         Box::new(hess_snk::HessSnk { fused: true, block: false }),
         Box::new(hess_snk::HessSnk { fused: true, block: true }),
+        Box::new(field::FieldJk),
+        Box::new(field::FieldDirect),
+        Box::new(field::FieldDf),
     ]
 }
 
@@ -147,6 +151,11 @@ pub fn edges() -> Vec<Box<dyn Edge>> {
 #[cfg(test)]
 pub(crate) fn exact_jk(basis: &crate::integrals::Basis, d: &Mat<f64>) -> (Mat<f64>, Mat<f64>) {
     jk_direct::jk_direct(&crate::integrals::Direct::new(basis), d, 1e-14)
+}
+
+/// The densities of the free neutral atoms, a block for each.
+pub(crate) fn free_atoms(mol: &crate::input::Molecule, basis: &crate::integrals::Basis) -> Result<Mat<f64>, String> {
+    guess_sad::free_atoms(mol, basis)
 }
 
 /// The atoms' superposition density, for tests.
@@ -370,12 +379,12 @@ impl Edge for Scf {
             Value::Eri(Eri::DfGrid(t)) => second_order::Integrals::Seminumerical {
                 change: t.k.change,
                 fine: false,
-                whole: ctx.accuracy().scf_gradient(),
+                whole: ctx.scf_gradient(),
                 start: second_order::Start::Nothing,
             },
             _ => second_order::Integrals::Exact,
         };
-        let conv = ctx.accuracy().scf_gradient();
+        let conv = ctx.scf_gradient();
         let jk = |ctx: &mut RunCtx, dv: &Mat<f64>| match ctx
             .run_sub(Kind::Jk, &[(Kind::Eri, eri), (Kind::Density, &Value::Mat(dv.clone()))])?
         {

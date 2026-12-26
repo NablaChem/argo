@@ -22,6 +22,11 @@ impl Report {
                 self.set("properties.quadrupole.unit", "e·bohr²");
                 self.set("properties.quadrupole.origin", position(origin));
             }
+            (Kind::HirshfeldCharges, Property::Charges(q)) => {
+                self.set("properties.atomic_charges.hirshfeld.array", "hirshfeld_charges");
+                self.set("properties.atomic_charges.hirshfeld.unit", "e");
+                self.array("hirshfeld_charges", vec![q.len()], Data::F64(q.clone()));
+            }
             (_, Property::Charges(q)) => {
                 self.set("properties.atomic_charges.mulliken.array", "mulliken_charges");
                 self.set("properties.atomic_charges.mulliken.unit", "e");
@@ -44,6 +49,34 @@ impl Report {
                 self.set("properties.ir_spectrum.harmonic.unit", "km/mol");
                 self.array("ir_frequencies", vec![n], Data::F64(s.wavenumbers.clone()));
                 self.array("ir_intensities", vec![n], Data::F64(s.intensities.clone()));
+            }
+            (_, Property::Potential(v)) => {
+                self.set("properties.electrostatic_potential.array", "electrostatic_potential");
+                self.set("properties.electrostatic_potential.unit", "hartree/e");
+                self.array("electrostatic_potential", vec![v.len()], Data::F64(v.clone()));
+            }
+            (_, Property::FieldGradients(g)) => {
+                self.set("properties.electric_field_gradients.array", "electric_field_gradients");
+                self.set("properties.electric_field_gradients.unit", "hartree/(e·bohr²)");
+                let flat = g.as_flattened().as_flattened().to_vec();
+                self.array("electric_field_gradients", vec![g.len(), 3, 3], Data::F64(flat));
+            }
+            (_, Property::Raman(s)) => {
+                let n = s.wavenumbers.len();
+                self.set("properties.raman_spectrum.array", "raman_activities");
+                self.set("properties.raman_spectrum.unit", "Å⁴/dalton");
+                self.array("ir_frequencies", vec![n], Data::F64(s.wavenumbers.clone()));
+                self.array("raman_activities", vec![n], Data::F64(s.activities.clone()));
+                self.array("depolarization_ratios", vec![n], Data::F64(s.depolarization.clone()));
+            }
+            (_, Property::Polarizability(a)) => {
+                self.set("properties.polarizability.static.value", a.to_vec());
+                self.set("properties.polarizability.static.isotropic", (a[0][0] + a[1][1] + a[2][2]) / 3.0);
+                self.set("properties.polarizability.static.unit", "e²·bohr²/hartree");
+            }
+            (_, Property::Hyperpolarizability(b)) => {
+                self.set("properties.hyperpolarizability.value", b.to_vec());
+                self.set("properties.hyperpolarizability.unit", "e³·bohr³/hartree²");
             }
             (_, Property::Thermochemistry(t)) => {
                 for (field, value) in [

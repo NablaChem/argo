@@ -51,6 +51,16 @@ pub enum Kind {
     Conditions,
     Thermochemistry,
     InfraredSpectrum,
+    /// First-order orbitals in a uniform electric field.
+    FieldResponse,
+    Polarizability,
+    Hyperpolarizability,
+    RamanSpectrum,
+    HirshfeldCharges,
+    /// Where the electrostatic potential is asked for (given).
+    Points,
+    ElectrostaticPotential,
+    FieldGradients,
 }
 
 /// Which energy an SCF solution, and every derivative of it, belongs to. Derivatives must
@@ -205,6 +215,17 @@ pub enum Shape {
         model: Model,
     },
     Conditions,
+    /// So many.
+    Points(usize),
+    /// `potentials`: with J − K of the response between all functions.
+    FieldResponse {
+        nbf: usize,
+        nmo: usize,
+        nocc: usize,
+        channels: usize,
+        model: Model,
+        potentials: bool,
+    },
     /// A property of `numbers` values.
     Property {
         numbers: usize,
@@ -229,6 +250,10 @@ impl Shape {
             Shape::Hessian { natm, .. } => mat(3 * natm, 3 * natm),
             Shape::Property { numbers, .. } => (*numbers * 8) as u64,
             Shape::Conditions => 16,
+            Shape::Points(points) => mat(3, *points),
+            Shape::FieldResponse { nbf, nmo, nocc, channels, potentials, .. } => {
+                mat(3 * channels * nmo, *nocc) + if *potentials { mat(3 * channels * nbf, *nbf) } else { 0 }
+            }
         }
     }
 
@@ -248,6 +273,7 @@ impl Shape {
             Shape::Scf { model, .. }
             | Shape::Gradient { model, .. }
             | Shape::Hessian { model, .. }
+            | Shape::FieldResponse { model, .. }
             | Shape::Property { model, .. } => Some(*model),
             _ => None,
         }
@@ -291,6 +317,9 @@ pub enum Value {
     },
     Property(Property, Model),
     Conditions(Conditions),
+    /// In bohr.
+    Points(Vec<[f64; 3]>),
+    FieldResponse(Box<crate::hf::field::FieldResponse>),
 }
 
 impl Value {
@@ -331,6 +360,7 @@ impl Value {
             Value::Eri(Eri::DfGrid(_)) => Some(Model::Seminumerical),
             Value::Scf(r) => Some(r.model),
             Value::Gradient { model, .. } | Value::Hessian { model, .. } | Value::Property(_, model) => Some(*model),
+            Value::FieldResponse(r) => Some(r.model),
             _ => None,
         }
     }
@@ -427,7 +457,8 @@ impl Value {
             Value::Gradient { gradient, model, .. } => Shape::Gradient { natm: gradient.len(), model: *model },
             Value::Hessian { hessian, model, .. } => Shape::Hessian { natm: hessian.nrows() / 3, model: *model },
             Value::Conditions(_) => Shape::Conditions,
-            Value::Property(..) => unreachable!("no plan starts from a property"),
+            Value::Points(p) => Shape::Points(p.len()),
+            Value::Property(..) | Value::FieldResponse(_) => unreachable!("no plan starts from a property"),
         }
     }
 
@@ -488,6 +519,8 @@ impl Value {
             Value::Hessian { .. } => "Hessian",
             Value::Property(..) => "Property",
             Value::Conditions(_) => "Conditions",
+            Value::Points(_) => "Points",
+            Value::FieldResponse(_) => "FieldResponse",
         }
     }
 }

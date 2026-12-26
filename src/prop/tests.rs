@@ -18,6 +18,17 @@ fn numbers(kind: Kind, value: &Property) -> Vec<(&'static str, Vec<f64>)> {
         }
         (Kind::Frequencies, Property::Vibrations(v)) => vec![("frequency", v.wavenumbers.clone())],
         (Kind::InfraredSpectrum, Property::Infrared(s)) => vec![("ir_intensity", s.intensities.clone())],
+        (Kind::HirshfeldCharges, Property::Charges(q)) => vec![("hirshfeld", q.clone())],
+        (Kind::ElectrostaticPotential, Property::Potential(v)) => vec![("potential", v.clone())],
+        (Kind::FieldGradients, Property::FieldGradients(g)) => {
+            vec![("field_gradient", g.as_flattened().as_flattened().to_vec())]
+        }
+        (Kind::RamanSpectrum, Property::Raman(s)) => vec![("raman_activity", s.activities.clone())],
+        (Kind::Polarizability, Property::Polarizability(a)) => vec![("polarizability", a.concat())],
+        (Kind::Hyperpolarizability, Property::Hyperpolarizability(b)) => {
+            let fields = [(0, 0), (1, 1), (2, 2), (0, 1), (0, 2), (1, 2)];
+            vec![("hyperpolarizability", fields.iter().flat_map(|&(j, k)| [0, 1, 2].map(|i| b[i][j][k])).collect())]
+        }
         (Kind::Thermochemistry, Property::Thermochemistry(t)) => vec![
             ("symmetry_number", vec![t.symmetry_number as f64]),
             ("zero_point_energy", vec![t.zero_point_energy]),
@@ -33,7 +44,13 @@ fn numbers(kind: Kind, value: &Property) -> Vec<(&'static str, Vec<f64>)> {
 
 fn compare(case: &Case, report: &mut Report) {
     let request = case.request();
-    let responses = [Kind::Frequencies, Kind::InfraredSpectrum];
+    let responses = [
+        Kind::Frequencies,
+        Kind::InfraredSpectrum,
+        Kind::Polarizability,
+        Kind::Hyperpolarizability,
+        Kind::RamanSpectrum,
+    ];
     for kind in request.targets().into_iter().filter(|k| *k != Kind::Scf) {
         let mut compare = |route: Route, suffix: &str| {
             let solution = route.solve(&request, kind).expect("no plan").unwrap();

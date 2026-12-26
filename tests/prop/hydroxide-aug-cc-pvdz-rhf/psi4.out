@@ -15,5 +15,17 @@ mulliken_0 -0.9720917926
 mulliken_1 -0.02790820741
 mayer_0 1.175878588
 wiberg_0 1.794877388
+potential_0 -0.1504940222
+potential_1 -0.2887792714
+potential_2 1.492683212
+polarizability_0 15.43196073
+polarizability_1 -8.881784197e-15
+polarizability_2 2.364446027e-15
+polarizability_3 -8.437694987e-15
+polarizability_4 15.43196073
+polarizability_5 2.257670675e-14
+polarizability_6 -8.924882042e-13
+polarizability_7 3.330414735e-13
+polarizability_8 14.64418053
 frequency_0 4018.171656
 ir_intensity_0 66.87540134

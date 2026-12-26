@@ -66,7 +66,7 @@ fn builds(accuracy: Accuracy, block: bool, open: bool) -> f64 {
 
 /// Seconds per integral value added into J and K of one more density.
 /// (Ryzen 5 3600.)
-const SECONDS_PER_DIGEST: f64 = 1.2e-9;
+pub(super) const SECONDS_PER_DIGEST: f64 = 1.2e-9;
 
 /// How the work is split to fit in memory.
 #[derive(Debug, PartialEq)]
@@ -115,14 +115,21 @@ fn layout(
     let per_atom = 3 * n2 * ((1 + ch) * c + ch);
     let atoms = (free / per_atom).min(natm as u64) as usize;
     // Per density: J and K buffers on every core, the density, J and K.
-    let densities = (free / (n2 * (2 * c + 3))).min(nx) as usize;
+    let densities = match free / (n2 * (2 * c + 3)) {
+        3 => 2,
+        few @ 4..12 => few / 4 * 4, // (see `interleaved`)
+        d => d,
+    }
+    .min(nx) as usize;
     // Passes of equal size: as many as needed, none smaller than the others.
     let densities = if densities == 0 { 0 } else { (nx as usize).div_ceil((nx as usize).div_ceil(densities)) };
     // (A pass takes the densities of every channel of a coordinate.)
     if atoms == 0 || densities < channels {
         return None;
     }
-    let peak = (2 * nx * n2).max(atoms as u64 * per_atom).max(densities as u64 * n2 * (2 * c + 3));
+    let peak = (2 * nx * n2)
+        .max(atoms as u64 * per_atom)
+        .max(super::jk_direct::interleaved(densities) as u64 * n2 * (2 * c + 3));
     Some(Layout { atoms, densities, memory_bytes: resident + peak })
 }
 

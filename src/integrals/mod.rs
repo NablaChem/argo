@@ -21,7 +21,7 @@
 //! `potential_fused.rs` (derivatives of the potential between two functions, all of a pair from one recurrence,
 //! which `tools/gen_fused.py` writes to `potential_fused_gen.rs`).
 
-mod ao_values;
+pub mod ao_values;
 mod basis;
 mod boys;
 pub mod coulomb;

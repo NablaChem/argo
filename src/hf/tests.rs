@@ -556,7 +556,7 @@ fn fitted_exchange_over_a_band_equals_the_full_product() {
 /// all shells (oxygen, cc-pVTZ: polarization functions stay empty in a spherical atom).
 #[test]
 fn atomic_density_needs_only_the_occupied_angular_momenta() {
-    let sp = super::guess_sad::atomic_density_up_to("O", "cc-pvtz", 1).unwrap();
-    let all = super::guess_sad::atomic_density_up_to("O", "cc-pvtz", 3).unwrap();
+    let sp = super::guess_sad::atomic_density_up_to("O", "cc-pvtz", 1, true).unwrap();
+    let all = super::guess_sad::atomic_density_up_to("O", "cc-pvtz", 3, true).unwrap();
     assert!(super::linalg::max_abs(&(&sp - &all)) < 1e-6);
 }

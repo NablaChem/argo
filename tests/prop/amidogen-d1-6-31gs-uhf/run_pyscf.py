@@ -125,7 +125,7 @@ WANTED = ['ir_frequencies', 'thermochemistry']
 MASSES = np.array([14.00307400443, 1.00782503223, 2.01410177812])
 # Step of the finite differences (bohr), and of those in the field (atomic units).
 STEP = 1e-3
-FIELD = 4e-3
+FIELD = 1e-3
 
 basis = {symbol: gto.basis.parse(text) for symbol, text in BASIS.items()}
 aux = {symbol: gto.basis.parse(text) for symbol, text in AUX.items()}
