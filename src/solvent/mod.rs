@@ -2,8 +2,11 @@
 //!
 //! - this file: the solvents (`data/solvents.txt`)
 
+pub mod cavity;
+
 #[cfg(test)]
 mod refusal_tests;
+pub mod surface;
 
 use std::sync::OnceLock;
 

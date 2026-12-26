@@ -1,0 +1,15 @@
+method = "rhf"
+basis = "6-31g*"
+accuracy = "spectroscopic"
+
+[environment]
+solvent = "water"
+
+[molecule]
+charge = 0
+multiplicity = 1
+xyz = """
+O 0.00 0.00 0.00
+H 0.00 0.76 0.59
+H 0.00 -0.76 0.59
+"""

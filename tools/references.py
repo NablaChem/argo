@@ -46,6 +46,7 @@ CODES = {
     "exc": ["PySCF", "Psi4"],
     "rotation": ["PySCF"],
     "nmr": ["PySCF"],
+    "solvent": ["PySCF"],
 }
 
 # Basis set of density fitting (argo's integrals::JKFIT).
@@ -80,6 +81,12 @@ DOC = {
     "of the field, columns that of the nuclear moment; for open shells that of the orbitals, and apart from it that of the\n"
     "spins (298.15 K, isotropic g); also with density fitting (suffix _df). PySCF gives the integrals; the linear\n"
     "equations are solved with the whole matrices.\n",
+    "solvent": "Parts of the SMD model for the density of a Hartree-Fock ({method}) solution in the gas phase. In both: the\n"
+    "integral of the potential of nuclei and electrons over the cavity (302 points per atom), its area (bohr^2), and the\n"
+    "energy of nuclei, electrons and between them (hartree) in the polarized solvent, at its static (_static) and optical\n"
+    "(_optical) dielectric constant; the solvent accessible area (A^2; 590 points per atom) and the CDS energy (hartree).\n"
+    "The solvent is argo's, from data/solvents.txt. PySCF's Python version of CDS is used, not the original library,\n"
+    "which its package lacks: the patch below makes it run.\n",
 }
 
 # Frontier orbitals per reference.
@@ -782,6 +789,54 @@ for fitted, suffix in ((False, ""), (True, "_df")):
     show("energy" + suffix, mf.e_tot)
     shieldings(mf, fitted, suffix)
 ''',
+    "solvent": '''import numpy as np
+import pyscf
+from pyscf import gto, scf
+from pyscf.data import radii
+from pyscf.solvent import pcm, smd, smd_experiment
+
+BASIS = {pyscf_basis}
+METHOD = {method!r}
+# n, n (not used), alpha, beta, gamma, epsilon, phi, psi
+SOLVENT, DESCRIPTORS = {solvent!r}, {descriptors!r}
+
+basis = {{symbol: gto.basis.parse(text) for symbol, text in BASIS.items()}}
+mol = gto.M(atom={atom!r}, unit="Bohr", basis=basis, charge={charge}, spin={spin}, cart={cart}, verbose=0)
+
+
+''' + SOLVE + '''def show(name, value):
+    print(name, f"{{float(value):.13g}}", flush=True)
+
+
+print(f"# PySCF {{pyscf.__version__}}")
+mf = solve(mol, False)
+show("energy", mf.e_tot)
+d = mf.make_rdm1()
+d = d if d.ndim == 2 else d[0] + d[1]
+smd.SMD._solvent = property(lambda self: self.solvent)
+model = smd.SMD(mol)
+model.solvent_descriptors = DESCRIPTORS
+model.solvent = "water" if SOLVENT == "water" else "toluene"  # (any other than water)
+for name, eps in (("static", DESCRIPTORS[5]), ("optical", DESCRIPTORS[0] ** 2)):
+    model.eps = eps
+    model.build(ng=302)
+    area = model.surface["area"]
+    vn, ve = model.v_grids_n, model._get_v(d[None])[0]
+    if name == "static":
+        show("cavity_area", area.sum())
+        show("nuclear_flux", vn @ area)
+        show("electronic_flux", ve @ area)
+    k, r = model._intermediates["K"], model._intermediates["R"]
+    q = np.linalg.solve(k, r)
+    q = (q + q.T) / 2
+    show("nuclear_" + name, vn @ q @ vn / 2)
+    show("mixed_" + name, -vn @ q @ ve)
+    show("electronic_" + name, ve @ q @ ve / 2)
+model.sasa_ng = 590
+surface = pcm.gen_surface(mol, ng=590, rad=radii.VDW + 0.4 / radii.BOHR)
+show("accessible_area", surface["area"].sum() * radii.BOHR**2)
+show("cds", smd_experiment.get_cds(model))
+''',
 }
 
 PSI4 = {
@@ -1026,6 +1081,16 @@ def psi4_basis(shells, pure):
     return "\n".join(lines) + "\n"
 
 
+def descriptors(name):
+    """Those of an argo solvent, in PySCF's order (with n in place of n at 298 K)."""
+    for line in (BASIS_DIR.parent / "solvents.txt").read_text().splitlines():
+        words = line.split("|")
+        if len(words) == 2 and words[0].strip() == name:
+            n, alpha, beta, gamma, epsilon, phi, psi = (float(x) for x in words[1].split())
+            return [n, n, alpha, beta, gamma, epsilon, phi, psi]
+    sys.exit(f"no solvent {name}")
+
+
 def write_inputs(module, case_dir):
     method, basis, _, properties, charge, mult, atoms, masses = read_argo(case_dir / "argo.toml")
     method = reference(method, mult)
@@ -1036,6 +1101,7 @@ def write_inputs(module, case_dir):
     points = [[x / ANGSTROM_PER_BOHR for x in p] for p in points["points"]] if points else []
     states = tomllib.loads((case_dir / "argo.toml").read_text()).get("excited_states", {})
     rotation = properties.get("optical_rotation", {})
+    solvent = tomllib.loads((case_dir / "argo.toml").read_text()).get("environment", {}).get("solvent")
     symbols = list(dict.fromkeys(s for s, _ in atoms))
     shells = read_basis(basis, symbols)
     case = case_dir.name
@@ -1064,6 +1130,8 @@ def write_inputs(module, case_dir):
             broadening=rotation.get("broadening_ev", 0.1),
             masses=masses,
             points=points,
+            solvent=solvent,
+            descriptors=descriptors(solvent) if solvent else None,
             temperature=thermochemistry.get("temperature", 298.15),
             pressure=thermochemistry.get("pressure", 1.0),
         )

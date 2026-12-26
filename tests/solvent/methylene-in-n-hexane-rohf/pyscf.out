@@ -1,0 +1,13 @@
+# PySCF 2.15.1
+energy -38.92113720684
+cavity_area 165.1711149437
+nuclear_flux 367.7551803777
+electronic_flux 366.9160629549
+nuclear_static -4.198273608038
+mixed_static 8.377246970799
+electronic_static -4.179730890081
+nuclear_optical -4.219551075856
+mixed_optical 8.419707696326
+electronic_optical -4.200918629615
+accessible_area 62.5164326919
+cds 0.004212179716884

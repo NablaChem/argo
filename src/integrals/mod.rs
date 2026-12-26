@@ -33,7 +33,7 @@ mod eri_direct;
 pub mod eri_grid;
 mod eri_s8;
 mod hcore;
-mod lanes;
+pub(crate) mod lanes;
 pub mod london;
 pub mod moments;
 pub mod one_deriv;

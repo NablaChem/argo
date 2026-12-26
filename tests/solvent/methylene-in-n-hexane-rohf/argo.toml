@@ -1,0 +1,15 @@
+method = "rohf"
+basis = "cc-pvdz"
+accuracy = "spectroscopic"
+
+[environment]
+solvent = "n-hexane"
+
+[molecule]
+charge = 0
+multiplicity = 3
+xyz = """
+C 0.00 0.00 0.10
+H 0.00 0.99 -0.31
+H 0.00 -0.99 -0.31
+"""

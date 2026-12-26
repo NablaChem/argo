@@ -203,6 +203,17 @@ impl<'a> DisjointMat<'a> {
         assert!(r < self.rows && c < self.cols);
         unsafe { *self.ptr.offset(r as isize + c as isize * self.stride) += v }
     }
+
+    /// Column `c`.
+    ///
+    /// # Safety
+    /// No other item reads or writes the column while the loop runs.
+    #[inline(always)]
+    #[allow(clippy::mut_from_ref)]
+    pub unsafe fn col(&self, c: usize) -> &mut [f64] {
+        assert!(c < self.cols);
+        unsafe { std::slice::from_raw_parts_mut(self.ptr.offset(c as isize * self.stride), self.rows) }
+    }
 }
 
 /// Wall time of a loop that takes `serial_s` on one core, spread over `cores`. The machine says

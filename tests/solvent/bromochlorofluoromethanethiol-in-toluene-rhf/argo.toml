@@ -1,0 +1,18 @@
+method = "rhf"
+basis = "3-21g"
+accuracy = "spectroscopic"
+
+[environment]
+solvent = "toluene"
+
+[molecule]
+charge = 0
+multiplicity = 1
+xyz = """
+C 0.00 0.00 0.00
+F 0.80 0.75 0.80
+Cl 1.00 -1.05 -1.00
+Br -1.12 -1.12 1.12
+S -1.05 1.05 -1.05
+H -2.10 0.35 -1.45
+"""

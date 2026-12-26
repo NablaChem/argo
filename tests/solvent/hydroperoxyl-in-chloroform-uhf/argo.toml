@@ -1,0 +1,15 @@
+method = "uhf"
+basis = "6-31g*"
+accuracy = "spectroscopic"
+
+[environment]
+solvent = "chloroform"
+
+[molecule]
+charge = 0
+multiplicity = 2
+xyz = """
+O 0.00 0.00 0.00
+O 1.31 0.00 0.00
+H -0.24 0.93 0.00
+"""

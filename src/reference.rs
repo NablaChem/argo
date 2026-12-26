@@ -107,6 +107,12 @@ pub fn tolerance(property: &str, reference: f64) -> f64 {
     }
     match name {
         "nbf" => 0.0,
+        // Of the same points: what is linear in the density follows the residual of the SCF.
+        "cavity_area" | "accessible_area" => 1e-9 * reference,
+        "cds" => 1e-12,
+        "nuclear_flux" | "electronic_flux" => 1e-8 * reference,
+        "nuclear_static" | "mixed_static" | "electronic_static" => 1e-7,
+        "nuclear_optical" | "mixed_optical" | "electronic_optical" => 1e-7,
         // Integral norms: relative.
         "overlap_norm" | "hcore_norm" | "eri_norm" => 1e-10 * reference.abs(),
         // Quadratic in the density error.
@@ -227,6 +233,7 @@ mod tests {
         ("prop", &["pyscf", "psi4"]),
         ("rotation", &["pyscf"]),
         ("nmr", &["pyscf"]),
+        ("solvent", &["pyscf"]),
     ];
 
     /// The case directories hold small text files only: an argo input, and per reference code a

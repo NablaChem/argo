@@ -8,7 +8,7 @@
 //!   functions are exactly 0 or 1 away from the boundary, so only atoms near a point matter.
 
 mod derivs;
-mod lebedev;
+pub(crate) mod lebedev;
 
 pub use derivs::WeightDerivatives;
 

@@ -1,0 +1,18 @@
+method = "rhf"
+basis = "6-31g"
+accuracy = "spectroscopic"
+
+[environment]
+solvent = "acetonitrile"
+
+[molecule]
+charge = 0
+multiplicity = 1
+xyz = """
+C 0.00 0.00 0.00
+C 1.46 0.00 0.00
+N 2.61 0.00 0.00
+H -0.37 1.02 0.00
+H -0.37 -0.51 0.89
+H -0.37 -0.51 -0.89
+"""

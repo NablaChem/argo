@@ -1,0 +1,19 @@
+method = "rhf"
+basis = "6-31g"
+accuracy = "spectroscopic"
+
+[environment]
+solvent = "dimethylsulfoxide"
+
+[molecule]
+charge = -1
+multiplicity = 1
+xyz = """
+C 0.00 0.00 0.00
+C 1.55 0.00 0.00
+O 2.13 1.11 0.00
+O 2.13 -1.11 0.00
+H -0.36 1.03 0.00
+H -0.40 -0.52 0.88
+H -0.40 -0.52 -0.88
+"""

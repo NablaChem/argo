@@ -1,0 +1,22 @@
+method = "rhf"
+basis = "3-21g"
+accuracy = "spectroscopic"
+
+[environment]
+solvent = "water"
+
+[molecule]
+charge = -1
+multiplicity = 1
+xyz = """
+P 0.00 0.00 0.00
+O 0.87 0.87 0.87
+O -0.87 -0.87 0.87
+O -0.95 0.95 -0.95
+O 0.87 -0.87 -0.87
+H -1.80 0.50 -1.05
+Si 2.10 -1.75 -0.75
+H 3.10 -1.00 0.05
+H 2.75 -1.95 -2.07
+H 1.70 -3.05 -0.15
+"""

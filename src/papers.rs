@@ -56,6 +56,14 @@ papers! {
     FurcheAhlrichs2002 = "10.1063/1.1508368", "gradients of excited states";
     ZhouParker2024 = "10.1021/acs.jctc.4c00577", "trial vectors and corrections from a minimal auxiliary basis";
 
+    // Solvents.
+    Marenich2009 = "10.1021/jp810292n", "SMD solvent model";
+    Engelage2018 = "10.1002/chem.201803652", "SMD radii of bromine and iodine";
+    Cances1997 = "10.1063/1.474659", "polarizable continuum by integral equations (IEF-PCM)";
+    LangeHerbert2010 = "10.1063/1.3511297", "cavity whose points come and go smoothly";
+    YorkKarplus1999 = "10.1021/jp992097l", "Gaussian charges on a smooth cavity";
+    SaadSchultz1986 = "10.1137/0907058", "GMRES";
+
     // Magnetic fields and optical activity.
     London1937 = "10.1051/jphysrad:01937008010039700", "orbitals with the phase of a magnetic field";
     Ditchfield1974 = "10.1080/00268977400100711", "integrals and first-order equations over London orbitals";
