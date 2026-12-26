@@ -278,6 +278,19 @@ impl Basis {
         Basis { name: "custom".into(), shells: out, nbf, papers: Vec::new() }
     }
 
+    /// Uncontracted functions: per shell (atom, l, exponent).
+    pub fn primitives(mol: &Molecule, shells: &[(usize, usize, f64)]) -> Self {
+        let mut nbf = 0;
+        let mut shell = |&(atom, l, exponent): &(usize, usize, f64)| {
+            let (exps, start) = (vec![exponent], nbf);
+            nbf += 2 * l + 1;
+            let coefs = normalize(l, &exps, &[1.0]);
+            Shell { l, atom, center: mol.coords_bohr[atom], exps, nctr: 1, coefs, pure: true, start }
+        };
+        let shells = shells.iter().map(&mut shell).collect();
+        Basis { name: "primitives".into(), shells, nbf, papers: Vec::new() }
+    }
+
     /// Σ over shells of primitives × Cartesian functions.
     pub fn work(&self) -> f64 {
         self.shells.iter().map(|s| (s.nprim() * ncart(s.l)) as f64).sum()

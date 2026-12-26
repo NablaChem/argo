@@ -206,6 +206,8 @@ fn check_routes(names: &[&str], accuracy: Accuracy, counts: &[usize]) {
                         let grid = !matches!(model, crate::planner::Model::Exact | crate::planner::Model::Fitted);
                         let tolerance = match (accuracy, grid) {
                             (Accuracy::Spectroscopic, _) => [1e-8, 1e-5],
+                            // (Linear in the orbital gradient that the SCF leaves.)
+                            (Accuracy::Screening, false) => [1e-5, 1e-2],
                             (_, false) => [1e-6, 1e-3],
                             // (Orbital energies of diffuse empty orbitals take more of the grid's error than the SCF.)
                             (_, true) if case.name.contains("aug") => [2e-3, 1e-2],
@@ -267,6 +269,11 @@ fn every_exact_route_gives_spectroscopic_states() {
     check_routes(&["water-cc-pvdz-rhf", "amidogen-6-31gs-uhf"], Accuracy::Spectroscopic, &[5]);
 }
 
+#[test]
+fn every_route_gives_the_states_at_screening_accuracy() {
+    check_routes(&["water-cc-pvdz-rhf", "amidogen-6-31gs-uhf"], Accuracy::Screening, &[7]);
+}
+
 /// Degenerate states, Cartesian functions, diffuse functions, an ion; from one state to many.
 #[test]
 #[cfg_attr(not(feature = "slow-tests"), ignore = "slow")]
@@ -275,7 +282,6 @@ fn every_route_gives_the_states_of_every_case() {
     let all: Vec<&str> = all.iter().map(String::as_str).collect();
     check_routes(&all, Accuracy::Spectroscopic, &[1, 20]);
     check_routes(&all, Accuracy::Chemical, &[2, 20]);
-    check_routes(&all[..1], Accuracy::Screening, &[7]);
 }
 
 /// The unstable triplet of stretched hydrogen in every route.
@@ -321,8 +327,8 @@ fn hidden(n: usize, blocks: usize) -> (Vec<f64>, [faer::Mat<f64>; 2]) {
 fn the_iterative_solver_finds_all_states() {
     use super::davidson::{Search, lowest};
     let run = |gaps: &[f64], parts: &[faer::Mat<f64>; 2], method, spin, count| {
-        let search = Search { method, spin, count, residual: 1e-7 };
-        let mut products = |b: &faer::Mat<f64>| {
+        let search = Search { method, spin, count, residual: 1e-7, coarse: None };
+        let mut products = |b: &faer::Mat<f64>, _: bool| {
             Ok(match method {
                 Method::Tdhf => [&parts[0] * b, &parts[1] * b],
                 Method::Cis => [(&parts[0] + &parts[1]) * b * faer::Scale(0.5), faer::Mat::zeros(b.nrows(), 0)],

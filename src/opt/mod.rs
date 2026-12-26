@@ -23,7 +23,7 @@
 //! Coordinates are flat: x, y, z of the first atom, of the second, … in bohr; energies in hartree.
 
 mod constraints;
-mod coords;
+pub(crate) mod coords;
 mod dual;
 #[cfg(test)]
 mod limit_tests;

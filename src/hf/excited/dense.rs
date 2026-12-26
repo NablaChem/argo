@@ -8,7 +8,7 @@ use faer::linalg::matmul::matmul;
 use faer::{Accum, Mat, MatRef, Side};
 
 use super::moments::Moments;
-use super::{Excited, Method, Spin, Wanted, with_degenerate};
+use super::{DEGENERATE, Excited, Method, Spin, Wanted, with_degenerate};
 use crate::hf::ScfResult;
 use crate::hf::linalg::eigh;
 use crate::hf::{jk_df, mo_ints};
@@ -149,7 +149,7 @@ fn states(r: &ScfResult, ints: &Integrals, moments: &Moments, wanted: Wanted) ->
                 .collect::<Vec<_>>()
         };
         let state = |k: usize| moments.state(spin, e[k], per_channel(&xpy, k), per_channel(&xmy, k));
-        out.states.extend((0..with_degenerate(&e, wanted.count)).map(state));
+        out.states.extend((0..with_degenerate(&e, wanted.count, DEGENERATE)).map(state));
     }
     out.states.sort_by(|a, b| a.energy.total_cmp(&b.energy));
     Ok(out)
@@ -208,11 +208,13 @@ impl Edge for Dense {
             }
             _ => return None,
         };
-        let serial = ints + crate::integrals::SECONDS_PER_FLOP * (flops + solve);
+        let flop = |x: f64| crate::integrals::SECONDS_PER_FLOP * x;
         // (ai|bj) and (ab|ij) next to what makes them, then to A ± B and the matrices of the solution.
         let held = m * m + channels * (nv * no).powi(2);
         let cost = Estimate {
-            time_s: 1e-4 + crate::par::wall_time(serial, ctx.cores(), 0.6),
+            time_s: 1e-4
+                + crate::par::wall_time(ints + flop(flops), ctx.cores(), 0.6)
+                + crate::par::wall_time(flop(solve), ctx.cores(), EFFICIENCY_EIGENVECTORS),
             memory_bytes: 8 * (made + held).max(held + 7.0 * m * m) as u64,
             disk_bytes: 0,
         };
@@ -234,7 +236,9 @@ impl Edge for Dense {
 }
 
 /// Operations of the eigenvectors and the products around them, per M³.
-const EIGENVECTORS: f64 = 16.0;
+const EIGENVECTORS: f64 = 20.0;
+/// Share of every further core that eigenvectors put to use.
+pub(super) const EFFICIENCY_EIGENVECTORS: f64 = 0.22;
 
 /// The integrals from C_σᵀ B^P C_σ (nmo × nmo per auxiliary function) of every channel.
 fn fitted(b: &[Vec<f64>], naux: usize, sizes: &Sizes) -> Integrals {

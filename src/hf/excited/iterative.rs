@@ -21,6 +21,8 @@ use faer::linalg::matmul::matmul;
 use faer::{Accum, Mat, MatMut, MatRef, Par, Scale};
 
 use super::davidson::{self, Products, Search};
+use super::dense::EFFICIENCY_EIGENVECTORS;
+use super::model;
 use super::moments::Moments;
 use super::{Excited, Method, Spin, Wanted};
 use crate::hf::jk_direct::{Symmetry, interleaved, jk_direct_mixed};
@@ -28,16 +30,19 @@ use crate::hf::orbitals::Channel;
 use crate::hf::second_order::change_on_grid;
 use crate::hf::{ScfResult, jk_df};
 use crate::input::{Molecule, Reference};
+use crate::integrals::eri_df::Real;
 use crate::integrals::{Basis, DfTensor, Direct, SECONDS_PER_FLOP};
 use crate::papers::{Paper, used};
-use crate::planner::{Antisymmetric, Edge, Eri, EriLayout, Estimate, Kind, Model, PlanCtx, RunCtx, Shape, Value};
+use crate::planner::{
+    Accuracy, Antisymmetric, Edge, Eri, EriLayout, Estimate, Kind, Model, PlanCtx, RunCtx, Shape, Value,
+};
 
 /// The excitations of a solution as one vector: channel by channel, empty orbitals fastest.
-struct Space<'a> {
-    channels: Vec<Channel<'a>>,
+pub(super) struct Space<'a> {
+    pub channels: Vec<Channel<'a>>,
     /// Per channel: where its excitations start, empty and occupied orbitals.
-    parts: Vec<(usize, usize, usize)>,
-    gaps: Vec<f64>,
+    pub parts: Vec<(usize, usize, usize)>,
+    pub gaps: Vec<f64>,
 }
 
 impl<'a> Space<'a> {
@@ -111,8 +116,8 @@ struct Built {
     antisymmetric: Mat<f64>,
 }
 
-/// The states `wanted` from the products `of(ctx, method, spin, fine, b)`; with `coarse` ones they are looked for with
-/// those (`fine` = false) first, and then only corrected.
+/// The states `wanted` from the products `of(ctx, space, spin, fine, b)`; if there are `coarse` ones they are looked
+/// for with those (`fine` = false).
 fn states(
     ctx: &mut RunCtx,
     (mol, basis, r): (&Molecule, &Basis, &ScfResult),
@@ -122,27 +127,19 @@ fn states(
 ) -> Result<Excited, String> {
     let space = Space::of(r);
     let moments = Moments::new(mol, basis, r);
+    let model = model::Model::new(mol, basis, &space)?;
     let mut out = Excited { method: wanted.method, states: Vec::new(), unstable: 0, model: r.model };
     for &spin in wanted.spins.each() {
         let t = std::time::Instant::now();
         let residual = davidson::residual(ctx.accuracy());
-        let search = Search { method: wanted.method, spin, count: wanted.count, residual };
-        let mut start = None;
-        if coarse {
-            let search = Search { residual: COARSE_RESIDUAL, ..search };
-            let mut products = |b: &Mat<f64>| of(ctx, &space, spin, false, b);
-            let found = davidson::lowest(&space.gaps, search, None, &mut products as &mut Products)?;
-            let (m, n) = (found.plus.nrows(), found.plus.ncols());
-            let tdhf = wanted.method == Method::Tdhf;
-            start = Some(Mat::from_fn(m, if tdhf { 2 * n } else { n }, |i, k| {
-                if k < n { found.plus[(i, k)] } else { found.minus[(i, k - n)] }
-            }));
-            ctx.progress(&format!("  {spin:?}: {} products on the coarse grid", found.products));
-        }
-        let mut products = |b: &Mat<f64>| of(ctx, &space, spin, true, b);
-        let found = davidson::lowest(&space.gaps, search, start, &mut products as &mut Products)?;
+        let coarse = coarse.then_some(COARSE_RESIDUAL);
+        let search = Search { method: wanted.method, spin, count: wanted.count, residual, coarse };
+        let mut products = |b: &Mat<f64>, fine: bool| of(ctx, &space, spin, fine, b);
+        let model = model.solve(spin);
+        let found = davidson::lowest(&space.gaps, search, Some(&model), &mut products as &mut Products)?;
+        let on_fine = if found.fine > 0 { format!(" and {} on the fine grid", found.fine) } else { String::new() };
         ctx.progress(&format!(
-            "  {spin:?}: {} products in {} iterations {:.2} s",
+            "  {spin:?}: {} products{on_fine} in {} iterations {:.2} s",
             found.products,
             found.iterations,
             t.elapsed().as_secs_f64()
@@ -208,9 +205,15 @@ impl Sizes {
     }
 
     /// Time of the algebra of the trial vectors.
-    fn algebra(&self) -> f64 {
+    fn algebra(&self, cores: usize) -> f64 {
         let (iterations, products) = self.search();
-        SECONDS_PER_FLOP * iterations * 8.0 * self.excitations() * products * self.wanted.count as f64
+        let vectors = iterations * 8.0 * self.excitations() * products * self.wanted.count as f64;
+        // The model: its integrals, about a function per three of the basis, and its solution.
+        let size = self.excitations().min(model::SIZE as f64);
+        let spins = self.wanted.spins.each().len() as f64;
+        let made = 2.0 * self.nbf * self.nbf * (self.nbf / 3.0) * (self.nocc + self.empty).min(100.0) * self.channels;
+        let serial = SECONDS_PER_FLOP * (vectors + made + spins * 25.0 * size.powi(3));
+        crate::par::wall_time(serial, cores, EFFICIENCY_EIGENVECTORS) + iterations * SECONDS_PER_ITERATION
     }
 
     fn shape(&self) -> Shape {
@@ -220,10 +223,12 @@ impl Sizes {
 }
 
 /// Iterations, and products for each state followed.
-const ITERATIONS_CIS: f64 = 11.0;
-const PRODUCTS_CIS: f64 = 6.0;
-const ITERATIONS_TDHF: f64 = 11.0;
-const PRODUCTS_TDHF: f64 = 10.0;
+const ITERATIONS_CIS: f64 = 9.0;
+const PRODUCTS_CIS: f64 = 6.5;
+const ITERATIONS_TDHF: f64 = 10.0;
+const PRODUCTS_TDHF: f64 = 13.0;
+/// Small matrices and parallel regions of an iteration, which only matter for small molecules.
+const SECONDS_PER_ITERATION: f64 = 6e-3;
 
 /// `hf.exc.direct`.
 pub struct ExcDirect;
@@ -301,11 +306,10 @@ impl Edge for ExcDirect {
         let integrals = (1.0 - e.cached_fraction) * crate::integrals::SECONDS_PER_WORK2 * w * w / 2.0;
         let serial = passes * integrals
             + matrices * spf * spf / 2.0 * crate::hf::hess_cphf::SECONDS_PER_DIGEST
-            + SECONDS_PER_FLOP * matrices * 6.0 * z.nbf * z.nbf * z.nocc
-            + z.algebra();
+            + SECONDS_PER_FLOP * matrices * 6.0 * z.nbf * z.nbf * z.nocc;
         let in_pass = interleaved((2 * channels * per_pass).min((2.0 * z.channels * products) as usize));
         let cost = Estimate {
-            time_s: 1e-4 + crate::par::wall_time(serial, ctx.cores(), crate::hf::grad::EFFICIENCY),
+            time_s: z.algebra(ctx.cores()) + crate::par::wall_time(serial, ctx.cores(), crate::hf::grad::EFFICIENCY),
             memory_bytes: 8 * (z.held() + in_pass as f64 * z.nbf * z.nbf * (2 * ctx.cores() + 4) as f64) as u64,
             disk_bytes: 0,
         };
@@ -356,21 +360,24 @@ impl Edge for ExcJk {
         let (_, products) = z.search();
         // S and T; fitted, S is the difference of two densities, and T takes the time of two (see `jk_df_direct.rs`).
         let each = if eri.layout == EriLayout::DfDirect { 4.0 } else { 2.0 };
-        // On grids the last products are on the fine one.
-        let fine = if eri.layout == EriLayout::DfGrid { FINE * products } else { 0.0 };
+        // On grids those of the states themselves are made on the fine one too.
+        let own = z.wanted.count * z.wanted.spins.each().len() * if z.wanted.method == Method::Cis { 1 } else { 2 };
+        let fine = if eri.layout == EriLayout::DfGrid { own as f64 } else { 0.0 };
         let builds = z.channels * each * (products + fine);
+        // (That of a fitted build is C Cᵀ of as many columns as there are occupied orbitals.)
         let nocc = z.nocc as usize;
+        let rank = if eri.layout == EriLayout::DfDirect { nocc } else { 2 * nocc };
         let iterations = (eri.fine_builds as f64 * (products + fine) / fine.max(1.0)).round().max(1.0) as usize;
-        let density = Shape::Density { nbf: eri.nbf, nocc, rank: 2 * nocc, scf_iterations: iterations };
+        let density = Shape::Density { nbf: eri.nbf, nocc, rank, scf_iterations: iterations };
         let given = [(Kind::Eri, Shape::Eri(eri.clone())), (Kind::Density, density)];
         let jk = ctx.subplan(Kind::Jk, &given, builds as usize)?;
-        let serial = SECONDS_PER_FLOP * builds * 8.0 * z.nbf * z.nbf * z.nocc + z.algebra();
+        let serial = SECONDS_PER_FLOP * builds * 8.0 * z.nbf * z.nbf * z.nocc;
         let matrices = (4.0 * z.channels
             + 3.0 * z.channels * davidson::vectors(z.wanted.method, z.wanted.count) as f64 / 3.0)
             * z.nbf
             * z.nbf;
         let own = Estimate {
-            time_s: crate::par::wall_time(serial, ctx.cores(), 0.6),
+            time_s: crate::par::wall_time(serial, ctx.cores(), 0.6) + z.algebra(ctx.cores()),
             memory_bytes: jk.memory_bytes + 8 * (z.held() + matrices) as u64,
             disk_bytes: 0,
         };
@@ -423,9 +430,6 @@ impl Edge for ExcJk {
     }
 }
 
-/// Products on the fine grid, relative to those on the coarse one.
-const FINE: f64 = 0.4;
-
 /// `hf.exc.df`.
 pub struct ExcDf;
 
@@ -441,8 +445,8 @@ struct FittedWay {
 }
 
 impl FittedWay {
-    /// The way with fewer operations of those that fit next to the kept integrals (`kept` bytes) in `memory`.
-    fn of(z: &Sizes, naux: usize, on_disk: bool, kept: u64, cores: usize, memory: u64) -> FittedWay {
+    /// The way with fewer operations (in double precision, of which single precision is half) of those that fit next to the kept integrals (`kept` bytes) in `memory`.
+    fn of(z: &Sizes, naux: usize, on_disk: bool, kept: u64, single: bool, cores: usize, memory: u64) -> FittedWay {
         let (n, no, nv, ch) = (z.nbf, z.nocc, z.empty, z.channels);
         let (nmo, naux, cores) = (no + nv, naux as f64, cores as f64);
         let tdhf = z.wanted.method == Method::Tdhf;
@@ -454,16 +458,17 @@ impl FittedWay {
         let results = vectors * nv * no * if tdhf { 4.0 } else { 2.0 };
         let pieces = if on_disk { 2 * crate::integrals::eri_df::PIECE_BYTES as u64 } else { 0 };
         let bytes = |x: f64| (8.0 * (z.held() + ch * x)) as u64 + pieces;
+        let part = if single { 0.5 } else { 1.0 };
         let orbitals = FittedWay {
             orbitals: true,
-            once: naux * ch * 2.0 * (n * n * nmo + n * nmo * nmo),
-            every: naux * ch * (products * 2.0 * nv * nv * no + small),
-            bytes: bytes(naux * nmo * nmo + cores * (n * n + n * nmo + nmo * nmo).max(results)),
+            once: part * naux * ch * 2.0 * (n * n * nmo + n * nmo * nmo),
+            every: part * naux * ch * (products * 2.0 * nv * nv * no + small),
+            bytes: bytes(part * naux * nmo * nmo + cores * (n * n + n * nmo + nmo * nmo).max(results)),
         };
         let functions = FittedWay {
             orbitals: false,
             once: 0.0,
-            every: naux * ch * ((products + iterations) * 2.0 * (n * n * no + n * nv * no) + small),
+            every: part * naux * ch * ((products + iterations) * 2.0 * (n * n * no + n * nv * no) + small),
             bytes: bytes(cores * (n * n + (vectors + 1.0) * n * no + results) + vectors * n * no),
         };
         let fits = orbitals.bytes + kept < memory / 10 * 9;
@@ -472,58 +477,58 @@ impl FittedWay {
 }
 
 /// The blocks of B^P over the orbitals of a channel that a product needs.
-struct Blocks<'b> {
+struct Blocks<'b, T: Real> {
     /// C_vᵀ B C_o and C_oᵀ B C_o.
-    m: MatRef<'b, f64>,
-    o: MatRef<'b, f64>,
+    m: MatRef<'b, T>,
+    o: MatRef<'b, T>,
 }
 
 /// Per core and channel: for CIS A b in `plus`; for TD-HF −(aj|ib) b in `plus` and −(ab|ij) b in `minus`. And E b.
-struct Work {
-    plus: Vec<Mat<f64>>,
-    minus: Vec<Mat<f64>>,
+struct Work<T: Real> {
+    plus: Vec<Mat<T>>,
+    minus: Vec<Mat<T>>,
     /// The Coulomb part of A + B apart from the exchange, which both products need.
-    coulomb: Vec<Mat<f64>>,
-    eb: Vec<Mat<f64>>,
-    small: Vec<Mat<f64>>,
+    coulomb: Vec<Mat<T>>,
+    eb: Vec<Mat<T>>,
+    small: Vec<Mat<T>>,
 }
 
 /// The columns of vector `k`.
-fn columns(m: &mut Mat<f64>, k: usize, no: usize) -> MatMut<'_, f64> {
+fn columns<T: Real>(m: &mut Mat<T>, k: usize, no: usize) -> MatMut<'_, T> {
     m.as_mut().subcols_mut(k * no, no)
 }
 
 /// Adds the products of one auxiliary function, with E b in `w.eb`.
-fn add_products(space: &Space, method: Method, spin: Spin, b: &Mat<f64>, bs: &[Mat<f64>], of: &[Blocks], w: &mut Work) {
-    let nd = b.ncols();
-    // tr(Mᵀ b) of all channels.
-    let mut gamma = vec![0.0; nd];
-    if spin.coulomb() != 0.0 {
-        for (s, x) in of.iter().enumerate() {
+fn add_products<T: Real>(method: Method, coulomb: T, bs: &[Mat<T>], of: &[Blocks<T>], w: &mut Work<T>) {
+    let nd = bs[0].ncols() / of[0].o.nrows().max(1);
+    let zero = T::of(0.0);
+    // c tr(Mᵀ b) of all channels.
+    let mut gamma = vec![zero; nd];
+    if coulomb != zero {
+        for (x, b) in of.iter().zip(bs) {
+            let no = x.o.nrows();
             for (k, g) in gamma.iter_mut().enumerate() {
-                let part = space.part(b, k, s);
-                *g += (0..part.ncols())
-                    .map(|i| {
-                        let (a, m) = (part.col(i), x.m.col(i));
-                        a.transpose() * m
-                    })
-                    .sum::<f64>();
+                for i in 0..no {
+                    for (&b, &m) in b.col_as_slice(k * no + i).iter().zip(x.m.col(i).iter()) {
+                        *g = b.mul_add(m, *g);
+                    }
+                }
             }
         }
+        gamma.iter_mut().for_each(|g| *g = *g * coulomb);
     }
-    let coulomb = spin.coulomb() * if method == Method::Tdhf { 2.0 } else { 1.0 };
     for (s, x) in of.iter().enumerate() {
         let no = x.o.nrows();
         let Work { plus, minus, coulomb: apart, eb, small } = w;
         let tdhf = method == Method::Tdhf;
         // Mᵀ b of all vectors at once.
         if tdhf {
-            matmul(small[s].as_mut(), Accum::Replace, x.m.transpose(), &bs[s], 1.0, Par::Seq);
+            matmul(small[s].as_mut(), Accum::Replace, x.m.transpose(), bs[s].as_ref(), T::of(1.0), Par::Seq);
         }
         for (k, &g) in gamma.iter().enumerate() {
-            if g != 0.0 {
+            if g != zero {
                 let out = columns(if tdhf { &mut apart[s] } else { &mut plus[s] }, k, no);
-                faer::zip!(out, x.m).for_each(|faer::unzip!(o, m)| *o += coulomb * g * *m);
+                faer::zip!(out, x.m).for_each(|faer::unzip!(o, m)| *o = g.mul_add(*m, *o));
             }
             let direct = eb[s].subcols(k * no, no);
             if tdhf {
@@ -532,12 +537,12 @@ fn add_products(space: &Space, method: Method, spin: Spin, b: &Mat<f64>, bs: &[M
                     Accum::Add,
                     x.m,
                     small[s].subcols(k * no, no).transpose(),
-                    -1.0,
+                    T::of(-1.0),
                     Par::Seq,
                 );
-                matmul(columns(&mut minus[s], k, no), Accum::Add, direct, x.o, -1.0, Par::Seq);
+                matmul(columns(&mut minus[s], k, no), Accum::Add, direct, x.o, T::of(-1.0), Par::Seq);
             } else {
-                matmul(columns(&mut plus[s], k, no), Accum::Add, direct, x.o, -1.0, Par::Seq);
+                matmul(columns(&mut plus[s], k, no), Accum::Add, direct, x.o, T::of(-1.0), Par::Seq);
             }
         }
     }
@@ -545,9 +550,9 @@ fn add_products(space: &Space, method: Method, spin: Spin, b: &Mat<f64>, bs: &[M
 
 /// The products of all columns of `b` in one pass over the auxiliary functions: from the integrals over orbitals `mo`
 /// if they are kept, else from those over functions.
-fn fitted(
+fn fitted<T: Real>(
     t: &DfTensor,
-    mo: Option<&[Vec<f64>]>,
+    mo: Option<&[Vec<T>]>,
     space: &Space,
     method: Method,
     spin: Spin,
@@ -555,19 +560,23 @@ fn fitted(
 ) -> Result<[Mat<f64>; 2], String> {
     used(&[Paper::Weigend2002]);
     let (nd, n) = (b.ncols(), t.nbf);
+    let coulomb = T::of(spin.coulomb() * if method == Method::Tdhf { 2.0 } else { 1.0 });
     // Per channel: b of all vectors side by side.
-    let bs: Vec<Mat<f64>> = space
+    let bs: Vec<Mat<T>> = space
         .parts
         .iter()
         .enumerate()
         .map(|(s, &(_, nv, no))| {
             let mut out = Mat::zeros(nv, nd * no);
-            (0..nd).for_each(|k| out.as_mut().subcols_mut(k * no, no).copy_from(space.part(b, k, s)));
+            for k in 0..nd {
+                let part = space.part(b, k, s);
+                (0..no).for_each(|i| (0..nv).for_each(|a| out[(a, k * no + i)] = T::of(part[(a, i)])));
+            }
             out
         })
         .collect();
     let zero = || {
-        let of = |f: &dyn Fn(usize, usize) -> Mat<f64>| space.parts.iter().map(|&(_, nv, no)| f(nv, no)).collect();
+        let of = |f: &dyn Fn(usize, usize) -> Mat<T>| space.parts.iter().map(|&(_, nv, no)| f(nv, no)).collect();
         let tdhf = method == Method::Tdhf;
         Work {
             plus: of(&|nv, no| Mat::zeros(nv, nd * no)),
@@ -577,7 +586,7 @@ fn fitted(
             small: of(&|_, no| Mat::zeros(no, if tdhf { nd * no } else { 0 })),
         }
     };
-    let add = |a: &mut Work, b: Work| {
+    let add = |a: &mut Work<T>, b: Work<T>| {
         a.plus.iter_mut().zip(&b.plus).for_each(|(a, b)| *a += b);
         a.minus.iter_mut().zip(&b.minus).for_each(|(a, b)| *a += b);
         a.coulomb.iter_mut().zip(&b.coulomb).for_each(|(a, b)| *a += b);
@@ -587,7 +596,7 @@ fn fitted(
             t.naux,
             zero,
             |w, p| {
-                let whole: Vec<MatRef<f64>> = mo
+                let whole: Vec<MatRef<T>> = mo
                     .iter()
                     .zip(&space.parts)
                     .map(|(v, &(_, nv, no))| {
@@ -598,35 +607,42 @@ fn fitted(
                 let mut of = Vec::new();
                 for (s, x) in whole.iter().enumerate() {
                     let (_, nv, no) = space.parts[s];
-                    matmul(w.eb[s].as_mut(), Accum::Replace, x.submatrix(no, no, nv, nv), &bs[s], 1.0, Par::Seq);
+                    matmul(
+                        w.eb[s].as_mut(),
+                        Accum::Replace,
+                        x.submatrix(no, no, nv, nv),
+                        bs[s].as_ref(),
+                        T::of(1.0),
+                        Par::Seq,
+                    );
                     of.push(Blocks { m: x.submatrix(no, 0, nv, no), o: x.submatrix(0, 0, no, no) });
                 }
-                add_products(space, method, spin, b, &bs, &of, w);
+                add_products(method, coulomb, &bs, &of, w);
             },
             add,
         ),
         None => {
             // C_v b of all vectors, then C_o; and C, over functions in the order of the tensor.
-            let orbitals: Vec<(Mat<f64>, Mat<f64>)> = space
+            let orbitals: Vec<(Mat<T>, Mat<T>)> = space
                 .channels
                 .iter()
                 .zip(&bs)
                 .map(|(&(c, no), b)| {
-                    let c: Mat<f64> = t.in_band_order(c);
+                    let c: Mat<T> = t.in_band_order(c);
                     let mut x = Mat::zeros(n, (nd + 1) * no);
                     let par = faer::get_global_parallelism();
                     let cv = c.subcols(no, c.ncols() - no);
-                    matmul(x.as_mut().subcols_mut(0, nd * no), Accum::Replace, cv, b, 1.0, par);
+                    matmul(x.as_mut().subcols_mut(0, nd * no), Accum::Replace, cv, b.as_ref(), T::of(1.0), par);
                     x.as_mut().subcols_mut(nd * no, no).copy_from(c.subcols(0, no));
                     (c, x)
                 })
                 .collect();
             let zero = || {
-                let half: Vec<Mat<f64>> = orbitals.iter().map(|(_, x)| Mat::zeros(n, x.ncols())).collect();
-                (zero(), vec![0.0; n * n], half)
+                let half: Vec<Mat<T>> = orbitals.iter().map(|(_, x)| Mat::zeros(n, x.ncols())).collect();
+                (zero(), vec![T::of(0.0); n * n], half)
             };
             let np = t.pairs.len();
-            let pass = |(w, dense, half): &mut (Work, Vec<f64>, Vec<Mat<f64>>), _: usize, rows: &[f64]| {
+            let pass = |(w, dense, half): &mut (Work<T>, Vec<T>, Vec<Mat<T>>), _: usize, rows: &[f64]| {
                 for row in rows.chunks_exact(np) {
                     t.unpack(row, dense);
                     let mut blocks = Vec::new();
@@ -635,16 +651,16 @@ fn fitted(
                         t.band_product(dense, x.as_ref(), half[s].as_mut());
                         let (xb, xo) = half[s].split_at_col(nd * no);
                         let cv = c.subcols(no, nv);
-                        matmul(w.eb[s].as_mut(), Accum::Replace, cv.transpose(), xb, 1.0, Par::Seq);
-                        let mut m = Mat::<f64>::zeros(nv + no, no);
-                        matmul(m.as_mut(), Accum::Replace, c.transpose(), xo, 1.0, Par::Seq);
+                        matmul(w.eb[s].as_mut(), Accum::Replace, cv.transpose(), xb, T::of(1.0), Par::Seq);
+                        let mut m = Mat::<T>::zeros(nv + no, no);
+                        matmul(m.as_mut(), Accum::Replace, c.transpose(), xo, T::of(1.0), Par::Seq);
                         blocks.push((m, no, nv));
                     }
-                    let of: Vec<Blocks> = blocks
+                    let of: Vec<Blocks<T>> = blocks
                         .iter()
                         .map(|(m, no, nv)| Blocks { m: m.subrows(*no, *nv), o: m.subrows(0, *no) })
                         .collect();
-                    add_products(space, method, spin, b, &bs, &of, w);
+                    add_products(method, coulomb, &bs, &of, w);
                 }
             };
             t.for_row_blocks(1, zero, pass, |a, b| add(&mut a.0, b.0))?.0
@@ -654,13 +670,20 @@ fn fitted(
     let (mut plus, mut minus) = (Mat::zeros(m, nd), Mat::zeros(m, if tdhf { nd } else { 0 }));
     for (s, &(_, _, no)) in space.parts.iter().enumerate() {
         for k in 0..nd {
-            let x = sum.plus[s].subcols(k * no, no);
-            if tdhf {
-                let (e, c) = (sum.minus[s].subcols(k * no, no), sum.coulomb[s].subcols(k * no, no));
-                space.part_mut(&mut plus, k, s).copy_from(c + x + e);
-                space.part_mut(&mut minus, k, s).copy_from(e - x);
-            } else {
-                space.part_mut(&mut plus, k, s).copy_from(x);
+            let (mut p, x) = (space.part_mut(&mut plus, k, s), sum.plus[s].subcols(k * no, no));
+            let of = |m: MatRef<T>, a: usize, i: usize| -> f64 { m[(a, i)].into() };
+            if !tdhf {
+                (0..no).for_each(|i| (0..x.nrows()).for_each(|a| p[(a, i)] = of(x, a, i)));
+                continue;
+            }
+            let (e, c) = (sum.minus[s].subcols(k * no, no), sum.coulomb[s].subcols(k * no, no));
+            let mut d = space.part_mut(&mut minus, k, s);
+            for i in 0..no {
+                for a in 0..x.nrows() {
+                    let (x, e) = (of(x, a, i), of(e, a, i));
+                    p[(a, i)] = of(c, a, i) + x + e;
+                    d[(a, i)] = e - x;
+                }
             }
         }
     }
@@ -691,11 +714,19 @@ impl Edge for ExcDf {
             (_, None) => return None,
             (values, Some(speed)) => values as f64 * 8.0 * speed.read_s_per_byte,
         };
-        let way = FittedWay::of(&z, e.aux, e.disk_values > 0, eri.bytes(), ctx.cores(), ctx.memory_bytes());
+        let way = FittedWay::of(
+            &z,
+            e.aux,
+            e.disk_values > 0,
+            eri.bytes(),
+            single(ctx.accuracy()),
+            ctx.cores(),
+            ctx.memory_bytes(),
+        );
         let wall = |serial: f64| crate::par::wall_time(serial, ctx.cores(), EFFICIENCY_FITTED);
         let passes = if way.orbitals { 1.0 } else { z.search().0 };
         let time = wall(SECONDS_PER_FLOP * (way.once + way.every)).max(passes * read);
-        let cost = Estimate { time_s: 1e-4 + time + wall(z.algebra()), memory_bytes: way.bytes, disk_bytes: 0 };
+        let cost = Estimate { time_s: 1e-4 + time + z.algebra(ctx.cores()), memory_bytes: way.bytes, disk_bytes: 0 };
         Some((cost, z.shape()))
     }
 
@@ -706,14 +737,33 @@ impl Edge for ExcDf {
         };
         let z = Sizes::of(&Shape::StatesWanted(*wanted), &scf.shape()).expect("a solution");
         let kept = eri.shape().bytes();
-        let way = FittedWay::of(&z, t.naux, t.disk.is_some(), kept, ctx.cores(), ctx.memory_bytes());
-        let mo = if way.orbitals { Some(jk_df::orbital_integrals::<f64>(t, &r.channels())?) } else { None };
+        let way =
+            FittedWay::of(&z, t.naux, t.disk.is_some(), kept, single(ctx.accuracy()), ctx.cores(), ctx.memory_bytes());
         let given = (mol.molecule(), basis.basis(), &**r);
-        let found = states(ctx, given, *wanted, false, |_, space, spin, _, b| {
-            fitted(t, mo.as_deref(), space, wanted.method, spin, b)
-        })?;
+        let found = if single(ctx.accuracy()) {
+            fitted_states::<f32>(ctx, t, given, *wanted, way.orbitals)?
+        } else {
+            fitted_states::<f64>(ctx, t, given, *wanted, way.orbitals)?
+        };
         Ok(found.finish(ctx))
     }
 }
 
 const EFFICIENCY_FITTED: f64 = 0.6;
+
+/// Whether single precision, which costs half, is enough: rounding leaves relative errors of about 1e-6 in a product,
+/// well below the residuals asked for.
+fn single(accuracy: Accuracy) -> bool {
+    davidson::residual(accuracy) >= 1e-5
+}
+
+fn fitted_states<T: Real>(
+    ctx: &mut RunCtx,
+    t: &DfTensor,
+    given: (&Molecule, &Basis, &ScfResult),
+    wanted: Wanted,
+    orbitals: bool,
+) -> Result<Excited, String> {
+    let mo = if orbitals { Some(jk_df::orbital_integrals::<T>(t, &given.2.channels())?) } else { None };
+    states(ctx, given, wanted, false, |_, space, spin, _, b| fitted(t, mo.as_deref(), space, wanted.method, spin, b))
+}

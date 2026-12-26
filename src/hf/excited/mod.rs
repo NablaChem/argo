@@ -31,6 +31,7 @@
 mod davidson;
 pub mod dense;
 pub mod iterative;
+mod model;
 mod moments;
 #[cfg(test)]
 mod tests;
@@ -205,10 +206,11 @@ impl Excited {
 /// is chance.
 const DEGENERATE: f64 = 1e-6;
 
-/// How many of the states of energies `e` (ascending) to give, when `count` are asked for.
-fn with_degenerate(e: &[f64], count: usize) -> usize {
+/// How many of the states of energies `e` (ascending) to give, when `count` are asked for and degenerate ones differ by
+/// less than `same`.
+fn with_degenerate(e: &[f64], count: usize, same: f64) -> usize {
     match e.get(count.wrapping_sub(1)) {
-        Some(last) => e.iter().take_while(|e| **e < last + DEGENERATE).count(),
+        Some(last) => e.iter().take_while(|e| **e < last + same).count(),
         None => e.len(),
     }
 }
