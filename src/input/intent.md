@@ -73,4 +73,4 @@ reader, the message on unknown keys and the documentation. To add a field or a p
 - `[excited_states]` with a `method` of its own (`tdhf` and `cis` with Hartree-Fock, `tddft` and `tddft-tda` with a
   functional; mixing them is an error), a `count`, and `[excited_states.properties]`, which apply to every state.
 - `target = "transition_state"` and `"reaction_path"` (with `product`) in `[optimize]`; `state` to optimize an excited one.
-- Ghost atoms (`@O`) and isotopes (`2H`) in the geometry; solvent, external field and point charges in `[environment]`.
+- Ghost atoms (`@O`) in the geometry; solvent, external field and point charges in `[environment]`.

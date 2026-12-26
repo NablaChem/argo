@@ -200,7 +200,7 @@ N G
 """,
 }
 METHOD = 'rhf'
-WANTED = ['dipole', 'quadrupole', 'atomic_charges.mulliken', 'bond_orders.mayer', 'bond_orders.wiberg']
+WANTED = ['dipole', 'quadrupole', 'atomic_charges.mulliken', 'bond_orders.mayer', 'bond_orders.wiberg', 'ir_frequencies']
 MASSES = np.array([1.00782503223, 12.0, 14.00307400443])
 # Step of the finite differences (bohr), and of those in the field (atomic units).
 STEP = 1e-3

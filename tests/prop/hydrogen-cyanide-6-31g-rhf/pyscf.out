@@ -1,15 +1,15 @@
 # PySCF 2.15.1
-dipole_0 1.0767447e-15
-dipole_1 1.099858454e-16
+dipole_0 1.073953996e-15
+dipole_1 3.424224514e-16
 dipole_2 -1.279936803
 quadrupole_0 -8.682030278
-quadrupole_1 2.095561665e-15
-quadrupole_2 -2.440845357e-15
-quadrupole_3 2.095561665e-15
+quadrupole_1 2.660471926e-15
+quadrupole_2 5.477058734e-16
+quadrupole_3 2.660471926e-15
 quadrupole_4 -8.682030278
-quadrupole_5 -6.197400568e-16
-quadrupole_6 -2.440845357e-15
-quadrupole_7 -6.197400568e-16
+quadrupole_5 -1.458731994e-15
+quadrupole_6 5.477058734e-16
+quadrupole_7 -1.458731994e-15
 quadrupole_8 -7.53997235
 mulliken_0 0.3311327117
 mulliken_1 -0.03617570456
@@ -20,3 +20,11 @@ mayer_2 2.9497359
 wiberg_0 0.9107394269
 wiberg_1 0.06618669484
 wiberg_2 3.331711019
+frequency_0 920.1518246
+frequency_1 920.1518294
+frequency_2 2346.125833
+frequency_3 3625.78451
+frequency_df_0 920.1026897
+frequency_df_1 920.1026897
+frequency_df_2 2346.219562
+frequency_df_3 3625.749854

@@ -40,6 +40,8 @@ impl Reference {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Molecule {
     pub symbols: Vec<String>,
+    /// Mass number of every atom; none for the most abundant isotope.
+    pub isotopes: Vec<Option<u32>>,
     pub coords_bohr: Vec<[f64; 3]>,
     pub charge: i32,
     pub multiplicity: u32,
@@ -64,7 +66,8 @@ impl Molecule {
             atomic_number(s).ok_or_else(|| format!("unknown element '{s}'"))?;
         }
         let reference = Reference::of("hf", multiplicity).expect("hf has a reference for every multiplicity");
-        let m = Self { symbols, coords_bohr, charge, multiplicity, basis, reference };
+        let isotopes = vec![None; symbols.len()];
+        let m = Self { symbols, isotopes, coords_bohr, charge, multiplicity, basis, reference };
         let protons: i64 = m.charges().iter().map(|&z| z as i64).sum();
         let nelec = protons - charge as i64;
         if nelec < 0 {
@@ -81,6 +84,17 @@ impl Molecule {
     pub fn with_method(self, method: &str) -> Result<Self, String> {
         let reference = Reference::of(method, self.multiplicity).ok_or_else(|| format!("unknown method '{method}'"))?;
         Ok(Self { reference, ..self })
+    }
+
+    /// The same molecule with the isotopes given by mass number, which are known ones.
+    pub fn with_isotopes(self, isotopes: Vec<Option<u32>>) -> Self {
+        Self { isotopes, ..self }
+    }
+
+    /// The mass of every atom (dalton).
+    pub fn masses(&self) -> Vec<f64> {
+        let mass = |(s, a): (&String, &Option<u32>)| super::isotopes::mass(s, *a).expect("validated");
+        self.symbols.iter().zip(&self.isotopes).map(mass).collect()
     }
 
     /// As an XYZ file (Ångström) with `comment` in its second line.
@@ -140,6 +154,12 @@ const ELEMENTS: [&str; 54] = [
 /// Atomic number of an element symbol (case-insensitive), H to Xe.
 pub fn atomic_number(symbol: &str) -> Option<u32> {
     ELEMENTS.iter().position(|e| e.eq_ignore_ascii_case(symbol)).map(|i| i as u32 + 1)
+}
+
+/// The symbol of an element, H to Xe.
+#[cfg(test)]
+pub fn symbol(z: usize) -> &'static str {
+    ELEMENTS[z - 1]
 }
 
 #[cfg(test)]

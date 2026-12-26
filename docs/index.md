@@ -68,7 +68,7 @@ H   0.000000  -0.757200  -0.469200
 
 | Field | Value | Default | Meaning |
 |---|---|---|---|
-| `xyz` | lines 'symbol x y z' (Å), or a file ending in .xyz | required | The atoms, one per line, or an XYZ file, found from the input. The first two lines of an XYZ file (number of atoms, comment) can be left out here. |
+| `xyz` | lines 'symbol x y z' (Å), or a file ending in .xyz | required | The atoms, one per line, or an XYZ file, found from the input. The first two lines of an XYZ file (number of atoms, comment) can be left out here. `2H` in place of `H` is an isotope; without a number it is the most abundant one. |
 | `charge` | an integer | `0` | The total charge. |
 | `multiplicity` | an integer from 1 | the lowest possible: 1 or 2 | 2S + 1: 1 is a singlet, 2 a doublet, 3 a triplet. |
 
@@ -140,6 +140,7 @@ Each is requested with `name = true`. Where there are several flavours, `name = 
 | `polarizability.static` | Polarizability at frequency zero. | default, not available yet |
 | `polarizability.dynamic` | Polarizability at given wavelengths. | not available yet |
 | `hyperpolarizability` | First hyperpolarizability at frequency zero. | not available yet |
+| `ir_frequencies` | Harmonic vibrational frequencies and normal modes. |  |
 | `ir_spectrum.harmonic` | Vibrational frequencies and infrared intensities. | default, not available yet |
 | `ir_spectrum.anharmonic` | The same with anharmonic corrections. | not available yet |
 | `raman_spectrum` | Raman activities. | not available yet |
@@ -239,6 +240,10 @@ unzip -p water.npz events.jsonl | jq .message
 | `properties.atomic_charges.mulliken.unit` |  | unit of the array |
 | `properties.bond_orders.mayer.array` |  | name of the array |
 | `properties.bond_orders.wiberg.array` |  | name of the array |
+| `properties.ir_frequencies.array` |  | name of the array |
+| `properties.ir_frequencies.unit` |  | unit of the array |
+| `properties.ir_frequencies.imaginary` |  | how many are imaginary: 0 at a minimum, 1 at a transition state |
+| `properties.ir_frequencies.lowest` | cm⁻¹ | the lowest one, negative if imaginary; `null` for an atom |
 | `optimization.target` |  | as asked for |
 | `optimization.convergence` |  | as asked for, or the default |
 | `optimization.geometries` |  | geometries computed so far, without those of the check |
@@ -273,6 +278,9 @@ unzip -p water.npz events.jsonl | jq .message
 | `mulliken_charges` | atoms | e | Mulliken charges |
 | `mayer_bond_orders` | atoms, atoms |  | Mayer bond orders; 0 on the diagonal |
 | `wiberg_bond_orders` | atoms, atoms |  | Wiberg bond orders; 0 on the diagonal |
+| `ir_frequencies` | modes | cm⁻¹ | harmonic frequencies, ascending; imaginary ones as negative numbers |
+| `normal_modes` | modes, atoms, 3 |  | displacements of the atoms in each mode, x, y, z; each normalized to 1 |
+| `reduced_masses` | modes | dalton | of the normal modes |
 | `atomic_numbers` | atoms |  | the elements, with [optimize] |
 | `positions` | atoms, 3 | Å | the last geometry, with [optimize]; at the end the best one |
 | `trajectory_positions` | geometries, atoms, 3 | Å | every geometry on the way, with [optimize] |

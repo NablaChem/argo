@@ -8,6 +8,7 @@ quadrupole = true
 atomic_charges.mulliken = true
 bond_orders.mayer = true
 bond_orders.wiberg = true
+ir_frequencies = true
 
 [molecule]
 charge = 0

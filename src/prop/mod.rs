@@ -8,6 +8,7 @@
 //! | `prop.charges.mulliken` | Molecule, Basis, Overlap, Scf | MullikenCharges   | `populations.rs` |
 //! | `prop.bonds.mayer`      | Molecule, Basis, Overlap, Scf | MayerBondOrders   | `populations.rs` |
 //! | `prop.bonds.wiberg`     | Molecule, Basis, Overlap, Scf | WibergBondOrders  | `populations.rs` |
+//! | `prop.frequencies`      | Molecule, Gradient, Hessian   | Frequencies       | `vibrations.rs` |
 //!
 //! Conventions:
 //! - Moments refer to the centre of the nuclear charge ([`charge_centre`]): they move with the molecule, and do
@@ -19,8 +20,11 @@ mod multipoles;
 mod populations;
 #[cfg(test)]
 mod tests;
+mod vibrations;
 
 use faer::Mat;
+
+pub use vibrations::Vibrations;
 
 use crate::input::Molecule;
 use crate::planner::{Edge, Estimate, Model, Shape};
@@ -33,6 +37,7 @@ pub fn edges() -> Vec<Box<dyn Edge>> {
         Box::new(populations::Mulliken),
         Box::new(populations::BondOrders { wiberg: false }),
         Box::new(populations::BondOrders { wiberg: true }),
+        Box::new(vibrations::Frequencies),
     ]
 }
 
@@ -40,13 +45,20 @@ pub fn edges() -> Vec<Box<dyn Edge>> {
 #[derive(Clone, Debug)]
 pub enum Property {
     /// About `origin` (bohr).
-    Dipole { value: [f64; 3], origin: [f64; 3] },
+    Dipole {
+        value: [f64; 3],
+        origin: [f64; 3],
+    },
     /// About `origin` (bohr); rows and columns x, y, z.
-    Quadrupole { value: [[f64; 3]; 3], origin: [f64; 3] },
+    Quadrupole {
+        value: [[f64; 3]; 3],
+        origin: [f64; 3],
+    },
     /// Per atom.
     Charges(Vec<f64>),
     /// Atoms × atoms, 0 on the diagonal.
     BondOrders(Mat<f64>),
+    Vibrations(Vibrations),
 }
 
 /// The centre of the nuclear charge (bohr), which moments refer to.

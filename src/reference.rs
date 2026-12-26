@@ -123,6 +123,8 @@ pub fn tolerance(property: &str, reference: f64) -> f64 {
         "gradient_df" => 1e-6,
         "hessian_df" => 1e-5,
         // Linear in the density error.
+        "frequency" => 1e-2,
+        "frequency_df" => 1e-1,
         "dipole" | "quadrupole" | "mulliken" | "mayer" | "wiberg" => 1e-6,
         _ => panic!("no tolerance for property '{property}'"),
     }

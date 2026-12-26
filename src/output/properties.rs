@@ -27,6 +27,17 @@ impl Report {
                 self.set("properties.atomic_charges.mulliken.unit", "e");
                 self.array("mulliken_charges", vec![q.len()], Data::F64(q.clone()));
             }
+            (_, Property::Vibrations(v)) => {
+                let n = v.wavenumbers.len();
+                self.set("properties.ir_frequencies.array", "ir_frequencies");
+                self.set("properties.ir_frequencies.unit", "cm⁻¹");
+                self.set("properties.ir_frequencies.imaginary", v.imaginary());
+                self.set("properties.ir_frequencies.lowest", v.wavenumbers.first().copied());
+                self.array("ir_frequencies", vec![n], Data::F64(v.wavenumbers.clone()));
+                let (modes, masses) = v.cartesian();
+                self.array("normal_modes", vec![n, v.modes.nrows() / 3, 3], Data::F64(modes));
+                self.array("reduced_masses", vec![n], Data::F64(masses));
+            }
             (_, Property::BondOrders(b)) => {
                 let (field, array) = match kind {
                     Kind::MayerBondOrders => ("properties.bond_orders.mayer.array", "mayer_bond_orders"),

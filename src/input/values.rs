@@ -3,7 +3,7 @@
 use super::field::{Field, NOT_YET, Reading, join, unknown};
 use super::syntax::{PROPERTIES, Property};
 use super::toml::{At, Node, Value};
-use super::{ANGSTROM_PER_BOHR, atomic_number};
+use super::{ANGSTROM_PER_BOHR, atomic_number, isotopes};
 
 /// What a section can know that is read first: nothing.
 #[derive(Clone, Debug)]
@@ -112,10 +112,11 @@ value!(Basis, "the name of a basis set or a file ending in .nw", |node, r| {
     Some(check_name(&name).map(|_| Basis(name)))
 });
 
-/// The atoms of a molecule: elements and positions (bohr).
+/// The atoms of a molecule: elements, isotopes where one is given, and positions (bohr).
 #[derive(Clone, Debug)]
 pub struct Xyz {
     pub symbols: Vec<String>,
+    pub isotopes: Vec<Option<u32>>,
     pub coords_bohr: Vec<[f64; 3]>,
 }
 
@@ -155,7 +156,7 @@ fn atoms(text: &str, mut report: impl FnMut(usize, String)) -> Option<Xyz> {
         lines.nth(1);
     }
     let mut fine = true;
-    let mut xyz = Xyz { symbols: Vec::new(), coords_bohr: Vec::new() };
+    let mut xyz = Xyz { symbols: Vec::new(), isotopes: Vec::new(), coords_bohr: Vec::new() };
     for (no, line) in lines.filter(|(_, l)| !l.trim().is_empty()) {
         let words: Vec<&str> = line.split_whitespace().collect();
         let numbers: Vec<f64> =
@@ -165,8 +166,12 @@ fn atoms(text: &str, mut report: impl FnMut(usize, String)) -> Option<Xyz> {
             fine = false;
             continue;
         }
-        if atomic_number(words[0]).is_none() {
+        let (isotope, symbol) = isotopes::split(words[0]);
+        if atomic_number(symbol).is_none() {
             report(no, format!("unknown element '{}' (H to Xe are known)", words[0]));
+            fine = false;
+        } else if isotopes::mass(symbol, isotope).is_none() {
+            report(no, format!("unknown isotope '{}'", words[0]));
             fine = false;
         }
         let at = [numbers[0], numbers[1], numbers[2]].map(|x| x / ANGSTROM_PER_BOHR);
@@ -175,7 +180,8 @@ fn atoms(text: &str, mut report: impl FnMut(usize, String)) -> Option<Xyz> {
             report(no, format!("this atom ({}) is where atom {i} is", xyz.symbols.len()));
             fine = false;
         }
-        xyz.symbols.push(words[0].to_string());
+        xyz.symbols.push(symbol.to_string());
+        xyz.isotopes.push(isotope);
         xyz.coords_bohr.push(at);
     }
     let found = xyz.symbols.len();

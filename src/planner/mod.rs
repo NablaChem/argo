@@ -46,6 +46,7 @@ pub enum Kind {
     MullikenCharges,
     MayerBondOrders,
     WibergBondOrders,
+    Frequencies,
 }
 
 /// Which energy an SCF solution, and every derivative of it, belongs to. Derivatives must

@@ -49,7 +49,8 @@ section! {
     /// The molecule.
     Molecule in Nothing {
         /// The atoms, one per line, or an XYZ file, found from the input. The first two lines of an XYZ
-        /// file (number of atoms, comment) can be left out here.
+        /// file (number of atoms, comment) can be left out here. `2H` in place of `H` is an isotope; without a
+        /// number it is the most abundant one.
         xyz: Checked<Xyz>;
         /// The total charge.
         charge: Checked<i32> = Checked(Some(0)), "0";
@@ -212,6 +213,7 @@ pub const PROPERTIES: &[Property] = &[
     property("polarizability", "static", None, "Polarizability at frequency zero."),
     property("polarizability", "dynamic", None, "Polarizability at given wavelengths."),
     property("hyperpolarizability", "", None, "First hyperpolarizability at frequency zero."),
+    property("ir_frequencies", "", Some(Kind::Frequencies), "Harmonic vibrational frequencies and normal modes."),
     property("ir_spectrum", "harmonic", None, "Vibrational frequencies and infrared intensities."),
     property("ir_spectrum", "anharmonic", None, "The same with anharmonic corrections."),
     property("raman_spectrum", "", None, "Raman activities."),

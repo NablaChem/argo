@@ -133,6 +133,7 @@ fn atomic_density(symbol: &str, basis_name: &str) -> Result<Mat<f64>, String> {
 pub(super) fn atomic_density_up_to(symbol: &str, basis_name: &str, lmax: usize) -> Result<Mat<f64>, String> {
     let atom = Molecule {
         symbols: vec![symbol.to_string()],
+        isotopes: vec![None],
         coords_bohr: vec![[0.0; 3]],
         charge: 0,
         multiplicity: 1,

@@ -2,6 +2,7 @@
 //! meant to be is described in `intent.md`; the syntax is declared in `syntax.rs`.
 
 mod field;
+mod isotopes;
 mod molecule;
 mod syntax;
 #[cfg(test)]
@@ -189,7 +190,7 @@ fn request(root: &toml::Node, input: syntax::Input, r: &mut Reading) -> Option<R
     let name = basis.as_ref().map_or(String::new(), |b| b.0.clone());
     let made = Molecule::new(xyz.symbols, xyz.coords_bohr, charge, multiplicity, name.clone());
     let molecule = match made {
-        Ok(m) => m,
+        Ok(m) => m.with_isotopes(xyz.isotopes),
         Err(e) => {
             let fields: &[&str] = if electrons < 0 { &["charge"] } else { &["multiplicity", "charge", "xyz"] };
             let (node, key) = place(fields)?;

@@ -3,7 +3,7 @@
 
 use super::Property;
 use crate::hf::Route;
-use crate::planner::{Kind, Value};
+use crate::planner::{Accuracy, Kind, Value};
 use crate::reference::{Case, Report};
 
 /// The numbers of a property with the names the reference files give them.
@@ -16,17 +16,25 @@ fn numbers(kind: Kind, value: &Property) -> Vec<(&'static str, Vec<f64>)> {
             let pairs = (0..b.nrows()).flat_map(|i| (0..i).map(move |j| b[(i, j)])).collect();
             vec![(if kind == Kind::MayerBondOrders { "mayer" } else { "wiberg" }, pairs)]
         }
+        (Kind::Frequencies, Property::Vibrations(v)) => vec![("frequency", v.wavenumbers.clone())],
         _ => panic!("{kind:?}: {value:?}"),
     }
 }
 
 fn compare(case: &Case, report: &mut Report) {
     let request = case.request();
+    let responses = [Kind::Frequencies];
     for kind in request.targets().into_iter().filter(|k| *k != Kind::Scf) {
-        let solution = Route::at(request.accuracy).solve(&request, kind).expect("no plan").unwrap();
-        let Value::Property(p, _) = solution.value else { panic!("{kind:?} is no property") };
-        for (name, v) in numbers(kind, &p) {
-            v.iter().enumerate().for_each(|(i, v)| report.compare(case, &format!("{name}_{i}"), *v));
+        let mut compare = |route: Route, suffix: &str| {
+            let solution = route.solve(&request, kind).expect("no plan").unwrap();
+            let Value::Property(p, _) = solution.value else { panic!("{kind:?} is no property") };
+            for (name, v) in numbers(kind, &p) {
+                v.iter().enumerate().for_each(|(i, v)| report.compare(case, &format!("{name}{suffix}_{i}"), *v));
+            }
+        };
+        compare(Route::at(request.accuracy), "");
+        if responses.contains(&kind) {
+            compare(Route { force: &["hf.jk.df"], ..Route::at(Accuracy::Chemical) }, "_df");
         }
     }
 }

@@ -25,7 +25,8 @@ of dipoles and gradients in electric fields, and of gradients over displaced ato
 for every reference and with density fitting. Psi4 adds analytic ones where it has them. Codes of
 this module may lack a property.
 
-Usage: python tools/references.py [module[/case] ...]    (needs pyscf and psi4; default: all)
+Usage: python tools/references.py [--only pyscf|psi4] [module[/case] ...]
+(needs pyscf and psi4; default: all cases, all codes)
 """
 import pathlib
 import subprocess
@@ -437,7 +438,10 @@ for fitted, suffix in ((False, ""), (True, "_df")):
 }
 
 PSI4 = {
-    "common": '''import numpy as np
+    "common": '''import contextlib
+import io
+
+import numpy as np
 import psi4
 
 psi4.core.be_quiet()
@@ -513,12 +517,17 @@ if "polarizability.static" in WANTED and METHOD == "rhf":
     _, w = psi4.properties("scf", properties=["DIPOLE_POLARIZABILITIES"], return_wfn=True)
     show_all("polarizability", [[w.variable("DIPOLE POLARIZABILITY " + a + b) for b in "XYZ"] for a in "XYZ"])
 if ("ir_frequencies" in WANTED or "ir_spectrum.harmonic" in WANTED) and METHOD != "rohf":
-    _, w = psi4.frequency("scf", return_wfn=True, dertype=2)
-    info = w.frequency_analysis
+    with contextlib.redirect_stdout(io.StringIO()):  # it warns about low frequencies
+        _, w = psi4.frequency("scf", return_wfn=True, dertype=2)
+    dipole = w.variables().get("CURRENT DIPOLE GRADIENT")  # (RHF only)
+    # Again with the rotations projected out, which Psi4 does at stationary points only.
+    info, _ = psi4.driver.qcdb.vib.harmonic_analysis(
+        w.hessian().np, R, np.array({masses!r}), w.basisset(), ["A"] * len(Z),
+        dipder=None if dipole is None else np.asarray(dipole).T, project_trans=True, project_rot=True)
     vib = [i for i, t in enumerate(info["TRV"].data) if t == "V"]
     f = np.array([info["omega"].data[i] for i in vib])
     show_all("frequency", f.real - abs(f.imag))
-    if "ir_spectrum.harmonic" in WANTED:
+    if "ir_spectrum.harmonic" in WANTED and dipole is not None:
         show_all("ir_intensity", [info["IR_intensity"].data[i].real for i in vib])
 ''',
 }
@@ -652,8 +661,8 @@ def write_inputs(module, case_dir):
         (case_dir / f"run_{code.lower()}.py").write_text(text)
 
 
-def run(module, case_dir):
-    for code in (c.lower() for c in CODES[module]):
+def run(module, case_dir, only):
+    for code in (c.lower() for c in CODES[module] if only in (None, c.lower())):
         before = set(case_dir.iterdir())
         # -I: the script's directory is not searched for modules; -B: no bytecode files.
         cmd = [sys.executable, "-I", "-B", f"run_{code}.py"]
@@ -668,13 +677,16 @@ def run(module, case_dir):
 
 
 def main():
-    selected = sys.argv[1:] or sorted(CODES)
+    selected, only = sys.argv[1:], None
+    if selected[:1] == ["--only"]:
+        only, selected = selected[1], selected[2:]
+    selected = selected or sorted(CODES)
     for sel in selected:
         dirs = [ROOT / sel] if "/" in sel else sorted(p for p in (ROOT / sel).iterdir() if p.is_dir())
         module = sel.split("/")[0]
         for case_dir in dirs:
             write_inputs(module, case_dir)
-            run(module, case_dir)
+            run(module, case_dir, only)
 
 
 if __name__ == "__main__":

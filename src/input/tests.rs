@@ -365,3 +365,13 @@ fn documentation_is_complete() {
     }
     assert!(page.contains(EXAMPLE));
 }
+
+/// `2H` is deuterium, for the masses only; an isotope that does not exist is an error of its line.
+#[test]
+fn isotopes_by_label() {
+    let m = request_of("hf/sto-3g", "0 1", "O 0 0 0\n2H 0 0 1\nH 0 1 0").molecule;
+    assert_eq!((m.symbols[1].as_str(), m.isotopes[1], m.nelec()), ("H", Some(2), 10));
+    assert!((m.masses()[1] - 2.014).abs() < 1e-3 && (m.masses()[2] - 1.008).abs() < 1e-3);
+    let e = problem("method = \"hf\"\nbasis = \"sto-3g\"\n[molecule]\nxyz = \"\"\"\n99H 0 0 0\n\"\"\"\n");
+    assert!(e.contains("5:1: molecule.xyz: unknown isotope '99H'"), "{e}");
+}

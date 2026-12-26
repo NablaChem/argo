@@ -40,6 +40,7 @@ const EXPECTED: &[(&str, &[Paper])] = &[
     ("hf.hess.snk.fused", &[GerrattMills1968, HestenesStiefel1952, Neese2009, Johnson1993, Manzer2015]),
     ("hf.hess.exact.block", &[GerrattMills1968, Pople1979, OLeary1980, Stiefel1955]),
     ("hf.hess.df.block", &[GerrattMills1968, Pople1979, OLeary1980, Stiefel1955, Vahtras1993]),
+    ("prop.frequencies", &[]),
     ("prop.dipole", &[ObaraSaika1986]),
     ("prop.quadrupole", &[ObaraSaika1986]),
     ("prop.charges.mulliken", &[Mulliken1955]),
