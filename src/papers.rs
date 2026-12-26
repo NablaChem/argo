@@ -53,6 +53,7 @@ papers! {
     Casida1995 = "10.1142/9789812830586_0005", "excitation energies from (A - B)(A + B)";
     Olsen1988 = "10.1016/0021-9991(88)90081-2", "paired trial vectors for response equations";
     Stratmann1998 = "10.1063/1.477483", "excitations and de-excitations in one trial space";
+    FurcheAhlrichs2002 = "10.1063/1.1508368", "gradients of excited states";
     ZhouParker2024 = "10.1021/acs.jctc.4c00577", "trial vectors and corrections from a minimal auxiliary basis";
 
     // Convergence of the SCF.

@@ -194,6 +194,75 @@ pub fn eri_gradient(basis: &Basis, d: &Mat<f64>, spins: SpinDensities, natm: usi
     grad
 }
 
+/// The derivatives (x = 3·atom + dir) of Σ f tr(A J[A]) + Σ f tr(Bᵀ K[B]) at fixed matrices, for (A, f) in `coulomb`, A
+/// symmetric, and (B, f) in `exchange`, B symmetric or antisymmetric.
+pub fn eri_gradient_of_forms(
+    basis: &Basis,
+    coulomb: &[(Mat<f64>, f64)],
+    exchange: &[(Mat<f64>, f64)],
+    natm: usize,
+    threshold: f64,
+) -> Vec<f64> {
+    let eri = Direct::new(basis);
+    // The largest elements of all matrices, with their factors, bound every term.
+    let n = eri.nbf();
+    let of = |forms: &[(Mat<f64>, f64)]| -> Mat<f64> {
+        Mat::from_fn(n, n, |i, j| forms.iter().map(|(m, f)| f.abs() * m[(i, j)].powi(2)).sum::<f64>().sqrt())
+    };
+    let bounds = [of(coulomb), of(exchange)].map(|m| Loop::new(&eri, basis, &m, None));
+    let bound = |p: &PairInfo, q: &PairInfo| {
+        let dm = |l: &Loop, s: usize, t: usize| l.dmax[s * l.ns + t];
+        let [j, k] = &bounds;
+        let exch = (dm(k, p.a, q.a) * dm(k, p.b, q.b)).max(dm(k, p.a, q.b) * dm(k, p.b, q.a));
+        8.0 * (dm(j, p.a, p.b) * dm(j, q.a, q.b) + exch)
+    };
+    let row_major = |(m, f): &(Mat<f64>, f64)| ((0..n * n).map(|x| m[(x / n, x % n)]).collect::<Vec<f64>>(), *f);
+    let coulomb: Vec<(Vec<f64>, f64)> = coulomb.iter().map(row_major).collect();
+    let exchange: Vec<(Vec<f64>, f64)> = exchange.iter().map(row_major).collect();
+    // ½ · degeneracy · Γ, Γ = Σ 2 f A_ij A_kl + Σ f (B_ik B_jl + B_il B_jk).
+    let gamma = |ib: usize, ik: usize, out: &mut Vec<f64>| {
+        let (p, q) = (&eri.pairs()[ib], &eri.pairs()[ik]);
+        let half = 0.5 * p.degeneracy(q, ib == ik);
+        out.clear();
+        out.resize(p.nfa * p.nfb * q.nfa * q.nfb, 0.0);
+        let mut places = out.iter_mut();
+        for i in p.start_a..p.start_a + p.nfa {
+            for j in p.start_b..p.start_b + p.nfb {
+                for k in q.start_a..q.start_a + q.nfa {
+                    for l in q.start_b..q.start_b + q.nfb {
+                        let mut g = 0.0;
+                        for (a, f) in &coulomb {
+                            g += 2.0 * f * a[i * n + j] * a[k * n + l];
+                        }
+                        for (b, f) in &exchange {
+                            g += f * (b[i * n + k] * b[j * n + l] + b[i * n + l] * b[j * n + k]);
+                        }
+                        *places.next().expect("as many as elements") = half * g;
+                    }
+                }
+            }
+        }
+    };
+    bounds[0]
+        .for_quartets(
+            threshold,
+            bound,
+            || (vec![0.0; 3 * natm], Work::default(), Vec::new()),
+            |(grad, w, g), ib, ik| {
+                gamma(ib, ik, g);
+                let g3 = deriv::first_contracted(eri.pair(ib), eri.pair(ik), g, w);
+                let atoms = bounds[0].atoms(&eri.pairs()[ib], &eri.pairs()[ik]);
+                for (c, gc) in four_centers(&g3).iter().enumerate() {
+                    for k in 0..3 {
+                        grad[3 * atoms[c] + k] += gc[k];
+                    }
+                }
+            },
+            |a, b| crate::par::add_into(&mut a.0, &b.0),
+        )
+        .0
+}
+
 /// Densities up to second order in a field: at the solution, the first derivatives along x, y and z, and the second
 /// ones of every pair of [`PAIRS`].
 pub const ORDERS: usize = 10;

@@ -46,7 +46,7 @@ pub(super) struct Space<'a> {
 }
 
 impl<'a> Space<'a> {
-    fn of(r: &'a ScfResult) -> Space<'a> {
+    pub fn of(r: &'a ScfResult) -> Space<'a> {
         let channels = r.channels();
         let (mut parts, mut gaps) = (Vec::new(), Vec::new());
         for (s, &(c, no)) in channels.iter().enumerate() {
@@ -58,17 +58,17 @@ impl<'a> Space<'a> {
     }
 
     /// The part of column `k` of `x` in channel `s`.
-    fn part<'x>(&self, x: &'x Mat<f64>, k: usize, s: usize) -> MatRef<'x, f64> {
+    pub fn part<'x>(&self, x: &'x Mat<f64>, k: usize, s: usize) -> MatRef<'x, f64> {
         let (start, nv, no) = self.parts[s];
         MatRef::from_column_major_slice(&x.col_as_slice(k)[start..start + nv * no], nv, no)
     }
 
-    fn part_mut<'x>(&self, x: &'x mut Mat<f64>, k: usize, s: usize) -> MatMut<'x, f64> {
+    pub fn part_mut<'x>(&self, x: &'x mut Mat<f64>, k: usize, s: usize) -> MatMut<'x, f64> {
         let (start, nv, no) = self.parts[s];
         MatMut::from_column_major_slice_mut(&mut x.col_as_slice_mut(k)[start..start + nv * no], nv, no)
     }
 
-    fn split(&self, x: &Mat<f64>, k: usize) -> Vec<Mat<f64>> {
+    pub fn split(&self, x: &Mat<f64>, k: usize) -> Vec<Mat<f64>> {
         (0..self.parts.len()).map(|s| self.part(x, k, s).to_owned()).collect()
     }
 
@@ -110,10 +110,10 @@ impl<'a> Space<'a> {
 }
 
 /// J[S], K[S] and K[T] of a vector in a channel.
-struct Built {
-    j: Mat<f64>,
-    k: Mat<f64>,
-    antisymmetric: Mat<f64>,
+pub struct Built {
+    pub j: Mat<f64>,
+    pub k: Mat<f64>,
+    pub antisymmetric: Mat<f64>,
 }
 
 /// The states `wanted` from the products `of(ctx, space, spin, fine, b)`; if there are `coarse` ones they are looked
@@ -241,7 +241,7 @@ fn vectors_per_pass(nbf: usize, channels: usize, cores: usize, memory: u64) -> u
 }
 
 /// The products of `b` in passes over the integrals for as many vectors as `per_pass`.
-fn direct(
+pub(super) fn direct(
     eri: &Direct,
     space: &Space,
     method: Method,

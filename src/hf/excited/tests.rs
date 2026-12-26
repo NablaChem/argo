@@ -376,3 +376,86 @@ fn the_iterative_solver_finds_all_states() {
     let bad = [plus, strong(&minus, 8.0)];
     assert_eq!(run(&gaps, &bad, Method::Tdhf, Spin::Triplet, 2).err(), Some(super::dense::COMPLEX.to_string()));
 }
+
+/// Gradients of the lowest states of every case, of both methods and spins, against PySCF: exact integrals.
+#[test]
+fn exact_gradients_match_pyscf() {
+    use super::iterative::{Built, Space, direct};
+    use crate::hf::jk_direct::{Symmetry, jk_direct_mixed};
+    let mut failures = Vec::new();
+    for case in crate::reference::load("exc") {
+        let route = Route::at(Accuracy::Spectroscopic);
+        let request = case.request();
+        let (r, _) = route.scf(&request);
+        let mol = &request.molecule;
+        let basis = crate::integrals::Basis::new(mol, &request.basis).unwrap();
+        let eri = crate::integrals::Direct::new(&basis);
+        let space = Space::of(&r);
+        let energies: Vec<&[f64]> =
+            std::iter::once(&r.mo_energy[..]).chain(r.beta.as_ref().map(|b| &b.0[..])).collect();
+        let model = super::model::Model::new(mol, &basis, &space).unwrap();
+        for (method, name) in [(Method::Tdhf, "tdhf"), (Method::Cis, "cis")] {
+            let states = excited(Route { force: &["hf.exc.dense"], ..route }, &case, method).unwrap().states;
+            for (spin, name) in [
+                (Spin::Singlet, format!("{name}_singlet")),
+                (Spin::Triplet, format!("{name}_triplet")),
+                (Spin::Mixed, name.to_string()),
+            ] {
+                let Some(state) = states.iter().find(|s| s.spin == spin) else { continue };
+                let mut build = |f: &super::relaxed::Factors| {
+                    let ds: Vec<_> = f
+                        .iter()
+                        .flat_map(|(u, v)| {
+                            let x = u * v.transpose();
+                            [(&x + x.transpose(), Symmetry::Even), (&x - x.transpose(), Symmetry::Odd)]
+                        })
+                        .collect();
+                    let refs: Vec<_> = ds.iter().map(|(d, s)| (d, *s)).collect();
+                    let mut jk = jk_direct_mixed(&eri, &refs, 1e-13).into_iter();
+                    let mut next = || jk.next().unwrap();
+                    Ok((0..f.len())
+                        .map(|_| {
+                            let ((j, k), (_, antisymmetric)) = (next(), next());
+                            Built { j, k, antisymmetric }
+                        })
+                        .collect())
+                };
+                let own = super::relaxed::response_spin(state);
+                let mut plus = |b: &faer::Mat<f64>| Ok(direct(&eri, &space, Method::Tdhf, own, 8, 1e-13, b)[0].clone());
+                let solved = model.solve(own);
+                let relaxed =
+                    super::relaxed::relax(&space, &energies, state, &solved, 1e-6, &mut build, &mut plus).unwrap();
+                let forms = relaxed.forms();
+                let two = crate::hf::derivs::eri_gradient_of_forms(
+                    &basis,
+                    &forms.coulomb,
+                    &forms.exchange,
+                    mol.natm(),
+                    1e-13,
+                );
+                let (d, w, _) = crate::hf::grad::all_densities(&r);
+                let d = relaxed.channels.iter().fold(d, |d, c| d + &c.difference);
+                let (s1, h1) = crate::integrals::one_deriv::first(mol, &basis);
+                let g = crate::hf::grad::with_one_electron(mol, &d, &(w + &relaxed.energy_weighted), &s1, &h1, &two);
+                let mut worst = 0.0f64;
+                let mut compared = 0;
+                for (i, g) in g.concat().iter().enumerate() {
+                    if let Some(refs) = case.values.get(&format!("{name}_gradient_{i}")) {
+                        for want in refs.values() {
+                            worst = worst.max((g - want).abs());
+                            compared += 1;
+                        }
+                    }
+                }
+                if compared == 0 {
+                    continue; // (Hydroxide has no reference gradients.)
+                }
+                println!("RESULT {} {name}: {worst:.1e} ({compared} values)", case.name);
+                if worst > 1e-6 {
+                    failures.push(format!("{} {name}: {worst:.1e} {g:?}", case.name));
+                }
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{} failures:\n{}", failures.len(), failures.join("\n"));
+}

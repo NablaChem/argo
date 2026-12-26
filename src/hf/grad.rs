@@ -442,7 +442,7 @@ impl Edge for GradSnk {
 
 /// The energy gradient from its two-electron part `two` (x = 3·atom + direction) and the derivatives
 /// of overlap and core Hamiltonian.
-fn with_one_electron(
+pub(super) fn with_one_electron(
     mol: &Molecule,
     d: &Mat<f64>,
     w: &Mat<f64>,

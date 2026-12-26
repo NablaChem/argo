@@ -33,6 +33,7 @@ pub mod dense;
 pub mod iterative;
 mod model;
 mod moments;
+pub mod relaxed;
 #[cfg(test)]
 mod tests;
 
