@@ -30,6 +30,10 @@
 //! | `hf.hess.snk`        | Molecule, Basis, Scf, Eri                     | Hessian         | `hess_snk.rs`      |
 //! | `hf.hess.snk.fused`  | Molecule, Basis, Scf, Eri                     | Hessian         | `hess_snk.rs`      |
 //! | `hf.hess.snk.block`  | Molecule, Basis, Scf, Eri                     | Hessian         | `hess_snk.rs`      |
+//! | `hf.resp.field.jk`, `.direct`, `.df` | Molecule, Basis, Scf, Eri      | FieldResponse   | `field.rs`         |
+//! | `hf.dpol.exact`      | Molecule, Basis, Scf, FieldResponse           | PolarizabilityDerivatives | `polarizability_derivs.rs` |
+//! | `hf.dpol.df`         | Molecule, Basis, AuxBasis, Scf, FieldResponse | PolarizabilityDerivatives | `polarizability_derivs.rs` |
+//! | `hf.dpol.snk`        | Molecule, Basis, Scf, Eri, FieldResponse      | PolarizabilityDerivatives | `polarizability_derivs.rs` |
 //!
 //! `hf.scf` is a composite edge: its J/K builds are a sub-problem (Eri + Density → Jk) that the
 //! planner solves with whichever J/K edge is cheapest for the given integral shape, so screening or
@@ -73,6 +77,7 @@ mod linalg;
 mod mo_ints;
 mod orbitals;
 mod orthogonalize;
+mod polarizability_derivs;
 mod reference;
 #[cfg(test)]
 mod reference_tests;
@@ -144,6 +149,9 @@ pub fn edges() -> Vec<Box<dyn Edge>> {
         Box::new(field::FieldJk),
         Box::new(field::FieldDirect),
         Box::new(field::FieldDf),
+        Box::new(polarizability_derivs::Exact),
+        Box::new(polarizability_derivs::Fitted),
+        Box::new(polarizability_derivs::Seminumerical),
     ]
 }
 

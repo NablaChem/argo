@@ -18,6 +18,7 @@
 //! | `prop.field_gradients`  | Molecule, Basis, Scf | FieldGradients | `potentials.rs` |
 //! | `prop.raman.geometries`, `.df` | Molecule, Basis, Scf, Frequencies (AuxBasis); inside: polarizabilities | RamanSpectrum | `raman.rs` |
 //! | `prop.raman.field`, `.df` | the same and the SCF's matrices and integrals; inside: SCFs and gradients | RamanSpectrum | `raman.rs` |
+//! | `prop.raman.analytic`   | Molecule, Frequencies, PolarizabilityDerivatives | RamanSpectrum | `raman.rs` |
 //!
 //! Conventions:
 //! - Moments refer to the centre of the nuclear charge ([`charge_centre`]): they move with the molecule, and do
@@ -67,6 +68,7 @@ pub fn edges() -> Vec<Box<dyn Edge>> {
         Box::new(raman::Geometries { fitting: true }),
         Box::new(raman::Fields { fitting: false }),
         Box::new(raman::Fields { fitting: true }),
+        Box::new(raman::Analytic),
     ]
 }
 
@@ -92,6 +94,8 @@ pub enum Property {
     Infrared(Infrared),
     /// ∂μ_i/∂F_j.
     Polarizability([[f64; 3]; 3]),
+    /// ∂²μ_i/∂F_j∂x (rows: 3·atom + direction; columns: ij = xx, xy, xz, yy, yz, zz).
+    PolarizabilityDerivatives(Mat<f64>),
     /// ∂²μ_i/∂F_j∂F_k.
     Hyperpolarizability([[[f64; 3]; 3]; 3]),
     Raman(Raman),

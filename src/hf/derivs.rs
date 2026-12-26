@@ -10,6 +10,7 @@
 
 use faer::Mat;
 
+use super::field::PAIRS;
 use crate::integrals::deriv::{self, Work};
 use crate::integrals::{Basis, Direct, PairInfo};
 
@@ -191,6 +192,101 @@ pub fn eri_gradient(basis: &Basis, d: &Mat<f64>, spins: SpinDensities, natm: usi
         |a, b| crate::par::add_into(&mut a.0, &b.0),
     );
     grad
+}
+
+/// Densities up to second order in a field: at the solution, the first derivatives along x, y and z, and the second
+/// ones of every pair of [`PAIRS`].
+pub const ORDERS: usize = 10;
+
+/// The mixed second derivatives, one per pair of [`PAIRS`], of the product of two quantities given to all [`ORDERS`].
+#[inline(always)]
+pub fn second_of_product(a: &[f64; ORDERS], b: &[f64; ORDERS]) -> [f64; 6] {
+    std::array::from_fn(|p| {
+        let (i, j) = (1 + PAIRS[p].0, 1 + PAIRS[p].1);
+        a[0] * b[4 + p] + a[4 + p] * b[0] + a[i] * b[j] + a[j] * b[i]
+    })
+}
+
+/// The second derivatives with respect to a field of [`eri_gradient`], one row of all coordinates per pair of
+/// [`PAIRS`], from the `total` density and that of one spin per channel, to all [`ORDERS`]. `weight`: electrons per
+/// occupied orbital of a channel.
+pub fn eri_gradient_in_field(
+    basis: &Basis,
+    total: &[Mat<f64>],
+    channels: &[Vec<Mat<f64>>],
+    weight: f64,
+    natm: usize,
+    threshold: f64,
+) -> Vec<Vec<f64>> {
+    let eri = Direct::new(basis);
+    let lp = Loop::new(&eri, basis, &total[0], None);
+    let (n, ns) = (lp.n, lp.ns);
+    // The densities of all orders side by side, and their largest elements per block of shells: of the solution, the
+    // first and the second order (twice those of a channel, as in `Loop::new`).
+    let together = |d: &[Mat<f64>]| -> Vec<[f64; ORDERS]> {
+        (0..n * n).map(|x| std::array::from_fn(|o| d[o][(x / n, x % n)])).collect()
+    };
+    let t = together(total);
+    let ps: Vec<_> = channels.iter().map(|d| together(d)).collect();
+    let mut dmax = vec![[0.0f64; 3]; ns * ns];
+    for (s, &(s0, sn)) in eri.shells().iter().enumerate() {
+        for (u, &(u0, un)) in eri.shells().iter().enumerate() {
+            let m = &mut dmax[s * ns + u];
+            for x in (s0..s0 + sn).flat_map(|i| (u0..u0 + un).map(move |j| i * n + j)) {
+                for (d, f) in std::iter::once((&t, 1.0)).chain(ps.iter().map(|p| (p, 2.0))) {
+                    for (o, v) in d[x].iter().enumerate() {
+                        let order = [0, 1, 1, 1, 2, 2, 2, 2, 2, 2][o];
+                        m[order] = m[order].max(f * v.abs());
+                    }
+                }
+            }
+        }
+    }
+    let bound = |p: &PairInfo, q: &PairInfo| {
+        let of = |a: usize, b: usize, c: usize, d: usize| {
+            let (x, y) = (&dmax[a * ns + b], &dmax[c * ns + d]);
+            x[0] * y[2] + x[2] * y[0] + 2.0 * x[1] * y[1]
+        };
+        4.0 * (of(p.a, p.b, q.a, q.b) + 0.5 * of(p.a, q.a, p.b, q.b).max(of(p.a, q.b, p.b, q.a)))
+    };
+    let gamma = |ib: usize, ik: usize, out: &mut [Vec<f64>; 6]| {
+        let (p, q) = (&eri.pairs()[ib], &eri.pairs()[ik]);
+        let s = 0.5 * p.degeneracy(q, ib == ik);
+        out.iter_mut().for_each(Vec::clear);
+        for i in p.start_a..p.start_a + p.nfa {
+            for j in p.start_b..p.start_b + p.nfb {
+                for k in q.start_a..q.start_a + q.nfa {
+                    for l in q.start_b..q.start_b + q.nfb {
+                        let mut g = second_of_product(&t[i * n + j], &t[k * n + l]);
+                        for d in &ps {
+                            let x = second_of_product(&d[i * n + k], &d[j * n + l]);
+                            let y = second_of_product(&d[i * n + l], &d[j * n + k]);
+                            (0..6).for_each(|e| g[e] -= 0.5 * weight * (x[e] + y[e]));
+                        }
+                        out.iter_mut().zip(g).for_each(|(out, g)| out.push(s * g));
+                    }
+                }
+            }
+        }
+    };
+    let (grad, ..) = lp.for_quartets(
+        threshold,
+        bound,
+        || (vec![0.0; 6 * 3 * natm], Work::default(), <[Vec<f64>; 6]>::default()),
+        |(grad, w, gammas), ib, ik| {
+            gamma(ib, ik, gammas);
+            let mut g3 = [[0.0; 9]; 6];
+            deriv::first_contracted_many(eri.pair(ib), eri.pair(ik), gammas, w, &mut g3);
+            let atoms = lp.atoms(&eri.pairs()[ib], &eri.pairs()[ik]);
+            for (g3, grad) in g3.iter().zip(grad.chunks_exact_mut(3 * natm)) {
+                for (c, gc) in four_centers(g3).iter().enumerate() {
+                    (0..3).for_each(|k| grad[3 * atoms[c] + k] += gc[k]);
+                }
+            }
+        },
+        |a, b| crate::par::add_into(&mut a.0, &b.0),
+    );
+    grad.chunks_exact(3 * natm).map(<[f64]>::to_vec).collect()
 }
 
 /// Two-electron part of the Hessian at fixed density, ½ Σ (μν|λσ)^{xy} Γ_μνλσ (3N × 3N), and the

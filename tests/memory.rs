@@ -93,7 +93,8 @@ impl Edge for Measured {
 }
 
 /// Edges whose memory is tested: those with these outputs.
-const TESTED: [Kind; 3] = [Kind::Gradient, Kind::Hessian, Kind::Scf];
+const TESTED: [Kind; 5] =
+    [Kind::Gradient, Kind::Hessian, Kind::Scf, Kind::FieldResponse, Kind::PolarizabilityDerivatives];
 
 /// Held by the test that runs.
 static ALONE: Mutex<()> = Mutex::new(());
@@ -150,8 +151,14 @@ fn naphthalene(basis: &str) -> Request {
 }
 
 /// Plan and run `target` by the forced route in `memory`; the planned and the measured peak of the
-/// step that makes `target`.
-fn run(r: &Request, force: &[&str], target: Kind, cores: usize, memory: Memory) -> Option<(usize, usize)> {
+/// step that makes `measured`.
+fn run(
+    r: &Request,
+    force: &[&str],
+    [target, measured]: [Kind; 2],
+    cores: usize,
+    memory: Memory,
+) -> Option<(usize, usize)> {
     let edges: Vec<Box<dyn Edge>> = argo::edges()
         .into_iter()
         .map(|e| if TESTED.contains(&e.output()) { Box::new(Measured(e)) as Box<dyn Edge> } else { e })
@@ -178,7 +185,7 @@ fn run(r: &Request, force: &[&str], target: Kind, cores: usize, memory: Memory) 
         }
     };
     let plan = solve(bytes)?;
-    let step = plan.steps.iter().find(|s| s.kind == target)?;
+    let step = plan.steps.iter().find(|s| s.kind == measured)?;
     let planned = step.estimate.memory_bytes as usize;
     planner(bytes).execute(&plan, given).unwrap_or_else(|e| panic!("{force:?}: {e}"));
     let measured = MEASURED.lock().unwrap().take()?.remove(step.id)?;
@@ -193,14 +200,15 @@ enum Memory {
     Least,
 }
 
-/// Runs the route `force` to `target` on every case, on one core and on many, with ample and with
-/// little memory. Notes a failure where it takes more than planned, or applies to no case.
-fn check(force: &[&str], target: Kind, cases: &[(&str, Request)], failures: &mut Vec<String>) {
+/// Runs the route `force` to the first of `kinds` on every case, on one core and on many, with ample and with little
+/// memory, and measures the step that makes the second. Notes a failure where that takes more than planned, or where
+/// the route applies to no case.
+fn check(force: &[&str], kinds: [Kind; 2], cases: &[(&str, Request)], failures: &mut Vec<String>) {
     let mut applies = false;
     for (name, r) in cases {
         for (cores, memory) in [(1, Memory::Ample), (CORES, Memory::Ample), (CORES, Memory::Least)] {
             let t = std::time::Instant::now();
-            let Some((planned, measured)) = run(r, force, target, cores, memory) else { continue };
+            let Some((planned, measured)) = run(r, force, kinds, cores, memory) else { continue };
             applies = true;
             let line = format!(
                 "{} {name}, {cores} cores, {memory:?} memory: planned {:.1} MB, measured {:.1} MB",
@@ -228,7 +236,12 @@ fn no_derivative_route_takes_more_memory_than_planned() {
     let cases =
         [("closed shell", alkane(4, "cc-pvdz", "rhf", false)), ("open shell", alkane(3, "cc-pvdz", "uhf", true))];
     for edge in argo::edges().iter().filter(|e| [Kind::Gradient, Kind::Hessian].contains(&e.output())) {
-        check(&[edge.id()], edge.output(), &cases, &mut failures);
+        check(&[edge.id()], [edge.output(); 2], &cases, &mut failures);
+    }
+    // The response to a field up to second order.
+    let target = Kind::PolarizabilityDerivatives;
+    for edge in argo::edges().iter().filter(|e| [Kind::FieldResponse, target].contains(&e.output())) {
+        check(&[edge.id()], [target, edge.output()], &cases, &mut failures);
     }
     assert!(failures.is_empty(), "{} failures:\n{}", failures.len(), failures.join("\n"));
 }
@@ -247,9 +260,9 @@ fn no_scf_route_takes_more_memory_than_planned() {
     ];
     for edge in argo::edges().iter() {
         match edge.output() {
-            Kind::Scf if edge.id() != "hf.scf" => check(&[edge.id()], Kind::Scf, &cases, &mut failures),
+            Kind::Scf if edge.id() != "hf.scf" => check(&[edge.id()], [Kind::Scf; 2], &cases, &mut failures),
             // The J/K routes in the plain SCF.
-            Kind::Jk => check(&["hf.scf", edge.id()], Kind::Scf, &cases, &mut failures),
+            Kind::Jk => check(&["hf.scf", edge.id()], [Kind::Scf; 2], &cases, &mut failures),
             _ => {}
         }
     }

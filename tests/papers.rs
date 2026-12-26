@@ -50,6 +50,10 @@ const EXPECTED: &[(&str, &[Paper])] = &[
     ("prop.raman.geometries.df", &[]),
     ("prop.raman.field", &[KomornickiMcIver1979]),
     ("prop.raman.field.df", &[KomornickiMcIver1979]),
+    ("prop.raman.analytic", &[Frisch1986]),
+    ("hf.dpol.exact", &[Frisch1986, GerrattMills1968, DupuisRysKing1976]),
+    ("hf.dpol.df", &[Frisch1986, GerrattMills1968, DupuisRysKing1976, Vahtras1993]),
+    ("hf.dpol.snk", &[Frisch1986, GerrattMills1968, Neese2009, Johnson1993]),
     ("prop.charges.hirshfeld", &[Hirshfeld1977]),
     ("prop.potential", &[McMurchieDavidson1978]),
     ("prop.field_gradients", &[McMurchieDavidson1978]),
@@ -123,6 +127,7 @@ fn every_route_cites_its_papers() {
         let target = match edge.output() {
             k @ (Kind::Gradient | Kind::Hessian) => k,
             Kind::FieldResponse => Kind::Polarizability,
+            Kind::PolarizabilityDerivatives => Kind::RamanSpectrum,
             k if id.starts_with("prop.") => k,
             _ => Kind::Scf,
         };

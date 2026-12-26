@@ -493,6 +493,16 @@ pub fn first_contracted(bra: &Pair, ket: &Pair, gamma: &[f64], w: &mut Work) -> 
     std::array::from_fn(|x| contract_terms(cl, &cl.comps[x], nl, w))
 }
 
+/// [`first_contracted`] with several Γ at once, from one pass over the primitives.
+pub fn first_contracted_many(bra: &Pair, ket: &Pair, gammas: &[Vec<f64>], w: &mut Work, out: &mut [[f64; 9]]) {
+    let cl = prepare(bra, ket, 1, w);
+    let nl = bra.nca * bra.ncb * ket.nca * ket.ncb;
+    for (gamma, out) in gammas.iter().zip(out) {
+        gamma_to_cart(bra, ket, gamma, w);
+        *out = std::array::from_fn(|x| contract_terms(cl, &cl.comps[x], nl, w));
+    }
+}
+
 /// Both [`second_contracted`] and [`first`] (into `d1`) from one pass over the primitives.
 pub fn second_contracted_and_first(
     bra: &Pair,
@@ -707,6 +717,10 @@ mod tests {
                 let want: f64 = d1[x * nq..][..nq].iter().zip(&gamma).map(|(a, b)| a * b).sum();
                 assert!((c1[x] - want).abs() < 1e-10 * (1.0 + want.abs()), "{q:?} {x}: {} vs {want}", c1[x]);
             }
+            let other: Vec<f64> = gamma.iter().map(|g| 1.0 - g * g).collect();
+            let mut many = [[0.0; 9]; 2];
+            first_contracted_many(&bra, &ket, &[other.clone(), gamma.clone()], &mut w, &mut many);
+            assert_eq!(many, [first_contracted(&bra, &ket, &other, &mut w), c1]);
             // Second derivatives with respect to the centers of a, b, c: finite differences of the
             // first, moving one shell's center only.
             let c2 = second_contracted(&bra, &ket, &gamma, &mut w);

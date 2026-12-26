@@ -36,7 +36,7 @@ pub(super) const SECOND_FACTOR: f64 = 18.0;
 pub(super) const SECOND_FACTOR_FITTED: f64 = 24.0;
 
 /// Setting up the derivative integrals' classes: seconds for first and second derivatives.
-const SECONDS_SETUP: [f64; 2] = [1e-2, 4e-2];
+pub(super) const SECONDS_SETUP: [f64; 2] = [1e-2, 4e-2];
 
 /// Shares of every further core put to use: exact and fitted derivatives.
 pub(super) const EFFICIENCY: f64 = 0.74;
@@ -44,7 +44,7 @@ pub(super) const EFFICIENCY_FITTED: f64 = 0.6;
 
 /// Bytes of the one-electron derivatives: ∂S and ∂h for every coordinate. Making them takes no more
 /// (`one_deriv::first` has no copies per core).
-fn one_electron_bytes(natm: usize, n: usize) -> u64 {
+pub(super) fn one_electron_bytes(natm: usize, n: usize) -> u64 {
     (6 * natm * n * n * 8) as u64
 }
 
@@ -57,7 +57,7 @@ pub(super) fn work_bytes(lmax: usize, order: usize, cores: usize) -> u64 {
 
 /// The most cores on which a gradient that needs `memory(cores)` fits in what the plan may use (a
 /// tenth is left to the values kept meanwhile), and its memory.
-fn cores_within(ctx: &mut PlanCtx, memory: impl Fn(usize) -> u64) -> (usize, u64) {
+pub(super) fn cores_within(ctx: &mut PlanCtx, memory: impl Fn(usize) -> u64) -> (usize, u64) {
     let limit = ctx.memory_bytes() - ctx.memory_bytes() / 10;
     let cores = (1..=ctx.cores()).rev().find(|&c| memory(c) <= limit).unwrap_or(1);
     ctx.use_cores(cores);
@@ -353,7 +353,7 @@ impl Edge for HessDf {
 const FIRST_FACTOR_GRID: f64 = 3.5;
 /// The same for `hf.grad.snk.fused` (diglycine, cc-pVDZ and cc-pVTZ, and tetraglycine: 0.69 to 0.84 of it).
 const FIRST_FACTOR_FUSED: f64 = 2.7;
-const EFFICIENCY_GRID: f64 = 0.88;
+pub(super) const EFFICIENCY_GRID: f64 = 0.88;
 
 /// `hf.grad.snk`: gradients of the seminumerical energy, of every reference: J from the derivatives
 /// of the three-index integrals, K on the fine grid of the SCF, which the points' and the weights'

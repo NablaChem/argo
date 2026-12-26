@@ -313,6 +313,35 @@ pub(super) fn potentials(
         .collect()
 }
 
+/// The potentials J − K_c of any densities A Aᵀ − B Bᵀ of the channels (`None`: no electrons).
+pub(super) fn potentials_of(
+    ctx: &mut RunCtx,
+    o: &Orbitals,
+    densities: &[Vec<Option<[Mat<f64>; 2]>>],
+    ints: Integrals,
+    jk: &mut JkFn,
+) -> Result<Vec<Vec<Mat<f64>>>, String> {
+    let mut of_channel = |[a, b]: &[Mat<f64>; 2]| -> Result<(Mat<f64>, Mat<f64>), String> {
+        let (plus, minus) = (a * a.transpose(), b * b.transpose());
+        match ints {
+            Integrals::Exact => jk(ctx, &(plus - minus)),
+            Integrals::Seminumerical { fine, .. } => change_on_grid(ctx, &(plus - minus), fine, jk),
+            // (Fitted J and K factorize the density.)
+            _ => {
+                let ((jp, kp), (jm, km)) = (jk(ctx, &plus)?, jk(ctx, &minus)?);
+                Ok((jp - jm, kp - km))
+            }
+        }
+    };
+    densities
+        .iter()
+        .map(|d| {
+            let jks: Result<_, String> = d.iter().map(|d| d.as_ref().map(&mut of_channel).transpose()).collect();
+            Ok(o.potentials(jks?))
+        })
+        .collect()
+}
+
 /// Seminumerical J and K of a change of the density, on the fine or the coarse grid. The change is
 /// scaled to a largest element of one for the build, so that what screening leaves out is relative
 /// to it however small it is: the build is as linear as the Newton steps take it to be.

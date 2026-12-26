@@ -54,6 +54,8 @@ pub enum Kind {
     /// First-order orbitals in a uniform electric field.
     FieldResponse,
     Polarizability,
+    /// Derivatives of the polarizability with respect to the nuclear coordinates.
+    PolarizabilityDerivatives,
     Hyperpolarizability,
     RamanSpectrum,
     HirshfeldCharges,
@@ -146,6 +148,16 @@ pub enum Kept {
     Nothing,
 }
 
+/// How much a response to a uniform field holds, each with all before it.
+#[derive(Clone, Copy, Debug, PartialEq, PartialOrd)]
+pub enum FieldExtent {
+    Polarizability,
+    /// J − K of the first-order response between all functions.
+    Potentials,
+    /// The second-order response.
+    SecondOrder,
+}
+
 /// What is known about a piece of information before it is computed.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Shape {
@@ -217,14 +229,13 @@ pub enum Shape {
     Conditions,
     /// So many.
     Points(usize),
-    /// `potentials`: with J − K of the response between all functions.
     FieldResponse {
         nbf: usize,
         nmo: usize,
         nocc: usize,
         channels: usize,
         model: Model,
-        potentials: bool,
+        extent: FieldExtent,
     },
     /// A property of `numbers` values.
     Property {
@@ -251,8 +262,15 @@ impl Shape {
             Shape::Property { numbers, .. } => (*numbers * 8) as u64,
             Shape::Conditions => 16,
             Shape::Points(points) => mat(3, *points),
-            Shape::FieldResponse { nbf, nmo, nocc, channels, potentials, .. } => {
-                mat(3 * channels * nmo, *nocc) + if *potentials { mat(3 * channels * nbf, *nbf) } else { 0 }
+            Shape::FieldResponse { nbf, nmo, nocc, channels, extent, .. } => {
+                let first = mat(3 * channels * nmo, *nocc);
+                let potentials = mat(3 * channels * nbf, *nbf);
+                let second = mat(9 * channels * nbf, *nocc) + mat(6 * nbf, *nbf);
+                match extent {
+                    FieldExtent::Polarizability => first,
+                    FieldExtent::Potentials => first + potentials,
+                    FieldExtent::SecondOrder => first + potentials + second,
+                }
             }
         }
     }

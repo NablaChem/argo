@@ -104,6 +104,7 @@ papers! {
     Wiberg1968 = "10.1016/0040-4020(68)88057-3", "bond orders over orthogonal functions";
     KarnaDupuis1991 = "10.1002/jcc.540120409", "hyperpolarizabilities, 2n + 1 rule";
     KomornickiMcIver1979 = "10.1063/1.437627", "Raman activities from gradients in a field";
+    Frisch1986 = "10.1063/1.450121", "analytic derivatives of the polarizability";
     Hirshfeld1977 = "10.1007/bf00549096", "atomic charges from shares of the density";
     Lowdin1950 = "10.1063/1.1747632", "symmetric orthogonalization";
 

@@ -28,7 +28,8 @@ use faer::linalg::matmul::matmul;
 use faer::linalg::triangular_solve::{solve_lower_triangular_in_place, solve_upper_triangular_in_place};
 use faer::{Accum, Mat, MatMut, MatRef, Par, Scale};
 
-use super::derivs::add_hessian;
+use super::derivs::{ORDERS, add_hessian};
+use super::field::PAIRS;
 pub use crate::integrals::DfDirect as Fitting;
 use crate::integrals::EriWork;
 use crate::integrals::deriv::{self, Work};
@@ -100,6 +101,24 @@ fn packed(nocc: usize) -> Vec<(usize, usize, f64)> {
     (0..nocc)
         .flat_map(|i| (i..nocc).map(move |j| (i, j, if i == j { 1.0 } else { std::f64::consts::SQRT_2 })))
         .collect()
+}
+
+/// What [`Fitting::gradient_in_field`] needs, to all [`ORDERS`] in the field.
+pub struct FittedInField {
+    /// c = V⁻¹ d, one column per order.
+    pub c: Mat<f64>,
+    /// Per channel Z = V⁻¹ (P|ij) of its occupied orbitals: naux × ([`packed`] pairs with their weights), order after
+    /// order.
+    pub z: Vec<Vec<f64>>,
+    /// Electrons per occupied orbital of a channel.
+    pub weight: f64,
+}
+
+/// A B on the core of the caller.
+fn product(a: MatRef<f64>, b: MatRef<f64>) -> Mat<f64> {
+    let mut out = Mat::zeros(a.nrows(), b.ncols());
+    matmul(out.as_mut(), Accum::Replace, a, b, 1.0, Par::Seq);
+    out
 }
 
 impl Fitting {
@@ -271,62 +290,183 @@ impl Fitting {
     /// Two-electron part of the energy gradient (x = 3·atom + dir), for the channels `fs` with
     /// orbitals `cmats` and the total density `d`.
     pub fn gradient(&self, fs: &[Fitted], cmats: &[&Mat<f64>], d: &Mat<f64>, natm: usize, threshold: f64) -> Vec<f64> {
-        self.gradient_with(natm, threshold, |p| self.gamma3(p, fs, cmats, d), &self.gamma2(fs))
+        let gamma3 = |p: usize| vec![self.gamma3(p, fs, cmats, d)];
+        self.gradient_with(natm, threshold, gamma3, &[self.gamma2(fs)]).remove(0)
     }
 
     /// The gradient of the fitted Coulomb energy ½ dᵀ V⁻¹ d alone, from c = V⁻¹ d.
     pub fn coulomb_gradient(&self, c: &[f64], d: &Mat<f64>, natm: usize, threshold: f64) -> Vec<f64> {
-        let gamma3 = |p: usize| (0..self.nf(p)).map(|k| d * Scale(c[self.astart[p] + k])).collect();
+        let gamma3 = |p: usize| vec![(0..self.nf(p)).map(|k| d * Scale(c[self.astart[p] + k])).collect()];
         let g2 = Mat::from_fn(self.naux, self.naux, |p, q| -0.5 * c[p] * c[q]);
+        self.gradient_with(natm, threshold, gamma3, &[g2]).remove(0)
+    }
+
+    /// The quantities of [`Self::gradient_in_field`] per channel, from its occupied orbitals to all [`ORDERS`]
+    /// (functions × n_c). `weight`: electrons per orbital.
+    pub fn fitted_in_field(&self, channels: &[Vec<Mat<f64>>], weight: f64) -> FittedInField {
+        let naux = self.naux;
+        let packs: Vec<Vec<(usize, usize, f64)>> = channels.iter().map(|x| packed(x[0].ncols())).collect();
+        let mut z: Vec<Vec<f64>> = packs.iter().map(|p| vec![0.0; naux * p.len() * ORDERS]).collect();
+        {
+            let outs: Vec<_> = z.iter_mut().map(|z| crate::par::Disjoint::new(z)).collect();
+            crate::par::for_each_with(
+                self.ap.len(),
+                || (EriWork::default(), Vec::new()),
+                |(w, block), p| {
+                    let ms = self.ao_blocks(p, w, block);
+                    for ((x, pack), out) in channels.iter().zip(&packs).zip(&outs) {
+                        for (k, m) in ms.iter().enumerate() {
+                            // (P|·) on the orbitals and their first derivatives; then T to every order.
+                            let y: Vec<Mat<f64>> = (0..4).map(|a| product(m.as_ref(), x[a].as_ref())).collect();
+                            let mut ts = vec![product(x[0].transpose(), y[0].as_ref()) * Scale(0.5)];
+                            ts.extend((1..4).map(|i| product(x[i].transpose(), y[0].as_ref())));
+                            ts.extend(PAIRS.iter().enumerate().map(|(q, &(i, j))| {
+                                product(x[4 + q].transpose(), y[0].as_ref())
+                                    + product(x[1 + i].transpose(), y[1 + j].as_ref())
+                            }));
+                            for (o, t) in ts.iter().enumerate() {
+                                for (q, &(i, j, f)) in pack.iter().enumerate() {
+                                    let at = (o * pack.len() + q) * naux + self.astart[p] + k;
+                                    // SAFETY: this row of the column-major array is this item's alone.
+                                    unsafe { out.write(at, f * (t[(i, j)] + t[(j, i)])) };
+                                }
+                            }
+                        }
+                    }
+                },
+            );
+        }
+        let mut c = Mat::<f64>::zeros(naux, ORDERS);
+        for (z, pack) in z.iter().zip(&packs) {
+            for (o, z) in z.chunks_exact((naux * pack.len()).max(1)).enumerate() {
+                for (z, _) in z.chunks_exact(naux).zip(pack).filter(|(_, (i, j, _))| i == j) {
+                    c.col_as_slice_mut(o).iter_mut().zip(z).for_each(|(c, z)| *c += weight * z);
+                }
+            }
+        }
+        self.solve_metric(c.as_mut());
+        for (z, pack) in z.iter_mut().zip(&packs).filter(|(_, p)| !p.is_empty()) {
+            self.solve_metric(view_mut(z, naux, pack.len() * ORDERS));
+        }
+        FittedInField { c, z, weight }
+    }
+
+    /// The second derivatives with respect to a field of [`Self::gradient`], one row of all coordinates per pair of
+    /// [`PAIRS`]: those of Γ3 and Γ2, which are products of the orbitals, of c and of Z. `total`: the density to all
+    /// [`ORDERS`]. Without `channels` (as in [`Self::fitted_in_field`]) the Coulomb energy's alone.
+    pub fn gradient_in_field(
+        &self,
+        f: &FittedInField,
+        channels: &[Vec<Mat<f64>>],
+        total: &[Mat<f64>],
+        natm: usize,
+        threshold: f64,
+    ) -> Vec<Vec<f64>> {
+        let (n, naux) = (self.basis.nbf, self.naux);
+        let packs: Vec<Vec<(usize, usize, f64)>> = channels.iter().map(|x| packed(x[0].ncols())).collect();
+        let twice = |m: Mat<f64>| &m + m.transpose();
+        let gamma3 = |p: usize| -> Vec<Vec<Mat<f64>>> {
+            let mut out = vec![Vec::with_capacity(self.nf(p)); PAIRS.len()];
+            for pf in (0..self.nf(p)).map(|k| self.astart[p] + k) {
+                let c: [f64; ORDERS] = std::array::from_fn(|o| f.c[(pf, o)]);
+                let mut gs: Vec<Mat<f64>> = PAIRS
+                    .iter()
+                    .enumerate()
+                    .map(|(q, &(i, j))| {
+                        // (Half of it: its transpose is added below.)
+                        let of = [(4 + q, c[0]), (0, c[4 + q]), (1 + i, c[1 + j]), (1 + j, c[1 + i])];
+                        Mat::from_fn(n, n, |a, b| 0.5 * of.iter().map(|&(o, c)| c * total[o][(a, b)]).sum::<f64>())
+                    })
+                    .collect();
+                for ((x, pack), z) in channels.iter().zip(&packs).zip(&f.z).filter(|((_, p), _)| !p.is_empty()) {
+                    let of_order = |o: usize| {
+                        let mut m = Mat::<f64>::zeros(x[0].ncols(), x[0].ncols());
+                        for (q, &(i, j, w)) in pack.iter().enumerate() {
+                            let v = z[(o * pack.len() + q) * naux + pf] / w;
+                            (m[(i, j)], m[(j, i)]) = (v, v);
+                        }
+                        m
+                    };
+                    let z: Vec<Mat<f64>> = (0..ORDERS).map(of_order).collect();
+                    let xz = |a: usize, b: usize| product(x[a].as_ref(), z[b].as_ref());
+                    let first = [xz(1, 0), xz(2, 0), xz(3, 0)];
+                    for ((q, &(i, j)), g) in PAIRS.iter().enumerate().zip(&mut gs) {
+                        let left = xz(0, 4 + q) * Scale(0.5) + xz(1 + i, 1 + j) + xz(1 + j, 1 + i) + xz(4 + q, 0);
+                        for (left, right) in [(&left, &x[0]), (&first[i], &x[1 + j])] {
+                            matmul(g.as_mut(), Accum::Add, left, right.transpose(), -f.weight, Par::Seq);
+                        }
+                    }
+                }
+                out.iter_mut().zip(gs).for_each(|(out, g)| out.push(twice(g)));
+            }
+            out
+        };
+        let gamma2 = |(q, &(i, j)): (usize, &(usize, usize))| {
+            let c = |o: usize| f.c.col(o);
+            let mut g = (c(4 + q) * c(0).transpose() + c(1 + i) * c(1 + j).transpose()) * Scale(-0.5);
+            for (z, pack) in f.z.iter().zip(&packs).filter(|(_, p)| !p.is_empty()) {
+                let len = naux * pack.len();
+                let z = |o: usize| view(&z[o * len..][..len], naux, pack.len());
+                for (a, b) in [(4 + q, 0), (1 + i, 1 + j)] {
+                    let par = faer::get_global_parallelism();
+                    matmul(g.as_mut(), Accum::Add, z(a), z(b).transpose(), 0.5 * f.weight, par);
+                }
+            }
+            twice(g)
+        };
+        let g2: Vec<Mat<f64>> = PAIRS.iter().enumerate().map(gamma2).collect();
         self.gradient_with(natm, threshold, gamma3, &g2)
     }
 
-    /// The gradient from Γ3 (per auxiliary shell, `gamma3`) and Γ2 (`g2`).
+    /// The gradients from several Γ3 (per auxiliary shell, `gamma3`) and Γ2 (`g2`).
     fn gradient_with(
         &self,
         natm: usize,
         threshold: f64,
-        gamma3: impl Fn(usize) -> Vec<Mat<f64>> + Sync,
-        g2: &Mat<f64>,
-    ) -> Vec<f64> {
-        let m = 3 * natm;
-        let add9 = |grad: &mut [f64], g3: &[f64; 9], atoms: &[usize; 4]| {
-            for c in 0..3 {
-                for k in 0..3 {
-                    grad[3 * atoms[c] + k] += g3[3 * c + k];
+        gamma3: impl Fn(usize) -> Vec<Vec<Mat<f64>>> + Sync,
+        g2: &[Mat<f64>],
+    ) -> Vec<Vec<f64>> {
+        let (m, many) = (3 * natm, g2.len());
+        let zero = || (vec![0.0; many * m], Work::default(), vec![Vec::new(); many], vec![[0.0; 9]; many]);
+        let add9 = |grad: &mut [f64], g3: &[[f64; 9]], atoms: &[usize; 4]| {
+            for (grad, g3) in grad.chunks_exact_mut(m).zip(g3) {
+                for c in 0..3 {
+                    for k in 0..3 {
+                        grad[3 * atoms[c] + k] += g3[3 * c + k];
+                    }
                 }
             }
         };
-        let (mut grad, _, _) = crate::par::accumulate(
+        let (mut grad, ..) = crate::par::accumulate(
             self.ap.len(),
-            || (vec![0.0; m], Work::default(), Vec::new()),
-            |(grad, w, gamma), p| {
+            zero,
+            |(grad, w, gammas, v), p| {
                 let g3 = gamma3(p);
                 for ib in self.kept(p) {
                     if self.orbital.pairs()[ib].bound * self.qaux[p] < threshold {
                         continue;
                     }
-                    self.gamma_block(ib, p, &g3, gamma);
-                    let v = deriv::first_contracted(self.orbital.pair(ib), &self.ap[p], gamma, w);
-                    add9(grad, &v, &self.atoms(ib, p));
+                    g3.iter().zip(&mut *gammas).for_each(|(g3, gamma)| self.gamma_block(ib, p, g3, gamma));
+                    deriv::first_contracted_many(self.orbital.pair(ib), &self.ap[p], gammas, w, v);
+                    add9(grad, v, &self.atoms(ib, p));
                 }
             },
             |a, b| crate::par::add_into(&mut a.0, &b.0),
         );
-        let (metric, _, _) = crate::par::accumulate(
+        let (metric, ..) = crate::par::accumulate(
             self.ap.len(),
-            || (vec![0.0; m], Work::default(), Vec::new()),
-            |(grad, w, gamma), p| {
+            zero,
+            |(grad, w, gammas, v), p| {
                 for q in 0..=p {
-                    self.gamma2_block(g2, p, q, gamma);
-                    let v = deriv::first_contracted(&self.ap[p], &self.ap[q], gamma, w);
-                    add9(grad, &v, &[self.aatom[p], self.aatom[p], self.aatom[q], self.aatom[q]]);
+                    g2.iter().zip(&mut *gammas).for_each(|(g2, gamma)| self.gamma2_block(g2, p, q, gamma));
+                    deriv::first_contracted_many(&self.ap[p], &self.ap[q], gammas, w, v);
+                    add9(grad, v, &[self.aatom[p], self.aatom[p], self.aatom[q], self.aatom[q]]);
                 }
             },
             |a, b| crate::par::add_into(&mut a.0, &b.0),
         );
         crate::par::add_into(&mut grad, &metric);
-        grad
+        grad.chunks_exact(m).map(<[f64]>::to_vec).collect()
     }
 
     /// Two-electron part of the Hessian at fixed orbitals (3N × 3N), and the two-electron Fock

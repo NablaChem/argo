@@ -69,6 +69,8 @@ pub struct Exchange<'a> {
 struct Density {
     dq: Mat<f64>,
     dmax: Mat<f64>,
+    /// What its energy counts with.
+    factor: f64,
 }
 
 /// The first derivatives of the exchange energy.
@@ -87,6 +89,8 @@ struct Local {
     f: OnBatch,
     g: OnBatch,
     d: Vec<f64>,
+    /// F·G per point.
+    e: Vec<f64>,
     p: Primitives,
     k: Vec<f64>,
     /// G over derived shells.
@@ -155,16 +159,42 @@ impl<'a> Exchange<'a> {
                 let co = c.subcols(0, n).to_owned();
                 let dq = mul(&co, &mul(&co.transpose().to_owned(), &self.grid.q));
                 let dmax = jk_snk::largest_of_shells(&self.t.basis, &dq);
-                Density { dq, dmax }
+                Density { dq, dmax, factor: 1.0 }
             })
             .collect()
     }
 
     /// The first derivatives of −½ Σ_c κ X_c for the channels `cs` at fixed orbitals.
     pub fn gradient(&self, cs: &[Channel], natm: usize) -> Gradient {
+        self.gradient_of(&self.densities(cs), weight(cs.len()), |ks| self.corrections(cs, ks), natm)
+    }
+
+    /// The first derivatives of −½ κ Σ f X[D] for symmetric matrices D and factors f. X is quadratic in D, so that
+    /// sums and differences of densities give what is bilinear in them.
+    pub fn gradient_of_forms(&self, ds: &[(Mat<f64>, f64)], kappa: f64, natm: usize) -> Gradient {
+        let density = |(d, factor): &(Mat<f64>, f64)| {
+            let dq = mul(d, &self.grid.q);
+            let dmax = jk_snk::largest_of_shells(&self.t.basis, &dq);
+            Density { dq, dmax, factor: *factor }
+        };
+        let corrections = |ks: &[Mat<f64>]| {
+            let n = self.s.nrows();
+            let sum = ds.iter().zip(ks).fold(Mat::<f64>::zeros(n, n), |m, ((d, f), k)| m + mul(k, d) * Scale(*f));
+            self.corrections_of(&mul(&self.r, &sum))
+        };
+        self.gradient_of(&ds.iter().map(density).collect::<Vec<_>>(), kappa, corrections, natm)
+    }
+
+    /// `corrections` makes M and Z from the densities' K̃.
+    fn gradient_of(
+        &self,
+        densities: &[Density],
+        kappa: f64,
+        corrections: impl Fn(&[Mat<f64>]) -> [Mat<f64>; 2],
+        natm: usize,
+    ) -> Gradient {
         let (n, basis) = (self.t.basis.nbf, &self.t.basis);
         let batches = &self.grid.grid.batches;
-        let densities = self.densities(cs);
         // κ e per point, batch by batch.
         let start: Vec<usize> = std::iter::once(0)
             .chain(batches.iter().scan(0, |at, b| {
@@ -173,16 +203,15 @@ impl<'a> Exchange<'a> {
             }))
             .collect();
         let mut e = vec![0.0; start[batches.len()]];
-        let kappa = weight(cs.len());
         let (mut grad, ks) = {
             let out = crate::par::Disjoint::new(&mut e);
             let (grad, ks, _) = crate::par::accumulate(
                 batches.len(),
-                || (vec![0.0; 3 * natm], vec![Mat::<f64>::zeros(n, n); cs.len()], Local::default()),
+                || (vec![0.0; 3 * natm], vec![Mat::<f64>::zeros(n, n); densities.len()], Local::default()),
                 |(grad, ks, w), i| {
                     // SAFETY: the points of batch i are this item's alone.
                     let e = unsafe { out.slice(start[i], batches[i].len()) };
-                    self.first_pass(&batches[i], &densities, w, ks, e, grad);
+                    self.first_pass(&batches[i], densities, w, ks, e, grad);
                 },
                 |a, b| {
                     crate::par::add_into(&mut a.0, &b.0);
@@ -191,7 +220,7 @@ impl<'a> Exchange<'a> {
             );
             (grad, ks)
         };
-        let [m, z] = self.corrections(cs, &ks);
+        let [m, z] = corrections(&ks);
         let (second, _) = crate::par::accumulate(
             batches.len(),
             || (vec![0.0; 3 * natm], Local::default()),
@@ -213,8 +242,12 @@ impl<'a> Exchange<'a> {
             let co = c.subcols(0, no).to_owned();
             rkd += mul(&mul(&self.r, &mul(k, &co)), &co.transpose().to_owned());
         }
-        let z = symmetric(&mul(&rkd, &mul(&self.s, &self.r)));
-        [symmetric(&rkd), z]
+        self.corrections_of(&rkd)
+    }
+
+    /// M and Z from Σ R K̃ D.
+    fn corrections_of(&self, rkd: &Mat<f64>) -> [Mat<f64>; 2] {
+        [symmetric(rkd), symmetric(&mul(rkd, &mul(&self.s, &self.r)))]
     }
 
     /// Per channel: K̃ of the batch, F·G at its points (added to `e`), and the terms of D Q and A^x.
@@ -243,7 +276,10 @@ impl<'a> Exchange<'a> {
                 continue;
             }
             jk_snk::add_exchange(basis, m, &w.v.functions, &w.xw, &w.g, &mut w.k, k);
-            add_energy(basis, &w.f, &w.g, m, e);
+            w.e.clear();
+            w.e.resize(m, 0.0);
+            add_energy(basis, &w.f, &w.g, m, &mut w.e);
+            e.iter_mut().zip(&w.e).for_each(|(e, x)| *e += d.factor * x);
             // u = 2 (D Q)ᵀ G.
             w.d.clear();
             for &mu in &w.v.functions {
@@ -258,16 +294,16 @@ impl<'a> Exchange<'a> {
                 Accum::Replace,
                 w.g.view(m),
                 MatRef::from_column_major_slice(&w.d, w.g.functions, nmu),
-                2.0,
+                2.0 * d.factor,
                 Par::Seq,
             );
             add_functions(basis, b, &w.v, &w.u, grad);
-            self.add_potential(b, w, grad);
+            self.add_potential(b, d.factor, w, grad);
         }
     }
 
-    /// Adds Σ_g w Fᵀ A^x F.
-    fn add_potential(&self, b: &Batch, w: &mut Local, grad: &mut [f64]) {
+    /// Adds `factor` Σ_g w Fᵀ A^x F.
+    fn add_potential(&self, b: &Batch, factor: f64, w: &mut Local, grad: &mut [f64]) {
         let (basis, m, groups) = (&self.t.basis, b.len(), b.len() / GROUP);
         // Σ_g w |F| of each shell, its largest function's.
         let mass: Vec<f64> =
@@ -326,8 +362,8 @@ impl<'a> Exchange<'a> {
                 derivative.dot(shell, &w.p.f[w.p.fplace[s]..], &w.gd, groups, slots, &mut t);
                 for ((t, w), &a) in t.as_flattened().iter().zip(&b.w).zip(&b.atom) {
                     // Both functions of the integrals.
-                    grad[3 * shell.atom + k] += 2.0 * w * t;
-                    grad[3 * a as usize + k] -= 2.0 * w * t;
+                    grad[3 * shell.atom + k] += 2.0 * factor * w * t;
+                    grad[3 * a as usize + k] -= 2.0 * factor * w * t;
                 }
             }
         }

@@ -94,6 +94,7 @@ impl Report {
                 self.set("properties.thermochemistry.symmetry_number", t.symmetry_number);
                 self.set("properties.thermochemistry.unit", "hartree");
             }
+            (_, Property::PolarizabilityDerivatives(_)) => unreachable!("never asked for"),
             (_, Property::BondOrders(b)) => {
                 let (field, array) = match kind {
                     Kind::MayerBondOrders => ("properties.bond_orders.mayer.array", "mayer_bond_orders"),

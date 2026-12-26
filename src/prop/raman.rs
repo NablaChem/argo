@@ -1,18 +1,22 @@
 //! Raman activities of the harmonic vibrations, from the derivatives of the static polarizability along them.
 //!
-//! Two routes to these derivatives, both numerical:
+//! Three routes to these derivatives, two of them numerical:
 //! - `prop.raman.geometries`: central differences of polarizabilities along every vibration, two for each;
 //! - `prop.raman.field`: ∂α_ij/∂x = −∂²(∂E/∂x)/∂F_i∂F_j, second differences of gradients in a uniform field for all
 //!   coordinates at once: 13 SCFs and gradients whatever the size (Komornicki and McIver). They divide the errors of
 //!   the gradients by the square of the field, which is too much for spectroscopic accuracy and for those of grids.
 //!
-//! Each is there twice, with the auxiliary basis (`.df`) and without. All steps inside are of the energy model of the
-//! frequencies.
+//! - `prop.raman.analytic`: from the first- and second-order responses to a field and one pass over the derivatives
+//!   of the integrals (`src/hf/polarizability_derivs.rs`): six more responses whatever the size, and no step.
+//!
+//! The numerical ones are there twice, with the auxiliary basis (`.df`) and without. All steps inside are of the
+//! energy model of the frequencies.
 
 use faer::Scale;
 
 use super::vibrations::Vibrations;
 use super::{Property, charge_centre, shape};
+use crate::hf::field::PAIRS;
 use crate::hf::{RESTARTED_ITERATIONS, Restart};
 use crate::integrals::moments;
 use crate::papers::{Paper, used};
@@ -265,6 +269,50 @@ impl Edge for Fields {
     }
 }
 
+/// `prop.raman.analytic` (see the module documentation).
+pub struct Analytic;
+
+impl Edge for Analytic {
+    fn id(&self) -> &'static str {
+        "prop.raman.analytic"
+    }
+
+    fn inputs(&self) -> &'static [Kind] {
+        &[Kind::Molecule, Kind::Frequencies, Kind::PolarizabilityDerivatives]
+    }
+
+    fn output(&self) -> Kind {
+        Kind::RamanSpectrum
+    }
+
+    fn estimate(&self, inputs: &[&Shape], _: &mut PlanCtx) -> Option<(Estimate, Shape)> {
+        let [Shape::Molecule { natm, .. }, _, Shape::Property { model, .. }] = inputs else { return None };
+        Some((Estimate { time_s: 1e-6, memory_bytes: 0, disk_bytes: 0 }, shape(9 * natm, *model)))
+    }
+
+    fn run(&self, inputs: &[&Value], _: &mut RunCtx) -> Result<Value, String> {
+        let [
+            _,
+            Value::Property(Property::Vibrations(v), model),
+            Value::Property(Property::PolarizabilityDerivatives(d), _),
+        ] = inputs
+        else {
+            unreachable!()
+        };
+        let along = v.modes.transpose() * d;
+        let derivatives: Vec<[[f64; 3]; 3]> = (0..along.nrows())
+            .map(|k| {
+                let mut a = [[0.0; 3]; 3];
+                for (x, &(i, j)) in PAIRS.iter().enumerate() {
+                    (a[i][j], a[j][i]) = (along[(k, x)], along[(k, x)]);
+                }
+                a
+            })
+            .collect();
+        Ok(Value::Property(Property::Raman(raman(v, &derivatives)), *model))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -296,7 +344,8 @@ mod tests {
                     _ => panic!("another property"),
                 }
             };
-            let (exact, _) = of(Route::at(Accuracy::Spectroscopic)).unwrap();
+            let differences = ["prop.raman.geometries"];
+            let (exact, _) = of(Route { force: &differences, ..Route::at(Accuracy::Spectroscopic) }).unwrap();
             for edge in crate::edges().iter().filter(|e| e.output() == Kind::RamanSpectrum) {
                 let mut applies = false;
                 for hessian in ["hf.hess.exact.cphf", "hf.hess.df.cphf", "hf.hess.snk"] {

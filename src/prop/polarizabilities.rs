@@ -4,7 +4,7 @@
 use super::{Property, charge_centre, shape};
 use crate::integrals::moments;
 use crate::papers::{Paper, used};
-use crate::planner::{Edge, Estimate, Kind, PlanCtx, RunCtx, Shape, Value};
+use crate::planner::{Edge, Estimate, FieldExtent, Kind, PlanCtx, RunCtx, Shape, Value};
 
 /// α_ij = ∂μ_i/∂F_j, minus the second derivatives of the energy the response gives.
 pub struct Polarizability;
@@ -50,7 +50,10 @@ impl Edge for Hyperpolarizability {
     }
 
     fn estimate(&self, inputs: &[&Shape], ctx: &mut PlanCtx) -> Option<(Estimate, Shape)> {
-        let Shape::FieldResponse { nbf, channels, model, potentials: true, .. } = inputs[3] else { return None };
+        let Shape::FieldResponse { nbf, channels, model, extent, .. } = inputs[3] else { return None };
+        if *extent < FieldExtent::Potentials {
+            return None;
+        }
         let n = *nbf as f64;
         // Per channel and direction: two matrices to the orbitals' basis and two commutators; nine more of those.
         let products = (*channels * (3 * 6 + 9 * 2)) as f64;
