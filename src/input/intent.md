@@ -45,6 +45,8 @@ H   0.000000  -0.757200  -0.469200
 - **Excited states** have a section of their own, which says how, which spins and how many. It does not say which one
   matters: that is for `[optimize]`, where `state = n` is the n-th from the bottom at the start geometry, whatever its
   spin. A state without `[excited_states]`, or beyond its `count`, is an error.
+- **What surrounds the molecule** is part of the question, not of the model: `[environment]`. A solvent is named; its
+  constants come from a published database, and argo chooses the continuum model.
 - **Atoms count from 0,** as in the arrays argo writes. Psi4 and geomeTRIC count from 1, so a copied constraint can hit
   the wrong atom without being invalid; `argo check` therefore shows constraints with elements and present values.
 - **Defaults are said aloud.** The charge defaults to 0 and the multiplicity to the lowest one possible, which is wrong
@@ -77,4 +79,4 @@ reader, the message on unknown keys and the documentation. To add a field or a p
 
 - `tddft` and `tddft-tda` in `[excited_states]`, with a functional only (as `tdhf` and `cis` with Hartree-Fock only).
 - `target = "transition_state"` and `"reaction_path"` (with `product`) in `[optimize]`.
-- Ghost atoms (`@O`) in the geometry; solvent, external field and point charges in `[environment]`.
+- Ghost atoms (`@O`) in the geometry; external field and point charges in `[environment]`.

@@ -233,6 +233,20 @@ value!(Basis, "the name of a basis set or a file ending in .nw", |node, r| {
     Some(check_name(&name).map(|_| Basis(name)))
 });
 
+/// A solvent.
+#[derive(Clone, Copy, Debug)]
+pub struct Solvent(pub &'static crate::solvent::Solvent);
+
+value!(Solvent, "the name of a solvent, such as \"water\"", |node, _| {
+    let Value::Text(text, _) = &node.value else { return None };
+    Some(crate::solvent::named(text).map(Solvent).ok_or_else(|| {
+        let names: Vec<&str> = crate::solvent::names().map(|n| n.0).collect();
+        // (Too many to list.)
+        let message = unknown("solvent", text.trim(), &names);
+        message.split_once("; known:").map_or(message.clone(), |m| format!("{}; `argo docs` lists those known", m.0))
+    }))
+});
+
 /// The atoms of a molecule: elements, isotopes where one is given, and positions (bohr).
 #[derive(Clone, Debug)]
 pub struct Xyz {

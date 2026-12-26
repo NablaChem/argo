@@ -147,8 +147,8 @@ impl Planner<'_> {
             let edge = &self.edges[step.edge];
             let t = Instant::now();
             let value = {
-                let inputs: Vec<&Value> = edge
-                    .inputs()
+                let inputs: Vec<&Value> = step
+                    .inputs
                     .iter()
                     .map(|k| {
                         produced

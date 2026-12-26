@@ -31,6 +31,13 @@ fn kind(k: Kind) -> String {
     format!("{k:?}")
 }
 
+/// The inputs of an edge in the gas phase, and those it has in addition with a solvent.
+fn either(e: &Box<dyn Edge>) -> Vec<Kind> {
+    let mut inputs = e.inputs().to_vec();
+    inputs.extend(e.inputs_in_solvent().unwrap_or(&[]).iter().filter(|k| !e.inputs().contains(k)));
+    inputs
+}
+
 /// Every edge and kind argo supports. Kinds no edge produces are inputs (built from the input
 /// file) and drawn darker.
 pub fn network(edges: &[Box<dyn Edge>]) -> String {
@@ -40,7 +47,7 @@ pub fn network(edges: &[Box<dyn Edge>]) -> String {
     let produced: BTreeSet<String> = edges.iter().map(|e| kind(e.output())).collect();
     for e in edges {
         kinds.insert(kind(e.output()));
-        kinds.extend(e.inputs().iter().map(|k| kind(*k)));
+        kinds.extend(either(e).iter().map(|k| kind(*k)));
         kinds.extend(e.inner().iter().map(|k| kind(*k)));
     }
     for k in &kinds {
@@ -49,8 +56,8 @@ pub fn network(edges: &[Box<dyn Edge>]) -> String {
     }
     for e in edges {
         writeln!(out, r#"  "{}" [{EDGE_STYLE}];"#, e.id()).unwrap();
-        for k in e.inputs() {
-            writeln!(out, r#"  "{}" -> "{}";"#, kind(*k), e.id()).unwrap();
+        for k in either(e) {
+            writeln!(out, r#"  "{}" -> "{}";"#, kind(k), e.id()).unwrap();
         }
         writeln!(out, r#"  "{}" -> "{}";"#, e.id(), kind(e.output())).unwrap();
         for k in e.inner() {
@@ -153,6 +160,10 @@ pub fn estimated(planner: &Planner, given: &[(Kind, Shape)], targets: &[Kind]) -
     }
     let edge = |id: &str| planner.edges.iter().find(|e| e.id() == id).expect("traced edge exists");
     let given_kinds: Vec<Kind> = given.iter().map(|(k, _)| *k).collect();
+    let inputs = |e: &Box<dyn Edge>| match e.inputs_in_solvent() {
+        Some(inputs) if given_kinds.contains(&Kind::Solvent) => inputs,
+        _ => e.inputs(),
+    };
     let mut scopes: Vec<Option<&'static str>> = vec![None];
     for (i, _, _) in &nodes {
         if !scopes.contains(i) {
@@ -174,7 +185,7 @@ pub fn estimated(planner: &Planner, given: &[(Kind, Shape)], targets: &[Kind]) -
         let mut kinds: Vec<Kind> = Vec::new();
         for (_, id, _) in nodes.iter().filter(|n| n.0 == scope) {
             let e = edge(id);
-            for k in e.inputs().iter().chain([e.output()].iter()) {
+            for k in inputs(e).iter().chain([e.output()].iter()) {
                 if !kinds.contains(k) {
                     kinds.push(*k);
                 }
@@ -195,7 +206,7 @@ pub fn estimated(planner: &Planner, given: &[(Kind, Shape)], targets: &[Kind]) -
             } else {
                 REJECTED_STYLE
             };
-            let differs = distinguishing(ts, e.inputs().len());
+            let differs = distinguishing(ts, inputs(e).len());
             // One line per distinct outcome; among several, the chosen one is marked.
             let mut lines: Vec<(String, bool)> = Vec::new();
             for t in ts {
@@ -220,7 +231,7 @@ pub fn estimated(planner: &Planner, given: &[(Kind, Shape)], targets: &[Kind]) -
             }
             writeln!(out, r#"{indent}"{prefix}{id}" [label="{label}", {style}];"#).unwrap();
             let bold = if is_chosen { r##" [penwidth=2, color="#2e7d32"]"## } else { "" };
-            for k in e.inputs() {
+            for k in inputs(e) {
                 writeln!(out, r#"{indent}"{prefix}{k:?}" -> "{prefix}{id}"{bold};"#).unwrap();
             }
             writeln!(out, r#"{indent}"{prefix}{id}" -> "{prefix}{:?}"{bold};"#, e.output()).unwrap();

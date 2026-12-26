@@ -18,6 +18,7 @@ use crate::hf::ScfResult;
 use crate::input::{Molecule, Reference};
 use crate::integrals::Basis;
 use crate::prop::{Conditions, Property};
+use crate::solvent::Solvent;
 
 pub use execute::RunCtx;
 pub use solve::{NoPlan, Outcome, Plan, PlanCtx, Planner, Step, Trace};
@@ -47,6 +48,8 @@ pub enum Kind {
     MayerBondOrders,
     WibergBondOrders,
     Frequencies,
+    /// What surrounds the molecule, if anything does (given).
+    Solvent,
     /// Temperature and pressure (given).
     Conditions,
     Thermochemistry,
@@ -84,6 +87,58 @@ pub enum Kind {
     /// The response of the orbitals to light's electric field.
     DynamicResponse,
     OpticalRotation,
+}
+
+impl Kind {
+    /// Whether it is an energy, a response or a derivative of one: a solvent changes how it is made. Everything else is
+    /// either made of the molecule and its basis alone, or of these kinds, as in the gas phase.
+    pub fn feels_solvent(self) -> bool {
+        match self {
+            Kind::Scf
+            | Kind::Gradient
+            | Kind::Hessian
+            | Kind::FieldResponse
+            | Kind::PolarizabilityDerivatives
+            | Kind::ExcitedStates
+            | Kind::RelaxedState
+            | Kind::StateGradient
+            | Kind::MagneticField
+            | Kind::MagneticResponse
+            | Kind::DynamicResponse => true,
+            Kind::Molecule
+            | Kind::Basis
+            | Kind::AuxBasis
+            | Kind::Overlap
+            | Kind::Hcore
+            | Kind::Eri
+            | Kind::Orthogonalizer
+            | Kind::Density
+            | Kind::Jk
+            | Kind::Dipole
+            | Kind::Quadrupole
+            | Kind::MullikenCharges
+            | Kind::MayerBondOrders
+            | Kind::WibergBondOrders
+            | Kind::Frequencies
+            | Kind::Solvent
+            | Kind::Conditions
+            | Kind::Thermochemistry
+            | Kind::InfraredSpectrum
+            | Kind::Polarizability
+            | Kind::Hyperpolarizability
+            | Kind::RamanSpectrum
+            | Kind::HirshfeldCharges
+            | Kind::StatesWanted
+            | Kind::Followed
+            | Kind::Points
+            | Kind::ElectrostaticPotential
+            | Kind::FieldGradients
+            | Kind::NmrStandards
+            | Kind::NmrShieldings
+            | Kind::Light
+            | Kind::OpticalRotation => false,
+        }
+    }
 }
 
 /// Which energy an SCF solution, and every derivative of it, belongs to. Derivatives must
@@ -248,6 +303,7 @@ pub enum Shape {
         model: Model,
     },
     Conditions,
+    Solvent(Solvent),
     /// So many.
     Points(usize),
     StatesWanted(crate::hf::excited::Wanted),
@@ -307,6 +363,7 @@ impl Shape {
             Shape::Hessian { natm, .. } => mat(3 * natm, 3 * natm),
             Shape::Property { numbers, .. } => (*numbers * 8) as u64,
             Shape::Conditions => 16,
+            Shape::Solvent(_) => 0,
             Shape::StatesWanted(_) | Shape::Followed => 0,
             // Its matrices over functions, and factors of them; the orbitals over orthogonalized functions.
             Shape::RelaxedState { nbf, nocc, channels, .. } => {
@@ -410,6 +467,7 @@ pub enum Value {
     },
     Property(Property, Model),
     Conditions(Conditions),
+    Solvent(Solvent),
     /// In bohr.
     Points(Vec<[f64; 3]>),
     FieldResponse(Box<crate::hf::field::FieldResponse>),
@@ -566,6 +624,7 @@ impl Value {
             Value::Gradient { gradient, model, .. } => Shape::Gradient { natm: gradient.len(), model: *model },
             Value::Hessian { hessian, model, .. } => Shape::Hessian { natm: hessian.nrows() / 3, model: *model },
             Value::Conditions(_) => Shape::Conditions,
+            Value::Solvent(s) => Shape::Solvent(*s),
             Value::StatesWanted(w) => Shape::StatesWanted(*w),
             Value::Points(p) => Shape::Points(p.len()),
             Value::Light(l) => Shape::Light(l.wavelengths.len()),
@@ -639,6 +698,7 @@ impl Value {
             Value::Hessian { .. } => "Hessian",
             Value::Property(..) => "Property",
             Value::Conditions(_) => "Conditions",
+            Value::Solvent(_) => "Solvent",
             Value::StatesWanted(_) => "StatesWanted",
             Value::Followed(_) => "Followed",
             Value::RelaxedState(_) => "RelaxedState",
@@ -725,6 +785,14 @@ pub trait Edge: Sync {
     fn id(&self) -> &'static str;
     fn inputs(&self) -> &'static [Kind];
     fn output(&self) -> Kind;
+    /// The inputs with a solvent around the molecule; `None` if the edge cannot be used then. An edge whose output a
+    /// solvent changes ([`Kind::feels_solvent`]), or that computes such things inside, has to say itself that it takes
+    /// the solvent into account, and what it needs for that: a result of the gas phase must never pass for one in
+    /// solvent. In [`Edge::estimate`] and [`Edge::run`] the inputs are these.
+    fn inputs_in_solvent(&self) -> Option<&'static [Kind]> {
+        let feels = self.output().feels_solvent() || !self.inner().is_empty();
+        if feels { None } else { Some(self.inputs()) }
+    }
     /// Kinds a composite edge produces in inner sub-problems (e.g. J/K once per SCF iteration),
     /// planned with [`PlanCtx::subplan`]. Declared so the network can be drawn without running
     /// cost models; the planner refuses undeclared sub-problems.

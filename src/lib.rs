@@ -14,6 +14,7 @@
 //! - `machine`   — resources of the machine we run on
 //! - `papers`    — the papers behind the algorithms and basis sets, and which of them a run used
 //! - `par`       — the few parallel loops the heavy edges are built from
+//! - `solvent`   — the SMD solvent model: its solvents, the cavity, its polarization and what remains
 //! - `scratch`   — nameless scratch files in the current directory, for data beyond memory
 
 #[cfg(all(target_arch = "x86_64", not(target_feature = "fma")))]
@@ -35,6 +36,7 @@ pub mod prop;
 #[cfg(test)]
 mod reference;
 pub mod scratch;
+pub mod solvent;
 
 use planner::Edge;
 

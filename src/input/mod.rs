@@ -59,6 +59,8 @@ pub struct Request {
     /// Of the NMR shifts.
     pub standards: crate::prop::Standards,
     pub excited: Option<Wanted>,
+    /// Around the molecule, if anything is.
+    pub solvent: Option<&'static crate::solvent::Solvent>,
     /// Optimize the geometry first.
     pub geometry: Option<Geometry>,
     pub molecule: Molecule,
@@ -90,6 +92,7 @@ impl Request {
         if self.targets().contains(&Kind::NmrShieldings) {
             given.push((Kind::NmrStandards, Value::NmrStandards(self.standards.with_table(&self.basis))));
         }
+        given.extend(self.solvent.map(|s| (Kind::Solvent, Value::Solvent(*s))));
         given.extend(self.excited.map(|w| (Kind::StatesWanted, Value::StatesWanted(w))));
         Ok(given)
     }
@@ -123,6 +126,9 @@ impl Request {
             m.multiplicity,
             given("molecule.multiplicity"),
         );
+        if let Some(s) = self.solvent {
+            out += &format!("\n  in {}", s.name);
+        }
         if let Some(g) = &self.geometry {
             let of = g.state.map_or(String::new(), |n| format!(" of excited state {n}"));
             out += &format!("\n  optimization to a minimum{of}, convergence {}", g.convergence_name());
@@ -256,6 +262,7 @@ fn request(root: &toml::Node, input: syntax::Input, r: &mut Reading) -> Option<R
         return r.fail(node, "basis", e);
     }
 
+    let solvent = input.environment.0?.solvent.map(|s| s.0);
     let Requested { mut properties, conditions, points, light, standards } = input.properties.0?;
     properties.retain(|p| p.name != PROPERTIES[0].name);
     properties.insert(0, &PROPERTIES[0]);
@@ -305,6 +312,7 @@ fn request(root: &toml::Node, input: syntax::Input, r: &mut Reading) -> Option<R
         light,
         standards,
         excited,
+        solvent,
         geometry,
         molecule,
         steering: Steering::default(),

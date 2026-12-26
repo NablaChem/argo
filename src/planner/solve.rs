@@ -146,6 +146,8 @@ pub struct Planner<'a> {
     /// Whether edges are offered the disk at all: only once no plan does without it, since memory
     /// is faster (see [`Planner::solve`]).
     pub(super) disk_offered: AtomicBool,
+    /// Whether there is a solvent around the molecule: then only edges that take it into account are used.
+    pub(super) solvated: AtomicBool,
     /// Cores offered to every edge.
     pub(super) cores: usize,
     /// Thread pools by size, made when first needed.
@@ -192,6 +194,8 @@ pub struct Trace {
 pub struct PlanCtx<'p, 'a> {
     planner: &'p Planner<'a>,
     owner: usize,
+    /// Kinds of its inputs.
+    inputs: &'static [Kind],
     /// Producers of the owner's inputs (for tracing inner estimates back to them).
     via: Vec<&'static str>,
     sub: Vec<(Kind, Plan, usize)>,
@@ -260,7 +264,7 @@ impl PlanCtx<'_, '_> {
     ) -> Option<Estimate> {
         let owner = &self.planner.edges[self.owner];
         assert!(owner.inner().contains(&target), "edge {} plans undeclared inner kind {target:?}", owner.id());
-        let context = Context { owner: owner.id(), inputs: owner.inputs(), via: self.via.clone(), model };
+        let context = Context { owner: owner.id(), inputs: self.inputs, via: self.via.clone(), model };
         let plan = self.planner.with_context(context, || self.planner.inner(given, target))?;
         let cost = plan.cost().times(repetitions);
         self.sub.push((target, plan, repetitions));
@@ -339,6 +343,7 @@ impl<'a> Planner<'a> {
             memory_bytes,
             disk_bytes: 0,
             disk_offered: AtomicBool::new(false),
+            solvated: AtomicBool::new(false),
             cores: 1,
             pools: Mutex::new(Vec::new()),
             model: None,
@@ -431,12 +436,16 @@ impl<'a> Planner<'a> {
     /// only if no plan does without it: memory is faster, and so the disk is not measured either.
     pub fn solve(&self, given: &[(Kind, Shape)], targets: &[Kind]) -> Result<Plan, NoPlan> {
         self.disk_offered.store(false, Ordering::Relaxed);
+        self.solvated.store(given.iter().any(|(k, _)| *k == Kind::Solvent), Ordering::Relaxed);
         let mut plan = self.best(given, targets);
         if self.disk_bytes > 0 && plan.as_ref().is_none_or(|p| !self.missing(p).is_empty()) {
             self.disk_offered.store(true, Ordering::Relaxed);
             plan = self.best(given, targets).or(plan);
         }
         let plan = plan.ok_or_else(|| {
+            if let Some(why) = self.no_solvent(given, targets) {
+                return why;
+            }
             let kinds: Vec<Kind> = given.iter().map(|g| g.0).collect();
             let disk = crate::machine::disk_unusable().map_or(String::new(), |why| format!("; disk not used: {why}"));
             match self.least_memory(given, targets) {
@@ -455,6 +464,27 @@ impl<'a> Planner<'a> {
         Ok(plan)
     }
 
+    /// What to say if there is a plan for `targets` in the gas phase, but none with the solvent among `given`.
+    fn no_solvent(&self, given: &[(Kind, Shape)], targets: &[Kind]) -> Option<NoPlan> {
+        if !self.solvated.load(Ordering::Relaxed) {
+            return None;
+        }
+        let gas = self.with_memory(self.memory_bytes);
+        gas.solvated.store(false, Ordering::Relaxed);
+        let ids = gas.best(given, targets)?.ids();
+        let mut refused: Vec<&str> = Vec::new();
+        for e in self.edges.iter().filter(|e| ids.contains(&e.id()) && e.inputs_in_solvent().is_none()) {
+            refused.push(e.id());
+        }
+        (!refused.is_empty()).then(|| {
+            let steps = refused.join(", ");
+            NoPlan(format!(
+                "not available in a solvent yet in this version of argo: it needs {steps}; leave out \
+                 environment.solvent for the gas phase"
+            ))
+        })
+    }
+
     /// The same planner with another memory limit.
     fn with_memory(&self, memory_bytes: u64) -> Planner<'a> {
         Planner {
@@ -463,6 +493,7 @@ impl<'a> Planner<'a> {
             memory_bytes,
             disk_bytes: self.disk_bytes,
             disk_offered: AtomicBool::new(self.disk_offered.load(Ordering::Relaxed)),
+            solvated: AtomicBool::new(self.solvated.load(Ordering::Relaxed)),
             cores: self.cores,
             pools: Mutex::new(Vec::new()),
             model: self.model,
@@ -556,19 +587,24 @@ impl<'a> Planner<'a> {
             if edge.output() != kind || !self.allowed[idx] {
                 continue;
             }
+            let solvated = self.solvated.load(Ordering::Relaxed);
+            let Some(inputs) = (if solvated { edge.inputs_in_solvent() } else { Some(edge.inputs()) }) else {
+                self.record(edge.id(), vec!["given"; edge.inputs().len()], Outcome::NotApplicable);
+                continue;
+            };
             let mut partials = vec![partial.clone()];
-            for &input in edge.inputs() {
+            for &input in inputs {
                 partials = partials.into_iter().flat_map(|p| self.expand(input, p, stack)).collect();
             }
             for p in partials {
                 let shapes: Vec<&Shape> =
-                    edge.inputs().iter().map(|k| &p.known.iter().find(|(kk, _)| kk == k).unwrap().1).collect();
-                let via: Vec<&'static str> = edge
-                    .inputs()
+                    inputs.iter().map(|k| &p.known.iter().find(|(kk, _)| kk == k).unwrap().1).collect();
+                let via: Vec<&'static str> = inputs
                     .iter()
                     .map(|k| p.steps.iter().find(|s| s.kind == *k).map_or_else(|| outer_producer(*k), |s| s.id))
                     .collect();
-                let mut ctx = PlanCtx { planner: self, owner: idx, via: via.clone(), sub: Vec::new(), use_cores: None };
+                let mut ctx =
+                    PlanCtx { planner: self, owner: idx, inputs, via: via.clone(), sub: Vec::new(), use_cores: None };
                 let variants: Vec<(Estimate, Shape)> = edge
                     .variants(&shapes, &mut ctx)
                     .into_iter()
@@ -596,7 +632,7 @@ impl<'a> Planner<'a> {
                         kind,
                         id: edge.id(),
                         edge: idx,
-                        inputs: edge.inputs(),
+                        inputs,
                         estimate,
                         shape,
                         cores,

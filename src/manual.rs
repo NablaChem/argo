@@ -53,6 +53,23 @@ pub fn markdown() -> String {
          lines `exponent coefficient`.\n",
         names.join(", ")
     );
+    let mut solvents: Vec<String> = crate::solvent::all().iter().map(|s| s.name.to_string()).collect();
+    for (name, solvent) in crate::solvent::names().filter(|(name, s)| *name != s.name) {
+        let at = crate::solvent::all().iter().position(|s| s == solvent).expect("a solvent");
+        let first = !solvents[at].contains('`');
+        solvents[at] += &format!("{}`{name}`", if first { " (or " } else { ", " });
+    }
+    let solvents: Vec<String> = (solvents.iter())
+        .map(|s| match s.split_once(" (or ") {
+            Some((name, others)) => format!("`{name}` (or {others})"),
+            None => format!("`{s}`"),
+        })
+        .collect();
+    out += &format!(
+        "\n### Solvents\n\nThose of the Minnesota Solvent Descriptor Database. Case, spaces and hyphens do not \
+         matter.\n\n{}.\n",
+        solvents.join(", ")
+    );
     out += "\n## Result\n\n\
             `argo run water.toml water.json` writes\n\n\
             - `water.json`: the summary, whose fields are below;\n\

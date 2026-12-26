@@ -30,6 +30,7 @@ pub const FIELDS: &[(&str, &str, &str)] = &[
     ("input.method", "", "as asked for"),
     ("input.basis", "", "as asked for"),
     ("input.accuracy", "", "as asked for, or the default"),
+    ("input.solvent", "", "its name; missing without one"),
     ("input.charge", "", "total charge"),
     ("input.multiplicity", "", "2S + 1"),
     ("input.assumed[]", "", "fields that were not given and whose default is a guess"),
@@ -320,6 +321,9 @@ impl Report {
         self.set("input.method", r.method.as_str());
         self.set("input.basis", r.basis.as_str());
         self.set("input.accuracy", r.accuracy_name());
+        if let Some(s) = r.solvent {
+            self.set("input.solvent", s.name);
+        }
         self.set("input.charge", r.molecule.charge);
         self.set("input.multiplicity", r.molecule.multiplicity);
         self.set("input.assumed", json!(r.assumed));

@@ -4,7 +4,7 @@
 use super::field::{About, Checked, Field, Later, Named, section};
 use super::values::{
     Angle, Atom, Atoms, Basis, Count, Distance, Multiplicity, Nothing, Points, Position, Positive, Range,
-    ReferenceShieldings, Requested, System, Torsion, Xyz,
+    ReferenceShieldings, Requested, Solvent, System, Torsion, Xyz,
 };
 use crate::hf::excited::{Method as Excitation, Spins};
 use crate::opt::Convergence;
@@ -40,6 +40,8 @@ section! {
         accuracy: Checked<Accuracy> = Checked(Some(Accuracy::Chemical)), "\"chemical\"";
         /// The molecule.
         molecule: Checked<Molecule>;
+        /// What surrounds the molecule.
+        environment: Checked<Environment> = Checked(Some(Environment { solvent: None })), "";
         /// Moves the atoms first. The properties are then those of the final geometry.
         optimize: Option<Later<System, Optimize>> = None, "";
         /// Electronically excited states, at the final geometry.
@@ -60,6 +62,15 @@ section! {
         charge: Checked<i32> = Checked(Some(0)), "0";
         /// 2S + 1: 1 is a singlet, 2 a doublet, 3 a triplet.
         multiplicity: Option<Checked<Multiplicity>> = None, "the lowest possible: 1 or 2";
+    }
+}
+
+section! {
+    /// What surrounds the molecule. Without it, nothing does: it is a gas at low pressure.
+    Environment in Nothing {
+        /// The solvent, by one of the names below. It is a continuum around the molecule, as in the SMD model: the
+        /// charge it is polarized to, and what it costs to make room in it, count in every energy and its derivatives.
+        solvent: Option<Solvent> = None, "none";
     }
 }
 

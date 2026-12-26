@@ -1,0 +1,71 @@
+//! An energy, response or derivative of the gas phase never passes for one in solvent: every edge of the planner says
+//! itself whether it takes the solvent into account.
+
+use crate::input::{Request, parse};
+use crate::planner::{Accuracy, Kind, Plan, Planner, Shape, Steering, Value};
+
+/// A water molecule with everything any edge may want.
+fn request(method: &str, solvent: &str) -> Request {
+    let open = if method == "rhf" { "" } else { "multiplicity = 3\n" };
+    let environment =
+        if solvent.is_empty() { String::new() } else { format!("[environment]\nsolvent = \"{solvent}\"\n") };
+    parse(&format!(
+        "method = \"{method}\"\nbasis = \"cc-pvdz\"\n{environment}\
+         [excited_states]\nmethod = \"tdhf\"\ncount = 2\n[properties]\nnmr = true\noptical_rotation = true\n\
+         thermochemistry = true\nelectrostatic_potential = {{ points = [[0, 0, 3]] }}\n\
+         [molecule]\n{open}xyz = \"\"\"\nO 0 0 0.1173\nH 0 0.7572 -0.4692\nH 0 -0.7572 -0.4692\n\"\"\"\n"
+    ))
+    .unwrap()
+}
+
+fn plan(request: &Request, force: &[&str], target: Kind) -> Result<Plan, String> {
+    let edges = crate::edges();
+    let steering = Steering { force: force.iter().map(|s| s.to_string()).collect(), forbid: Vec::new() };
+    let planner = Planner::new(&edges, Accuracy::Chemical, 8 << 30, &steering).unwrap();
+    let given = request.given().unwrap();
+    let mut shapes: Vec<_> = given.iter().map(|(k, v): &(Kind, Value)| (*k, v.shape())).collect();
+    shapes.push((Kind::Followed, Shape::Followed));
+    planner.solve(&shapes, &[target]).map_err(|e| e.to_string())
+}
+
+/// Whatever is planned with a solvent, no step of the plan makes an energy, a response or a derivative without having
+/// said that it knows of solvents. Forcing the ones that do not know gives an error.
+#[test]
+fn edges_that_do_not_know_solvents_refuse_them() {
+    let (gas, wet) = (request("uhf", ""), request("uhf", "water"));
+    let (closed_gas, closed_wet) = (request("rhf", ""), request("rhf", "water"));
+    let mut refusing = 0;
+    for edge in crate::edges() {
+        let refuses = edge.inputs_in_solvent().is_none();
+        let feels = edge.output().feels_solvent() || !edge.inner().is_empty();
+        assert!(feels || !refuses, "{}: a solvent does not matter to it", edge.id());
+        if !refuses {
+            // Knowing of solvents means to be told of the one there is.
+            let told = edge.inputs_in_solvent().unwrap();
+            assert!(!feels || told != edge.inputs() || told.contains(&Kind::Scf), "{}", edge.id());
+            continue;
+        }
+        refusing += 1;
+        for (gas, wet) in [(&gas, &wet), (&closed_gas, &closed_wet)] {
+            if plan(gas, &[edge.id()], edge.output()).is_err() {
+                continue; // no plan with it for this molecule
+            }
+            assert!(plan(wet, &[edge.id()], edge.output()).is_err(), "{} is used in solvent", edge.id());
+        }
+    }
+    println!("{refusing} edges refuse solvents");
+}
+
+/// The message names what is missing, and what to do.
+#[test]
+fn a_solvent_that_is_not_supported_is_said_clearly() {
+    for target in request("rhf", "water").targets() {
+        let known = plan(&request("rhf", "water"), &[], target);
+        let gas = plan(&request("rhf", ""), &[], target).unwrap();
+        let Err(e) = known else { continue };
+        assert!(e.contains("not available in a solvent yet") && e.contains("environment.solvent"), "{target:?}: {e}");
+        let edges = crate::edges();
+        let refuse = |id: &&str| edges.iter().any(|x| x.id() == *id && x.inputs_in_solvent().is_none());
+        assert!(gas.ids().iter().filter(|id| refuse(id)).all(|id| e.contains(id)), "{target:?}: {e}");
+    }
+}

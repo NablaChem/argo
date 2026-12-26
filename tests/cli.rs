@@ -299,6 +299,12 @@ fn everything_documented_is_written_and_nothing_else() {
         arrays.extend(kept);
         assert!(events(&archive).iter().any(|e| e["event"] == "plan"), "{name}");
     }
+    // No energy knows of solvents yet: the calculation fails and says so, never giving that of the gas phase.
+    let (ok, summary, _) = run("solvent", &input("hf", "sto-3g", "environment.solvent = \"DMSO\"\n", (0, 1), WATER));
+    assert!(!ok && summary["errors"][0].as_str().unwrap().contains("not available in a solvent yet"), "{summary}");
+    assert_eq!(summary["input"]["solvent"], "dimethylsulfoxide");
+    assert!(summary["properties"].as_object().is_none_or(|p| p.is_empty()), "{summary}");
+    paths("", &summary, &mut fields);
     let declared: BTreeSet<String> = FIELDS.iter().map(|f| f.0.to_string()).collect();
     assert_eq!(fields, declared);
     let declared: BTreeSet<String> = ARRAYS.iter().map(|a| a.0.to_string()).collect();

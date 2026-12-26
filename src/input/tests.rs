@@ -507,3 +507,34 @@ fn reference_shieldings_of_the_nmr_shifts() {
     assert!(parse(&open("uhf")).is_ok());
     assert!(parse(&open("rohf")).is_ok());
 }
+
+/// The solvent, by any of its names.
+#[test]
+fn solvents_are_named_in_the_environment() {
+    let of = |line: &str| parse(&with(&format!("[environment]\n{line}")));
+    let solvent = |line: &str| of(line).unwrap().solvent.map(|s| s.name);
+    assert_eq!(parse(&with("")).unwrap().solvent, None);
+    assert_eq!(solvent(""), None);
+    for name in ["water", "Water", " H2O"] {
+        assert_eq!(solvent(&format!("solvent = \"{name}\"")), Some("water"), "{name}");
+    }
+    assert_eq!(solvent("solvent = \"DMSO\""), Some("dimethylsulfoxide"));
+    for (line, message) in [
+        ("solvent = \"watr\"", "environment.solvent: unknown solvent 'watr'; did you mean 'water'?"),
+        ("solvent = \"wine\"", "environment.solvent: unknown solvent 'wine'; `argo docs` lists those known"),
+        ("solvent = 78.4", "environment.solvent: expected the name of a solvent"),
+        ("solvents = \"water\"", "environment.solvents: unknown key 'solvents'; did you mean 'solvent'?"),
+    ] {
+        let e = problem(&with(&format!("[environment]\n{line}")));
+        assert!(e.contains(message), "{line}: {e}");
+    }
+    // It is a given node of the plan, and only then.
+    let given = |line: &str| of(line).unwrap().given().unwrap().iter().any(|(k, _)| *k == Kind::Solvent);
+    assert!(given("solvent = \"toluene\"") && !given(""));
+    assert!(of("solvent = \"thf\"").unwrap().summary().contains("\n  in tetrahydrofuran"));
+    // The manual has all of them.
+    let manual = markdown();
+    for (name, _) in crate::solvent::names() {
+        assert!(manual.contains(&format!("`{name}`")), "{name}");
+    }
+}

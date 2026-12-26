@@ -46,6 +46,11 @@ their edges ask for, and which then costs the SCF of that plan more.
 Calculations at several geometries that make one surface fix the model (`Planner::with_model`); the
 algorithms are still chosen anew at every geometry.
 
+**No gas phase in solvent.** With a solvent among the given nodes, an edge that makes an energy, a response or a
+derivative (`Kind::feels_solvent`), or that computes such things inside, is used only if it says what it needs to take
+the solvent into account (`Edge::inputs_in_solvent`; by default it refuses). So a new edge cannot pass a result of the
+gas phase for one in solvent by forgetting about it. Edges to properties are the same in both.
+
 **Densities as given nodes.** An SCF starts from a Density. A walk over geometries gives one made from
 earlier solutions (`src/hf/restart.rs`), whose shape promises fewer iterations: the planner then weighs the
 routes for a short SCF, where an expensive setup pays off less.
@@ -89,6 +94,8 @@ pub trait Edge {
     fn id(&self) -> &'static str;
     fn inputs(&self) -> &'static [Kind];
     fn output(&self) -> Kind;
+    /// The inputs with a solvent around the molecule; None: the edge cannot be used then.
+    fn inputs_in_solvent(&self) -> Option<&'static [Kind]> { /* None if a solvent matters */ }
     /// Kinds a composite edge plans in inner sub-problems (SCF: Jk). Default: none.
     fn inner(&self) -> &'static [Kind] { &[] }
     /// Predicted cost and output shape for the given input shapes; None if not applicable.

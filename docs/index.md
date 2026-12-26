@@ -48,6 +48,7 @@ H   0.000000  -0.757200  -0.469200
 | `basis` | the name of a basis set or a file ending in .nw | required | The basis set. Append `:cart` for Cartesian functions. Files are found from the input. |
 | `accuracy` | `"screening"` or `"chemical"` or `"spectroscopic"` | `"chemical"` | How accurate the results have to be. Every threshold follows from it. |
 | `molecule` | a section | required | The molecule. |
+| `environment` | a section | none | What surrounds the molecule. |
 | `optimize` | a section | none | Moves the atoms first. The properties are then those of the final geometry. |
 | `excited_states` | a section | none | Electronically excited states, at the final geometry. |
 | `properties` | a table 'name = true' | none | What to compute besides the energy. |
@@ -72,6 +73,12 @@ H   0.000000  -0.757200  -0.469200
 | `xyz` | lines 'symbol x y z' (Å), or a file ending in .xyz | required | The atoms, one per line, or an XYZ file, found from the input. The first two lines of an XYZ file (number of atoms, comment) can be left out here. `2H` in place of `H` is an isotope; without a number it is the most abundant one. |
 | `charge` | an integer | `0` | The total charge. |
 | `multiplicity` | an integer from 1 | the lowest possible: 1 or 2 | 2S + 1: 1 is a singlet, 2 a doublet, 3 a triplet. |
+
+### `[environment]`
+
+| Field | Value | Default | Meaning |
+|---|---|---|---|
+| `solvent` | the name of a solvent, such as `"water"` | none | The solvent, by one of the names below. It is a continuum around the molecule, as in the SMD model: the charge it is polarized to, and what it costs to make room in it, count in every energy and its derivatives. |
 
 ### `[optimize]`
 
@@ -227,6 +234,12 @@ Each is requested with `name = true`. Where there are several flavours, `name = 
 
 A file (`.nw`) has a line `Element L` per shell, such as `O S`, each followed by lines `exponent coefficient`.
 
+### Solvents
+
+Those of the Minnesota Solvent Descriptor Database. Case, spaces and hyphens do not matter.
+
+`water` (or `h2o`), `e-1,2-dichloroethene`, `z-1,2-dichloroethene`, `cis-1,2-dimethylcyclohexane`, `e-2-pentene`, `acetic acid`, `acetone`, `acetonitrile` (or `acn`, `mecn`), `acetophenone`, `alpha-chlorotoluene`, `aniline`, `anisole`, `benzaldehyde`, `benzene`, `benzonitrile`, `benzyl alcohol`, `1-bromo-2-methylpropane`, `bromobenzene`, `bromoethane`, `bromoform`, `1-bromooctane`, `1-bromopentane`, `1-bromopropane`, `2-bromopropane`, `butanal`, `butanoic acid`, `1-butanol`, `2-butanol`, `butanone`, `butanonitrile`, `butyl ethanoate` (or `butyl acetate`), `butylamine`, `n-butylbenzene`, `sec-butylbenzene`, `tert-butylbenzene`, `carbon disulfide`, `carbon tetrachloride` (or `ccl4`), `chlorobenzene`, `2-chlorobutane`, `chloroform` (or `chcl3`, `trichloromethane`), `1-chlorohexane`, `1-chloropentane`, `1-chloropropane`, `o-chlorotoluene`, `m-cresol`, `o-cresol`, `cyclohexane`, `cyclohexanone`, `cyclopentane`, `cyclopentanol`, `cyclopentanone`, `cis-decalin`, `decalin`, `trans-decalin`, `n-decane` (or `decane`), `1-decanol`, `1,2-dibromoethane`, `dibromomethane`, `dibutylether`, `o-dichlorobenzene`, `1,2-dichloroethane` (or `dce`), `dichloromethane` (or `dcm`, `methylene chloride`), `diethyl ether` (or `ether`, `et2o`), `diethyl sulfide`, `diethylamine`, `diiodomethane`, `diisopropyl ether`, `dimethyl disulfide`, `2,4-dimethylpentane`, `2,4-dimethylpyridine`, `2,6-dimethylpyridine`, `dimethylsulfoxide` (or `dmso`), `1,4-dioxane` (or `dioxane`), `diphenylether`, `dipropylamine`, `n-dodecane` (or `dodecane`), `1,2-ethanediol` (or `ethylene glycol`), `ethanethiol`, `ethanol` (or `etoh`), `ethyl ethanoate` (or `ethyl acetate`), `ethyl methanoate`, `ethyl phenyl ether`, `ethylbenzene`, `fluorobenzene`, `1-fluorooctane`, `formamide`, `formic acid`, `n-heptane` (or `heptane`), `1-heptanol`, `2-heptanone`, `4-heptanone`, `n-hexadecane` (or `hexadecane`), `n-hexane` (or `hexane`), `hexanoic acid`, `1-hexanol`, `2-hexanone`, `1-hexene`, `1-hexyne`, `iodobenzene`, `1-iodobutane`, `iodoethane`, `1-iodohexadecane`, `iodomethane`, `1-iodopentane`, `1-iodopropane`, `isopropylbenzene`, `p-isopropyltoluene`, `mesitylene`, `methanol` (or `meoh`), `2-methoxyethanol`, `methyl benzoate`, `methyl butanoate`, `methyl ethanoate` (or `methyl acetate`), `methyl methanoate`, `methyl propanoate`, `2-methyl-1-propanol`, `4-methyl-2-pentanone`, `2-methyl-2-propanol` (or `tert-butanol`), `n-methylaniline`, `methylcyclohexane`, `n-methylformamide`, `2-methylpentane`, `2-methylpyridine`, `3-methylpyridine`, `4-methylpyridine`, `n,n-dimethylacetamide` (or `dma`), `n,n-dimethylformamide` (or `dmf`), `nitrobenzene`, `nitroethane`, `nitromethane`, `1-nitropropane`, `2-nitropropane`, `o-nitrotoluene`, `n-nonane` (or `nonane`), `1-nonanol`, `5-nonanone`, `n-octane` (or `octane`), `1-octanol`, `2-octanone`, `n-pentadecane` (or `pentadecane`), `pentanal`, `n-pentane` (or `pentane`), `pentanoic acid`, `1-pentanol`, `2-pentanone`, `3-pentanone`, `1-pentene`, `pentyl ethanoate`, `pentylamine`, `perfluorobenzene` (or `hexafluorobenzene`), `propanal`, `propanoic acid`, `1-propanol`, `2-propanol` (or `isopropanol`), `propanonitrile`, `2-propen-1-ol`, `propyl ethanoate`, `propylamine`, `pyridine`, `sulfolane` (or `tetrahydrothiophene-s,s-dioxide`), `tetrachloroethene`, `tetrahydrofuran` (or `thf`), `tetralin`, `thiophene`, `thiophenol`, `toluene`, `tributylphosphate`, `1,1,1-trichloroethane`, `1,1,2-trichloroethane`, `trichloroethene`, `triethylamine`, `2,2,2-trifluoroethanol`, `1,2,4-trimethylbenzene`, `2,2,4-trimethylpentane` (or `isooctane`), `n-undecane` (or `undecane`), `m-xylene`, `o-xylene`, `p-xylene`, `xylene`.
+
 ## Result
 
 `argo run water.toml water.json` writes
@@ -259,6 +272,7 @@ unzip -p water.npz events.jsonl | jq .message
 | `input.method` |  | as asked for |
 | `input.basis` |  | as asked for |
 | `input.accuracy` |  | as asked for, or the default |
+| `input.solvent` |  | its name; missing without one |
 | `input.charge` |  | total charge |
 | `input.multiplicity` |  | 2S + 1 |
 | `input.assumed[]` |  | fields that were not given and whose default is a guess |
