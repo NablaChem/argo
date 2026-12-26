@@ -132,6 +132,9 @@ latter also in an `.xyz` for viewers.
 Argo checks that it is a minimum and leaves saddle points. The method and its sources:
 [src/opt/intent.md](src/opt/intent.md).
 
+With `[excited_states]`, `state = 2` optimizes the second excited state instead, counted from the lowest at the start geometry. Argo
+follows its kind of excitation when states cross, and says which number it has at the end.
+
 ## The plan
 
 `target/release/argo plan water.toml` prints every algorithm argo considered, with its estimated

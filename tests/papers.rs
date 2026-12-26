@@ -28,6 +28,18 @@ const EXPECTED: &[(&str, &[Paper])] = &[
     ("hf.scf.df_refined", &[Pulay1980, Vahtras1993, Weigend2002]),
     ("hf.scf.df_refined.grid", &[Neese2009, WhiteHeadGordon1996, McMurchieDavidson1978, Vahtras1993]),
     ("hf.scf.grid_refined", &[Neese2009, WhiteHeadGordon1996, McMurchieDavidson1978]),
+    ("hf.exc.dense", &[Casida1995]),
+    ("hf.exc.dense.df", &[Casida1995]),
+    ("hf.exc.direct", &[Davidson1975, Olsen1988, Stratmann1998, ZhouParker2024]),
+    ("hf.exc.df", &[Davidson1975, Olsen1988, Stratmann1998, ZhouParker2024, Weigend2002]),
+    ("hf.exc.jk", &[Davidson1975, Olsen1988, Stratmann1998, ZhouParker2024]),
+    ("hf.exc.relaxed.direct", &[FurcheAhlrichs2002, ZhouParker2024]),
+    ("hf.exc.relaxed.df", &[FurcheAhlrichs2002, ZhouParker2024, Weigend2002]),
+    ("hf.exc.relaxed.jk", &[FurcheAhlrichs2002, ZhouParker2024]),
+    ("hf.exc.grad.exact", &[FurcheAhlrichs2002, DupuisRysKing1976]),
+    ("hf.exc.grad.df", &[FurcheAhlrichs2002, DupuisRysKing1976, Vahtras1993]),
+    ("hf.exc.grad.snk", &[FurcheAhlrichs2002, Neese2009, Johnson1993]),
+    ("hf.exc.grad.snk.fused", &[FurcheAhlrichs2002, Neese2009, Johnson1993, Manzer2015]),
     ("hf.grad.exact", &[Pulay1969, DupuisRysKing1976, GolubWelsch1969]),
     ("hf.grad.df", &[Pulay1969, DupuisRysKing1976, Vahtras1993]),
     ("hf.grad.snk", &[Pulay1969, Neese2009, Johnson1993]),
@@ -89,8 +101,10 @@ fn cited(
     force: &[&str],
     target: Kind,
 ) -> Option<(BTreeSet<Paper>, Vec<&'static str>)> {
+    let states = [Kind::ExcitedStates, Kind::RelaxedState, Kind::StateGradient].contains(&target);
+    let states = if states { "[excited_states]\nmethod = \"cis\"\ncount = 1\n" } else { "" };
     let text = format!(
-        "method = \"{method}\"\nbasis = \"{basis}\"\n[molecule]\ncharge = {}\nmultiplicity = {}\n\
+        "method = \"{method}\"\nbasis = \"{basis}\"\n{states}[molecule]\ncharge = {}\nmultiplicity = {}\n\
          xyz = \"\"\"\n{atoms}\n\"\"\"\n",
         state.0, state.1
     );
@@ -102,6 +116,9 @@ fn cited(
     let mut given = request.given().unwrap();
     if target == Kind::Thermochemistry {
         given.push((Kind::Conditions, Value::Conditions(request.conditions)));
+    }
+    if matches!(target, Kind::RelaxedState | Kind::StateGradient) {
+        given.push((Kind::Followed, Value::Followed(argo::hf::excited::follow::Followed::Number(1))));
     }
     if target == Kind::ElectrostaticPotential {
         given.push((Kind::Points, Value::Points(vec![[0.0, 0.0, 5.0]])));
@@ -127,6 +144,7 @@ fn every_route_cites_its_papers() {
         };
         let target = match edge.output() {
             k @ (Kind::Gradient | Kind::Hessian) => k,
+            k @ (Kind::ExcitedStates | Kind::RelaxedState | Kind::StateGradient) => k,
             Kind::FieldResponse => Kind::Polarizability,
             Kind::PolarizabilityDerivatives => Kind::RamanSpectrum,
             k if id.starts_with("prop.") => k,
@@ -148,7 +166,16 @@ fn every_route_cites_its_papers() {
         }
         let uses = |part: &str| ids.iter().any(|i| i.contains(part));
         for (papers, used, what) in [
-            (FIT, uses(".df") || uses(".snk"), "density fitting"),
+            // (Searches and responses start from a fitted model of the matrix, `excited/model.rs`.)
+            (
+                FIT,
+                uses(".df")
+                    || uses(".snk")
+                    || uses("exc.relaxed")
+                    || ids.contains(&"hf.exc.direct")
+                    || ids.contains(&"hf.exc.jk"),
+                "density fitting",
+            ),
             (GRID, uses("snk") || uses("grid") || uses("hirshfeld"), "grids"),
         ] {
             let wrong: Vec<_> = papers.iter().filter(|p| !used && found.contains(p)).collect();

@@ -377,85 +377,285 @@ fn the_iterative_solver_finds_all_states() {
     assert_eq!(run(&gaps, &bad, Method::Tdhf, Spin::Triplet, 2).err(), Some(super::dense::COMPLEX.to_string()));
 }
 
-/// Gradients of the lowest states of every case, of both methods and spins, against PySCF: exact integrals.
-#[test]
-fn exact_gradients_match_pyscf() {
-    use super::iterative::{Built, Space, direct};
-    use crate::hf::jk_direct::{Symmetry, jk_direct_mixed};
-    let mut failures = Vec::new();
-    for case in crate::reference::load("exc") {
-        let route = Route::at(Accuracy::Spectroscopic);
-        let request = case.request();
-        let (r, _) = route.scf(&request);
-        let mol = &request.molecule;
-        let basis = crate::integrals::Basis::new(mol, &request.basis).unwrap();
-        let eri = crate::integrals::Direct::new(&basis);
-        let space = Space::of(&r);
-        let energies: Vec<&[f64]> =
-            std::iter::once(&r.mo_energy[..]).chain(r.beta.as_ref().map(|b| &b.0[..])).collect();
-        let model = super::model::Model::new(mol, &basis, &space).unwrap();
-        for (method, name) in [(Method::Tdhf, "tdhf"), (Method::Cis, "cis")] {
-            let states = excited(Route { force: &["hf.exc.dense"], ..route }, &case, method).unwrap().states;
-            for (spin, name) in [
-                (Spin::Singlet, format!("{name}_singlet")),
-                (Spin::Triplet, format!("{name}_triplet")),
-                (Spin::Mixed, name.to_string()),
-            ] {
-                let Some(state) = states.iter().find(|s| s.spin == spin) else { continue };
-                let mut build = |f: &super::relaxed::Factors| {
-                    let ds: Vec<_> = f
-                        .iter()
-                        .flat_map(|(u, v)| {
-                            let x = u * v.transpose();
-                            [(&x + x.transpose(), Symmetry::Even), (&x - x.transpose(), Symmetry::Odd)]
-                        })
-                        .collect();
-                    let refs: Vec<_> = ds.iter().map(|(d, s)| (d, *s)).collect();
-                    let mut jk = jk_direct_mixed(&eri, &refs, 1e-13).into_iter();
-                    let mut next = || jk.next().unwrap();
-                    Ok((0..f.len())
-                        .map(|_| {
-                            let ((j, k), (_, antisymmetric)) = (next(), next());
-                            Built { j, k, antisymmetric }
-                        })
-                        .collect())
-                };
-                let own = super::relaxed::response_spin(state);
-                let mut plus = |b: &faer::Mat<f64>| Ok(direct(&eri, &space, Method::Tdhf, own, 8, 1e-13, b)[0].clone());
-                let solved = model.solve(own);
-                let relaxed =
-                    super::relaxed::relax(&space, &energies, state, &solved, 1e-6, &mut build, &mut plus).unwrap();
-                let forms = relaxed.forms();
-                let two = crate::hf::derivs::eri_gradient_of_forms(
-                    &basis,
-                    &forms.coulomb,
-                    &forms.exchange,
-                    mol.natm(),
-                    1e-13,
-                );
-                let (d, w, _) = crate::hf::grad::all_densities(&r);
-                let d = relaxed.channels.iter().fold(d, |d, c| d + &c.difference);
-                let (s1, h1) = crate::integrals::one_deriv::first(mol, &basis);
-                let g = crate::hf::grad::with_one_electron(mol, &d, &(w + &relaxed.energy_weighted), &s1, &h1, &two);
-                let mut worst = 0.0f64;
-                let mut compared = 0;
-                for (i, g) in g.concat().iter().enumerate() {
-                    if let Some(refs) = case.values.get(&format!("{name}_gradient_{i}")) {
-                        for want in refs.values() {
-                            worst = worst.max((g - want).abs());
-                            compared += 1;
+/// The gradient of state `number` of `request` by the edges `force`, with the states' own edges; `None` without a plan.
+fn state_gradient(
+    request: &crate::input::Request,
+    number: usize,
+    accuracy: Accuracy,
+    force: &[&str],
+) -> Option<StateOf> {
+    let edges = crate::edges();
+    let steering = crate::planner::Steering { force: force.iter().map(|s| s.to_string()).collect(), forbid: vec![] };
+    let planner = crate::planner::Planner::new(&edges, accuracy, 4 << 30, &steering).unwrap().with_cores(2);
+    let mut given = request.given().unwrap();
+    if !given.iter().any(|(k, _)| *k == Kind::AuxBasis) {
+        let aux = crate::integrals::Basis::new(&request.molecule, crate::integrals::JKFIT).unwrap();
+        given.push((Kind::AuxBasis, Value::Basis(aux)));
+    }
+    given.push((Kind::Followed, Value::Followed(super::follow::Followed::Number(number))));
+    let shapes: Vec<_> = given.iter().map(|(k, v)| (*k, v.shape())).collect();
+    let plan = planner.solve(&shapes, &[Kind::RelaxedState, Kind::StateGradient]).ok()?;
+    let ids = plan.ids();
+    let mut values = planner.execute(&plan, given).unwrap_or_else(|e| panic!("{force:?}: {e}")).into_iter();
+    let (Some((_, Value::RelaxedState(_))), Some((_, Value::Gradient { energy, gradient, model }))) =
+        (values.next(), values.next())
+    else {
+        panic!("not a gradient")
+    };
+    Some(StateOf { energy, gradient: gradient.concat(), model, ids })
+}
+
+struct StateOf {
+    energy: f64,
+    gradient: Vec<f64>,
+    model: crate::planner::Model,
+    ids: Vec<&'static str>,
+}
+
+/// Every edge that makes the densities of a state or its gradient, with every J/K build, against PySCF: the lowest
+/// state of each spin and method. Those on grids against the fitted ones, within the errors of the grids.
+fn check_gradients(names: &[&str], accuracies: &[Accuracy]) {
+    let (mut failures, mut applied) = (Vec::new(), std::collections::BTreeSet::new());
+    let cases = crate::reference::load("exc");
+    for case in cases.iter().filter(|c| names.contains(&c.name.as_str())) {
+        let mut request = case.request();
+        let spins: &[(super::Spins, &str)] = match request.excited.expect("states").spins {
+            super::Spins::Mixed => &[(super::Spins::Mixed, "")],
+            _ => &[(super::Spins::Singlet, "_singlet"), (super::Spins::Triplet, "_triplet")],
+        };
+        for ((method, name), &(spins, spin)) in
+            [(Method::Tdhf, "tdhf"), (Method::Cis, "cis")].into_iter().flat_map(|m| spins.iter().map(move |s| (m, s)))
+        {
+            request.excited = Some(Wanted { method, count: 1, spins });
+            for &accuracy in accuracies {
+                for gradient in ids(Kind::StateGradient) {
+                    for relaxed in ids(Kind::RelaxedState) {
+                        for jk in ids(Kind::Jk) {
+                            let force = [gradient, relaxed, jk];
+                            let Some(got) = state_gradient(&request, 1, accuracy, &force) else { continue };
+                            assert!(force.iter().all(|f| got.ids.contains(f)));
+                            applied.extend(force);
+                            let exact = got.model == crate::planner::Model::Exact;
+                            let grid = got.model == crate::planner::Model::Seminumerical;
+                            let suffix = if exact { "" } else { "_df" };
+                            let want = |i: usize| {
+                                case.values.get(&format!("{name}{spin}_gradient{suffix}_{i}"))?.values().next().copied()
+                            };
+                            let errors: Vec<f64> = got
+                                .gradient
+                                .iter()
+                                .enumerate()
+                                .filter_map(|(i, g)| Some((g - want(i)?).abs()))
+                                .collect();
+                            let worst = errors.iter().copied().fold(0.0, f64::max);
+                            // (What the residual leaves; the errors of the grid.)
+                            let tolerance = match (accuracy, grid) {
+                                (Accuracy::Spectroscopic, _) => 2e-6,
+                                (Accuracy::Chemical, false) => 2e-5,
+                                (Accuracy::Chemical, true) => 5e-4,
+                                (Accuracy::Screening, false) => 3e-4,
+                                (Accuracy::Screening, true) => 2e-3,
+                            };
+                            let line = format!(
+                                "{force:?} {accuracy:?} {} {name}{spin}: {worst:.1e} ({})",
+                                case.name,
+                                errors.len()
+                            );
+                            println!("RESULT {line}");
+                            if errors.is_empty() || !(worst <= tolerance) {
+                                failures.push(line);
+                            }
                         }
                     }
-                }
-                if compared == 0 {
-                    continue; // (Hydroxide has no reference gradients.)
-                }
-                println!("RESULT {} {name}: {worst:.1e} ({compared} values)", case.name);
-                if worst > 1e-6 {
-                    failures.push(format!("{} {name}: {worst:.1e} {g:?}", case.name));
                 }
             }
         }
     }
+    if accuracies.contains(&Accuracy::Chemical) {
+        let all = [Kind::StateGradient, Kind::RelaxedState].into_iter().flat_map(ids);
+        failures.extend(all.filter(|r| !applied.contains(r)).map(|r| format!("{r}: never applies")));
+    }
     assert!(failures.is_empty(), "{} failures:\n{}", failures.len(), failures.join("\n"));
+}
+
+#[test]
+fn every_exact_route_gives_the_gradients_of_states() {
+    check_gradients(&["water-cc-pvdz-rhf", "amidogen-6-31gs-uhf"], &[Accuracy::Spectroscopic]);
+}
+
+#[test]
+#[cfg_attr(not(feature = "slow-tests"), ignore = "slow")]
+fn every_route_gives_the_gradients_of_every_case() {
+    // (Hydroxide has no reference gradients.)
+    let all: Vec<String> = crate::reference::load("exc").into_iter().map(|c| c.name).collect();
+    let all: Vec<&str> = all.iter().map(String::as_str).filter(|n| !n.contains("hydroxide")).collect();
+    check_gradients(&all, &[Accuracy::Spectroscopic, Accuracy::Chemical, Accuracy::Screening]);
+}
+
+/// The gradients on grids are the derivatives of the grids' energies, on a single grid (with two, small changes of the
+/// density stay on the coarse one) and with all of K (what is left out of it changes the energies by some 1e-7).
+#[test]
+#[cfg_attr(not(feature = "slow-tests"), ignore = "slow")]
+fn gradients_on_grids_are_derivatives_of_their_energies() {
+    let mut failures = Vec::new();
+    crate::integrals::eri_grid::SINGLE_GRID.set(true);
+    crate::hf::jk_snk::TIGHT.set(true);
+    for (head, spin) in [("rhf", "spin = \"singlet\""), ("rhf", "spin = \"triplet\""), ("uhf", "")] {
+        let at = |route: &str, shift: f64| {
+            let (charge, multiplicity) = if head == "uhf" { (1, 2) } else { (0, 1) };
+            let text = format!(
+                "method = \"{head}\"\nbasis = \"6-31g\"\n[excited_states]\nmethod = \"tdhf\"\ncount = 1\n{spin}\n\
+                 [molecule]\ncharge = {charge}\nmultiplicity = {multiplicity}\nxyz = \"\"\"\nO 0 0 0.1173\nH 0 0.80 {}\nH 0.1 -0.7572 -0.4692\n\"\"\"\n",
+                -0.4692 + shift * crate::input::ANGSTROM_PER_BOHR
+            );
+            let request = crate::input::parse(&text).unwrap_or_else(|e| panic!("{e}"));
+            state_gradient(&request, 1, Accuracy::Chemical, &["hf.jk.snk", route]).expect("a plan")
+        };
+        for route in ids(Kind::StateGradient).into_iter().filter(|r| r.contains("snk")) {
+            let h = 0.02;
+            let e = |x: f64| at(route, x).energy;
+            let want = (8.0 * (e(h) - e(-h)) - (e(2.0 * h) - e(-2.0 * h))) / (12.0 * h);
+            let got = at(route, 0.0).gradient[5];
+            let line = format!("{route} {head} {spin}: {got:.7} {want:.7}");
+            println!("RESULT {line}");
+            if (got - want).abs() > 1e-6 {
+                failures.push(line);
+            }
+        }
+    }
+    crate::integrals::eri_grid::SINGLE_GRID.set(false);
+    crate::hf::jk_snk::TIGHT.set(false);
+    assert!(failures.is_empty(), "{failures:#?}");
+}
+
+/// The states of `text`, with the solution and the basis they are of.
+fn solved(text: &str) -> (crate::integrals::Basis, crate::hf::ScfResult, Excited) {
+    let request = crate::input::parse(text).unwrap_or_else(|e| panic!("{e}"));
+    let route = Route::at(Accuracy::Spectroscopic);
+    let (r, _) = route.scf(&request);
+    let edges = crate::edges();
+    let planner = crate::planner::Planner::new(&edges, Accuracy::Spectroscopic, 4 << 30, &Default::default()).unwrap();
+    let given = request.given().unwrap();
+    let basis = given.iter().find(|g| g.0 == Kind::Basis).unwrap().1.basis().clone();
+    let shapes: Vec<_> = given.iter().map(|(k, v)| (*k, v.shape())).collect();
+    let plan = planner.solve(&shapes, &[Kind::Scf, Kind::ExcitedStates]).unwrap();
+    let mut values = planner.execute(&plan, given).unwrap().into_iter();
+    let (Some((_, Value::Scf(own))), Some((_, Value::Property(Property::Excited(e), _)))) =
+        (values.next(), values.next())
+    else {
+        panic!("not states")
+    };
+    assert!((own.energy - r.energy).abs() < 1e-8);
+    (basis, *own, e)
+}
+
+fn nitrogen(r: f64, turned: f64) -> String {
+    let (x, y) = (r * turned.sin(), r * turned.cos());
+    format!(
+        "method = \"rhf\"\nbasis = \"6-31g\"\n[excited_states]\nmethod = \"tdhf\"\ncount = 6\nspin = \"both\"\n\
+         [molecule]\nxyz = \"\"\"\nN 0 0 0\nN {x} 0 {y}\n\"\"\"\n"
+    )
+}
+
+/// Every state overlaps with itself by one and is found again at another geometry; a degenerate one as the same
+/// component, whichever components the calculation there gives.
+#[test]
+fn states_are_found_again_at_other_geometries() {
+    use super::follow::{Followed, Reference};
+    let (basis, r, found) = solved(&nitrogen(1.10, 0.0));
+    let (there, r1, moved) = solved(&nitrogen(1.12, 0.02));
+    let mut degenerate = 0;
+    // (Not the last ones: what they become may be above those computed there.)
+    for n in 1..=10 {
+        let chosen = Followed::Number(n).choose(&basis, &r, &found).unwrap();
+        degenerate += usize::from(chosen.degenerate > 1);
+        let reference = Reference::new(&basis, &r, &chosen.state);
+        let same = super::gradient::find_again(&reference, &basis, &r, &found).unwrap();
+        let [own, other] = same.overlaps.unwrap();
+        assert!((own - 1.0).abs() < 1e-6 && other < 1e-6, "{n}: {own} {other}");
+        assert!((same.state.energy - chosen.state.energy).abs() < 1e-6);
+        let norm: f64 =
+            chosen.state.plus.iter().zip(&chosen.state.minus).map(|(p, m)| crate::hf::linalg::dot(p, m)).sum();
+        assert!((norm - 1.0).abs() < 1e-6);
+        let again = super::gradient::find_again(&reference, &there, &r1, &moved).unwrap();
+        println!("RESULT {n}: {:?} is {} ({} states)", again.overlaps, again.number, again.degenerate);
+        assert!(!again.doubtful() && again.state.spin == chosen.state.spin);
+        assert_eq!(again.degenerate, chosen.degenerate);
+        // The component is a property of the set: mixing its states changes nothing.
+        if chosen.degenerate == 2 {
+            let at = chosen.number - 1;
+            let mut mixed = found.clone();
+            let (s, c) = 0.7f64.sin_cos();
+            let mix = |a: &[faer::Mat<f64>], x: f64, b: &[faer::Mat<f64>], y: f64| {
+                a.iter().zip(b).map(|(a, b)| a * faer::Scale(x) + b * faer::Scale(y)).collect::<Vec<_>>()
+            };
+            let (a, b) = (&found.states[at], &found.states[at + 1]);
+            if a.spin != b.spin {
+                continue;
+            }
+            mixed.states[at].plus = mix(&a.plus, c, &b.plus, s);
+            mixed.states[at].minus = mix(&a.minus, c, &b.minus, s);
+            mixed.states[at + 1].plus = mix(&a.plus, -s, &b.plus, c);
+            mixed.states[at + 1].minus = mix(&a.minus, -s, &b.minus, c);
+            for followed in [Followed::Number(n), Followed::From(Box::new(reference.clone()))] {
+                let state = followed.choose(&basis, &r, &mixed).unwrap().state;
+                let sign = crate::hf::linalg::dot(&state.plus[0], &chosen.state.minus[0]).signum();
+                let off = (&state.plus[0] - &chosen.state.plus[0] * faer::Scale(sign)).norm_max();
+                assert!(off < 1e-5, "{n}: {off}");
+            }
+        }
+    }
+    assert!(degenerate > 0, "nitrogen has degenerate states");
+    assert!(Followed::Number(100).choose(&basis, &r, &found).is_err());
+}
+
+/// Measurements, not a test: the gradient of the lowest state (CIS) by every route against the estimates. ARGO_EXC_CASES:
+/// comma list of basis:file; ARGO_EXC_ROUTES: comma list of edge+edge; ARGO_EXC_CORES.
+#[test]
+#[ignore]
+fn state_gradient_routes() {
+    const ALL: [&str; 6] = [
+        "hf.exc.grad.exact+hf.exc.relaxed.direct",
+        "hf.exc.grad.exact+hf.exc.relaxed.jk",
+        "hf.exc.grad.df+hf.exc.relaxed.df",
+        "hf.exc.grad.df+hf.exc.relaxed.jk",
+        "hf.exc.grad.snk+hf.exc.relaxed.jk",
+        "hf.exc.grad.snk.fused+hf.exc.relaxed.jk",
+    ];
+    let var = |name: &str, default: &str| std::env::var(name).unwrap_or(default.into());
+    let edges = crate::edges();
+    for case in var("ARGO_EXC_CASES", "").split(',') {
+        let (basis, file) = case.split_once(':').unwrap();
+        let text = std::fs::read_to_string(file).unwrap();
+        let xyz: Vec<&str> = text.lines().filter(|l| l.split_whitespace().count() == 4).collect();
+        let mut request = crate::input::request_of(&format!("hf/{basis}"), "0 1", &xyz.join("\n"));
+        request.excited = Some(Wanted { method: Method::Cis, count: 1, spins: super::Spins::Singlet });
+        for route in std::env::var("ARGO_EXC_ROUTES").map_or(ALL.to_vec(), |r| r.leak().split(',').collect()) {
+            let force: Vec<&str> = route.split('+').collect();
+            let steering =
+                crate::planner::Steering { force: force.iter().map(|s| s.to_string()).collect(), forbid: vec![] };
+            let cores = var("ARGO_EXC_CORES", "6").parse().unwrap();
+            let planner = crate::planner::Planner::new(&edges, Accuracy::Chemical, 40_000_000_000, &steering);
+            let planner = planner.unwrap().with_cores(cores);
+            let mut given = request.given().unwrap();
+            given.push((Kind::Followed, Value::Followed(super::follow::Followed::Number(1))));
+            let shapes: Vec<_> = given.iter().map(|(k, v)| (*k, v.shape())).collect();
+            let start = std::time::Instant::now();
+            let Ok(plan) = planner.solve(&shapes, &[Kind::StateGradient]) else { continue };
+            let planning = start.elapsed().as_secs_f64();
+            planner.execute(&plan, given).unwrap();
+            for id in force.into_iter().rev() {
+                let step = plan.steps.iter().find(|s| s.id == id).unwrap();
+                let time = planner.timings().iter().find(|t| t.0 == [id]).unwrap().1;
+                println!(
+                    "ROUTE {basis} {} {id} ({}) {cores} cores: {time:.3} s, expected {:.3} s ({:.2}), {:.2} GB; planned in {planning:.2} s",
+                    file.rsplit('/').next().unwrap(),
+                    plan.ids().iter().filter(|i| i.contains(".jk")).copied().collect::<Vec<_>>().join(" "),
+                    step.estimate.time_s,
+                    time / step.estimate.time_s,
+                    step.estimate.memory_bytes as f64 * 1e-9,
+                );
+            }
+        }
+    }
 }

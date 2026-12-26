@@ -14,9 +14,11 @@
 
 use faer::{Mat, Scale};
 
-use super::iterative::{Built, Space};
+use super::iterative::Space;
 use super::model::Solved;
 use super::{Spin, State};
+use crate::hf::jk_direct::Symmetry;
+use crate::hf::linalg::side_by_side;
 use crate::papers::{Paper, used};
 
 /// The densities of a channel, of both electrons of its orbitals.
@@ -25,6 +27,28 @@ pub struct ChannelDensities {
     pub difference: Mat<f64>,
     pub symmetric: Mat<f64>,
     pub antisymmetric: Mat<f64>,
+    pub factors: ChannelFactors,
+}
+
+/// Factors of the densities of a channel, as many columns each as there are occupied orbitals: with C the occupied
+/// orbitals, x± = C_v b± and z = ½ C_v Z, and w the electrons of an orbital,
+///
+///   D = w C Cᵀ, P = −C o Cᵀ + ½ (x⁺ x⁺ᵀ + x⁻ x⁻ᵀ) + z Cᵀ + C zᵀ, S = x⁺ Cᵀ + C x⁺ᵀ, T = x⁻ Cᵀ − C x⁻ᵀ.
+pub struct ChannelFactors {
+    pub occupied: Mat<f64>,
+    pub plus: Mat<f64>,
+    pub minus: Mat<f64>,
+    pub response: Mat<f64>,
+    /// o, over the occupied orbitals.
+    pub hole: Mat<f64>,
+    pub weight: f64,
+}
+
+/// The matrix U Wᵀ and the factor of its form tr(Bᵀ K[B]).
+pub struct FactoredForm {
+    pub u: Mat<f64>,
+    pub w: Mat<f64>,
+    pub factor: f64,
 }
 
 pub struct Relaxed {
@@ -66,24 +90,71 @@ impl Relaxed {
         };
         Forms { coulomb, exchange: self.channels.iter().flat_map(of).collect() }
     }
+
+    /// The exchange of [`Self::forms`] from the factors of its matrices.
+    pub fn exchange_factors(&self) -> Vec<FactoredForm> {
+        let each = 0.5 / crate::hf::orbitals::weight(self.channels.len());
+        let of = |c: &ChannelDensities| {
+            let f = &c.factors;
+            let half = Scale(0.5);
+            let difference = |ground: f64, factor: f64| FactoredForm {
+                u: side_by_side(&[f.occupied.clone(), &f.plus * half, &f.minus * half, f.response.clone()]),
+                w: side_by_side(&[
+                    &f.occupied * Scale(ground) - &f.occupied * &f.hole + &f.response,
+                    f.plus.clone(),
+                    f.minus.clone(),
+                    f.occupied.clone(),
+                ]),
+                factor,
+            };
+            let of_state = |x: &Mat<f64>, sign: f64| FactoredForm {
+                u: side_by_side(&[x.clone(), f.occupied.clone()]),
+                w: side_by_side(&[f.occupied.clone(), x * Scale(sign)]),
+                factor: -0.25,
+            };
+            [difference(f.weight, -each), difference(0.0, each), of_state(&f.plus, 1.0), of_state(&f.minus, -1.0)]
+        };
+        self.channels.iter().filter(|c| c.factors.occupied.ncols() > 0).flat_map(of).collect()
+    }
 }
 
-/// Per channel a pair (U, V) that stands for U Vᵀ + V Uᵀ and U Vᵀ − V Uᵀ.
-pub type Factors = Vec<(Mat<f64>, Mat<f64>)>;
+/// U and V, which stand for U Vᵀ + V Uᵀ (even) or U Vᵀ − V Uᵀ (odd).
+pub type Pair = (Mat<f64>, Mat<f64>, Symmetry);
+/// J and K of each of some pairs; of odd ones J is zero.
+pub type Build<'a> = dyn FnMut(&[Pair]) -> Result<Vec<(Mat<f64>, Mat<f64>)>, String> + 'a;
+
+/// The two-electron part of (A + B) b, from J and K.
+pub(super) fn plus_from(space: &Space, spin: Spin, b: &Mat<f64>, build: &mut Build) -> Result<Mat<f64>, String> {
+    let pairs: Vec<Pair> = (0..space.channels.len())
+        .map(|s| {
+            let (x, co) = space.factors(b, 0, s);
+            (x, co, Symmetry::Even)
+        })
+        .collect();
+    let built = build(&pairs)?;
+    let j = built[1..].iter().fold(built[0].0.clone(), |sum, b| sum + &b.0) * Scale(spin.coulomb());
+    let mut out = Mat::zeros(space.gaps.len(), 1);
+    for (s, (_, k)) in built.iter().enumerate() {
+        let (c, no) = space.channels[s];
+        let (cv, co) = (c.subcols(no, c.ncols() - no), c.subcols(0, no));
+        space.part_mut(&mut out, 0, s).copy_from(cv.transpose() * ((&j - k) * co));
+    }
+    Ok(out)
+}
 
 /// Largest residual of Z relative to the right-hand side: the energy is stationary in it, gradients are linear.
 const RESIDUAL: f64 = 1e-2;
 const MAX_ITERATIONS: usize = 60;
 
-/// The densities of `state`. `build` makes J and K of [`Factors`]; `plus` the two-electron part of (A + B) b for
+/// The densities of `state`. `build` makes J and K of pairs; `plus` the two-electron part of (A + B) b for
 /// singlets (or unrestricted orbitals), whose `model` it is solved with; to the residual `tol`.
-pub fn relax(
+pub(super) fn relax(
     space: &Space,
     energies: &[&[f64]],
     state: &State,
     model: &Solved,
     tol: f64,
-    build: &mut dyn FnMut(&Factors) -> Result<Vec<Built>, String>,
+    build: &mut Build,
     plus: &mut dyn FnMut(&Mat<f64>) -> Result<Mat<f64>, String>,
 ) -> Result<Relaxed, String> {
     used(&[Paper::FurcheAhlrichs2002]);
@@ -93,14 +164,15 @@ pub fn relax(
         let (c, no) = space.channels[s];
         (c.subcols(0, no), c.subcols(no, c.ncols() - no))
     };
-    let excited =
-        |b: &[Mat<f64>]| -> Factors { (0..nc).map(|s| (orbitals(s).1 * &b[s], orbitals(s).0.to_owned())).collect() };
+    let excited = |b: &[Mat<f64>], symmetry: Symmetry| -> Vec<Pair> {
+        (0..nc).map(|s| (orbitals(s).1 * &b[s], orbitals(s).0.to_owned(), symmetry)).collect()
+    };
     // Per channel M over the orbitals.
     let to_mo = |s: usize, m: &Mat<f64>| {
         let c = space.channels[s].0;
         c.transpose() * (m * c)
     };
-    let sum_j = |built: &[Built]| built[1..].iter().fold(built[0].j.clone(), |sum, b| sum + &b.j);
+    let sum_j = |built: &[(Mat<f64>, Mat<f64>)]| built[1..].iter().fold(built[0].0.clone(), |sum, b| sum + &b.0);
     // Over all orbitals: the blocks (empty, occupied) `x` and (occupied, empty) `y`ᵀ.
     let off_diagonal = |s: usize, x: &Mat<f64>, sign: f64| {
         let (no, n) = (space.channels[s].1, space.channels[s].0.ncols());
@@ -111,11 +183,11 @@ pub fn relax(
         })
     };
     // 2 ε P + 2 w G[P] on the occupied columns, from J and K of P and P over the orbitals `p`.
-    let of_fock = |built: &[Built], p: &[Mat<f64>]| -> Vec<Mat<f64>> {
+    let of_fock = |built: &[(Mat<f64>, Mat<f64>)], p: &[Mat<f64>]| -> Vec<Mat<f64>> {
         let j = sum_j(built);
         (0..nc)
             .map(|s| {
-                let g = to_mo(s, &(&j - &built[s].k * Scale(1.0 / weight)));
+                let g = to_mo(s, &(&j - &built[s].1 * Scale(1.0 / weight)));
                 let no = space.channels[s].1;
                 Mat::from_fn(g.nrows(), g.ncols(), |a, b| {
                     2.0 * energies[s][a] * p[s][(a, b)] + if b < no { 2.0 * weight * g[(a, b)] } else { 0.0 }
@@ -124,10 +196,11 @@ pub fn relax(
             .collect()
     };
 
-    let (up, um) = (excited(&state.plus), excited(&state.minus));
+    let (up, um) = (excited(&state.plus, Symmetry::Even), excited(&state.minus, Symmetry::Odd));
     // P₀ over the orbitals and as factors.
     let mut p: Vec<Mat<f64>> = Vec::new();
-    let mut f0: Factors = Vec::new();
+    let mut pairs: Vec<Pair> = Vec::new();
+    let mut holes: Vec<Mat<f64>> = Vec::new();
     for s in 0..nc {
         let (bp, bm) = (&state.plus[s], &state.minus[s]);
         let half = Scale(0.5);
@@ -141,19 +214,24 @@ pub fn relax(
         }));
         let (co, _) = orbitals(s);
         let quarter = Scale(0.25);
-        let left = [&up[s].0 * quarter, &um[s].0 * quarter, (co * oo) * Scale(-0.5)];
-        f0.push((
-            crate::hf::linalg::side_by_side(&left),
-            crate::hf::linalg::side_by_side(&[up[s].0.clone(), um[s].0.clone(), co.to_owned()]),
+        let left = [&up[s].0 * quarter, &um[s].0 * quarter, (co * &oo) * Scale(-0.5)];
+        holes.push(oo);
+        pairs.push((
+            side_by_side(&left),
+            side_by_side(&[up[s].0.clone(), um[s].0.clone(), co.to_owned()]),
+            Symmetry::Even,
         ));
     }
-    let mut lambda = of_fock(&build(&f0)?, &p);
+    // (All at once: for some routes that is one pass over the integrals.)
+    pairs.extend(up.iter().chain(&um).cloned());
+    let built = build(&pairs)?;
+    let mut lambda = of_fock(&built[..nc], &p);
     {
-        let (of_plus, of_minus) = (build(&up)?, build(&um)?);
-        let j = sum_j(&of_plus) * Scale(state.spin.coulomb());
+        let (of_plus, of_minus) = (&built[nc..2 * nc], &built[2 * nc..]);
+        let j = sum_j(of_plus) * Scale(state.spin.coulomb());
         for s in 0..nc {
-            let v = to_mo(s, &(&j - &of_plus[s].k));
-            let k = to_mo(s, &of_minus[s].antisymmetric);
+            let v = to_mo(s, &(&j - &of_plus[s].1));
+            let k = to_mo(s, &of_minus[s].1);
             lambda[s] += v * off_diagonal(s, &state.plus[s], 1.0) + k * off_diagonal(s, &state.minus[s], -1.0);
         }
     }
@@ -205,7 +283,8 @@ pub fn relax(
     // Z's part of P and Λ.
     let half: Vec<Mat<f64>> = space.split(&z, 0).into_iter().map(|z| z * Scale(0.5)).collect();
     let pz: Vec<Mat<f64>> = (0..nc).map(|s| off_diagonal(s, &half[s], 1.0)).collect();
-    let more = of_fock(&build(&excited(&half))?, &pz);
+    let response = excited(&half, Symmetry::Even);
+    let more = of_fock(&build(&response)?, &pz);
     let nbf = space.channels[0].0.nrows();
     let mut energy_weighted = Mat::<f64>::zeros(nbf, nbf);
     let mut channels = Vec::new();
@@ -214,7 +293,7 @@ pub fn relax(
         let l = &lambda[s] + &more[s];
         energy_weighted += c * ((&l + l.transpose()) * Scale(0.25)) * c.transpose();
         let co = c.subcols(0, no);
-        let of = |f: &(Mat<f64>, Mat<f64>), sign: f64| {
+        let of = |f: &Pair, sign: f64| {
             let x = &f.0 * f.1.transpose();
             &x + x.transpose() * Scale(sign)
         };
@@ -223,6 +302,14 @@ pub fn relax(
             difference: c * (&p[s] + &pz[s]) * c.transpose(),
             symmetric: of(&up[s], 1.0),
             antisymmetric: of(&um[s], -1.0),
+            factors: ChannelFactors {
+                occupied: co.to_owned(),
+                plus: up[s].0.clone(),
+                minus: um[s].0.clone(),
+                response: response[s].0.clone(),
+                hole: holes[s].clone(),
+                weight,
+            },
         });
     }
     Ok(Relaxed { channels, energy_weighted, coulomb: state.spin.coulomb() })

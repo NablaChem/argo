@@ -125,6 +125,12 @@ impl Plan {
 #[derive(Debug)]
 pub struct NoPlan(pub String);
 
+impl NoPlan {
+    pub(crate) fn unused(edges: &[&str]) -> NoPlan {
+        NoPlan(format!("forced edges cannot be used: {}", edges.join(", ")))
+    }
+}
+
 impl fmt::Display for NoPlan {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "no plan: {}", self.0)
@@ -148,6 +154,8 @@ pub struct Planner<'a> {
     pub(super) model: Option<Model>,
     /// No progress lines from the steps.
     pub(super) quiet: bool,
+    /// Forced edges may be left out by a plan that has no use for them.
+    partly: bool,
     pub(super) allowed: Vec<bool>,
     forced: Vec<&'static str>,
     /// When set, every cost estimate made while solving is recorded here.
@@ -335,6 +343,7 @@ impl<'a> Planner<'a> {
             pools: Mutex::new(Vec::new()),
             model: None,
             quiet: false,
+            partly: false,
             allowed,
             forced,
             trace: Mutex::new(None),
@@ -366,6 +375,12 @@ impl<'a> Planner<'a> {
     /// Allow only plans of the energy model `model`.
     pub fn with_model(mut self, model: Model) -> Self {
         self.model = Some(model);
+        self
+    }
+
+    /// For one of several plans that together have to use the forced edges: it uses those it can.
+    pub fn with_forced_where_possible(mut self) -> Self {
+        self.partly = true;
         self
     }
 
@@ -434,8 +449,8 @@ impl<'a> Planner<'a> {
             }
         })?;
         let missing = self.missing(&plan);
-        if !missing.is_empty() {
-            return Err(NoPlan(format!("forced edges cannot be used: {}", missing.join(", "))));
+        if !missing.is_empty() && !self.partly {
+            return Err(NoPlan::unused(&missing));
         }
         Ok(plan)
     }
@@ -452,6 +467,7 @@ impl<'a> Planner<'a> {
             pools: Mutex::new(Vec::new()),
             model: self.model,
             quiet: self.quiet,
+            partly: self.partly,
             allowed: self.allowed.clone(),
             forced: self.forced.clone(),
             trace: Mutex::new(None),
@@ -520,7 +536,8 @@ impl<'a> Planner<'a> {
             && CONTEXT.with(|c| c.borrow().iter().all(|x| x.model.is_none_or(|m| m == model)))
     }
 
-    fn missing(&self, plan: &Plan) -> Vec<&'static str> {
+    /// The forced edges `plan` does not use.
+    pub(crate) fn missing(&self, plan: &Plan) -> Vec<&'static str> {
         let ids = plan.ids();
         self.forced.iter().copied().filter(|f| !ids.contains(f)).collect()
     }

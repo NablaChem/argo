@@ -169,7 +169,8 @@ impl<'a> Exchange<'a> {
         self.gradient_of(&self.densities(cs), weight(cs.len()), |ks| self.corrections(cs, ks), natm)
     }
 
-    /// The first derivatives of −½ κ Σ f X[D] for symmetric matrices D and factors f. X is quadratic in D, so that
+    /// The first derivatives of −½ κ Σ f X[D] for matrices D, symmetric or antisymmetric, and factors f, with
+    /// X = tr(Dᵀ K[D]). (The sign of F is that of Dᵀ Q φ or its opposite, and so is that of G: it drops out.) X is quadratic in D, so that
     /// sums and differences of densities give what is bilinear in them.
     pub fn gradient_of_forms(&self, ds: &[(Mat<f64>, f64)], kappa: f64, natm: usize) -> Gradient {
         let density = |(d, factor): &(Mat<f64>, f64)| {

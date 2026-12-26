@@ -350,9 +350,9 @@ impl Edge for HessDf {
 
 /// Time of `hf.grad.snk`'s pass over the potential integrals and their derivatives, relative to a K
 /// build on the same grid.
-const FIRST_FACTOR_GRID: f64 = 3.5;
+pub(super) const FIRST_FACTOR_GRID: f64 = 3.5;
 /// The same for `hf.grad.snk.fused` (diglycine, cc-pVDZ and cc-pVTZ, and tetraglycine: 0.69 to 0.84 of it).
-const FIRST_FACTOR_FUSED: f64 = 2.7;
+pub(super) const FIRST_FACTOR_FUSED: f64 = 2.7;
 pub(super) const EFFICIENCY_GRID: f64 = 0.88;
 
 /// `hf.grad.snk`: gradients of the seminumerical energy, of every reference: J from the derivatives

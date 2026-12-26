@@ -650,6 +650,49 @@ fn the_best_geometry_is_returned_when_the_evaluations_run_out() {
     assert!(out.energy < start && (ff.point(&out.x).energy - out.energy).abs() < 1e-12);
 }
 
+/// Points of another surface do not enter the model, whatever is found there: a shorter step is tried from the same
+/// geometry, and the surface is told which that is.
+#[test]
+fn points_of_another_surface_are_left_out() {
+    struct Crossing {
+        ff: ForceField,
+        from: Option<Vec<f64>>,
+        far: bool,
+        seen: usize,
+        visited: Vec<Vec<f64>>,
+    }
+    impl Surface for Crossing {
+        fn evaluate(&mut self, x: &[f64]) -> Result<Point, String> {
+            let step = |from: &Vec<f64>| from.iter().zip(x).map(|(a, b)| (a - b).powi(2)).sum::<f64>().sqrt();
+            self.far = self.from.as_ref().is_some_and(|from| step(from) > 0.2);
+            self.seen += usize::from(self.far);
+            let mut p = self.ff.evaluate(x)?;
+            if self.far {
+                p.energy -= 1.0;
+                p.gradient.iter_mut().for_each(|g| *g = -10.0 * *g);
+            }
+            Ok(p)
+        }
+        fn doubtful(&mut self) -> bool {
+            self.far
+        }
+        fn stands_at(&mut self, x: &[f64]) {
+            assert!(self.visited.iter().any(|v| v == x));
+            self.from = Some(x.to_vec());
+        }
+        fn visited(&mut self, x: &[f64], _: &Point) {
+            assert!(!self.far);
+            self.visited.push(x.to_vec());
+        }
+    }
+    let (_, out) = run("menthone", &[], &options(Coordinates::Internal));
+    let (symbols, x) = molecule("menthone");
+    let mut s = Crossing { ff: ForceField::new(&symbols, &x), from: None, far: false, seen: 0, visited: vec![] };
+    let found = minimize(&mut s, &charges(&symbols), &x, &[], &options(Coordinates::Internal)).unwrap();
+    assert!(found.failure.is_none() && s.seen > 0, "{:?} {}", found.failure, s.seen);
+    assert!((found.energy - out.energy).abs() < 1e-6, "{} {}", found.energy, out.energy);
+}
+
 /// Failures of the surface are passed on.
 #[test]
 fn errors_of_the_surface_end_the_optimization() {

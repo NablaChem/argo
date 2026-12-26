@@ -16,7 +16,7 @@ use crate::planner::{Edge, Eri, EriLayout, Estimate, Kind, PlanCtx, RunCtx, Shap
 
 /// Seconds per kept integral value read and added to J and K: measured 3.0e-9 to
 /// 3.4e-9 on a Ryzen 5 3600 (water to benzene, all integrals kept).
-const SECONDS_PER_VALUE: f64 = 3.2e-9;
+pub(super) const SECONDS_PER_VALUE: f64 = 3.2e-9;
 
 /// Share of every further core the build puts to use: measured on 6 and 10
 /// threads of a Ryzen 5 3600.

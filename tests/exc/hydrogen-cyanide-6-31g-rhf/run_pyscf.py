@@ -202,8 +202,8 @@ N G
 }
 METHOD = 'rhf'
 COUNT = 6
-# Step of the finite differences (bohr).
-STEP = 5e-3
+# Step of the finite differences (bohr): 5e-3 is 3e-5 off next to an instability (the triplet of hydrogen cyanide).
+STEP = 2e-3
 
 basis = {symbol: gto.basis.parse(text) for symbol, text in BASIS.items()}
 aux = {symbol: gto.basis.parse(text) for symbol, text in AUX.items()}

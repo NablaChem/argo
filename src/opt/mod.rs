@@ -53,6 +53,16 @@ pub struct Point {
 pub trait Surface {
     fn evaluate(&mut self, x: &[f64]) -> Result<Point, String>;
 
+    /// Whether the point evaluated last may lie on another surface (states that cross): a shorter step is better, and
+    /// the point does not count. The surface gives up asking for that after a while.
+    fn doubtful(&mut self) -> bool {
+        false
+    }
+
+    /// Called with the geometry the next ones are steps from, which of those evaluated since the last call is the one
+    /// kept. (What was found at a geometry that is given up must not decide how later ones are understood.)
+    fn stands_at(&mut self, _x: &[f64]) {}
+
     /// Errors of the energies and of the gradient's elements: smaller differences mean nothing.
     fn noise(&self) -> Noise {
         Noise { energy: 1e-10, gradient: 1e-8 }

@@ -27,9 +27,13 @@
 //! | `hf.exc.direct`   | exact, made again in every pass | products with trial vectors | `iterative.rs` |
 //! | `hf.exc.df`       | fitted, the kept ones of the SCF | products with trial vectors | `iterative.rs` |
 //! | `hf.exc.jk`       | those of any J/K build | products with trial vectors | `iterative.rs` |
+//!
+//! Their gradients are in `gradient.rs`.
 
-mod davidson;
+pub mod davidson;
 pub mod dense;
+pub mod follow;
+pub mod gradient;
 pub mod iterative;
 mod model;
 mod moments;

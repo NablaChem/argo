@@ -68,6 +68,11 @@ section! {
     Optimize in System {
         /// What to look for.
         target: Target = Target::Minimum, "\"minimum\"";
+        /// The excited state to optimize: its number at the start geometry, from 1 for the lowest, singlets and triplets
+        /// counted together. `[excited_states]` says how it is computed, with a `count` of at least this number. From
+        /// there the optimization follows the kind of excitation, so the number may be another one at the end.
+        /// `[properties]` are still those of the ground state, at the final geometry.
+        state: Option<Count> = None, "the ground state";
         /// How well the geometry has to be converged.
         convergence: Convergence = Convergence::Tight, "\"tight\"";
         /// Atoms that stay where they are.
@@ -155,10 +160,7 @@ section! {
 }
 
 /// Fields and sections agreed on that do not exist yet, by their place in the input.
-pub const PLANNED: &[(&str, &str)] = &[
-    ("optimize.state", "the excited state whose geometry to optimize"),
-    ("optimize.product", "the end of a reaction path"),
-];
+pub const PLANNED: &[(&str, &str)] = &[("optimize.product", "the end of a reaction path")];
 
 /// The method, as the rest of argo knows it by its name (see [`super::Reference::of`]).
 #[derive(Clone, Copy, Debug, PartialEq)]

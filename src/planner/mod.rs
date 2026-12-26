@@ -62,6 +62,12 @@ pub enum Kind {
     /// Which excited states are asked for (given).
     StatesWanted,
     ExcitedStates,
+    /// Which excited state a gradient is of (given).
+    Followed,
+    /// The densities of that state, its orbitals' response included.
+    RelaxedState,
+    /// The gradient of its energy: a kind of its own, never taken for that of the ground state.
+    StateGradient,
     /// Where the electrostatic potential is asked for (given).
     Points,
     ElectrostaticPotential,
@@ -233,6 +239,13 @@ pub enum Shape {
     /// So many.
     Points(usize),
     StatesWanted(crate::hf::excited::Wanted),
+    Followed,
+    RelaxedState {
+        nbf: usize,
+        nocc: usize,
+        channels: usize,
+        model: Model,
+    },
     FieldResponse {
         nbf: usize,
         nmo: usize,
@@ -265,7 +278,11 @@ impl Shape {
             Shape::Hessian { natm, .. } => mat(3 * natm, 3 * natm),
             Shape::Property { numbers, .. } => (*numbers * 8) as u64,
             Shape::Conditions => 16,
-            Shape::StatesWanted(_) => 0,
+            Shape::StatesWanted(_) | Shape::Followed => 0,
+            // Its matrices over functions, and factors of them; the orbitals over orthogonalized functions.
+            Shape::RelaxedState { nbf, nocc, channels, .. } => {
+                mat((5 * channels + 2) * nbf, *nbf) + mat(5 * channels * nbf, *nocc)
+            }
             Shape::Points(points) => mat(3, *points),
             Shape::FieldResponse { nbf, nmo, nocc, channels, extent, .. } => {
                 let first = mat(3 * channels * nmo, *nocc);
@@ -297,6 +314,7 @@ impl Shape {
             | Shape::Gradient { model, .. }
             | Shape::Hessian { model, .. }
             | Shape::FieldResponse { model, .. }
+            | Shape::RelaxedState { model, .. }
             | Shape::Property { model, .. } => Some(*model),
             _ => None,
         }
@@ -359,6 +377,8 @@ pub enum Value {
     Points(Vec<[f64; 3]>),
     FieldResponse(Box<crate::hf::field::FieldResponse>),
     StatesWanted(crate::hf::excited::Wanted),
+    Followed(crate::hf::excited::follow::Followed),
+    RelaxedState(Box<crate::hf::excited::gradient::RelaxedState>),
 }
 
 impl Value {
@@ -400,6 +420,7 @@ impl Value {
             Value::Scf(r) => Some(r.model),
             Value::Gradient { model, .. } | Value::Hessian { model, .. } | Value::Property(_, model) => Some(*model),
             Value::FieldResponse(r) => Some(r.model),
+            Value::RelaxedState(r) => Some(r.model),
             _ => None,
         }
     }
@@ -502,7 +523,10 @@ impl Value {
             Value::Conditions(_) => Shape::Conditions,
             Value::StatesWanted(w) => Shape::StatesWanted(*w),
             Value::Points(p) => Shape::Points(p.len()),
-            Value::Property(..) | Value::FieldResponse(_) => unreachable!("no plan starts from a property"),
+            Value::Followed(_) => Shape::Followed,
+            Value::Property(..) | Value::FieldResponse(_) | Value::RelaxedState(_) => {
+                unreachable!("no plan starts from a property")
+            }
         }
     }
 
@@ -564,6 +588,8 @@ impl Value {
             Value::Property(..) => "Property",
             Value::Conditions(_) => "Conditions",
             Value::StatesWanted(_) => "StatesWanted",
+            Value::Followed(_) => "Followed",
+            Value::RelaxedState(_) => "RelaxedState",
             Value::Points(_) => "Points",
             Value::FieldResponse(_) => "FieldResponse",
         }

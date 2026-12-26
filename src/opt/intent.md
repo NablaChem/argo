@@ -59,6 +59,9 @@ The SCF starts from densities extrapolated over earlier geometries: see `src/hf/
 - **A minimum is checked by default.** The full Hessian costs too much for a yes or no. With the
   optimizer's model as preconditioner, Lanczos needs some ten gradients at any size. A saddle point is
   left downhill along the direction found. Symmetric start geometries end at saddle points often enough.
+- **A surface can say that a point is not its own.** Following an excited state, a step can end where no state is
+  clearly the old one. Such a point does not enter the model, and a shorter step is tried. How often is up to the
+  surface: it knows when shorter steps do not help.
 - **Convergence of the geometry is separate from that of the SCF.** `verytight` is recommended before second
   derivatives, not enforced.
 - **Bonds that changed are reported.** A bad start can fall into another molecule, properly converged.

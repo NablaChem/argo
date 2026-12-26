@@ -65,7 +65,9 @@ impl Edge for JkDf {
 
     fn run(&self, inputs: &[&Value], ctx: &mut RunCtx) -> Result<Value, String> {
         let [Value::Eri(Eri::Df(t)), d] = inputs else { unreachable!() };
-        assert!(!matches!(d, Value::Antisymmetric(_)), "kept fitted integrals have a route of their own");
+        if let Value::Antisymmetric(a) = d {
+            return Ok(Value::Jk { j: Mat::zeros(t.nbf, t.nbf), k: k_antisymmetric(t, a)? });
+        }
         let (j, k) = jk_df(t, d.mat(), ctx.tolerance() >= SINGLE_TOLERANCE)?;
         Ok(Value::Jk { j, k })
     }
@@ -98,6 +100,34 @@ pub fn jk_df(t: &DfTensor, d: &Mat<f64>, single: bool) -> Result<(Mat<f64>, Mat<
         used(&[Paper::VysotskiyCederbaum2011]);
     }
     if single { jk::<f32>(t, d) } else { jk::<f64>(t, d) }
+}
+
+/// K of U Wᵀ − W Uᵀ: Z − Zᵀ with Z = Σ_P (B^P U)(B^P W)ᵀ.
+fn k_antisymmetric(t: &DfTensor, a: &crate::planner::Antisymmetric) -> Result<Mat<f64>, String> {
+    used(&[Paper::Weigend2002]);
+    let (n, r, np) = (t.nbf, a.u.ncols(), t.pairs.len());
+    let uw: Mat<f64> = t.in_band_order(&crate::hf::linalg::side_by_side(&[a.u.clone(), a.w.clone()]));
+    let zero = || (vec![0.0; n * n], Mat::<f64>::zeros(n, 2 * r), Mat::<f64>::zeros(n, n));
+    let (_, _, z) = t.for_row_blocks(
+        1,
+        zero,
+        |(slice, x, z), _, rows| {
+            for row in rows.chunks_exact(np) {
+                t.unpack(row, slice);
+                t.band_product(slice, uw.as_ref(), x.as_mut());
+                let (xu, xw) = x.as_ref().split_at_col(r);
+                faer::linalg::matmul::matmul(z.as_mut(), Accum::Add, xu, xw.transpose(), 1.0, Par::Seq);
+            }
+        },
+        |a, b| a.2 += b.2,
+    )?;
+    let mut k = Mat::zeros(n, n);
+    for (a, &i) in t.order.iter().enumerate() {
+        for (b, &j) in t.order.iter().enumerate() {
+            k[(i as usize, j as usize)] = z[(a, b)] - z[(b, a)];
+        }
+    }
+    Ok(k)
 }
 
 /// Σ a_i b_i over eight independent partial sums (a single running sum is a chain of dependent

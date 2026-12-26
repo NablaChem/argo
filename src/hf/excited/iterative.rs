@@ -73,7 +73,7 @@ impl<'a> Space<'a> {
     }
 
     /// C_v b, C_o for column `k` of `b` in channel `s`.
-    fn factors(&self, b: &Mat<f64>, k: usize, s: usize) -> (Mat<f64>, Mat<f64>) {
+    pub fn factors(&self, b: &Mat<f64>, k: usize, s: usize) -> (Mat<f64>, Mat<f64>) {
         let (c, no) = self.channels[s];
         (c.subcols(no, c.ncols() - no) * self.part(b, k, s), c.subcols(0, no).to_owned())
     }
@@ -386,12 +386,7 @@ impl Edge for ExcJk {
 
     fn run(&self, inputs: &[&Value], ctx: &mut RunCtx) -> Result<Value, String> {
         let [Value::StatesWanted(wanted), mol, basis, Value::Scf(r), eri] = inputs else { unreachable!() };
-        let build =
-            |ctx: &mut RunCtx, d: Value| match ctx.run_sub(Kind::Jk, &[(Kind::Eri, eri), (Kind::Density, &d)])? {
-                Value::Jk { j, k } => Ok((j, k)),
-                _ => unreachable!(),
-            };
-        let (fitted, grid) = (matches!(eri, Value::Eri(Eri::DfDirect(_))), matches!(eri, Value::Eri(Eri::DfGrid(_))));
+        let grid = matches!(eri, Value::Eri(Eri::DfGrid(_)));
         let given = (mol.molecule(), basis.basis(), &**r);
         let found = states(ctx, given, *wanted, grid, |ctx, space, spin, fine, b| {
             let mut built = Vec::new();
@@ -399,34 +394,54 @@ impl Edge for ExcJk {
                 let mut of = Vec::new();
                 for s in space.occupied() {
                     let (x, co) = space.factors(b, k, s);
-                    let (j, sym) = if fitted {
-                        // (Fitted J and K factorize the density.)
-                        let (plus, minus) = (&co + &x, &co - &x);
-                        let (jp, kp) = build(ctx, Value::Mat(&plus * plus.transpose()))?;
-                        let (jm, km) = build(ctx, Value::Mat(&minus * minus.transpose()))?;
-                        ((jp - jm) * Scale(0.5), (kp - km) * Scale(0.5))
-                    } else {
-                        let d = &x * co.transpose();
-                        let d = &d + d.transpose();
-                        if grid {
-                            change_on_grid(ctx, &d, fine, &mut |ctx, d| build(ctx, Value::Mat(d.clone())))?
-                        } else {
-                            build(ctx, Value::Mat(d))?
-                        }
-                    };
-                    let tolerance = ctx.tolerance();
-                    if grid {
-                        ctx.set_tolerance(if fine { 0.0 } else { crate::hf::jk_snk::COARSE_TOLERANCE });
-                    }
-                    let antisymmetric = build(ctx, Value::Antisymmetric(Antisymmetric { u: x, w: co }));
-                    ctx.set_tolerance(tolerance);
-                    of.push(Built { j, k: sym, antisymmetric: antisymmetric?.1 });
+                    let (j, k) = inner_jk(ctx, eri, &x, &co, Symmetry::Even, fine)?;
+                    let (_, antisymmetric) = inner_jk(ctx, eri, &x, &co, Symmetry::Odd, fine)?;
+                    of.push(Built { j, k, antisymmetric });
                 }
                 built.push(of);
             }
             Ok(space.collect(wanted.method, spin, &built))
         })?;
         Ok(found.finish(ctx))
+    }
+}
+
+/// J and K of U Vᵀ + V Uᵀ or U Vᵀ − V Uᵀ from the inner plan for J and K; `fine`: on the fine grid, if there are two.
+pub(super) fn inner_jk(
+    ctx: &mut RunCtx,
+    eri: &Value,
+    u: &Mat<f64>,
+    v: &Mat<f64>,
+    symmetry: Symmetry,
+    fine: bool,
+) -> Result<(Mat<f64>, Mat<f64>), String> {
+    let build = |ctx: &mut RunCtx, d: Value| match ctx.run_sub(Kind::Jk, &[(Kind::Eri, eri), (Kind::Density, &d)])? {
+        Value::Jk { j, k } => Ok((j, k)),
+        _ => unreachable!(),
+    };
+    let grid = matches!(eri, Value::Eri(Eri::DfGrid(_)));
+    if symmetry == Symmetry::Odd {
+        let tolerance = ctx.tolerance();
+        if grid {
+            ctx.set_tolerance(if fine { 0.0 } else { crate::hf::jk_snk::COARSE_TOLERANCE });
+        }
+        let built = build(ctx, Value::Antisymmetric(Antisymmetric { u: u.clone(), w: v.clone() }));
+        ctx.set_tolerance(tolerance);
+        return built;
+    }
+    if matches!(eri, Value::Eri(Eri::Df(_) | Eri::DfDirect(_))) {
+        // (Fitted J and K factorize the density.)
+        let (plus, minus) = (v + u, v - u);
+        let (jp, kp) = build(ctx, Value::Mat(&plus * plus.transpose()))?;
+        let (jm, km) = build(ctx, Value::Mat(&minus * minus.transpose()))?;
+        return Ok(((jp - jm) * Scale(0.5), (kp - km) * Scale(0.5)));
+    }
+    let d = u * v.transpose();
+    let d = &d + d.transpose();
+    if grid {
+        change_on_grid(ctx, &d, fine, &mut |ctx, d| build(ctx, Value::Mat(d.clone())))
+    } else {
+        build(ctx, Value::Mat(d))
     }
 }
 
@@ -550,7 +565,7 @@ fn add_products<T: Real>(method: Method, coulomb: T, bs: &[Mat<T>], of: &[Blocks
 
 /// The products of all columns of `b` in one pass over the auxiliary functions: from the integrals over orbitals `mo`
 /// if they are kept, else from those over functions.
-fn fitted<T: Real>(
+pub(super) fn fitted<T: Real>(
     t: &DfTensor,
     mo: Option<&[Vec<T>]>,
     space: &Space,
@@ -749,11 +764,11 @@ impl Edge for ExcDf {
     }
 }
 
-const EFFICIENCY_FITTED: f64 = 0.6;
+pub(super) const EFFICIENCY_FITTED: f64 = 0.6;
 
 /// Whether single precision, which costs half, is enough: rounding leaves relative errors of about 1e-6 in a product,
 /// well below the residuals asked for.
-fn single(accuracy: Accuracy) -> bool {
+pub(super) fn single(accuracy: Accuracy) -> bool {
     davidson::residual(accuracy) >= 1e-5
 }
 

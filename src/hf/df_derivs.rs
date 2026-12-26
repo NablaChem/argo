@@ -23,6 +23,7 @@
 //! Γ2 = −½ c cᵀ + ½ Σ κ Z Zᵀ, the products of w carry −Σ κ, and each spin has its Fock
 //! derivative G^x_σ = J^x − K^x[D_σ] (the formula above with that spin's quantities).
 
+use super::excited::relaxed::{ChannelFactors, Relaxed};
 use super::orbitals::Channel;
 use faer::linalg::matmul::matmul;
 use faer::linalg::triangular_solve::{solve_lower_triangular_in_place, solve_upper_triangular_in_place};
@@ -112,6 +113,26 @@ pub struct FittedInField {
     pub z: Vec<Vec<f64>>,
     /// Electrons per occupied orbital of a channel.
     pub weight: f64,
+}
+
+/// The pairs (a, b) of the factors (C, x⁺, x⁻, z) of which [`Fitting::excited_gradient`] needs integrals.
+const BLOCKS: [(usize, usize); 6] = [(0, 0), (0, 1), (0, 2), (0, 3), (1, 1), (2, 2)];
+
+/// G of [`Fitting::excited_gradient`] for the blocks t̃ of an auxiliary function, in the order of [`BLOCKS`]. With
+/// tr(Bᵀ K[B]) = Σ_PQ tr(Bᵀ T_P B T_Q) V⁻¹_PQ, whose derivative is 2 B T̃ Bᵀ in T, those of the exchange of a channel,
+/// −1/(2w) (tr(D K[D]) + 2 tr(P K[D])) − ¼ tr(S K[S]) − ¼ tr(Tᵀ K[T]), written in the factors.
+fn exchange_blocks(f: &ChannelFactors, t: &[Mat<f64>; 6]) -> [Mat<f64>; 6] {
+    let [oo, op, om, oz, pp, mm] = t;
+    let half = |m: &Mat<f64>| m * Scale(-0.5);
+    let holes = product(oo.as_ref(), f.hole.as_ref());
+    [
+        &holes + holes.transpose() - oo * Scale(f.weight) - oz - oz.transpose() + half(pp) + half(mm),
+        half(op) + half(&op.transpose().to_owned()),
+        half(om) - half(&om.transpose().to_owned()),
+        oo * Scale(-1.0),
+        half(oo),
+        half(oo),
+    ]
 }
 
 /// A B on the core of the caller.
@@ -296,11 +317,152 @@ impl Fitting {
 
     /// The gradient of the fitted Coulomb energy ½ dᵀ V⁻¹ d alone, from c = V⁻¹ d.
     pub fn coulomb_gradient(&self, c: &[f64], d: &Mat<f64>, natm: usize, threshold: f64) -> Vec<f64> {
-        let g2 = Mat::from_fn(self.naux, self.naux, |p, q| -0.5 * c[p] * c[q]);
+        let c = MatRef::from_column_major_slice(c, self.naux, 1);
+        self.coulomb_gradient_of_forms(&c.to_owned(), &[(d, 0.5)], natm, threshold)
+    }
+
+    /// The gradient of Σ f tr(A J[A]) for symmetric A at fixed matrices, from c = V⁻¹ tr((P|·) A), a column for each A.
+    pub fn coulomb_gradient_of_forms(
+        &self,
+        c: &Mat<f64>,
+        forms: &[(&Mat<f64>, f64)],
+        natm: usize,
+        threshold: f64,
+    ) -> Vec<f64> {
+        let g2 = self.coulomb_gamma2(c, forms);
+        let twice = Mat::from_fn(c.nrows(), c.ncols(), |p, a| 2.0 * forms[a].1 * c[(p, a)]);
         let gamma3 = |ib: usize, p: usize, out: &mut [Vec<f64>]| {
-            self.coulomb_block(ib, p, &[(d, &c[self.astart[p]..])], &mut out[0]);
+            let terms: Vec<(&Mat<f64>, &[f64])> =
+                (0..forms.len()).map(|a| (forms[a].0, &twice.col_as_slice(a)[self.astart[p]..])).collect();
+            self.coulomb_block(ib, p, &terms, &mut out[0]);
         };
         self.gradient_with(natm, threshold, |_| (), |(), ib, p, out| gamma3(ib, p, out), &[g2]).remove(0)
+    }
+
+    /// −Σ f c cᵀ.
+    fn coulomb_gamma2(&self, c: &Mat<f64>, forms: &[(&Mat<f64>, f64)]) -> Mat<f64> {
+        let scaled = Mat::from_fn(c.nrows(), c.ncols(), |p, a| -forms[a].1 * c[(p, a)]);
+        let mut g = Mat::<f64>::zeros(self.naux, self.naux);
+        matmul(g.as_mut(), Accum::Add, &scaled, c.transpose(), 1.0, faer::get_global_parallelism());
+        g
+    }
+
+    /// Two-electron part of the gradient of an excited state's energy, ground state included. All of its matrices are
+    /// products of the factors L = (C, x⁺, x⁻, z) of [`ChannelFactors`], so with t̃_ab = V⁻¹ (P|L_a L_b)
+    ///
+    ///   Γ3 = Σ 2 f c_A ⊗ A + Σ_ab L_a G_ab L_bᵀ,  Γ2 = −Σ f c_A c_Aᵀ − ½ Σ_ab G_ab · t̃_ab
+    ///
+    /// ([`exchange_blocks`]), and of the t̃ only those of [`BLOCKS`] are needed: six times those of the ground state,
+    /// whatever the basis.
+    pub fn excited_gradient(&self, relaxed: &Relaxed, natm: usize, threshold: f64) -> Vec<f64> {
+        let (n, naux) = (self.basis.nbf, self.naux);
+        let channels: Vec<&ChannelFactors> =
+            relaxed.channels.iter().map(|c| &c.factors).filter(|f| f.occupied.ncols() > 0).collect();
+        let factors = |f: &ChannelFactors| {
+            super::linalg::side_by_side(&[f.occupied.clone(), f.plus.clone(), f.minus.clone(), f.response.clone()])
+        };
+        let ls: Vec<Mat<f64>> = channels.iter().map(|f| factors(f)).collect();
+        let nos: Vec<usize> = channels.iter().map(|f| f.occupied.ncols()).collect();
+        let mut t: Vec<Vec<f64>> = nos.iter().map(|no| vec![0.0; naux * BLOCKS.len() * no * no]).collect();
+        {
+            let outs: Vec<_> = t.iter_mut().map(|t| crate::par::Disjoint::new(t)).collect();
+            crate::par::for_each_with(
+                self.ap.len(),
+                || (EriWork::default(), Vec::new()),
+                |(w, block), p| {
+                    for (k, m) in self.ao_blocks(p, w, block).iter().enumerate() {
+                        for ((l, &no), out) in ls.iter().zip(&nos).zip(&outs) {
+                            let half = product(m.as_ref(), l.subcols(0, 3 * no));
+                            for (x, &(a, b)) in BLOCKS.iter().enumerate() {
+                                let of = |m: MatRef<f64>, a: usize| m.subcols(a * no, no).to_owned();
+                                let t = product(of(half.as_ref(), a).transpose(), of(l.as_ref(), b).as_ref());
+                                for (i, j) in (0..no * no).map(|ij| (ij / no, ij % no)) {
+                                    let at = ((x * no + i) * no + j) * naux + self.astart[p] + k;
+                                    // SAFETY: this row of the column-major array is this item's alone.
+                                    unsafe { out.write(at, t[(i, j)]) };
+                                }
+                            }
+                        }
+                    }
+                },
+            );
+        }
+        for (t, no) in t.iter_mut().zip(&nos) {
+            self.solve_metric(view_mut(t, naux, BLOCKS.len() * no * no));
+        }
+        // t̃ of a row, block by block.
+        let of_row = |t: &[f64], no: usize, pf: usize| -> [Mat<f64>; 6] {
+            std::array::from_fn(|x| Mat::from_fn(no, no, |i, j| t[((x * no + i) * no + j) * naux + pf]))
+        };
+
+        let forms = relaxed.forms().coulomb;
+        let forms: Vec<(&Mat<f64>, f64)> = forms.iter().map(|(a, f)| (a, *f)).collect();
+        // c of D + P, P and S, in the order of the forms: traces of t̃.
+        let mut c = Mat::<f64>::zeros(naux, forms.len());
+        for ((t, f), &no) in t.iter().zip(&channels).zip(&nos) {
+            let trace = |x: usize, p: usize| (0..no).map(|i| t[((x * no + i) * no + i) * naux + p]).sum::<f64>();
+            for p in 0..naux {
+                let holes: f64 = (0..no * no).map(|ij| f.hole[(ij / no, ij % no)] * t[ij * naux + p]).sum();
+                let difference = 0.5 * (trace(4, p) + trace(5, p)) + 2.0 * trace(3, p) - holes;
+                c[(p, 0)] += f.weight * trace(0, p) + difference;
+                c[(p, 1)] += difference;
+                if forms.len() > 2 {
+                    c[(p, 2)] += 2.0 * trace(1, p);
+                }
+            }
+        }
+
+        let mut g2 = self.coulomb_gamma2(&c, &forms);
+        let par = faer::get_global_parallelism();
+        for ((t, f), &no) in t.iter().zip(&channels).zip(&nos) {
+            let columns = BLOCKS.len() * no * no;
+            let mut g = vec![0.0; t.len()];
+            {
+                let out = crate::par::Disjoint::new(&mut g);
+                crate::par::for_each_with(
+                    naux,
+                    || (),
+                    |(), pf| {
+                        let g = exchange_blocks(f, &of_row(t, no, pf));
+                        for (x, (g, &(a, b))) in g.iter().zip(&BLOCKS).enumerate() {
+                            // (Those off the diagonal stand for two.)
+                            let twice = if a == b { 1.0 } else { 2.0 };
+                            for (i, j) in (0..no * no).map(|ij| (ij / no, ij % no)) {
+                                // SAFETY: row pf of the column-major array is this item's alone.
+                                unsafe { out.write(((x * no + i) * no + j) * naux + pf, twice * g[(i, j)]) };
+                            }
+                        }
+                    },
+                );
+            }
+            let (g, t) = (view(&g, naux, columns), view(t, naux, columns));
+            matmul(g2.as_mut(), Accum::Add, g, t.transpose(), -0.5, par);
+        }
+        let gamma3 = |p: usize| {
+            let of = |k: usize| {
+                let pf = self.astart[p] + k;
+                let mut g = Mat::<f64>::zeros(n, n);
+                for (a, (m, f)) in forms.iter().enumerate() {
+                    g += *m * Scale(2.0 * f * c[(pf, a)]);
+                }
+                for ((t, f), &no) in t.iter().zip(&channels).zip(&nos) {
+                    let [oo, op, om, oz, pp, mm] = exchange_blocks(f, &of_row(t, no, pf));
+                    let mut r = product((oo * Scale(0.5)).as_ref(), f.occupied.transpose());
+                    for (g, x) in [(&op, &f.plus), (&om, &f.minus), (&oz, &f.response)] {
+                        matmul(r.as_mut(), Accum::Add, g, x.transpose(), 1.0, Par::Seq);
+                    }
+                    let half = product(f.occupied.as_ref(), r.as_ref());
+                    g += &half + half.transpose();
+                    for (m, x) in [(&pp, &f.plus), (&mm, &f.minus)] {
+                        let xm = product(x.as_ref(), m.as_ref());
+                        matmul(g.as_mut(), Accum::Add, &xm, x.transpose(), 1.0, Par::Seq);
+                    }
+                }
+                g
+            };
+            vec![(0..self.nf(p)).map(of).collect::<Vec<_>>()]
+        };
+        self.gradient_with(natm, threshold, gamma3, self.blocks(), &[g2]).remove(0)
     }
 
     /// The second derivatives of [`Self::coulomb_gradient`] with respect to a field, per pair of [`PAIRS`], from c and d

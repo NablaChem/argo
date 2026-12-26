@@ -22,9 +22,20 @@ use crate::planner::{Accuracy, Edge, Eri, EriLayout, Estimate, Kind, PlanCtx, Ru
 /// Tolerance from which on the coarse grid is used.
 pub const COARSE_TOLERANCE: f64 = 0.5;
 
+#[cfg(test)]
+thread_local! {
+    /// Leave out next to nothing: for finite differences of energies, which what is left out makes noisy.
+    /// The threads of a planner have it from the one that made them.
+    pub(crate) static TIGHT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 /// Contributions of a shell pair to K on a batch bounded by this are left out. Measured (penicillin
 /// V, def2-SVP): 1e-5 costs 5e-6 hartree per atom, 1e-6 2e-7.
 pub fn threshold(accuracy: Accuracy) -> f64 {
+    #[cfg(test)]
+    if TIGHT.get() {
+        return 1e-9;
+    }
     if accuracy == Accuracy::Screening { 1e-5 } else { 1e-6 }
 }
 

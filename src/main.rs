@@ -128,9 +128,8 @@ fn plan(path: &str, limits: Limits) -> Result<(), String> {
     let request = read(path).map_err(|p| p.join("\nerror: "))?;
     let edges = edges();
     let planner = planner_for(&edges, &request, limits)?;
-    let given = request.given()?;
-    let shapes: Vec<_> = given.iter().map(|(k, v)| (*k, v.shape())).collect();
-    let (dot, plan) = planner::graph::estimated(&planner, &shapes, &request.targets());
+    let (shapes, targets) = argo::geometry::first(&request)?;
+    let (dot, plan) = planner::graph::estimated(&planner, &shapes, &targets);
     print!("{dot}");
     plan.map(|_| ()).map_err(|e| e.to_string())
 }
@@ -140,9 +139,8 @@ fn estimate(path: &str, limits: Limits) -> Result<(), String> {
     let request = read(path).map_err(|p| p.join("\nerror: "))?;
     let edges = edges();
     let planner = planner_for(&edges, &request, limits)?;
-    let given = request.given()?;
-    let shapes: Vec<_> = given.iter().map(|(k, v)| (*k, v.shape())).collect();
-    let plan = planner.solve(&shapes, &request.targets()).map_err(|e| e.to_string())?;
+    let (shapes, targets) = argo::geometry::first(&request)?;
+    let plan = planner.solve(&shapes, &targets).map_err(|e| e.to_string())?;
     let cost = plan.cost();
     let disk =
         if cost.disk_bytes > 0 { format!(", disk {}", planner::graph::memory(cost.disk_bytes)) } else { String::new() };
@@ -186,6 +184,9 @@ fn print_steps(plan: &planner::Plan) {
 fn check(path: &str, limits: Limits) -> ExitCode {
     let planned = |request: &input::Request| {
         let edges = edges();
+        if request.geometry.is_some() {
+            return argo::geometry::check(request, &|| planner_for(&edges, request, limits));
+        }
         let given = request.given()?;
         let shapes: Vec<_> = given.iter().map(|(k, v)| (*k, v.shape())).collect();
         let planner = planner_for(&edges, request, limits)?;

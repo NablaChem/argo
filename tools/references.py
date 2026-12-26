@@ -450,7 +450,7 @@ AUX = {aux_basis}
 METHOD = {method!r}
 COUNT = {count}
 # Step of the finite differences (bohr).
-STEP = 5e-3
+STEP = 2e-3
 
 basis = {{symbol: gto.basis.parse(text) for symbol, text in BASIS.items()}}
 aux = {{symbol: gto.basis.parse(text) for symbol, text in AUX.items()}}

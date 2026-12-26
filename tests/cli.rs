@@ -259,6 +259,16 @@ fn everything_documented_is_written_and_nothing_else() {
         ("all-closed", input("hf", "sto-3g", &states("spin = \"both\""), (0, 1), WATER)),
         ("all-open", input("uhf", "sto-3g", &states(""), (1, 2), WATER)),
         ("all-optimized", input("hf", "sto-3g", &format!("{held}{EVERY_PROPERTY}"), (0, 1), WATER)),
+        (
+            "all-state",
+            input(
+                "hf",
+                "sto-3g",
+                "[optimize]\nstate = 1\n[excited_states]\nmethod = \"cis\"\ncount = 2\n",
+                (0, 1),
+                WATER,
+            ),
+        ),
     ];
     let (mut fields, mut arrays) = (BTreeSet::new(), BTreeSet::new());
     for (name, text) in &cases {

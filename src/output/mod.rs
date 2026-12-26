@@ -141,9 +141,20 @@ pub const FIELDS: &[(&str, &str, &str)] = &[
     ("excited_states.states[].excitations[].electron", "", "`alpha` or `beta`; for unrestricted orbitals"),
     ("excited_states.states[].excitations[].weight", "", "share of the state; all shares add up to 1"),
     ("optimization.target", "", "as asked for"),
+    ("optimization.state", "", "the excited state optimized: its number at the start; `null` for the ground state"),
+    (
+        "optimization.final_state",
+        "",
+        "its number at the end, where states may have crossed; `null` if it is not clearly one of `excited_states`",
+    ),
+    ("optimization.state_overlap", "", "overlap of that state with the one followed; 1 is the same"),
     ("optimization.convergence", "", "as asked for, or the default"),
     ("optimization.geometries", "", "geometries computed so far, without those of the check"),
-    ("optimization.energy", "hartree", "energy of the last geometry; at the end that of the best one"),
+    (
+        "optimization.energy",
+        "hartree",
+        "energy of the last geometry, of the state optimized; at the end that of the best one",
+    ),
     ("optimization.largest_gradient", "hartree/bohr", "largest component there"),
     ("optimization.geometries_of_check", "", "geometries computed to tell a minimum from a saddle point"),
     ("optimization.stationary_point", "", "`minimum`, or what else it ended at; `null` if it was not checked"),
@@ -271,6 +282,7 @@ impl Report {
         if let Some(g) = &r.geometry {
             self.set("optimization.target", "minimum");
             self.set("optimization.convergence", g.convergence_name());
+            self.set("optimization.state", g.state);
             let numbers = r.molecule.symbols.iter().map(|s| atomic_number(s).expect("validated").into());
             self.array("atomic_numbers", vec![r.molecule.natm()], Data::I64(numbers.collect()));
         }
@@ -368,6 +380,10 @@ impl Report {
         self.set("optimization.stationary_point", o.minimum.map(|m| format!("{:?}", m.nature).to_lowercase()));
         self.set("optimization.lowest_curvature", o.minimum.map(|m| m.curvature));
         self.set("optimization.saddle_points_left", o.saddles_left);
+        if let Some(state) = &found.state {
+            self.set("optimization.final_state", state.number);
+            self.set("optimization.state_overlap", state.overlap);
+        }
         self.set("optimization.scf_iterations", found.scf_iterations.iter().sum::<usize>());
         self.set("optimization.coordinates", format!("{:?}", o.coordinates).to_lowercase());
         self.set("optimization.broken_bonds", json!(o.broken));

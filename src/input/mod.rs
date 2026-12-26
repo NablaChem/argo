@@ -32,6 +32,8 @@ pub const ANGSTROM_PER_BOHR: f64 = 0.529177210903;
 pub struct Geometry {
     pub convergence: Convergence,
     pub constraints: Vec<Constraint>,
+    /// The excited state to optimize, by its number at the start (from 1); none: the ground state.
+    pub state: Option<usize>,
 }
 
 impl Geometry {
@@ -112,7 +114,8 @@ impl Request {
             given("molecule.multiplicity"),
         );
         if let Some(g) = &self.geometry {
-            out += &format!("\n  optimization to a minimum, convergence {}", g.convergence_name());
+            let of = g.state.map_or(String::new(), |n| format!(" of excited state {n}"));
+            out += &format!("\n  optimization to a minimum{of}, convergence {}", g.convergence_name());
             let x = m.coords_bohr.concat();
             for c in &g.constraints {
                 let atoms: Vec<String> = c.what.atoms().iter().map(|&a| format!("{}{a}", m.symbols[a])).collect();
@@ -200,7 +203,7 @@ fn request(root: &toml::Node, input: syntax::Input, r: &mut Reading) -> Option<R
     let geometry = input.optimize.map(|o| {
         let read = o.read_with(&system, r)?;
         let constraints = constraints(&read, o.node(), &system, r)?;
-        Some(Geometry { convergence: read.convergence, constraints })
+        Some(Geometry { convergence: read.convergence, constraints, state: read.state.map(|s| s.0) })
     });
 
     let mut assumed = Vec::new();
@@ -256,6 +259,23 @@ fn request(root: &toml::Node, input: syntax::Input, r: &mut Reading) -> Option<R
         }
         None => None,
     };
+    if let Some(state) = geometry.as_ref().and_then(|g| g.state)
+        && state > excited.map_or(0, |e| e.count)
+    {
+        let field = |t: &toml::Node, name: &str| match &t.value {
+            toml::Value::Table(t) => t.get(name).cloned(),
+            _ => None,
+        };
+        let node = field(root, "optimize").and_then(|o| field(&o, "state")).expect("it was read");
+        let message = match excited {
+            None => "say in [excited_states] how the state is computed".to_string(),
+            Some(e) => format!(
+                "only the {} lowest states are asked for: raise excited_states.count to at least {state}",
+                e.count
+            ),
+        };
+        return r.fail(&node, "optimize.state", message);
+    }
     Some(Request {
         method: method.into(),
         basis: basis?.0,

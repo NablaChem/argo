@@ -120,7 +120,14 @@ impl Planner<'_> {
         if let Some((_, p)) = pools.iter().find(|(n, _)| *n == cores) {
             return Ok(p.clone());
         }
-        let p = Arc::new(rayon::ThreadPoolBuilder::new().num_threads(cores).build().map_err(|e| e.to_string())?);
+        let builder = rayon::ThreadPoolBuilder::new().num_threads(cores);
+        #[cfg(test)]
+        let builder = {
+            use crate::hf::jk_snk::TIGHT;
+            let tight = TIGHT.get();
+            builder.start_handler(move |_| TIGHT.set(tight))
+        };
+        let p = Arc::new(builder.build().map_err(|e| e.to_string())?);
         pools.push((cores, p.clone()));
         Ok(p)
     }

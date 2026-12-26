@@ -41,7 +41,7 @@ fn the_example_of_the_documentation() {
     assert_eq!(r.assumed, ["molecule.charge", "molecule.multiplicity"]);
     let target = Some(0.98 / ANGSTROM_PER_BOHR);
     let constraints = vec![Constraint { what: Internal::Distance(0, 1), target }];
-    assert_eq!(r.geometry, Some(Geometry { convergence: Convergence::Tight, constraints }));
+    assert_eq!(r.geometry, Some(Geometry { convergence: Convergence::Tight, constraints, state: None }));
 }
 
 #[test]
@@ -256,8 +256,13 @@ fn wrong_constraints() {
         ("angles = [{ atoms = [0, 1, 2], value = 200 }]", "an angle is between 0 and 180 degrees, not 200"),
         ("positions = [{ atom = 0, axis = \"w\" }]", "unknown value 'w'"),
         ("target = \"transition_state\"", "'transition_state' is not available yet"),
-        ("state = 1", "optimize.state: not available yet"),
-        ("max_steps = 3", "unknown key 'max_steps'; known: target, convergence"),
+        ("state = 0", "optimize.state: must be at least 1, not 0"),
+        ("state = 1", "4:9: optimize.state: say in [excited_states] how the state is computed"),
+        (
+            "state = 3\n[excited_states]\nmethod = \"cis\"\ncount = 2",
+            "4:9: optimize.state: only the 2 lowest states are asked for: raise excited_states.count to at least 3",
+        ),
+        ("max_steps = 3", "unknown key 'max_steps'; known: target, state, convergence"),
     ] {
         let e = problem(&with(&format!("[optimize]\n{line}")));
         assert!(e.contains(message), "{line}: {e}");

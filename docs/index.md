@@ -78,6 +78,7 @@ H   0.000000  -0.757200  -0.469200
 | Field | Value | Default | Meaning |
 |---|---|---|---|
 | `target` | `"minimum"` | `"minimum"` | What to look for. |
+| `state` | an integer from 1 | the ground state | The excited state to optimize: its number at the start geometry, from 1 for the lowest, singlets and triplets counted together. `[excited_states]` says how it is computed, with a `count` of at least this number. From there the optimization follows the kind of excitation, so the number may be another one at the end. `[properties]` are still those of the ground state, at the final geometry. |
 | `convergence` | `"loose"` or `"tight"` or `"verytight"` | `"tight"` | How well the geometry has to be converged. |
 | `fixed_atoms` | a list, each the index of an atom, from 0 | `[]` | Atoms that stay where they are. |
 | `positions` | a list, each a table with atom, axis, value | `[]` | Positions of atoms along an axis. |
@@ -198,7 +199,6 @@ Each is requested with `name = true`. Where there are several flavours, `name = 
 
 | Field | Meaning |
 |---|---|
-| `optimize.state` | the excited state whose geometry to optimize |
 | `optimize.product` | the end of a reaction path |
 
 ### Basis sets
@@ -326,9 +326,12 @@ unzip -p water.npz events.jsonl | jq .message
 | `excited_states.states[].excitations[].electron` |  | `alpha` or `beta`; for unrestricted orbitals |
 | `excited_states.states[].excitations[].weight` |  | share of the state; all shares add up to 1 |
 | `optimization.target` |  | as asked for |
+| `optimization.state` |  | the excited state optimized: its number at the start; `null` for the ground state |
+| `optimization.final_state` |  | its number at the end, where states may have crossed; `null` if it is not clearly one of `excited_states` |
+| `optimization.state_overlap` |  | overlap of that state with the one followed; 1 is the same |
 | `optimization.convergence` |  | as asked for, or the default |
 | `optimization.geometries` |  | geometries computed so far, without those of the check |
-| `optimization.energy` | hartree | energy of the last geometry; at the end that of the best one |
+| `optimization.energy` | hartree | energy of the last geometry, of the state optimized; at the end that of the best one |
 | `optimization.largest_gradient` | hartree/bohr | largest component there |
 | `optimization.geometries_of_check` |  | geometries computed to tell a minimum from a saddle point |
 | `optimization.stationary_point` |  | `minimum`, or what else it ended at; `null` if it was not checked |

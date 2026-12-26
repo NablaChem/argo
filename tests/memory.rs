@@ -93,8 +93,15 @@ impl Edge for Measured {
 }
 
 /// Edges whose memory is tested: those with these outputs.
-const TESTED: [Kind; 5] =
-    [Kind::Gradient, Kind::Hessian, Kind::Scf, Kind::FieldResponse, Kind::PolarizabilityDerivatives];
+const TESTED: [Kind; 7] = [
+    Kind::Gradient,
+    Kind::Hessian,
+    Kind::Scf,
+    Kind::FieldResponse,
+    Kind::PolarizabilityDerivatives,
+    Kind::RelaxedState,
+    Kind::StateGradient,
+];
 
 /// Held by the test that runs.
 static ALONE: Mutex<()> = Mutex::new(());
@@ -166,6 +173,9 @@ fn run(
     let mut given = r.given().unwrap();
     if !given.iter().any(|(k, _)| *k == Kind::AuxBasis) {
         given.push((Kind::AuxBasis, Value::Basis(Basis::new(&r.molecule, JKFIT).unwrap())));
+    }
+    if r.excited.is_some() {
+        given.push((Kind::Followed, Value::Followed(argo::hf::excited::follow::Followed::Number(1))));
     }
     let shapes: Vec<_> = given.iter().map(|(k, v)| (*k, v.shape())).collect();
     let steering = Steering { force: force.iter().map(|s| s.to_string()).collect(), ..Steering::default() };
@@ -241,6 +251,33 @@ fn no_derivative_route_takes_more_memory_than_planned() {
     // The response to a field up to second order.
     let target = Kind::PolarizabilityDerivatives;
     for edge in argo::edges().iter().filter(|e| [Kind::FieldResponse, target].contains(&e.output())) {
+        check(&[edge.id()], [target, edge.output()], &cases, &mut failures);
+    }
+    assert!(failures.is_empty(), "{} failures:\n{}", failures.len(), failures.join("\n"));
+}
+
+/// The gradient of an excited state: its densities, by every edge and J/K route, and their contraction.
+#[test]
+#[cfg_attr(not(feature = "slow-tests"), ignore = "slow")]
+fn no_state_gradient_route_takes_more_memory_than_planned() {
+    let _alone = ALONE.lock().unwrap_or_else(|e| e.into_inner());
+    let mut failures = Vec::new();
+    let states = |mut r: Request| {
+        let (method, spins) = (argo::hf::excited::Method::Cis, argo::hf::excited::Spins::Singlet);
+        let spins = if r.molecule.reference == argo::input::Reference::Restricted {
+            spins
+        } else {
+            argo::hf::excited::Spins::Mixed
+        };
+        r.excited = Some(argo::hf::excited::Wanted { method, count: 1, spins });
+        r
+    };
+    let cases = [
+        ("closed shell", states(alkane(4, "cc-pvdz", "rhf", false))),
+        ("open shell", states(alkane(3, "cc-pvdz", "uhf", true))),
+    ];
+    let target = Kind::StateGradient;
+    for edge in argo::edges().iter().filter(|e| [Kind::RelaxedState, target].contains(&e.output())) {
         check(&[edge.id()], [target, edge.output()], &cases, &mut failures);
     }
     assert!(failures.is_empty(), "{} failures:\n{}", failures.len(), failures.join("\n"));

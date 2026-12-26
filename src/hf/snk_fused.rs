@@ -16,6 +16,7 @@ use crate::papers::{Paper, used};
 use faer::linalg::matmul::matmul;
 use faer::{Accum, Mat, MatMut, MatRef, Par, Scale};
 
+use super::excited::relaxed::FactoredForm;
 use super::jk_snk::{self, OnBatch, Primitives, functions};
 use super::orbitals::{Channel, weight};
 use super::snk_derivs::{ENERGY_SHARE, Gradient, add_energy, add_functions, grid_fit, mul, symmetric, times_functions};
@@ -42,12 +43,16 @@ pub struct Exchange<'a> {
 /// Orbitals are left out of a batch where each changes F by less than this share of what matters.
 pub(super) const ORBITAL_SHARE: f64 = 0.1;
 
-/// The occupied orbitals of a channel, localized.
+/// A density C Wᵀ: of the occupied orbitals of a channel, localized (W = C), or any other.
 pub(super) struct Occupied {
     pub(super) c: Mat<f64>,
-    /// Qᵀ C.
+    /// W if it is not C.
+    other: Option<Mat<f64>>,
+    /// What its energy counts with.
+    factor: f64,
+    /// Qᵀ W.
     pub(super) qc: Mat<f64>,
-    /// Largest element of C and of Qᵀ C per shell (row) and orbital.
+    /// Largest element of C and of Qᵀ W per shell (row) and orbital.
     pub(super) cmax: Mat<f64>,
     pub(super) qcmax: Mat<f64>,
     /// Per orbital: the most its value at a point changes G by.
@@ -64,15 +69,21 @@ pub(super) fn largest_in_shells(basis: &Basis, m: &Mat<f64>) -> Mat<f64> {
 
 impl Occupied {
     pub(super) fn new(t: &ExchangeGrid, grid: &Fitted, (c, n): Channel) -> Occupied {
-        let (co, basis) = (c.subcols(0, n).to_owned(), &t.basis);
+        let co = c.subcols(0, n).to_owned();
         let c = super::linalg::pivoted_cholesky(&mul(&co, &co.transpose().to_owned()));
         // (The density's rank is that of the orbitals.)
         let c = if c.ncols() == n { c } else { co };
-        let qc = mul(&grid.q.transpose().to_owned(), &c);
+        Occupied::product(t, grid, c, None, 1.0)
+    }
+
+    /// Of the density C Wᵀ (W = C if there is no `other`), whose energy counts `factor` times.
+    fn product(t: &ExchangeGrid, grid: &Fitted, c: Mat<f64>, other: Option<Mat<f64>>, factor: f64) -> Occupied {
+        let (n, basis) = (c.ncols(), &t.basis);
+        let qc = mul(&grid.q.transpose().to_owned(), other.as_ref().unwrap_or(&c));
         let (cmax, qcmax) = (largest_in_shells(basis, &c), largest_in_shells(basis, &qc));
         let top = |s: usize| t.partners[s].first().map_or(0.0, |p| p.0);
         let reach = (0..n).map(|j| (0..cmax.nrows()).map(|s| cmax[(s, j)] * top(s)).fold(0.0, f64::max)).collect();
-        Occupied { c, qc, cmax, qcmax, reach }
+        Occupied { c, other, factor, qc, cmax, qcmax, reach }
     }
 
     /// The orbitals whose values at the points matter, and bounds of these, from the largest value of each
@@ -124,6 +135,8 @@ pub(super) fn gemm(out: &mut [f64], add: bool, a: MatRef<f64>, b: MatRef<f64>, c
 pub(super) struct Local {
     pub(super) v: Values,
     pub(super) xw: Vec<f64>,
+    /// F·G per point.
+    e: Vec<f64>,
     pub(super) f: OnBatch,
     pub(super) g: OnBatch,
     pub(super) p: Primitives,
@@ -159,8 +172,20 @@ impl<'a> Exchange<'a> {
 
     /// The first derivatives of −½ Σ_c κ X_c for the channels `cs` at fixed orbitals.
     pub fn gradient(&self, cs: &[Channel], natm: usize) -> Gradient {
+        let os = cs.iter().filter(|c| c.1 > 0).map(|&c| Occupied::new(self.t, self.grid, c)).collect();
+        self.gradient_of(os, weight(cs.len()), natm)
+    }
+
+    /// The first derivatives of Σ f tr(Bᵀ K[B]) for symmetric or antisymmetric matrices B = U Wᵀ and factors f.
+    pub fn gradient_of_forms(&self, forms: &[FactoredForm], natm: usize) -> Gradient {
+        let of =
+            |f: &FactoredForm| Occupied::product(self.t, self.grid, f.u.clone(), Some(f.w.clone()), -2.0 * f.factor);
+        self.gradient_of(forms.iter().map(of).collect(), 1.0, natm)
+    }
+
+    /// The first derivatives of −½ κ Σ f X for the densities `os` and their factors.
+    fn gradient_of(&self, os: Vec<Occupied>, kappa: f64, natm: usize) -> Gradient {
         let batches = &self.grid.grid.batches;
-        let os: Vec<Occupied> = cs.iter().filter(|c| c.1 > 0).map(|&c| Occupied::new(self.t, self.grid, c)).collect();
         let start: Vec<usize> = std::iter::once(0)
             .chain(batches.iter().scan(0, |at, b| {
                 *at += b.len();
@@ -168,7 +193,6 @@ impl<'a> Exchange<'a> {
             }))
             .collect();
         let mut e = vec![0.0; start[batches.len()]];
-        let kappa = weight(cs.len());
         let n = self.s.nrows();
         let zero = || (vec![0.0; 3 * natm], os.iter().map(|o| Mat::<f64>::zeros(n, o.c.ncols())).collect::<Vec<_>>());
         let (mut grad, kcs) = {
@@ -205,13 +229,14 @@ impl<'a> Exchange<'a> {
         let n = self.s.nrows();
         let mut rkd = Mat::<f64>::zeros(n, n);
         for (o, kc) in os.zip(kcs) {
-            rkd += mul(&mul(&self.r, kc), &o.c.transpose().to_owned());
+            let w = o.other.as_ref().unwrap_or(&o.c);
+            rkd += mul(&mul(&self.r, kc), &w.transpose().to_owned()) * Scale(o.factor);
         }
         let z = symmetric(&mul(&rkd, &mul(&self.s, &self.r)));
         [symmetric(&rkd), z]
     }
 
-    /// F = q Cᵀ on a batch over the shells for which it matters, and q over the orbitals returned.
+    /// F = q Cᵀ, q = φᵀ Qᵀ W, on a batch over the shells for which it matters, and q over the orbitals returned.
     pub(super) fn density(&self, o: &Occupied, v: &Values, m: usize, need: f64, w: &mut Local) -> Vec<usize> {
         let basis = &self.t.basis;
         let xmax = largest_values(basis, &v.shells, &v.x, m);
@@ -255,11 +280,14 @@ impl<'a> Exchange<'a> {
         let need = self.threshold / jk_snk::reach(&w.xw, m);
         for (o, kc) in os.iter().zip(kcs) {
             let near = self.density(o, &v, m, need, w);
-            self.potential(b, need, w, grad);
+            self.potential(b, need, o.factor, w, grad);
             if w.g.functions == 0 {
                 continue;
             }
-            add_energy(basis, &w.f, &w.g, m, e);
+            w.e.clear();
+            w.e.resize(m, 0.0);
+            add_energy(basis, &w.f, &w.g, m, &mut w.e);
+            e.iter_mut().zip(&w.e).for_each(|(e, x)| *e += o.factor * x);
             // K̃ C, and u = 2 h (Qᵀ C)ᵀ.
             let far = self.half_transformed(o, m, need, w);
             w.k.resize(nmu * far.len(), 0.0);
@@ -291,7 +319,7 @@ impl<'a> Exchange<'a> {
         far
     }
 
-    /// u += 2 h (Qᵀ C)ᵀ, over the orbitals that both h (`far`) and q (`near`) have.
+    /// u += 2 f h (Qᵀ W)ᵀ, over the orbitals that both h (`far`) and q (`near`) have.
     pub(super) fn add_potential_terms(
         &self,
         o: &Occupied,
@@ -307,17 +335,23 @@ impl<'a> Exchange<'a> {
         let both: Vec<usize> = both.iter().map(|&i| far[i]).collect();
         let nmu = v.functions.len();
         part(&o.qc, &v.functions, &both, &mut w.qc);
-        gemm(&mut w.u, true, view(&w.k, m, both.len()), view(&w.qc, nmu, both.len()).transpose(), 2.0);
+        gemm(&mut w.u, true, view(&w.k, m, both.len()), view(&w.qc, nmu, both.len()).transpose(), 2.0 * o.factor);
     }
 
-    /// G = A F on a batch, and adds Σ_g w Fᵀ A^x F. What a pair of shells gives to both comes from one set of
+    /// G = A F on a batch, and adds `factor` Σ_g w Fᵀ A^x F. What a pair of shells gives to both comes from one set of
     /// integrals.
-    fn potential(&self, b: &Batch, need: f64, w: &mut Local, grad: &mut [f64]) {
+    fn potential(&self, b: &Batch, need: f64, factor: f64, w: &mut Local, grad: &mut [f64]) {
         let basis = &self.t.basis;
         let Local { f, g, p, fused, of_pair, sides, done, .. } = w;
         let mass = mass(basis, f, b);
-        let mut sum =
-            Sum { ex: self, b, x: jk_snk::points(b), grad, at_points: vec![[[0.0; GROUP]; 3]; b.len() / GROUP] };
+        let mut sum = Sum {
+            ex: self,
+            b,
+            factor,
+            x: jk_snk::points(b),
+            grad,
+            at_points: vec![[[0.0; GROUP]; 3]; b.len() / GROUP],
+        };
         done.clear();
         jk_snk::potential_and(self.t, b, f, need, p, g, |on, g| {
             let Some(cutoff) = self.matters(b, on.pair, &mass, on.fmax) else { return false };
@@ -394,6 +428,7 @@ impl<'a> Exchange<'a> {
 struct Sum<'a> {
     ex: &'a Exchange<'a>,
     b: &'a Batch,
+    factor: f64,
     x: [&'a [Lanes]; 3],
     grad: &'a mut [f64],
     /// At every point, the sum over both centres of all pairs.
@@ -415,7 +450,7 @@ impl Sum<'_> {
         of_pair.clear();
         of_pair.resize(self.at_points.len(), [[0.0; GROUP]; 6]);
         p.energy_first(&Exponents::of(basis, p), self.x, f, cutoff, fused, of_pair, g);
-        let count = if p.a == p.b { 1.0 } else { 2.0 };
+        let count = self.factor * if p.a == p.b { 1.0 } else { 2.0 };
         let mut sum = [0.0; 6];
         for ((of, at), w) in of_pair.iter().zip(&mut self.at_points).zip(self.b.w.as_chunks::<GROUP>().0) {
             for k in 0..6 {

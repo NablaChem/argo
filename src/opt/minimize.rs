@@ -19,6 +19,9 @@ const ATOMS: f64 = 12.0;
 const REJECTED: usize = 4;
 const IDLE: usize = 15;
 
+/// Length of the step after one to a point of another surface, relative to that.
+const SHORTER: f64 = 0.3;
+
 /// Evaluations at most, more for molecules with more coordinates than this.
 const LIMIT: usize = 300;
 
@@ -114,7 +117,7 @@ impl<'a> Run<'a> {
             saddles_left: 0,
         };
         run.radius = run.scale() * RADIUS;
-        run.evaluate(x.to_vec())?;
+        run.evaluate(x.to_vec())?.ok_or("there is nothing to compare the first geometry with")?;
         if options.coordinates == Coordinates::Cartesian {
             run.to_cartesian();
         }
@@ -156,16 +159,22 @@ impl<'a> Run<'a> {
         &self.history.points[self.current]
     }
 
-    /// Energy and gradient at `x`: the number of the new point.
-    fn evaluate(&mut self, x: Vec<f64>) -> Result<usize, String> {
+    /// Energy and gradient at `x`: the number of the new point; none if it is one of another surface.
+    fn evaluate(&mut self, x: Vec<f64>) -> Result<Option<usize>, String> {
+        if let Some(here) = self.history.points.get(self.current) {
+            self.surface.stands_at(&here.x);
+        }
         let p = self.surface.evaluate(&x)?;
         self.evaluations += 1;
+        if self.surface.doubtful() {
+            return Ok(None);
+        }
         if !p.energy.is_finite() || !p.gradient.iter().all(|g| g.is_finite()) {
             return Err("the energy or its gradient is not a number".into());
         }
         self.surface.visited(&x, &p);
         self.history.points.push(Seen { x, energy: p.energy, gradient: p.gradient });
-        Ok(self.history.points.len() - 1)
+        Ok(Some(self.history.points.len() - 1))
     }
 
     /// B at the current point, and the model from all points.
@@ -341,7 +350,10 @@ impl<'a> Run<'a> {
             };
             let expected = predicted(&self.coords, linear, &model, &here.x, &x) + work(&x);
             let length = norm(&self.coords.differences(&self.coords.values(&x), &linear.values));
-            let new = self.evaluate(x)?;
+            let Some(new) = self.evaluate(x)? else {
+                self.radius = SHORTER * length;
+                continue;
+            };
             self.history.steps.push((self.current, new));
             self.idle += 1;
             let change = self.history.points[new].energy - here.energy;
@@ -424,7 +436,7 @@ impl<'a> Run<'a> {
                 }
                 let dx = scaled(&direction, sign * length);
                 let Some(x) = place(&cartesian, self.charges, active, &here.x, &dx, 1.0) else { continue };
-                let new = self.evaluate(x)?;
+                let Some(new) = self.evaluate(x)? else { continue };
                 if self.history.points[new].energy < here.energy - self.surface.noise().energy {
                     self.surface.decided("  a saddle point: leaving it downhill");
                     self.saddles_left += 1;
