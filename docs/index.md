@@ -212,7 +212,8 @@ Each is requested with `name = true`. Where there are several flavours, `name = 
 
 | Field | Value | Default | Meaning |
 |---|---|---|---|
-| `reference_ppm` | a table of numbers (ppm) by element, { H = 32.1 } | none | Shieldings (ppm) of the nuclei of reference compounds, such as H and C of tetramethylsilane, from a calculation with the same method and basis. The elements given get shifts. |
+| `reference_ppm` | a table of numbers (ppm) by element, { H = 32.1 } | those argo has for the basis set | Shieldings (ppm) of the nuclei of reference compounds, such as H and C of tetramethylsilane, from a calculation with the same method and basis. Elements without one get no shifts, only shieldings. |
+| `temperature` | a positive number | `298.15` | Temperature (K) of the unpaired electrons of open shells, whose spins the field aligns. |
 
 ### Not available yet
 
@@ -337,7 +338,9 @@ unzip -p water.npz events.jsonl | jq .message
 | `properties.nmr.shieldings.signals[].atoms[]` |  | atoms, from 0, whose signals coincide: of equal shieldings, or in a methyl group, which turns fast |
 | `properties.nmr.shieldings.signals[].intensity` |  | how many nuclei they are: relative area of the signal among those of the element; couplings split it further |
 | `properties.nmr.shieldings.signals[].shielding` | ppm | isotropic, their average |
-| `properties.nmr.shieldings.signals[].shift` | ppm | from the reference given for the element, or `null` |
+| `properties.nmr.shieldings.signals[].shift` | ppm | from the reference of the element, or `null` without one |
+| `properties.nmr.shieldings.signals[].reference` |  | compound the shift is counted from, calculated in the same basis set; `given` in the input; or `null` |
+| `properties.nmr.shieldings.temperature` | K | of the unpaired electrons; for open shells |
 | `excited_states.method` |  | as asked for |
 | `excited_states.energy_unit` |  | unit of the energies |
 | `excited_states.rotatory_strength_unit` |  | unit of the rotatory strengths |
@@ -412,6 +415,7 @@ unzip -p water.npz events.jsonl | jq .message
 | `optical_rotation_tensors` | wavelengths, 2, 3, 3 | atomic units | G, real and imaginary part: rows electric, columns magnetic field; about the centre of the nuclear charge, which its elements depend on, unlike its trace |
 | `nmr_shieldings` | atoms | ppm | isotropic NMR shieldings: a third of the trace of the tensors |
 | `nmr_shielding_tensors` | atoms, 3, 3 | ppm | rows: direction of the field; columns: of the nuclear moment |
+| `nmr_spin_shielding_tensors` | atoms, 3, 3 | ppm | the part of the unpaired electrons in them; for open shells |
 | `atomic_numbers` | atoms |  | the elements, with [optimize] |
 | `positions` | atoms, 3 | Å | the last geometry, with [optimize]; at the end the best one |
 | `trajectory_positions` | geometries, atoms, 3 | Å | every geometry on the way, with [optimize] |

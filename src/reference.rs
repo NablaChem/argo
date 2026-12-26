@@ -141,6 +141,9 @@ pub fn tolerance(property: &str, reference: f64) -> f64 {
         // ppm; linear in the residuals of the SCF and of the response.
         "shielding" => 1e-3,
         "shielding_df" => 1e-2,
+        // Of unpaired spins: 1e5 ppm per unit of spin density at the nucleus, which is linear in the residual of the SCF.
+        "spin_shielding" => 1e-6 * reference.abs().max(1e4),
+        "spin_shielding_df" => 2e-5 * reference.abs().max(1e5),
         "raman_activity" => 1e-1,
         "raman_activity_df" => 5e-1,
         "symmetry_number" => 0.0,

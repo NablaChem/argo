@@ -46,9 +46,10 @@ pub(super) fn matrices(r: &ScfResult, ints: &Integrals, spin: Spin) -> (Mat<f64>
     let m = sizes.iter().map(|&(nv, no)| nv * no).sum();
     let (mut plus, mut minus) = (Mat::<f64>::zeros(m, m), Mat::<f64>::zeros(m, m));
     let j = 2.0 * spin.coulomb();
+    let energies = r.channel_energies();
     for (s, &(nv, no)) in sizes.iter().enumerate() {
         let (w, v, s0) = (&ints.coulomb[2 * s], &ints.exchange[s], starts[s]);
-        let e = if s == 0 { &r.mo_energy } else { &r.beta.as_ref().expect("β orbitals").0 };
+        let e = &energies[s];
         for j2 in 0..no {
             for b in 0..nv {
                 let col = b + nv * j2;

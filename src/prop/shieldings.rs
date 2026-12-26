@@ -5,14 +5,24 @@
 //! respect to m is an expectation value (Ditchfield, Mol. Phys. 27, 789 (1974)). No response to any nucleus is needed. σ does
 //! not depend on the origin.
 //!
+//! In an open shell the field also aligns the spins of the unpaired electrons, which shift the signals much further. By the
+//! law of Curie, with the g factor of the free electron and the density ρ of the unpaired spins (normalized to 2S),
+//!
+//!   σ_kl = −α² g² (S+1) / (24 kT) · (8π/3 ρ(N) δ_kl + ∫ ρ (3 r_k r_l − r² δ_kl) / r⁵).
+//!
+//! Both follow from the second derivatives of the potential of ρ at the nucleus: their trace is −4π ρ(N).
+//!
 //! A signal's area is proportional to the number of its nuclei: absorption between spin states does not depend on the
 //! electrons. So intensities follow from which nuclei have the same shielding.
 
 use faer::Mat;
 
 use super::Property;
+use super::potentials::{PLACE, SECONDS_PER_PAIR};
 use crate::input::{Molecule, atomic_number};
+use crate::integrals::coulomb::{Coulomb, SECONDS_PER_POINT};
 use crate::integrals::shielding::{self, SECONDS_PER_DENSITY, SECONDS_PER_NUCLEUS};
+use crate::integrals::{Basis, canonical_name};
 use crate::planner::{Edge, Estimate, Kind, PlanCtx, RunCtx, Shape, Value};
 
 /// α² in ppm (CODATA 2018).
@@ -21,13 +31,54 @@ const PPM: f64 = 1e6 / (137.035999084 * 137.035999084);
 /// The error a shielding (over α²) may have from what screening leaves out, over the integral threshold.
 const SCREEN: f64 = 100.0;
 
-/// Shieldings (ppm) by element that shifts are counted from.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct Standards(pub Vec<(String, f64)>);
+/// g factor of the free electron (CODATA 2018).
+const G: f64 = 2.00231930436256;
+
+/// Boltzmann's constant in hartree/K (CODATA 2018).
+const BOLTZMANN: f64 = 3.1668115634556e-6;
+
+/// Lines of basis set, element, compound, shielding (ppm); see tools/nmr_references.py.
+const TABLE: &str = include_str!("../../data/nmr-references.txt");
+
+/// What shifts are counted from, and the temperature of the unpaired electrons.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Standards {
+    /// Shieldings (ppm) by element, of the user.
+    pub given: Vec<(String, f64)>,
+    /// Those argo has for the basis set: element, compound, shielding (ppm).
+    pub table: Vec<(&'static str, &'static str, f64)>,
+    /// K.
+    pub temperature: f64,
+}
+
+impl Default for Standards {
+    fn default() -> Standards {
+        Standards { given: Vec::new(), table: Vec::new(), temperature: 298.15 }
+    }
+}
 
 impl Standards {
+    /// With what argo has for the basis set `basis`: nothing for one from a file.
+    pub fn with_table(&self, basis: &str) -> Standards {
+        let basis = canonical_name(basis);
+        let line = |l: &'static str| {
+            let w: Vec<&'static str> = l.split_whitespace().collect();
+            let mine = !l.starts_with('#') && w.first().copied() == basis.as_deref();
+            mine.then(|| (w[1], w[2], w[3].parse().expect("a shielding")))
+        };
+        Standards { table: TABLE.lines().filter_map(line).collect(), ..self.clone() }
+    }
+
+    /// Shielding of the reference of an element, and which compound it is of (none: one of the user).
+    fn reference(&self, symbol: &str) -> Option<(f64, Option<&'static str>)> {
+        let given = self.given.iter().find(|s| s.0.eq_ignore_ascii_case(symbol)).map(|s| (s.1, None));
+        given.or_else(|| {
+            self.table.iter().find(|s| s.0.eq_ignore_ascii_case(symbol)).map(|&(_, compound, x)| (x, Some(compound)))
+        })
+    }
+
     pub fn of(&self, symbol: &str) -> Option<f64> {
-        self.0.iter().find(|s| s.0.eq_ignore_ascii_case(symbol)).map(|s| s.1)
+        self.reference(symbol).map(|r| r.0)
     }
 }
 
@@ -40,12 +91,16 @@ pub struct Signal {
     pub shielding: f64,
     /// ppm, if there is a reference for the element.
     pub shift: Option<f64>,
+    /// What the shift is counted from: a compound, or `given`.
+    pub reference: Option<&'static str>,
 }
 
 #[derive(Clone, Debug)]
 pub struct Shieldings {
     /// Per atom (ppm): rows field, columns moment.
     pub tensors: Vec<[[f64; 3]; 3]>,
+    /// The part of the unpaired electrons in them, and its temperature (K); of open shells.
+    pub spin: Option<(Vec<[[f64; 3]; 3]>, f64)>,
     /// By element in the order of the molecule, then by shielding.
     pub signals: Vec<Signal>,
 }
@@ -83,8 +138,21 @@ fn rotors(mol: &Molecule) -> Vec<Vec<usize>> {
         .collect()
 }
 
-/// The signals of nuclei with the shieldings `s`.
-fn signals(mol: &Molecule, s: &[f64], standards: &Standards) -> Vec<Signal> {
+/// The part of the unpaired electrons in the shieldings (ppm), from their density `d`.
+fn spin_part(mol: &Molecule, basis: &Basis, d: &Mat<f64>, temperature: f64, threshold: f64) -> Vec<[[f64; 3]; 3]> {
+    let s = f64::from(mol.multiplicity - 1) / 2.0;
+    let factor = PPM * G * G * (s + 1.0) / (24.0 * BOLTZMANN * temperature);
+    let second = Coulomb::new(basis).at_points::<6>(d, &mol.coords_bohr, threshold / factor.max(1.0));
+    let of = |m: &[f64; 6]| {
+        // Contact 8π/3 ρ = −⅔ trace, and the second derivatives without their trace.
+        let trace = m[0] + m[3] + m[5];
+        std::array::from_fn(|k| std::array::from_fn(|l| -factor * (m[PLACE[k][l]] - if k == l { trace } else { 0.0 })))
+    };
+    second.iter().map(of).collect()
+}
+
+/// The signals of nuclei with the shieldings `s`, of which the unpaired electrons make `spin`.
+fn signals(mol: &Molecule, s: &[f64], spin: &[f64], standards: &Standards) -> Vec<Signal> {
     let mut groups = rotors(mol);
     let turning: Vec<usize> = groups.concat();
     groups.extend((0..s.len()).filter(|a| !turning.contains(a)).map(|a| vec![a]));
@@ -99,12 +167,18 @@ fn signals(mol: &Molecule, s: &[f64], standards: &Standards) -> Vec<Signal> {
         let mut mine: Vec<(f64, &Vec<usize>)> =
             groups.iter().filter(|g| nuclide(g[0]) == *kind).map(|g| (average(g), g)).collect();
         mine.sort_by(|a, b| a.0.total_cmp(&b.0));
-        for some in mine.chunk_by(|a, b| b.0 - a.0 < same(&kind.0)) {
+        // (The part of the spins is as exact as their density: relative to its size.)
+        let near = |a: &(f64, &Vec<usize>), b: &(f64, &Vec<usize>)| {
+            b.0 - a.0 < same(&kind.0) + spin.get(a.1[0]).map_or(0.0, |s| 1e-3 * s.abs())
+        };
+        for some in mine.chunk_by(near) {
             let mut atoms: Vec<usize> = some.iter().flat_map(|g| g.1.iter().copied()).collect();
             atoms.sort_unstable();
             let shielding = average(&atoms);
-            let shift = standards.of(&kind.0).map(|r| (r - shielding) / (1.0 - 1e-6 * r));
-            out.push(Signal { element: kind.0.clone(), atoms, shielding, shift });
+            let reference = standards.reference(&kind.0);
+            let shift = reference.map(|(r, _)| (r - shielding) / (1.0 - 1e-6 * r));
+            let reference = reference.map(|(_, compound)| compound.unwrap_or("given"));
+            out.push(Signal { element: kind.0.clone(), atoms, shielding, shift, reference });
         }
     }
     out
@@ -129,7 +203,7 @@ impl Edge for Nmr {
     fn estimate(&self, inputs: &[&Shape], ctx: &mut PlanCtx) -> Option<(Estimate, Shape)> {
         let [
             _,
-            Shape::Molecule { natm, .. },
+            Shape::Molecule { natm, multiplicity, .. },
             Shape::Basis { nbf, screened_pair_work: w, .. },
             _,
             Shape::MagneticField { model: a, .. },
@@ -142,7 +216,11 @@ impl Edge for Nmr {
             return None;
         }
         let mut cost = super::dense(*nbf, 12, ctx.cores());
-        let serial = w * (SECONDS_PER_DENSITY + SECONDS_PER_NUCLEUS * *natm as f64);
+        let mut serial = w * (SECONDS_PER_DENSITY + SECONDS_PER_NUCLEUS * *natm as f64);
+        if *multiplicity > 1 {
+            cost.time_s += SECONDS_PER_PAIR * w;
+            serial += 6.0 * SECONDS_PER_POINT * *natm as f64 * w;
+        }
         cost.time_s += crate::par::wall_time(serial, ctx.cores(), 0.9);
         cost.memory_bytes += (ctx.cores() * (72 * natm + 1_000_000)) as u64;
         Some((cost, super::shape(9 * natm, *a)))
@@ -163,8 +241,8 @@ impl Edge for Nmr {
         let mol = mol.molecule();
         if mol.multiplicity > 1 {
             crate::output::events::warning(
-                "NMR shieldings of an open shell: only the part of the orbitals; the spins of the unpaired electrons shift \
-                 real signals much further, with the temperature",
+                "NMR shieldings of an open shell: the part of the unpaired spins follows the law of Curie with the g factor of the \
+                 free electron; Hartree-Fock spin densities at nuclei are rough, those of ROHF lack spin polarization",
             );
         }
         let x: [Mat<f64>; 3] = response.densities(r, field);
@@ -172,8 +250,16 @@ impl Edge for Nmr {
         let mut tensors =
             shielding::shieldings(basis.basis(), field.origin, &r.density(), &x, &mol.coords_bohr, threshold);
         tensors.as_flattened_mut().as_flattened_mut().iter_mut().for_each(|s| *s *= PPM);
-        let isotropic: Vec<f64> = tensors.iter().map(isotropic).collect();
-        let shieldings = Shieldings { signals: signals(mol, &isotropic, standards), tensors };
+        let spin = (mol.multiplicity > 1).then(|| {
+            let t = standards.temperature;
+            (spin_part(mol, basis.basis(), &r.spin_density(), t, threshold), t)
+        });
+        for (t, s) in tensors.iter_mut().zip(spin.iter().flat_map(|s| &s.0)) {
+            t.as_flattened_mut().iter_mut().zip(s.as_flattened()).for_each(|(t, s)| *t += s);
+        }
+        let total: Vec<f64> = tensors.iter().map(isotropic).collect();
+        let of_spin: Vec<f64> = spin.iter().flat_map(|s| &s.0).map(isotropic).collect();
+        let shieldings = Shieldings { signals: signals(mol, &total, &of_spin, standards), tensors, spin };
         Ok(Value::Property(Property::Shieldings(shieldings), r.model))
     }
 }
@@ -195,6 +281,12 @@ mod tests {
 
     fn numbers(s: &Shieldings) -> &[f64] {
         s.tensors.as_flattened().as_flattened()
+    }
+
+    /// Without the part of the unpaired spins.
+    fn orbital(s: &Shieldings) -> Vec<f64> {
+        let spin = s.spin.iter().flat_map(|x| x.0.as_flattened().as_flattened());
+        numbers(s).iter().zip(spin.chain(std::iter::repeat(&0.0))).map(|(t, s)| t - s).collect()
     }
 
     fn apart(a: &[f64], b: &[f64]) -> f64 {
@@ -224,10 +316,11 @@ mod tests {
                 let scf = Route { force: &force[..force.len().min(1)], ..Route::at(accuracy) };
                 report.compare(case, &format!("energy{suffix}"), scf.scf(&request).0.energy);
                 let (s, _) = of(Route { force, ..Route::at(accuracy) }, &request).expect("no plan");
-                for (atom, t) in s.tensors.iter().enumerate() {
-                    for (x, v) in t.as_flattened().iter().enumerate() {
-                        report.compare(case, &format!("shielding{suffix}_{atom}_{x}"), *v);
-                    }
+                for (i, v) in orbital(&s).into_iter().enumerate() {
+                    report.compare(case, &format!("shielding{suffix}_{}_{}", i / 9, i % 9), v);
+                }
+                for (i, v) in s.spin.iter().flat_map(|x| x.0.as_flattened().as_flattened()).enumerate() {
+                    report.compare(case, &format!("spin_shielding{suffix}_{}_{}", i / 9, i % 9), *v);
                 }
             }
         }
@@ -247,7 +340,7 @@ mod tests {
         let of_kind = |kind: Kind| edges.iter().filter(move |e| e.output() == kind).map(|e| e.id());
         let mut failures = Vec::new();
         let mut applied = std::collections::BTreeSet::new();
-        for (method, state, atoms) in [("rhf", (0, 1), METHANOL), ("uhf", (0, 2), RADICAL)] {
+        for (method, state, atoms) in [("rhf", (0, 1), METHANOL), ("uhf", (0, 2), RADICAL), ("rohf", (0, 2), RADICAL)] {
             let request = request(method, "6-31g*", state, "true", atoms);
             let exact = of(Route::at(Accuracy::Spectroscopic), &request).unwrap().0;
             for (accuracy, fields) in [(Accuracy::Spectroscopic, 1), (Accuracy::Chemical, 3), (Accuracy::Screening, 3)]
@@ -267,7 +360,7 @@ mod tests {
                                 (_, Accuracy::Chemical) => 2e-1,
                                 _ => 1.0,
                             };
-                            let worst = apart(numbers(&s), numbers(&exact));
+                            let worst = apart(&orbital(&s), &orbital(&exact));
                             let line =
                                 format!("{force:?} {method} {accuracy:?}: {worst:.1e} (tolerance {tolerance:.0e})");
                             println!("RESULT {line}");
@@ -285,6 +378,41 @@ mod tests {
         assert!(failures.is_empty(), "{} failures:\n{}", failures.len(), failures.join("\n"));
     }
 
+    /// Orbitals of their own for either spin, or of an open shell without unpaired electrons, change nothing.
+    #[test]
+    fn closed_shells_have_the_same_shifts_by_every_method() {
+        for accuracy in [Accuracy::Spectroscopic, Accuracy::Chemical] {
+            let of =
+                |method: &str| of(Route::at(accuracy), &request(method, "6-31g*", (0, 1), "true", METHANOL)).unwrap().0;
+            let rhf = of("rhf");
+            assert!(rhf.signals.iter().all(|s| s.shift.is_some()));
+            for method in ["uhf", "rohf"] {
+                let other = of(method);
+                let worst = apart(numbers(&other), numbers(&rhf));
+                let tolerance = if accuracy == Accuracy::Spectroscopic { 1e-3 } else { 2e-1 };
+                assert!(worst < tolerance && other.spin.is_none(), "{method} {accuracy:?}: {worst:e}");
+                for (a, b) in other.signals.iter().zip(&rhf.signals) {
+                    assert_eq!((&a.atoms, a.reference), (&b.atoms, b.reference));
+                    assert!((a.shift.unwrap() - b.shift.unwrap()).abs() < tolerance, "{method}: {a:?} {b:?}");
+                }
+            }
+        }
+    }
+
+    /// The part of the unpaired spins goes with the inverse of the temperature, that of the orbitals does not change.
+    #[test]
+    fn spins_follow_the_law_of_curie() {
+        let of = |nmr: &str| {
+            of(Route::at(Accuracy::Spectroscopic), &request("rohf", "sto-3g", (0, 2), nmr, RADICAL)).unwrap().0
+        };
+        let (a, b) = (of("true"), of("{ temperature = 596.3 }"));
+        assert!(apart(&orbital(&a), &orbital(&b)) < 1e-3);
+        let (a, b) = (a.spin.unwrap(), b.spin.unwrap());
+        assert_eq!((a.1, b.1), (298.15, 596.3));
+        let twice: Vec<f64> = b.0.as_flattened().as_flattened().iter().map(|x| 2.0 * x).collect();
+        assert!(apart(a.0.as_flattened().as_flattened(), &twice) < 1e-2);
+    }
+
     /// Moved, the tensors are the same.
     #[test]
     fn shieldings_do_not_depend_on_the_place() {
@@ -298,12 +426,14 @@ mod tests {
         for (force, tolerance) in
             [(["hf.magnetic.exact"], 1e-3), (["hf.magnetic.df"], 1e-3), (["hf.magnetic.snk"], 3e-2)]
         {
-            let of = |atoms: &str| {
-                let route = Route { force: &force, fitting: true, ..Route::at(Accuracy::Chemical) };
-                of(route, &request("rhf", "6-31g", (0, 1), "true", atoms)).expect("a plan").0
-            };
-            let worst = apart(numbers(&of(METHANOL)), numbers(&of(&moved)));
-            assert!(worst < tolerance, "{force:?}: {worst:e}");
+            for (method, charge, multiplicity) in [("rhf", 0, 1), ("rohf", 1, 2)] {
+                let of = |atoms: &str| {
+                    let route = Route { force: &force, fitting: true, ..Route::at(Accuracy::Chemical) };
+                    of(route, &request(method, "6-31g", (charge, multiplicity), "true", atoms)).expect("a plan").0
+                };
+                let worst = apart(&orbital(&of(METHANOL)), &orbital(&of(&moved)));
+                assert!(worst < tolerance, "{force:?} {method}: {worst:e}");
+            }
         }
     }
 
@@ -312,14 +442,19 @@ mod tests {
     fn free_atoms_have_the_shielding_of_lamb() {
         let s =
             of(Route::at(Accuracy::Spectroscopic), &request("uhf", "cc-pvqz", (0, 2), "true", "H 0 0 1\n")).unwrap().0;
-        assert!((s.isotropic()[0] - PPM / 3.0).abs() < 0.02, "{:?}", s.tensors);
+        let mean = |x: &[f64]| (x[0] + x[4] + x[8]) / 3.0;
+        assert!((mean(&orbital(&s)) - PPM / 3.0).abs() < 0.02, "{:?}", s.tensors);
+        // And the contact with 1/π at the nucleus, less what Gaussian functions lack at the cusp.
+        let contact = -PPM * G * G * 1.5 / (24.0 * BOLTZMANN * 298.15) * 8.0 / 3.0;
+        let spin = mean(s.spin.as_ref().unwrap().0[0].as_flattened());
+        assert!((0.93..1.0).contains(&(spin / contact)), "{spin} {contact}");
         let s =
             of(Route::at(Accuracy::Spectroscopic), &request("rhf", "cc-pvqz", (0, 1), "true", "He 0 0 1\n")).unwrap().0;
         assert!((s.isotropic()[0] - 59.90).abs() < 0.05, "{:?}", s.tensors);
     }
 
     /// The hydrogen atoms of a methyl group make one signal of three, equivalent carbon atoms one of two; shifts are counted
-    /// from the references given.
+    /// from the references given, else from those of the basis set.
     #[test]
     fn equivalent_nuclei_make_one_signal() {
         let nmr = "{ reference_ppm = { H = 32.0 } }";
@@ -331,9 +466,9 @@ mod tests {
         for x in &s.signals {
             let mean = x.atoms.iter().map(|&a| isotropic[a]).sum::<f64>() / x.atoms.len() as f64;
             assert!((x.shielding - mean).abs() < 1e-10);
-            let shift = (x.element == "H").then(|| (32.0 - mean) / (1.0 - 32e-6));
-            assert_eq!(x.shift.is_some(), shift.is_some());
-            assert!((x.shift.unwrap_or(0.0) - shift.unwrap_or(0.0)).abs() < 1e-10);
+            let given = x.element == "H";
+            assert_eq!(x.reference == Some("given"), given);
+            assert!(!given || (x.shift.unwrap() - (32.0 - mean) / (1.0 - 32e-6)).abs() < 1e-10);
         }
         let ethene =
             "C 0 0 0.667\nC 0 0 -0.667\nH 0 0.923 1.238\nH 0 -0.923 1.238\nH 0 0.923 -1.238\nH 0 -0.923 -1.238\n";

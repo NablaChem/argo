@@ -17,7 +17,7 @@ use crate::planner::{Edge, Estimate, Kind, PlanCtx, RunCtx, Shape, Value};
 const SCREEN: f64 = 100.0;
 
 /// Seconds per unit of screened pair work for the density in Hermite Gaussians.
-const SECONDS_PER_PAIR: f64 = 6e-7;
+pub(super) const SECONDS_PER_PAIR: f64 = 6e-7;
 
 /// Potential of the nuclei and the electrons at `points` (bohr), in hartree/e.
 pub fn potential(
@@ -48,10 +48,12 @@ pub fn potential(
     Ok(nuclear.iter().zip(electrons).map(|(n, [e])| n - e).collect())
 }
 
+/// Of every element of a symmetric tensor, its place in xx, xy, xz, yy, yz, zz.
+pub(super) const PLACE: [[usize; 3]; 3] = [[0, 1, 2], [1, 3, 4], [2, 4, 5]];
+
 /// ∂²V/∂r_i∂r_j of the other nuclei and of the electrons at every nucleus, without its trace (which is that of the
 /// density there).
 pub fn field_gradients(m: &Molecule, basis: &Basis, d: &Mat<f64>, threshold: f64) -> Vec<[[f64; 3]; 3]> {
-    const PLACE: [[usize; 3]; 3] = [[0, 1, 2], [1, 3, 4], [2, 4, 5]];
     let z = m.charges();
     let electrons = Coulomb::new(basis).at_points::<6>(d, &m.coords_bohr, threshold);
     let at = |(a, e): (usize, &[f64; 6])| {

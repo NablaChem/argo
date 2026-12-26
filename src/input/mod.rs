@@ -88,7 +88,7 @@ impl Request {
             given.push((Kind::Light, Value::Light(self.light.clone())));
         }
         if self.targets().contains(&Kind::NmrShieldings) {
-            given.push((Kind::NmrStandards, Value::NmrStandards(self.standards.clone())));
+            given.push((Kind::NmrStandards, Value::NmrStandards(self.standards.with_table(&self.basis))));
         }
         given.extend(self.excited.map(|w| (Kind::StatesWanted, Value::StatesWanted(w))));
         Ok(given)
@@ -261,9 +261,8 @@ fn request(root: &toml::Node, input: syntax::Input, r: &mut Reading) -> Option<R
     properties.insert(0, &PROPERTIES[0]);
     let (method, geometry) = (input.method.0?.0, geometry.map_or(Some(None), |g| g.map(Some))?);
     let molecule = molecule.with_method(method).expect("the method is known");
-    let magnetic = |p: &&&Property| matches!(p.target, Some(Kind::OpticalRotation | Kind::NmrShieldings));
     if molecule.reference == Reference::RestrictedOpen
-        && let Some(name) = properties.iter().find(magnetic).map(|p| p.name)
+        && let Some(name) = properties.iter().find(|p| p.target == Some(Kind::OpticalRotation)).map(|p| p.name)
     {
         let toml::Value::Table(t) = &root.value else { unreachable!("the root is a table") };
         let node = t.get("properties").expect("it was read");

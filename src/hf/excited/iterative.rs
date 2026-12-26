@@ -50,8 +50,7 @@ impl<'a> Space<'a> {
     pub fn of(r: &'a ScfResult) -> Space<'a> {
         let channels = r.channels();
         let (mut parts, mut gaps) = (Vec::new(), Vec::new());
-        for (s, &(c, no)) in channels.iter().enumerate() {
-            let e = if s == 0 { &r.mo_energy } else { &r.beta.as_ref().expect("β orbitals").0 };
+        for (&(c, no), e) in channels.iter().zip(&r.channel_energies()) {
             parts.push((gaps.len(), c.ncols() - no, no));
             gaps.extend((0..no).flat_map(|i| e[no..].iter().map(move |a| a - e[i])));
         }

@@ -104,14 +104,14 @@ value!(Range, "[from, to, step], positive numbers (nm)", |node, _| {
 
 /// Shieldings (ppm) by element.
 #[derive(Clone, Debug, Default)]
-pub struct ReferenceShieldings(pub crate::prop::Standards);
+pub struct ReferenceShieldings(pub Vec<(String, f64)>);
 
 impl<C> Field<C> for ReferenceShieldings {
     fn read(node: &Node, key: &str, _: &C, r: &mut Reading) -> Option<Self> {
         let Value::Table(table) = &node.value else {
             return r.wrong_type(node, key, &<Self as Field<C>>::expects());
         };
-        let mut out = crate::prop::Standards::default();
+        let mut out: Vec<(String, f64)> = Vec::new();
         let before = r.problems.0.len();
         for e in &table.entries {
             let key = join(key, &e.key);
@@ -119,8 +119,8 @@ impl<C> Field<C> for ReferenceShieldings {
                 (None, _) => r.problems.add(e.at, &key, format!("unknown element '{}'", e.key)),
                 (_, None) => r.problems.add(e.node.at, &key, format!("expected a number, not {}", e.node.value.name())),
                 (_, Some(Err(message))) => r.problems.add(e.node.at, &key, message),
-                _ if out.of(&e.key).is_some() => r.problems.add(e.at, &key, "given twice"),
-                (_, Some(Ok(x))) => out.0.push((e.key.clone(), x)),
+                _ if out.iter().any(|x| x.0.eq_ignore_ascii_case(&e.key)) => r.problems.add(e.at, &key, "given twice"),
+                (_, Some(Ok(x))) => out.push((e.key.clone(), x)),
             }
         }
         (r.problems.0.len() == before).then_some(ReferenceShieldings(out))
@@ -443,7 +443,8 @@ impl<C> Field<C> for Requested {
                             (Some(p), Value::Boolean(true)) => found.extend(available(p, &f.node, &key, r)),
                             (Some(p), Value::Table(_)) if p.target == Some(Kind::NmrShieldings) => {
                                 if let Some(s) = <Shieldings as Field<Nothing>>::read(&f.node, &key, &Nothing, r) {
-                                    standards = s.reference_ppm.0;
+                                    standards.given = s.reference_ppm.0;
+                                    standards.temperature = s.temperature.0;
                                     found.push(p);
                                 }
                             }

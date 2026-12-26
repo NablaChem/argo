@@ -150,9 +150,11 @@ All wavelengths come from one calculation; more of them cost little. Use a basis
 
 ## NMR shifts
 
-`nmr.shieldings = true` under `[properties]` gives the shielding tensors of all nuclei, for Hartree-Fock over London
-orbitals: they do not depend on where the molecule is. Shifts are differences from a reference compound. Calculate it once
-with the same method and basis, tetramethylsilane for H and C, and give its shieldings:
+`nmr.shieldings = true` under `[properties]` gives the shielding tensors of all nuclei, for Hartree-Fock (RHF, UHF and
+ROHF) over London orbitals: they do not depend on where the molecule is. Shifts are differences from a reference compound,
+calculated in the same basis set. For its own basis sets argo has those of tetramethylsilane (H, C, Si), nitromethane (N),
+water (O), trichlorofluoromethane (F) and phosphoric acid (P), each as a single molecule in vacuum
+(`data/nmr-references.txt`). For other elements and basis sets it reports the shielding alone, unless you give a reference:
 
 ```toml
 [properties]
@@ -161,7 +163,12 @@ nmr.shieldings = { reference_ppm = { H = 32.0, C = 195.0 } }   # numbers of your
 
 The summary lists the signals: which atoms they come from, their shielding and shift, and their intensity, which is the
 number of nuclei. The three H of a methyl group count as one signal. Couplings, which split signals further, are not
-available yet; neither is the part of unpaired electrons in open shells.
+available yet.
+
+Unpaired electrons shift signals by hundreds of ppm and more, depending on the `temperature` (298.15 K by default). That
+part is included, and also written on its own. It needs the spin density at the nuclei, for which Hartree-Fock is rough:
+UHF tends to exaggerate it, and ROHF lacks spin polarization, so the two differ for open shells. For closed shells RHF, UHF
+and ROHF give the same shifts.
 
 ## The plan
 

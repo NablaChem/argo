@@ -256,6 +256,30 @@ impl ScfResult {
         }
     }
 
+    /// Orbital energies of every channel. ROHF orbitals have none of a single spin: the diagonal of its Fock matrix.
+    pub fn channel_energies(&self) -> Vec<Vec<f64>> {
+        match (self.reference, &self.beta, &self.focks) {
+            (Reference::RestrictedOpen, _, Some(f)) => {
+                let c = &self.mo_coeff;
+                let of = |f: &Mat<f64>| {
+                    let fc = f * c;
+                    (0..c.ncols()).map(|p| c.col(p).transpose() * fc.col(p)).collect()
+                };
+                f.iter().map(of).collect()
+            }
+            (_, Some((e, _)), _) => vec![self.mo_energy.clone(), e.clone()],
+            _ => vec![self.mo_energy.clone()],
+        }
+    }
+
+    /// The difference of the densities of α and β electrons.
+    pub(crate) fn spin_density(&self) -> Mat<f64> {
+        match &self.densities()[..] {
+            [a, b] => a - b,
+            _ => Mat::zeros(self.mo_coeff.nrows(), self.mo_coeff.nrows()),
+        }
+    }
+
     /// The density of every channel: the total one of a closed shell or those of both spins.
     fn densities(&self) -> Vec<Mat<f64>> {
         let channels = self.channels();

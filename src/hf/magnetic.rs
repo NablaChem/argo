@@ -13,6 +13,9 @@
 //!
 //!   b_ai = (F^k + K[C_o S^k_oo C_oᵀ])_ai − S^k_ai ε_i.
 //!
+//! ROHF orbitals do not diagonalize the Fock matrices F of the spins, so there −S^k_ai ε_i is (F Y − Yᵀ F)_ai, with Y the
+//! change i Y of the orbitals that keeps them orthonormal and only takes from those of higher occupation.
+//!
 //! | edge                | integrals                         | energy model   |
 //! |---------------------|-----------------------------------|----------------|
 //! | `hf.magnetic.exact` | (Ω|λσ), in one pass               | exact          |
@@ -104,6 +107,25 @@ impl Overlaps {
     }
 }
 
+/// F Y − Yᵀ F over the orbitals of ROHF, for the Fock matrices of both spins and the derivative `s` of the overlap:
+/// Y − Yᵀ = −S, with no part of an orbital in those of higher occupation.
+fn orthonormal_changes(r: &ScfResult, s: &Mat<f64>) -> [Mat<f64>; 2] {
+    let c = &r.mo_coeff;
+    let over = |m: &Mat<f64>| mul(c.transpose(), mul(m.as_ref(), c.as_ref()).as_ref());
+    let s = over(s);
+    let level = |p: usize| usize::from(p >= r.nbeta) + usize::from(p >= r.nalpha);
+    let y = Mat::from_fn(s.nrows(), s.ncols(), |p, q| match level(p).cmp(&level(q)) {
+        std::cmp::Ordering::Greater => 0.0,
+        std::cmp::Ordering::Equal => -0.5 * s[(p, q)],
+        std::cmp::Ordering::Less => -s[(p, q)],
+    });
+    let focks = r.focks.as_ref().expect("Fock matrices of an open shell");
+    [0, 1].map(|spin| {
+        let fy = mul(over(&focks[spin]).as_ref(), y.as_ref());
+        &fy - fy.transpose()
+    })
+}
+
 /// b from `two`, the two-electron part of each channel between empty and occupied orbitals.
 fn finish(
     (mol, basis, r): (&Molecule, &Basis, &ScfResult),
@@ -112,13 +134,22 @@ fn finish(
     mut two: Vec<[Mat<f64>; 3]>,
 ) -> MagneticField {
     let h = london::hcore(mol, basis, origin);
+    // Of ROHF: per direction F Y − Yᵀ F of both spins.
+    let kept: Option<Vec<[Mat<f64>; 2]>> = (r.reference == Reference::RestrictedOpen)
+        .then(|| overlaps.s.iter().map(|s| orthonormal_changes(r, s)).collect());
+    let energies = r.channel_energies();
     for (c, (ch, two)) in r.channels().into_iter().zip(&mut two).enumerate() {
         let (cv, co) = split(ch);
-        let e = if c == 0 { &r.mo_energy } else { &r.beta.as_ref().expect("β orbitals").0 };
+        let e = &energies[c];
         for (k, b) in two.iter_mut().enumerate() {
             let of = |m: &Mat<f64>| mul(cv.transpose(), mul(m.as_ref(), co).as_ref());
             let (h, s) = (of(&h[k]), of(&overlaps.s[k]));
-            *b = Mat::from_fn(b.nrows(), b.ncols(), |a, i| b[(a, i)] + h[(a, i)] - s[(a, i)] * e[i]);
+            let no = co.ncols();
+            let orthonormal = |a: usize, i: usize| match &kept {
+                Some(m) => m[k][c][(no + a, i)],
+                None => -s[(a, i)] * e[i],
+            };
+            *b = Mat::from_fn(b.nrows(), b.ncols(), |a, i| b[(a, i)] + h[(a, i)] + orthonormal(a, i));
         }
     }
     MagneticField { origin, overlap: overlaps.s, right: two, model: r.model }
@@ -263,8 +294,7 @@ impl Sizes {
         else {
             return None;
         };
-        // (Of ROHF there is no TD-HF.)
-        if *model != wanted || *reference == Reference::RestrictedOpen {
+        if *model != wanted {
             return None;
         }
         Some(Sizes {

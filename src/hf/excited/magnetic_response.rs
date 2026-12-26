@@ -13,6 +13,11 @@
 //! | `hf.resp.magnetic.df`       | those of `hf.exc.df`       | one space for all directions |
 //! | `hf.resp.magnetic.jk`       | those of `hf.exc.jk`       | one space for all directions |
 //!
+//! ROHF has one set of orbitals for both spins: a rotation between two of them, of different occupation, is an unknown of
+//! its own and an excitation of either spin or of both. With T from these unknowns to the excitations of the spins,
+//! the equations are Tᵀ (…) T, and the orbital energy differences become the commutators of the rotation with the Fock matrix
+//! of each spin, which the orbitals do not diagonalize.
+//!
 //! A product takes one exchange matrix per channel, of the antisymmetric density. The space is extended by the residuals
 //! divided by a model of A without Coulomb integrals (`model.rs`).
 
@@ -23,7 +28,7 @@ use super::iterative::{self, Space};
 use super::{Method, Spin, davidson, dense, model};
 use crate::hf::magnetic::MagneticField;
 use crate::hf::{ScfResult, jk_df};
-use crate::input::Molecule;
+use crate::input::{Molecule, Reference};
 use crate::integrals::Basis;
 use crate::papers::{Paper, used};
 use crate::planner::{Edge, Eri, Estimate, Kind, Model, PlanCtx, RunCtx, Shape, Value};
@@ -67,6 +72,129 @@ pub(super) fn shape(excitations: f64, model: Model) -> Shape {
 const UNSTABLE: &str = "the response to a magnetic field is not defined here: the Hartree-Fock solution is unstable, \
                         complex orbitals have a lower energy";
 
+/// The unknowns of the equations: the excitations of every channel, or for ROHF the rotations of its orbitals.
+struct Unknowns<'a> {
+    space: &'a Space<'a>,
+    shared: Option<Shared>,
+}
+
+/// Of ROHF.
+struct Shared {
+    /// (p, q), p of lower occupation.
+    pairs: Vec<(usize, usize)>,
+    /// Per pair: its excitations in the space.
+    places: Vec<Vec<usize>>,
+    /// Fock matrices of the spins over the orbitals.
+    focks: [Mat<f64>; 2],
+}
+
+impl<'a> Unknowns<'a> {
+    fn new(r: &ScfResult, space: &'a Space<'a>) -> Unknowns<'a> {
+        let shared = (r.reference == Reference::RestrictedOpen).then(|| {
+            let c = &r.mo_coeff;
+            let place = |s: usize, p: usize, q: usize| {
+                let (start, nv, no) = space.parts[s];
+                (p >= no && q < no).then(|| start + nv * q + p - no)
+            };
+            let all = (0..r.nalpha).flat_map(|q| (r.nbeta..c.ncols()).map(move |p| (p, q)));
+            let (pairs, places) = all
+                .map(|(p, q)| ((p, q), [0, 1].into_iter().filter_map(|s| place(s, p, q)).collect::<Vec<_>>()))
+                .filter(|x| !x.1.is_empty())
+                .unzip();
+            let focks = r.focks.as_ref().expect("Fock matrices of an open shell");
+            Shared { pairs, places, focks: [0, 1].map(|s| c.transpose() * (&focks[s] * c)) }
+        });
+        Unknowns { space, shared }
+    }
+
+    /// T x.
+    fn excitations(&self, x: &Mat<f64>) -> Mat<f64> {
+        let Some(shared) = &self.shared else { return x.clone() };
+        let mut out = Mat::zeros(self.space.gaps.len(), x.ncols());
+        for k in 0..x.ncols() {
+            for (row, places) in shared.places.iter().enumerate() {
+                places.iter().for_each(|&i| out[(i, k)] = x[(row, k)]);
+            }
+        }
+        out
+    }
+
+    /// Tᵀ x.
+    fn rotations(&self, x: Mat<f64>) -> Mat<f64> {
+        let Some(shared) = &self.shared else { return x };
+        let sum = |row: usize, k: usize| shared.places[row].iter().map(|&i| x[(i, k)]).sum();
+        Mat::from_fn(shared.pairs.len(), x.ncols(), sum)
+    }
+
+    /// Adds the part of the Fock matrices at fixed density, for `x` over the unknowns, to `out` over the excitations.
+    fn add_one_electron(&self, x: &Mat<f64>, out: &mut Mat<f64>) {
+        let Some(shared) = &self.shared else {
+            for k in 0..x.ncols() {
+                let of = x.col_as_slice(k).iter().zip(&self.space.gaps);
+                out.col_as_slice_mut(k).iter_mut().zip(of).for_each(|(o, (x, gap))| *o += gap * x);
+            }
+            return;
+        };
+        let n = shared.focks[0].nrows();
+        for k in 0..x.ncols() {
+            // [F, U] of the symmetric U.
+            let mut u = Mat::<f64>::zeros(n, n);
+            for (&(p, q), x) in shared.pairs.iter().zip(x.col_as_slice(k)) {
+                u[(p, q)] = *x;
+                u[(q, p)] = *x;
+            }
+            for (s, f) in shared.focks.iter().enumerate() {
+                let (_, nv, no) = self.space.parts[s];
+                let fu = f * &u;
+                let commutator = &fu - fu.transpose();
+                let mut to = self.space.part_mut(out, k, s);
+                to += commutator.submatrix(no, 0, nv, no);
+            }
+        }
+    }
+
+    /// The whole matrix of the equations of ROHF from A − B of the spins.
+    fn whole(&self, shared: &Shared, mut minus: Mat<f64>) -> Mat<f64> {
+        for (i, gap) in self.space.gaps.iter().enumerate() {
+            minus[(i, i)] -= gap;
+        }
+        // Per column (p, q): [F, U] of U = E_pq + E_qp, whose elements are in the rows and columns p and q.
+        let m = shared.pairs.len();
+        let mut out = Mat::<f64>::zeros(m, m);
+        for (col, (&(p, q), from)) in shared.pairs.iter().zip(&shared.places).enumerate() {
+            for (row, (&(a, i), to)) in shared.pairs.iter().zip(&shared.places).enumerate() {
+                let two: f64 = to.iter().flat_map(|&x| from.iter().map(move |&y| (x, y))).map(|at| minus[at]).sum();
+                let mut one = 0.0;
+                if [a, i].iter().any(|x| *x == p || *x == q) {
+                    for (s, f) in shared.focks.iter().enumerate() {
+                        let no = self.space.parts[s].2;
+                        if a >= no && i < no {
+                            let of = |x: usize, y: usize, v: f64| if x == y { v } else { 0.0 };
+                            one +=
+                                of(i, q, f[(a, p)]) + of(i, p, f[(a, q)]) - of(a, p, f[(q, i)]) - of(a, q, f[(p, i)]);
+                        }
+                    }
+                }
+                out[(row, col)] = one + two;
+            }
+        }
+        out
+    }
+
+    /// Divides the residual `r` by about the matrix of the equations.
+    fn corrected(&self, r: &[f64], model: Option<&model::Solved>) -> Vec<f64> {
+        let gaps = &self.space.gaps;
+        match (&self.shared, model) {
+            (None, Some(model)) => model.divide(r, gaps, 0.0),
+            (Some(shared), _) => {
+                let gap = |places: &Vec<usize>| places.iter().map(|&i| gaps[i]).sum::<f64>();
+                r.iter().zip(&shared.places).map(|(r, places)| r / gap(places).max(1e-1)).collect()
+            }
+            _ => unreachable!("channels of their own have a model"),
+        }
+    }
+}
+
 /// b: a column per direction.
 fn right(space: &Space, field: &MagneticField) -> Mat<f64> {
     let mut b = Mat::zeros(space.gaps.len(), 3);
@@ -94,15 +222,19 @@ fn search(
 ) -> Result<MagneticResponse, String> {
     let start = std::time::Instant::now();
     let space = Space::of(scf);
-    let b = right(&space, field);
+    let unknowns = Unknowns::new(scf, &space);
+    let b = unknowns.rotations(right(&space, field));
     let m = b.nrows();
     let size = |x: &Mat<f64>, k: usize| x.col(k).norm_l2();
     let largest = (0..3).map(|k| size(&b, k)).fold(0.0, f64::max);
     // (Atoms, and molecules without excitations, have no response.)
     if largest < 1e-12 {
-        return Ok(MagneticResponse { u: Mat::zeros(m, 3), model: scf.model });
+        return Ok(MagneticResponse { u: Mat::zeros(space.gaps.len(), 3), model: scf.model });
     }
-    let model = model::Model::new(mol, basis, &space)?.solve(Spin::Triplet);
+    let model = match unknowns.shared {
+        None => Some(model::Model::new(mol, basis, &space)?.solve(Spin::Triplet)),
+        Some(_) => None,
+    };
     let tolerance = davidson::residual(ctx.accuracy()) * largest;
     let (mut v, mut h) = (Mat::<f64>::zeros(m, 0), Mat::<f64>::zeros(m, 0));
     let (mut u, mut residual) = (Mat::<f64>::zeros(m, 3), b.clone());
@@ -114,21 +246,19 @@ fn search(
                 v.ncols(),
                 start.elapsed().as_secs_f64()
             ));
-            return Ok(MagneticResponse { u, model: scf.model });
+            return Ok(MagneticResponse { u: unknowns.excitations(&u), model: scf.model });
         }
         let mut new = Mat::<f64>::zeros(m, open.len());
         for (c, &k) in open.iter().enumerate() {
-            new.col_as_slice_mut(c).copy_from_slice(&model.divide(residual.col_as_slice(k), &space.gaps, 0.0));
+            new.col_as_slice_mut(c).copy_from_slice(&unknowns.corrected(residual.col_as_slice(k), model.as_ref()));
         }
         let new = davidson::orthonormal(&v, new);
         if new.ncols() == 0 {
             break;
         }
-        let mut made = products(ctx, &space, &new)?;
-        for k in 0..new.ncols() {
-            let of = new.col_as_slice(k).iter().zip(&space.gaps);
-            made.col_as_slice_mut(k).iter_mut().zip(of).for_each(|(o, (x, gap))| *o += gap * x);
-        }
+        let mut made = products(ctx, &space, &unknowns.excitations(&new))?;
+        unknowns.add_one_electron(&new, &mut made);
+        let made = unknowns.rotations(made);
         davidson::append(&mut v, &new);
         davidson::append(&mut h, &made);
         let inside = v.transpose() * &h;
@@ -175,14 +305,22 @@ impl Edge for Dense {
     fn run(&self, inputs: &[&Value], ctx: &mut RunCtx) -> Result<Value, String> {
         let [Value::MagneticField(field), _, basis, Value::Scf(r), eri @ ..] = inputs else { unreachable!() };
         used(&[Paper::Ditchfield1974]);
-        let b = right(&Space::of(r), field);
+        let space = Space::of(r);
+        let b = right(&space, field);
         let u = if b.nrows() == 0 {
             b
         } else {
             let ints = dense::integrals(ctx, basis.basis(), r, eri)?;
             let (_, minus) = dense::matrices(r, &ints, Spin::Triplet);
             drop(ints);
-            solve(&minus, &b)?
+            let unknowns = Unknowns::new(r, &space);
+            match &unknowns.shared {
+                None => solve(&minus, &b)?,
+                Some(shared) => {
+                    let u = solve(&unknowns.whole(shared, minus), &unknowns.rotations(b))?;
+                    unknowns.excitations(&u)
+                }
+            }
         };
         Ok(Value::MagneticResponse(Box::new(MagneticResponse { u, model: r.model })))
     }

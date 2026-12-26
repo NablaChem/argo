@@ -77,6 +77,15 @@ fn lookup(name: &str) -> Result<(&'static str, bool), String> {
     Ok((text, pure))
 }
 
+/// The one name of a basis set argo has, whatever its case or alias, with [`CARTESIAN`] where that changes its functions.
+pub fn canonical_name(name: &str) -> Option<String> {
+    let (text, pure) = lookup(name).ok()?;
+    let name = DATA.iter().find(|(_, t)| std::ptr::eq(*t, text))?.0;
+    let beyond_p = |l: &str| ["D", "F", "G", "H", "I"].contains(&l.split_whitespace().nth(1).unwrap_or(""));
+    let cartesian = !pure && text.lines().any(beyond_p);
+    Some(format!("{name}{}", if cartesian { CARTESIAN } else { "" }))
+}
+
 /// Whether there is a basis set of this name, or a valid file.
 pub fn check_name(name: &str) -> Result<(), String> {
     lookup(name).map(|_| ())

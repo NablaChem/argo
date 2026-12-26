@@ -94,13 +94,18 @@ impl Report {
                 let signal = |x: &Signal| {
                     json!({
                         "element": x.element, "atoms": x.atoms, "intensity": x.atoms.len(),
-                        "shielding": x.shielding, "shift": x.shift,
+                        "shielding": x.shielding, "shift": x.shift, "reference": x.reference,
                     })
                 };
                 self.set("properties.nmr.shieldings.signals", s.signals.iter().map(signal).collect::<Vec<_>>());
                 self.array("nmr_shieldings", vec![n], Data::F64(s.isotropic()));
                 let tensors = s.tensors.as_flattened().as_flattened().to_vec();
                 self.array("nmr_shielding_tensors", vec![n, 3, 3], Data::F64(tensors));
+                if let Some((spin, temperature)) = &s.spin {
+                    self.set("properties.nmr.shieldings.temperature", *temperature);
+                    let spin = spin.as_flattened().as_flattened().to_vec();
+                    self.array("nmr_spin_shielding_tensors", vec![n, 3, 3], Data::F64(spin));
+                }
             }
             (_, Property::Polarizability(a)) => {
                 self.set("properties.polarizability.static.value", a.to_vec());

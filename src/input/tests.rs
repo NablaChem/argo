@@ -474,12 +474,20 @@ fn reference_shieldings_of_the_nmr_shifts() {
     let of = |line: &str| parse(&text(line)).unwrap();
     for line in ["nmr = true", "nmr.shieldings = true"] {
         let r = of(line);
-        assert!(names(&r).contains(&"nmr") && r.standards.0.is_empty(), "{line}");
+        assert!(
+            names(&r).contains(&"nmr") && r.standards.given.is_empty() && r.standards.temperature == 298.15,
+            "{line}"
+        );
     }
     let r = of("nmr.shieldings = { reference_ppm = { H = 32.1, c = 195 } }");
     assert_eq!(r.standards.of("H"), Some(32.1));
     assert_eq!(r.standards.of("C"), Some(195.0));
     assert_eq!(r.standards.of("O"), None);
+    assert_eq!(of("nmr.shieldings = { temperature = 310 }").standards.temperature, 310.0);
+    // Those of the basis set take the place of what is not given.
+    let all = r.standards.with_table("cc-pvdz");
+    assert_eq!(all.of("H"), Some(32.1));
+    assert!(all.of("O").is_some() && r.standards.with_table("mine.nw").of("O").is_none());
     for (line, message) in [
         ("nmr.shieldings = { reference_ppm = { Xx = 1 } }", "unknown element"),
         ("nmr.shieldings = { reference_ppm = { H = 1, h = 2 } }", "given twice"),
@@ -497,5 +505,5 @@ fn reference_shieldings_of_the_nmr_shifts() {
             .replace("[molecule]\n", "[molecule]\ncharge = 1\n")
     };
     assert!(parse(&open("uhf")).is_ok());
-    assert!(problem(&open("rohf")).contains("use method \"uhf\""));
+    assert!(parse(&open("rohf")).is_ok());
 }

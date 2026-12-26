@@ -1,0 +1,15 @@
+method = "rohf"
+basis = "6-31g*:cart"
+accuracy = "spectroscopic"
+
+[properties]
+nmr.shieldings = true
+
+[molecule]
+charge = 0
+multiplicity = 3
+xyz = """
+C   0.100000   0.050000   0.030000
+H   0.700000  -0.550000  -0.650000
+H  -0.900000   0.400000  -0.250000
+"""
