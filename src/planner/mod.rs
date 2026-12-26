@@ -311,12 +311,27 @@ pub enum Eri {
     DfGrid(Box<crate::integrals::eri_grid::DfGrid>),
 }
 
+/// The antisymmetric matrix U Wᵀ − W Uᵀ, in place of a density: it has no J, and an antisymmetric K.
+pub struct Antisymmetric {
+    pub u: Mat<f64>,
+    pub w: Mat<f64>,
+}
+
+impl Antisymmetric {
+    pub fn matrix(&self) -> Mat<f64> {
+        let uw = &self.u * self.w.transpose();
+        &uw - uw.transpose()
+    }
+}
+
 /// A piece of information.
 pub enum Value {
     Molecule(Molecule),
     Basis(Basis),
     Mat(Mat<f64>),
     Eri(Eri),
+    /// Taken by the J/K builds as a density, and by nothing else.
+    Antisymmetric(Antisymmetric),
     /// First densities of an SCF, from solutions at other geometries.
     Guess(crate::hf::Guess),
     Jk {
@@ -463,6 +478,10 @@ impl Value {
                 disk_values: t.disk.as_ref().map_or(0, |d| d.len()),
                 ..crate::integrals::eri_df_shape(t.nbf, t.naux, t.pairs.len(), 0.0, 0.0)
             }),
+            Value::Antisymmetric(a) => {
+                let (nbf, rank) = (a.u.nrows(), 2 * a.u.ncols());
+                Shape::Density { nbf, nocc: rank, rank, scf_iterations: 1 }
+            }
             Value::Guess(g) => Shape::Density {
                 nbf: g.densities[0].nrows(),
                 nocc: g.nocc,
@@ -537,7 +556,7 @@ impl Value {
             Value::Basis(_) => "Basis",
             Value::Mat(_) => "Mat",
             Value::Eri(_) => "Eri",
-            Value::Guess(_) => "Density",
+            Value::Antisymmetric(_) | Value::Guess(_) => "Density",
             Value::Jk { .. } => "Jk",
             Value::Scf(_) => "Scf",
             Value::Gradient { .. } => "Gradient",

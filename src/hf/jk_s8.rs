@@ -53,7 +53,10 @@ impl Edge for S8Packed {
 
     fn run(&self, inputs: &[&Value], _: &mut RunCtx) -> Result<Value, String> {
         let [Value::Eri(Eri::S8Packed(eri)), d] = inputs else { unreachable!() };
-        let (j, k) = jk_s8_all(eri, d.mat());
+        let (j, k) = match d {
+            Value::Antisymmetric(a) => k_s8_antisymmetric(eri, &a.matrix()),
+            d => jk_s8_all(eri, d.mat()),
+        };
         Ok(Value::Jk { j, k })
     }
 }
@@ -61,8 +64,22 @@ impl Edge for S8Packed {
 /// J and K on the cores of the pool the caller runs on.
 pub fn jk_s8_all(eri: &[f64], d: &Mat<f64>) -> (Mat<f64>, Mat<f64>) {
     let n = d.nrows();
+    let (jt, kt) = halves(eri, d);
+    (sym_from_accumulator(&jt, n), sym_from_accumulator(&kt, n))
+}
+
+/// K of an antisymmetric matrix in place of a density, and J = 0. The kernel takes columns of D for rows: the sign.
+pub fn k_s8_antisymmetric(eri: &[f64], d: &Mat<f64>) -> (Mat<f64>, Mat<f64>) {
+    let n = d.nrows();
+    let (_, kt) = halves(eri, d);
+    (Mat::zeros(n, n), Mat::from_fn(n, n, |i, j| kt[j * n + i] - kt[i * n + j]))
+}
+
+/// The buffers Jt and Kt.
+fn halves(eri: &[f64], d: &Mat<f64>) -> (Vec<f64>, Vec<f64>) {
+    let n = d.nrows();
     // Rows i on all cores, the longest first, each core adding into J and K of its own.
-    let (jt, kt) = crate::par::accumulate(
+    crate::par::accumulate(
         n,
         || (vec![0.0; n * n], vec![0.0; n * n]),
         |(jt, kt), x| jk_s8_row(n - 1 - x, eri, d, jt, kt),
@@ -70,8 +87,7 @@ pub fn jk_s8_all(eri: &[f64], d: &Mat<f64>) -> (Mat<f64>, Mat<f64>) {
             crate::par::add_into(ja, &jb);
             crate::par::add_into(ka, &kb);
         },
-    );
-    (sym_from_accumulator(&jt, n), sym_from_accumulator(&kt, n))
+    )
 }
 
 const W: usize = 4;

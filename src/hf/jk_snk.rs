@@ -86,6 +86,13 @@ impl Edge for JkSnk {
 
     fn run(&self, inputs: &[&Value], ctx: &mut RunCtx) -> Result<Value, String> {
         let [Value::Eri(Eri::DfGrid(t)), d] = inputs else { unreachable!() };
+        if let Value::Antisymmetric(a) = d {
+            let d = a.matrix();
+            let grid = t.k.grid(ctx.tolerance() >= COARSE_TOLERANCE);
+            // (K̃_μν has μ with the second index of D: it is half of Kᵀ.)
+            let k = corrected(&t.k, grid, &d, threshold(ctx.accuracy()) * share(&d));
+            return Ok(Value::Jk { j: Mat::zeros(d.nrows(), d.nrows()), k: (k.transpose() - &k) * Scale(0.5) });
+        }
         Ok(Value::Jk { j: coulomb(t, d.mat()), k: build(&t.k, d.mat(), ctx, threshold(ctx.accuracy())) })
     }
 }
@@ -289,10 +296,16 @@ pub(super) fn largest_of_shells(basis: &Basis, d: &Mat<f64>) -> Mat<f64> {
 
 /// K of a symmetric density on `grid`; shell pairs bounded by `threshold` on a batch are left out.
 pub fn exchange(t: &ExchangeGrid, grid: &Fitted, d: &Mat<f64>, threshold: f64) -> Mat<f64> {
+    let k = corrected(t, grid, d, threshold);
+    (&k + k.transpose()) * Scale(0.5)
+}
+
+/// K̃ with the correction Q of φ, before it gets the symmetry of D.
+fn corrected(t: &ExchangeGrid, grid: &Fitted, d: &Mat<f64>, threshold: f64) -> Mat<f64> {
     let k = one_sided(t, grid, d, threshold);
     let mut out = Mat::<f64>::zeros(k.nrows(), k.nrows());
     matmul(out.as_mut(), Accum::Replace, &grid.q, &k, 1.0, faer::get_global_parallelism());
-    (&out + out.transpose()) * Scale(0.5)
+    out
 }
 
 /// K̃ = Σ_g w φ Gᵀ, K before the correction Q of φ and before it is made symmetric.

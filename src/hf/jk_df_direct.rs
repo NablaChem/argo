@@ -15,7 +15,7 @@ use faer::{Accum, Mat, MatMut, MatRef, Par};
 
 use super::linalg::pivoted_cholesky;
 use crate::integrals::{DfDirect, EriWork, SECONDS_PER_FLOP, SECONDS_PER_WORK3};
-use crate::planner::{Accuracy, Edge, Eri, EriLayout, Estimate, Kind, PlanCtx, RunCtx, Shape, Value};
+use crate::planner::{Accuracy, Antisymmetric, Edge, Eri, EriLayout, Estimate, Kind, PlanCtx, RunCtx, Shape, Value};
 
 /// Share of every further core a build puts to use. This and the next two: measured on a Ryzen 5
 /// 3600 (water to tetraglycine, 1 to 10 threads).
@@ -74,7 +74,12 @@ impl Edge for JkDfDirect {
 
     fn run(&self, inputs: &[&Value], ctx: &mut RunCtx) -> Result<Value, String> {
         let [Value::Eri(Eri::DfDirect(t)), d] = inputs else { unreachable!() };
-        let (j, k) = jk_df_direct(t, d.mat(), ctx.memory_bytes());
+        let (j, k) = match d {
+            Value::Antisymmetric(a) => {
+                (Mat::zeros(t.basis.nbf, t.basis.nbf), k_antisymmetric(t, a, ctx.memory_bytes()))
+            }
+            d => jk_df_direct(t, d.mat(), ctx.memory_bytes()),
+        };
         Ok(Value::Jk { j, k })
     }
 }
@@ -143,4 +148,51 @@ pub fn jk_df_direct(t: &DfDirect, d: &Mat<f64>, memory: u64) -> (Mat<f64>, Mat<f
         |a, b| a.0 += &b.0,
     );
     (j, k)
+}
+
+/// K of U Wᵀ − W Uᵀ: Z − Zᵀ with Z = Σ_P X_P Y_Pᵀ, X = L⁻¹ T U and Y = L⁻¹ T W, both in at most half of `memory`.
+fn k_antisymmetric(t: &DfDirect, a: &Antisymmetric, memory: u64) -> Mat<f64> {
+    used(&[Paper::Weigend2002]);
+    let (n, na, r) = (t.basis.nbf, t.naux, a.u.ncols());
+    let par = faer::get_global_parallelism();
+    let cols = columns(na, n, 2 * r, memory).div_ceil(2);
+    let mut z = Mat::<f64>::zeros(n, n);
+    for c0 in (0..r).step_by(cols) {
+        let rk = cols.min(r - c0);
+        // U and W side by side: X_P, then Y_P.
+        let both = Mat::from_fn(n, 2 * rk, |i, k| if k < rk { a.u[(i, c0 + k)] } else { a.w[(i, c0 + k - rk)] });
+        let mut xt = vec![0.0; na * n * 2 * rk];
+        {
+            let ox = crate::par::Disjoint::new(&mut xt);
+            crate::par::for_each_with(
+                t.ap.len(),
+                || (EriWork::default(), Vec::new()),
+                |(w, block), p| {
+                    for (f, m) in t.ao_blocks(p, w, block).iter().enumerate() {
+                        // SAFETY: the block of this auxiliary function is this item's alone.
+                        let x = unsafe { ox.slice((t.astart[p] + f) * n * 2 * rk, n * 2 * rk) };
+                        let x = MatMut::from_column_major_slice_mut(x, n, 2 * rk);
+                        matmul(x, Accum::Replace, m, &both, 1.0, Par::Seq);
+                    }
+                },
+            );
+        }
+        let all = MatMut::from_row_major_slice_mut(&mut xt, na, n * 2 * rk);
+        solve_lower_triangular_in_place(t.l.as_ref(), all, par);
+        // Z in blocks of auxiliary functions, on all cores.
+        let block = |xt: &[f64], p: usize| {
+            let xy = MatRef::from_column_major_slice(&xt[p * n * 2 * rk..][..n * 2 * rk], n, 2 * rk);
+            (xy.subcols(0, rk).to_owned(), xy.subcols(rk, rk).to_owned())
+        };
+        z += crate::par::accumulate(
+            na,
+            || Mat::<f64>::zeros(n, n),
+            |z, p| {
+                let (x, y) = block(&xt, p);
+                matmul(z.as_mut(), Accum::Add, &x, y.transpose(), 1.0, Par::Seq);
+            },
+            |a, b| *a += &b,
+        );
+    }
+    &z - z.transpose()
 }

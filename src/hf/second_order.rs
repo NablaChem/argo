@@ -345,7 +345,12 @@ pub(super) fn potentials_of(
 /// Seminumerical J and K of a change of the density, on the fine or the coarse grid. The change is
 /// scaled to a largest element of one for the build, so that what screening leaves out is relative
 /// to it however small it is: the build is as linear as the Newton steps take it to be.
-fn change_on_grid(ctx: &mut RunCtx, d: &Mat<f64>, fine: bool, jk: &mut JkFn) -> Result<(Mat<f64>, Mat<f64>), String> {
+pub(super) fn change_on_grid(
+    ctx: &mut RunCtx,
+    d: &Mat<f64>,
+    fine: bool,
+    jk: &mut JkFn,
+) -> Result<(Mat<f64>, Mat<f64>), String> {
     let size = max_abs(d);
     if size == 0.0 {
         return Ok((d.clone(), d.clone()));

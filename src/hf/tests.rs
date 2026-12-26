@@ -560,3 +560,54 @@ fn atomic_density_needs_only_the_occupied_angular_momenta() {
     let all = super::guess_sad::atomic_density_up_to("O", "cc-pvtz", 3, true).unwrap();
     assert!(super::linalg::max_abs(&(&sp - &all)) < 1e-6);
 }
+
+/// K of an antisymmetric matrix, K_μν = Σ (μλ|νσ) D_λσ, by every J/K build but that from kept fitted integrals:
+/// exactly from exact integrals, else within the error of the approximation.
+#[test]
+fn every_jk_build_takes_antisymmetric_matrices() {
+    use crate::integrals::{Basis, Direct, eri_s8};
+    use crate::planner::Antisymmetric;
+    let request = crate::input::request_of("hf/cc-pvdz", "0 1", "O 0 0 0.12\nH 0 0.76 -0.47\nH 0.1 -0.75 -0.46\n");
+    let (mol, basis) = (&request.molecule, Basis::new(&request.molecule, "cc-pvdz").unwrap());
+    let n = basis.nbf;
+    let eri = eri_s8(&basis);
+    let g = |i: usize, j: usize, k: usize, l: usize| {
+        let (a, b) = (pair(i.max(j), i.min(j)), pair(k.max(l), k.min(l)));
+        eri[pair(a.max(b), a.min(b))]
+    };
+    let factor = |seed: usize| Mat::from_fn(n, 3, |i, k| ((i * (k + seed) + seed) as f64).sin() * 0.3);
+    let given = || Value::Antisymmetric(Antisymmetric { u: factor(2), w: factor(5) });
+    let Value::Antisymmetric(a) = given() else { unreachable!() };
+    let d = a.matrix();
+    let want = Mat::from_fn(n, n, |m, v| (0..n * n).map(|x| g(m, x / n, v, x % n) * d[(x / n, x % n)]).sum::<f64>());
+    let edges = crate::edges();
+    let mut seen = 0;
+    for edge in edges.iter().filter(|e| e.output() == Kind::Jk && e.id() != "hf.jk.df") {
+        // The integrals this build takes.
+        let steering = Steering { force: vec![edge.id().to_string()], forbid: vec![] };
+        let planner = Planner::new(&edges, Accuracy::Chemical, u64::MAX, &steering).unwrap();
+        let mut values = vec![
+            (Kind::Molecule, Value::Molecule(mol.clone())),
+            (Kind::Basis, Value::Basis(basis.clone())),
+            (Kind::AuxBasis, Value::Basis(Basis::new(mol, crate::integrals::JKFIT).unwrap())),
+        ];
+        values.push((Kind::Density, given()));
+        let shapes: Vec<_> = values.iter().map(|(k, v)| (*k, v.shape())).collect();
+        let plan = planner.solve(&shapes, &[Kind::Jk]).unwrap_or_else(|e| panic!("{}: {e}", edge.id()));
+        let Value::Jk { j, k } = planner.execute(&plan, values).unwrap().remove(0).1 else { panic!("no J and K") };
+        let exact = ["hf.jk.s8", "hf.jk.direct"].contains(&edge.id());
+        let error = (&k - &want).norm_max();
+        assert!(error < if exact { 1e-8 } else { 2e-3 }, "{}: {error:e} of {}", edge.id(), want.norm_max());
+        assert_eq!(j.norm_max(), 0.0, "{}", edge.id());
+        seen += 1;
+    }
+    assert!(seen >= 4);
+    // Several at once, of both symmetries.
+    let s = &factor(2) * factor(2).transpose();
+    use super::jk_direct::{Symmetry, jk_direct_mixed};
+    let direct = Direct::new(&basis);
+    let got = jk_direct_mixed(&direct, &[(&d, Symmetry::Odd), (&s, Symmetry::Even), (&d, Symmetry::Odd)], 1e-14);
+    let (j, k) = super::exact_jk(&basis, &s);
+    assert!((&got[0].1 - &want).norm_max() < 1e-10 && (&got[2].1 - &want).norm_max() < 1e-10);
+    assert!((&got[1].0 - &j).norm_max() < 1e-10 && (&got[1].1 - &k).norm_max() < 1e-10);
+}

@@ -24,8 +24,13 @@
 //! |-------------------|---------------------------------|------------------|------------|
 //! | `hf.exc.dense`    | exact, over orbitals            | the whole matrix | `dense.rs` |
 //! | `hf.exc.dense.df` | fitted, the kept ones of the SCF | the whole matrix | `dense.rs` |
+//! | `hf.exc.direct`   | exact, made again in every pass | products with trial vectors | `iterative.rs` |
+//! | `hf.exc.df`       | fitted, the kept ones of the SCF | products with trial vectors | `iterative.rs` |
+//! | `hf.exc.jk`       | those of any J/K build | products with trial vectors | `iterative.rs` |
 
+mod davidson;
 pub mod dense;
+pub mod iterative;
 mod moments;
 #[cfg(test)]
 mod tests;

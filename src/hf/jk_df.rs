@@ -65,6 +65,7 @@ impl Edge for JkDf {
 
     fn run(&self, inputs: &[&Value], ctx: &mut RunCtx) -> Result<Value, String> {
         let [Value::Eri(Eri::Df(t)), d] = inputs else { unreachable!() };
+        assert!(!matches!(d, Value::Antisymmetric(_)), "kept fitted integrals have a route of their own");
         let (j, k) = jk_df(t, d.mat(), ctx.tolerance() >= SINGLE_TOLERANCE)?;
         Ok(Value::Jk { j, k })
     }

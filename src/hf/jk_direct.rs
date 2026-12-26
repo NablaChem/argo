@@ -62,7 +62,11 @@ impl Edge for JkDirect {
 
     fn run(&self, inputs: &[&Value], ctx: &mut RunCtx) -> Result<Value, String> {
         let [Value::Eri(Eri::Direct(eri)), d] = inputs else { unreachable!() };
-        let (j, k) = jk_direct(eri, d.mat(), ctx.accuracy().integral_threshold());
+        let threshold = ctx.accuracy().integral_threshold();
+        let (j, k) = match d {
+            Value::Antisymmetric(a) => k_direct_antisymmetric(eri, &a.matrix(), threshold),
+            d => jk_direct(eri, d.mat(), threshold),
+        };
         Ok(Value::Jk { j, k })
     }
 }
@@ -72,10 +76,30 @@ pub fn jk_direct(eri: &Direct, d: &Mat<f64>, threshold: f64) -> (Mat<f64>, Mat<f
     jk_direct_many(eri, &[d], threshold).pop().unwrap()
 }
 
+/// K of an antisymmetric matrix in place of a density, and J = 0.
+fn k_direct_antisymmetric(eri: &Direct, d: &Mat<f64>, threshold: f64) -> (Mat<f64>, Mat<f64>) {
+    jk_direct_mixed(eri, &[(d, Symmetry::Odd)], threshold).pop().unwrap()
+}
+
+/// Whether D is Dᵀ or −Dᵀ.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Symmetry {
+    Even,
+    Odd,
+}
+
 /// J and K of several symmetric densities from one pass over the integrals: each integral is
 /// computed (or read from the cache) once and added into all of them. A quartet is skipped when
 /// it is negligible for every density.
 pub fn jk_direct_many(eri: &Direct, ds: &[&Mat<f64>], threshold: f64) -> Vec<(Mat<f64>, Mat<f64>)> {
+    let even: Vec<_> = ds.iter().map(|&d| (d, Symmetry::Even)).collect();
+    jk_direct_mixed(eri, &even, threshold)
+}
+
+/// The same with antisymmetric matrices among them, which have no J. Of the eight permutations of an integral, four go
+/// to the buffer of K, and the other four are its transpose, with the sign of the symmetry of D.
+pub fn jk_direct_mixed(eri: &Direct, given: &[(&Mat<f64>, Symmetry)], threshold: f64) -> Vec<(Mat<f64>, Mat<f64>)> {
+    let ds: Vec<&Mat<f64>> = given.iter().map(|g| g.0).collect();
     used(&[Paper::Almlof1982, Paper::HaserAhlrichs1989]);
     let n = eri.nbf();
     let nd = ds.len();
@@ -86,7 +110,7 @@ pub fn jk_direct_many(eri: &Direct, ds: &[&Mat<f64>], threshold: f64) -> Vec<(Ma
     for (s, &(s0, sn)) in shells.iter().enumerate() {
         for (t, &(t0, tn)) in shells.iter().enumerate() {
             let mut m: f64 = 0.0;
-            for d in ds {
+            for d in &ds {
                 for i in s0..s0 + sn {
                     for j in t0..t0 + tn {
                         m = m.max(d[(i, j)].abs());
@@ -189,6 +213,10 @@ pub fn jk_direct_many(eri: &Direct, ds: &[&Mat<f64>], threshold: f64) -> Vec<(Ma
     let at = |di: usize, a: usize, b: usize| if nd == 1 { a * n + b } else { (a * n + b) * nd + di };
     (0..ds.len())
         .map(|di| {
+            if given[di].1 == Symmetry::Odd {
+                let k = Mat::from_fn(n, n, |a, b| 0.125 * (kt[at(di, a, b)] - kt[at(di, b, a)]));
+                return (Mat::zeros(n, n), k);
+            }
             let j = Mat::from_fn(n, n, |a, b| 0.25 * (jt[at(di, a, b)] + jt[at(di, b, a)]));
             let k = Mat::from_fn(n, n, |a, b| 0.125 * (kt[at(di, a, b)] + kt[at(di, b, a)]));
             (j, k)
