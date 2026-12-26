@@ -17,6 +17,15 @@ fn numbers(kind: Kind, value: &Property) -> Vec<(&'static str, Vec<f64>)> {
             vec![(if kind == Kind::MayerBondOrders { "mayer" } else { "wiberg" }, pairs)]
         }
         (Kind::Frequencies, Property::Vibrations(v)) => vec![("frequency", v.wavenumbers.clone())],
+        (Kind::Thermochemistry, Property::Thermochemistry(t)) => vec![
+            ("symmetry_number", vec![t.symmetry_number as f64]),
+            ("zero_point_energy", vec![t.zero_point_energy]),
+            ("internal_energy", vec![t.internal_energy]),
+            ("enthalpy", vec![t.enthalpy]),
+            ("entropy", vec![t.entropy]),
+            ("free_energy", vec![t.free_energy]),
+            ("heat_capacity", vec![t.heat_capacity]),
+        ],
         _ => panic!("{kind:?}: {value:?}"),
     }
 }

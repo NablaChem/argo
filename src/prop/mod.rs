@@ -9,6 +9,7 @@
 //! | `prop.bonds.mayer`      | Molecule, Basis, Overlap, Scf | MayerBondOrders   | `populations.rs` |
 //! | `prop.bonds.wiberg`     | Molecule, Basis, Overlap, Scf | WibergBondOrders  | `populations.rs` |
 //! | `prop.frequencies`      | Molecule, Gradient, Hessian   | Frequencies       | `vibrations.rs` |
+//! | `prop.thermochemistry`  | Molecule, Conditions, Scf, Frequencies | Thermochemistry | `thermochemistry.rs` |
 //!
 //! Conventions:
 //! - Moments refer to the centre of the nuclear charge ([`charge_centre`]): they move with the molecule, and do
@@ -20,10 +21,12 @@ mod multipoles;
 mod populations;
 #[cfg(test)]
 mod tests;
+mod thermochemistry;
 mod vibrations;
 
 use faer::Mat;
 
+pub use thermochemistry::{Conditions, Thermochemistry};
 pub use vibrations::Vibrations;
 
 use crate::input::Molecule;
@@ -38,6 +41,7 @@ pub fn edges() -> Vec<Box<dyn Edge>> {
         Box::new(populations::BondOrders { wiberg: false }),
         Box::new(populations::BondOrders { wiberg: true }),
         Box::new(vibrations::Frequencies),
+        Box::new(thermochemistry::IdealGas),
     ]
 }
 
@@ -59,6 +63,7 @@ pub enum Property {
     /// Atoms × atoms, 0 on the diagonal.
     BondOrders(Mat<f64>),
     Vibrations(Vibrations),
+    Thermochemistry(Thermochemistry),
 }
 
 /// The centre of the nuclear charge (bohr), which moments refer to.

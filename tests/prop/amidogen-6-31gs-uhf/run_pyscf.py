@@ -343,10 +343,10 @@ def response_properties(mf, fitted, suffix):
     show_all("frequency" + suffix, modes["freq_wavenumber"])
     if "thermochemistry" in WANTED and not suffix:
         t = thermo.thermo(mf, modes["freq_au"], 298.15, 1.0 * 101325)
-        show("symmetry_number", t["sym_number"][0])
+        show_all("symmetry_number", t["sym_number"][0])
         for name, key in (("zero_point_energy", "ZPE"), ("internal_energy", "E_tot"), ("enthalpy", "H_tot"),
                           ("entropy", "S_tot"), ("free_energy", "G_tot"), ("heat_capacity", "Cv_tot")):
-            show(name, t[key][0])
+            show_all(name, t[key][0])
     if "ir_spectrum.harmonic" in WANTED or "raman_spectrum" in WANTED:
         first, second = in_field(mf, fitted, gradient)
         q = modes["norm_mode"]

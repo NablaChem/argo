@@ -1,7 +1,7 @@
 //! The kinds of values in an input. A value that exists is valid.
 
 use super::field::{Field, NOT_YET, Reading, join, unknown};
-use super::syntax::{PROPERTIES, Property};
+use super::syntax::{Conditions, PROPERTIES, Property};
 use super::toml::{At, Node, Value};
 use super::{ANGSTROM_PER_BOHR, atomic_number, isotopes};
 
@@ -67,6 +67,15 @@ value!(Multiplicity, "an integer from 1", |node, _| match node.value {
 pub struct Position(pub f64);
 
 value!(Position, "a number (Å)", |node, _| finite(node).map(|x| x.map(Position)));
+
+/// A positive number.
+#[derive(Clone, Copy, Debug)]
+pub struct Positive(pub f64);
+
+value!(Positive, "a positive number", |node, _| {
+    let positive = |x| if x > 0.0 { Ok(Positive(x)) } else { Err(format!("must be positive, not {x}")) };
+    finite(node).map(|x| x.and_then(positive))
+});
 
 /// A distance (Å).
 #[derive(Clone, Copy, Debug)]
@@ -242,16 +251,19 @@ impl<const N: usize> Field<System> for Atoms<N> {
     }
 }
 
-/// The table of requested properties, in the order given.
+/// The table of requested properties, in the order given, and their parameters.
 #[derive(Clone, Debug, Default)]
-pub struct Requested(pub Vec<&'static Property>);
+pub struct Requested {
+    pub properties: Vec<&'static Property>,
+    pub conditions: crate::prop::Conditions,
+}
 
 impl<C> Field<C> for Requested {
     fn read(node: &Node, key: &str, _: &C, r: &mut Reading) -> Option<Self> {
         let Value::Table(table) = &node.value else {
             return r.wrong_type(node, key, &<Self as Field<C>>::expects());
         };
-        let mut found = Vec::new();
+        let (mut found, mut conditions) = (Vec::new(), Default::default());
         for e in &table.entries {
             let key = join(key, &e.key);
             let flavours: Vec<&'static Property> = PROPERTIES.iter().filter(|p| p.name == e.key).collect();
@@ -260,6 +272,12 @@ impl<C> Field<C> for Requested {
                     let mut names: Vec<&str> = PROPERTIES.iter().map(|p| p.name).collect();
                     names.dedup();
                     r.problems.add(e.at, &key, unknown("property", &e.key, &names));
+                }
+                Value::Table(_) if e.key == "thermochemistry" => {
+                    if let Some(c) = <Conditions as Field<Nothing>>::read(&e.node, &key, &Nothing, r) {
+                        conditions = crate::prop::Conditions { temperature: c.temperature.0, pressure: c.pressure.0 };
+                        found.push(flavours[0]);
+                    }
                 }
                 // The first flavour is the default.
                 Value::Boolean(true) => found.extend(available(flavours[0], &e.node, &key, r)),
@@ -286,7 +304,7 @@ impl<C> Field<C> for Requested {
                 _ => r.problems.add(e.node.at, &key, TRUE),
             }
         }
-        Some(Requested(found))
+        Some(Requested { properties: found, conditions })
     }
 
     fn expects() -> String {

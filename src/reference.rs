@@ -124,6 +124,9 @@ pub fn tolerance(property: &str, reference: f64) -> f64 {
         "hessian_df" => 1e-5,
         // Linear in the density error.
         "frequency" => 1e-2,
+        "symmetry_number" => 0.0,
+        "zero_point_energy" | "internal_energy" | "enthalpy" | "free_energy" => 1e-7,
+        "entropy" | "heat_capacity" => 1e-10,
         "frequency_df" => 1e-1,
         "dipole" | "quadrupole" | "mulliken" | "mayer" | "wiberg" => 1e-6,
         _ => panic!("no tolerance for property '{property}'"),

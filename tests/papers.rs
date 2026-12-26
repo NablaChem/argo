@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use std::sync::{Mutex, MutexGuard};
 
 use argo::papers::{self, Paper, Paper::*};
-use argo::planner::{Accuracy, Kind, Planner, Steering};
+use argo::planner::{Accuracy, Kind, Planner, Steering, Value};
 
 /// Edges, and what a calculation that uses them cites at least.
 const EXPECTED: &[(&str, &[Paper])] = &[
@@ -41,6 +41,7 @@ const EXPECTED: &[(&str, &[Paper])] = &[
     ("hf.hess.exact.block", &[GerrattMills1968, Pople1979, OLeary1980, Stiefel1955]),
     ("hf.hess.df.block", &[GerrattMills1968, Pople1979, OLeary1980, Stiefel1955, Vahtras1993]),
     ("prop.frequencies", &[]),
+    ("prop.thermochemistry", &[]),
     ("prop.dipole", &[ObaraSaika1986]),
     ("prop.quadrupole", &[ObaraSaika1986]),
     ("prop.charges.mulliken", &[Mulliken1955]),
@@ -80,7 +81,10 @@ fn cited(
     let edges = argo::edges();
     let steering = Steering { force: force.iter().map(|s| s.to_string()).collect(), forbid: Vec::new() };
     let planner = Planner::new(&edges, accuracy, 8 << 30, &steering).unwrap().with_cores(2).with_quiet();
-    let given = request.given().unwrap();
+    let mut given = request.given().unwrap();
+    if target == Kind::Thermochemistry {
+        given.push((Kind::Conditions, Value::Conditions(request.conditions)));
+    }
     let shapes: Vec<_> = given.iter().map(|(k, v)| (*k, v.shape())).collect();
     let plan = planner.solve(&shapes, &[target]);
     assert_eq!(papers::all_used(), [], "planning runs nothing, so it uses no paper");

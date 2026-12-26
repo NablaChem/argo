@@ -144,7 +144,7 @@ Each is requested with `name = true`. Where there are several flavours, `name = 
 | `ir_spectrum.harmonic` | Vibrational frequencies and infrared intensities. | default, not available yet |
 | `ir_spectrum.anharmonic` | The same with anharmonic corrections. | not available yet |
 | `raman_spectrum` | Raman activities. | not available yet |
-| `thermochemistry` | Enthalpy, entropy and free energy. | not available yet |
+| `thermochemistry` | Zero-point energy, enthalpy, entropy and free energy of the ideal gas. |  |
 | `nmr.shieldings` | NMR shieldings of all nuclei. | default, not available yet |
 | `nmr.couplings` | Spin-spin couplings of all nuclei. | not available yet |
 | `atomic_charges.hirshfeld` | Hirshfeld charges. | default, not available yet |
@@ -154,6 +154,15 @@ Each is requested with `name = true`. Where there are several flavours, `name = 
 | `electrostatic_potential` | Electrostatic potential at given points. | not available yet |
 | `electric_field_gradients` | Electric field gradients at all nuclei. | not available yet |
 | `magnetizability` | Magnetizability. | not available yet |
+
+`thermochemistry` can take a table in place of `true`:
+
+### `[properties.thermochemistry]`
+
+| Field | Value | Default | Meaning |
+|---|---|---|---|
+| `temperature` | a positive number | `298.15` | The temperature (K). |
+| `pressure` | a positive number | `1` | The pressure (atm). |
 
 ### Not available yet
 
@@ -244,6 +253,16 @@ unzip -p water.npz events.jsonl | jq .message
 | `properties.ir_frequencies.unit` |  | unit of the array |
 | `properties.ir_frequencies.imaginary` |  | how many are imaginary: 0 at a minimum, 1 at a transition state |
 | `properties.ir_frequencies.lowest` | cm⁻¹ | the lowest one, negative if imaginary; `null` for an atom |
+| `properties.thermochemistry.temperature` | K | as asked for, or the default |
+| `properties.thermochemistry.pressure` | atm | as asked for, or the default |
+| `properties.thermochemistry.symmetry_number` |  | rotations that leave the molecule as it is (atoms within 0.02 bohr), from geometry and isotopes |
+| `properties.thermochemistry.unit` |  | unit of the energies |
+| `properties.thermochemistry.zero_point_energy` | hartree | of the vibrations |
+| `properties.thermochemistry.internal_energy` | hartree | this and the next energies include that of the electrons |
+| `properties.thermochemistry.enthalpy` | hartree | internal energy + k T |
+| `properties.thermochemistry.free_energy` | hartree | Gibbs energy, enthalpy − T · entropy |
+| `properties.thermochemistry.entropy` | hartree/K | of translation, rotation, vibrations and the spin |
+| `properties.thermochemistry.heat_capacity` | hartree/K | at constant volume |
 | `optimization.target` |  | as asked for |
 | `optimization.convergence` |  | as asked for, or the default |
 | `optimization.geometries` |  | geometries computed so far, without those of the check |

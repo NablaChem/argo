@@ -38,6 +38,22 @@ impl Report {
                 self.array("normal_modes", vec![n, v.modes.nrows() / 3, 3], Data::F64(modes));
                 self.array("reduced_masses", vec![n], Data::F64(masses));
             }
+            (_, Property::Thermochemistry(t)) => {
+                for (field, value) in [
+                    ("temperature", t.conditions.temperature),
+                    ("pressure", t.conditions.pressure),
+                    ("zero_point_energy", t.zero_point_energy),
+                    ("internal_energy", t.internal_energy),
+                    ("enthalpy", t.enthalpy),
+                    ("free_energy", t.free_energy),
+                    ("entropy", t.entropy),
+                    ("heat_capacity", t.heat_capacity),
+                ] {
+                    self.set(&format!("properties.thermochemistry.{field}"), value);
+                }
+                self.set("properties.thermochemistry.symmetry_number", t.symmetry_number);
+                self.set("properties.thermochemistry.unit", "hartree");
+            }
             (_, Property::BondOrders(b)) => {
                 let (field, array) = match kind {
                     Kind::MayerBondOrders => ("properties.bond_orders.mayer.array", "mayer_bond_orders"),

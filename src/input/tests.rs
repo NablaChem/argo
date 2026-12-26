@@ -375,3 +375,22 @@ fn isotopes_by_label() {
     let e = problem("method = \"hf\"\nbasis = \"sto-3g\"\n[molecule]\nxyz = \"\"\"\n99H 0 0 0\n\"\"\"\n");
     assert!(e.contains("5:1: molecule.xyz: unknown isotope '99H'"), "{e}");
 }
+
+/// Thermochemistry has customary conditions, which a table changes; what is no condition is an error.
+#[test]
+fn conditions_of_the_thermochemistry() {
+    let of = |line: &str| parse(&with(&format!("[properties]\nthermochemistry = {line}"))).unwrap();
+    let r = of("true");
+    assert_eq!((r.conditions.temperature, r.conditions.pressure), (298.15, 1.0));
+    let r = of("{ temperature = 350 }");
+    assert_eq!((r.conditions.temperature, r.conditions.pressure), (350.0, 1.0));
+    assert!(names(&r).contains(&"thermochemistry"));
+    for (line, message) in [
+        ("{ temperature = -1 }", "properties.thermochemistry.temperature: must be positive"),
+        ("{ symmetry_number = 2 }", "unknown key 'symmetry_number'; known: temperature, pressure"),
+        ("false", "properties.thermochemistry: expected true"),
+    ] {
+        let e = problem(&with(&format!("[properties]\nthermochemistry = {line}")));
+        assert!(e.contains(message), "{line}: {e}");
+    }
+}

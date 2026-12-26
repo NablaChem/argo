@@ -1,9 +1,9 @@
 //! The syntax: every section, field, value and property of the input, declared once. The reader, the messages
 //! and the documentation are made from this file. Why it is so: `intent.md`.
 
-use super::field::{Checked, Later, Named, section};
+use super::field::{About, Checked, Field, Later, Named, section};
 use super::values::{
-    Angle, Atom, Atoms, Basis, Distance, Multiplicity, Nothing, Position, Requested, System, Torsion, Xyz,
+    Angle, Atom, Atoms, Basis, Distance, Multiplicity, Nothing, Position, Positive, Requested, System, Torsion, Xyz,
 };
 use crate::opt::Convergence;
 use crate::planner::{Accuracy, Kind};
@@ -117,6 +117,17 @@ section! {
     }
 }
 
+section! {
+    /// Temperature and pressure of the thermochemistry. The number of rotations that leave the molecule as it is
+    /// follows from its geometry and isotopes.
+    Conditions in Nothing {
+        /// The temperature (K).
+        temperature: Positive = Positive(298.15), "298.15";
+        /// The pressure (atm).
+        pressure: Positive = Positive(1.0), "1";
+    }
+}
+
 /// Fields and sections agreed on that do not exist yet, by their place in the input.
 pub const PLANNED: &[(&str, &str)] = &[
     ("excited_states", "a section: method, number of states, and their properties"),
@@ -178,6 +189,9 @@ impl Named for Axis {
         &[("x", Some(Axis::X), ""), ("y", Some(Axis::Y), ""), ("z", Some(Axis::Z), "")];
 }
 
+/// Properties that take a table of parameters in place of `true`, with its fields.
+pub const PARAMETERS: &[(&str, fn() -> Vec<About>)] = &[("thermochemistry", <Conditions as Field<Nothing>>::fields)];
+
 /// A property, or one flavour of it.
 #[derive(Debug, PartialEq)]
 pub struct Property {
@@ -217,7 +231,12 @@ pub const PROPERTIES: &[Property] = &[
     property("ir_spectrum", "harmonic", None, "Vibrational frequencies and infrared intensities."),
     property("ir_spectrum", "anharmonic", None, "The same with anharmonic corrections."),
     property("raman_spectrum", "", None, "Raman activities."),
-    property("thermochemistry", "", None, "Enthalpy, entropy and free energy."),
+    property(
+        "thermochemistry",
+        "",
+        Some(Kind::Thermochemistry),
+        "Zero-point energy, enthalpy, entropy and free energy of the ideal gas.",
+    ),
     property("nmr", "shieldings", None, "NMR shieldings of all nuclei."),
     property("nmr", "couplings", None, "Spin-spin couplings of all nuclei."),
     property("atomic_charges", "hirshfeld", None, "Hirshfeld charges."),

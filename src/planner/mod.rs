@@ -17,7 +17,7 @@ use serde_json::{Value as Json, json};
 use crate::hf::ScfResult;
 use crate::input::{Molecule, Reference};
 use crate::integrals::Basis;
-use crate::prop::Property;
+use crate::prop::{Conditions, Property};
 
 pub use execute::RunCtx;
 pub use solve::{NoPlan, Outcome, Plan, PlanCtx, Planner, Step, Trace};
@@ -47,6 +47,9 @@ pub enum Kind {
     MayerBondOrders,
     WibergBondOrders,
     Frequencies,
+    /// Temperature and pressure (given).
+    Conditions,
+    Thermochemistry,
 }
 
 /// Which energy an SCF solution, and every derivative of it, belongs to. Derivatives must
@@ -200,6 +203,7 @@ pub enum Shape {
         natm: usize,
         model: Model,
     },
+    Conditions,
     /// A property of `numbers` values.
     Property {
         numbers: usize,
@@ -223,6 +227,7 @@ impl Shape {
             Shape::Gradient { natm, .. } => (*natm * 24) as u64,
             Shape::Hessian { natm, .. } => mat(3 * natm, 3 * natm),
             Shape::Property { numbers, .. } => (*numbers * 8) as u64,
+            Shape::Conditions => 16,
         }
     }
 
@@ -282,6 +287,7 @@ pub enum Value {
         model: Model,
     },
     Property(Property, Model),
+    Conditions(Conditions),
 }
 
 impl Value {
@@ -417,6 +423,7 @@ impl Value {
             },
             Value::Gradient { gradient, model, .. } => Shape::Gradient { natm: gradient.len(), model: *model },
             Value::Hessian { hessian, model, .. } => Shape::Hessian { natm: hessian.nrows() / 3, model: *model },
+            Value::Conditions(_) => Shape::Conditions,
             Value::Property(..) => unreachable!("no plan starts from a property"),
         }
     }
@@ -476,6 +483,7 @@ impl Value {
             Value::Gradient { .. } => "Gradient",
             Value::Hessian { .. } => "Hessian",
             Value::Property(..) => "Property",
+            Value::Conditions(_) => "Conditions",
         }
     }
 }

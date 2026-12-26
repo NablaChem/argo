@@ -69,6 +69,9 @@ impl Route<'_> {
         let steering = Steering { force: names(self.force), forbid: names(self.forbid) };
         let planner = Planner::new(&edges, self.accuracy, self.memory, &steering).unwrap();
         let mut given = request.given().unwrap();
+        if target == Kind::Thermochemistry && !given.iter().any(|(k, _)| *k == Kind::Conditions) {
+            given.push((Kind::Conditions, Value::Conditions(request.conditions)));
+        }
         given.extend(guess.map(|g| (Kind::Density, Value::Guess(g))));
         if self.fitting && !given.iter().any(|(k, _)| *k == Kind::AuxBasis) {
             let aux = crate::integrals::Basis::new(&request.molecule, crate::integrals::JKFIT).unwrap();

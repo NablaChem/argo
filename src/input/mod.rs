@@ -17,8 +17,8 @@ use std::path::Path;
 pub use field::{About, Problem, Problems};
 use field::{Checked, Field, Reading, name_of};
 pub use molecule::{Molecule, Reference, atomic_number};
-pub use syntax::{EXAMPLE, PLANNED, PROPERTIES, Property};
-use values::{Nothing, System};
+pub use syntax::{EXAMPLE, PARAMETERS, PLANNED, PROPERTIES, Property};
+use values::{Nothing, Requested, System};
 
 use crate::opt::{Constraint, Convergence, Internal};
 use crate::planner::{Accuracy, Kind, Steering, Value};
@@ -47,6 +47,8 @@ pub struct Request {
     pub accuracy: Accuracy,
     /// The energy first.
     pub properties: Vec<&'static Property>,
+    /// Of the thermochemistry.
+    pub conditions: crate::prop::Conditions,
     /// Optimize the geometry first.
     pub geometry: Option<Geometry>,
     pub molecule: Molecule,
@@ -65,6 +67,9 @@ impl Request {
             vec![(Kind::Molecule, Value::Molecule(self.molecule.clone())), (Kind::Basis, Value::Basis(basis))];
         if let Ok(aux) = Basis::new(&self.molecule, &aux_name(&self.basis)) {
             given.push((Kind::AuxBasis, Value::Basis(aux)));
+        }
+        if self.targets().contains(&Kind::Thermochemistry) {
+            given.push((Kind::Conditions, Value::Conditions(self.conditions)));
         }
         Ok(given)
     }
@@ -205,7 +210,7 @@ fn request(root: &toml::Node, input: syntax::Input, r: &mut Reading) -> Option<R
         return r.fail(node, "basis", e);
     }
 
-    let mut properties = input.properties.0?.0;
+    let Requested { mut properties, conditions } = input.properties.0?;
     properties.retain(|p| p.name != PROPERTIES[0].name);
     properties.insert(0, &PROPERTIES[0]);
     let (method, geometry) = (input.method.0?.0, geometry.map_or(Some(None), |g| g.map(Some))?);
@@ -214,6 +219,7 @@ fn request(root: &toml::Node, input: syntax::Input, r: &mut Reading) -> Option<R
         basis: basis?.0,
         accuracy: input.accuracy.0?,
         properties,
+        conditions,
         geometry,
         molecule: molecule.with_method(method).expect("the method is known"),
         steering: Steering::default(),

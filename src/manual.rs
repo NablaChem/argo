@@ -38,6 +38,10 @@ pub fn markdown() -> String {
         let notes = notes.into_iter().flatten().collect::<Vec<_>>().join(", ");
         out += &format!("| `{name}` | {} | {notes} |\n", p.about);
     }
+    for (name, fields) in input::PARAMETERS {
+        out += &format!("\n`{name}` can take a table in place of `true`:\n");
+        section(&mut out, &format!("[properties.{name}]"), &fields());
+    }
     out += "\n### Not available yet\n\n| Field | Meaning |\n|---|---|\n";
     for (name, about) in input::PLANNED {
         out += &format!("| `{name}` | {about} |\n");

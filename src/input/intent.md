@@ -37,7 +37,9 @@ H   0.000000  -0.757200  -0.469200
 - **Variants are flavours:** `atomic_charges.hirshfeld = true`. `atomic_charges = true` takes a default that is fixed
   and documented; it depends neither on the molecule nor on the accuracy. In TOML the dot is a nested table.
 - **A parameter exists only where the question is incomplete without it,** such as the wavelengths of a dynamic
-  polarizability. It is then given in place of `true`.
+  polarizability. It is then given in place of `true`. The one exception: `thermochemistry` has customary values for
+  temperature and pressure (298.15 K, 1 atm), which a table in place of `true` can change; the result names both. The
+  symmetry number is found from the geometry and reported, never asked for.
 - **No workflows.** No scans, no "first this, then that": whoever writes the inputs can chain them. The one exception:
   with `[optimize]`, the properties are those of the final geometry.
 - **Atoms count from 0,** as in the arrays argo writes. Psi4 and geomeTRIC count from 1, so a copied constraint can hit
