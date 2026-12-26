@@ -303,6 +303,11 @@ fn everything_documented_is_written_and_nothing_else() {
     let (ok, summary, _) = run("solvent", &input("hf", "sto-3g", "environment.solvent = \"DMSO\"\n", (0, 1), WATER));
     assert!(!ok && summary["errors"][0].as_str().unwrap().contains("not available in a solvent yet"), "{summary}");
     assert_eq!(summary["input"]["solvent"], "dimethylsulfoxide");
+    assert_eq!(summary["warnings"], serde_json::json!([]));
+    // Elements that the model of the solvent has no parameters for are named.
+    let hydride = "Li 0 0 0\nH 0 0 1.6\n";
+    let (_, summary, _) = run("lithium", &input("hf", "sto-3g", "environment.solvent = \"DMSO\"\n", (0, 1), hydride));
+    assert!(summary["warnings"][0].as_str().unwrap().contains("no parameters for Li:"), "{summary}");
     assert!(summary["properties"].as_object().is_none_or(|p| p.is_empty()), "{summary}");
     paths("", &summary, &mut fields);
     let declared: BTreeSet<String> = FIELDS.iter().map(|f| f.0.to_string()).collect();

@@ -1,0 +1,279 @@
+//! The part of SMD that is not the polarization of the solvent by the charges of the molecule: what it costs to make
+//! room in the solvent, dispersion and changes of the solvent's structure nearby (CDS). An energy per area, which
+//! depends on the elements and, smoothly, on their neighbours:
+//!
+//! E = Σ_k (σ_k + σ_M) A_k,
+//!
+//! with A_k the area of atom k that the solvent can reach. Also the radii of the atoms in the cavity. All of it with
+//! the parameters of Marenich, Cramer and Truhlar, J. Phys. Chem. B 113, 6378 (2009).
+//!
+//! The reference program (PySCF, `tests/solvent`) agrees with this to all digits for the same solvent descriptors and
+//! points. The authors' own code has the exact area; here, as in PySCF, it is a sum over points of the smooth
+//! [`Cavity`], so that its derivatives are smooth too (see [`POINTS`]).
+
+use super::Solvent;
+use super::cavity::Cavity;
+use crate::input::{ANGSTROM_PER_BOHR, atomic_number};
+use crate::papers::{Paper, used};
+
+/// kcal/mol per hartree, as the parameters were fitted with it.
+const KCAL: f64 = 627.509451;
+
+/// What the radius of the atoms is larger by where the area is taken (Å).
+const REACH: f64 = 0.4;
+
+/// Points per sphere for the areas, at every accuracy level: the energy must not depend on the level, and they cost
+/// nothing next to those of the polarization. It changes by up to 0.03 kcal/mol from 434 points and 0.02 to 770, far
+/// below what the model is good for (`tests/solvent`; the test below prints it). The same as in PySCF, to compare.
+pub const POINTS: usize = 590;
+
+/// Van der Waals radii (Å) of the elements from hydrogen: A. Bondi, J. Phys. Chem. 68, 441 (1964), and for other main
+/// group elements M. Mantina et al., J. Phys. Chem. A 113, 5806 (2009). 0: none known.
+#[rustfmt::skip]
+const BONDI: [f64; 92] = [
+    1.20, 1.40, 1.82, 1.53, 1.92, 1.70, 1.55, 1.52, 1.47, 1.54, 2.27, 1.73, 1.84, 2.10, 1.80, 1.80, 1.75, 1.88,
+    2.75, 2.31, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.63, 1.40, 1.39, 1.87, 2.11, 1.85, 1.90, 1.85, 2.02,
+    3.03, 2.49, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.63, 1.72, 1.58, 1.93, 2.17, 2.06, 2.06, 1.98, 2.16,
+    3.43, 2.68, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+    0.0, 1.75, 1.66, 1.55, 1.96, 2.02, 2.07, 1.97, 2.02, 2.20, 3.48, 2.83, 0.0, 0.0, 0.0, 1.86,
+];
+
+/// The radius (Å) of an element without one.
+const UNKNOWN: f64 = 2.0;
+
+fn bondi(z: usize) -> f64 {
+    BONDI.get(z - 1).copied().filter(|&r| r > 0.0).unwrap_or(UNKNOWN)
+}
+
+/// The radius (Å) of the sphere of element `z` in the cavity, in a solvent of acidity `alpha`: SMD's own for the
+/// elements it was fitted for, else that of van der Waals. Bromine and iodine have those of E. Engelage et al., Chem.
+/// Eur. J. 24, 15983 (2018).
+fn coulomb_radius(z: usize, alpha: f64) -> f64 {
+    match z {
+        1 => 1.20,
+        6 => 1.85,
+        7 => 1.89,
+        8 => 1.52 + 1.8 * (0.43 - alpha).max(0.0),
+        9 => 1.73,
+        14 => 2.47,
+        15 => 2.12,
+        16 => 2.49,
+        17 => 2.38,
+        35 => 2.60,
+        53 => 2.74,
+        _ => bondi(z),
+    }
+}
+
+/// The radii (bohr) of the cavity's spheres for atoms of nuclear charges `z`.
+pub fn cavity_radii(z: &[u32], solvent: &Solvent) -> Vec<f64> {
+    used(&[Paper::Marenich2009]);
+    if z.iter().any(|z| [35, 53].contains(z)) {
+        used(&[Paper::Engelage2018]);
+    }
+    z.iter().map(|&z| coulomb_radius(z as usize, solvent.alpha) / ANGSTROM_PER_BOHR).collect()
+}
+
+/// The elements of `symbols` that SMD has no parameters for, each once: their radii are guessed, and nothing is added
+/// for the area they expose.
+pub fn without_parameters(symbols: &[String]) -> Vec<&str> {
+    const KNOWN: [u32; 11] = [1, 6, 7, 8, 9, 14, 15, 16, 17, 35, 53];
+    let mut out: Vec<&str> = Vec::new();
+    for s in symbols.iter().filter(|s| !KNOWN.contains(&atomic_number(s).expect("validated"))) {
+        if !out.contains(&s.as_str()) {
+            out.push(s);
+        }
+    }
+    out
+}
+
+/// Which surface tension: that of an element, or what neighbours of another one add to it.
+#[derive(Clone, Copy, PartialEq)]
+enum Of {
+    Atom(u32),
+    /// Element, neighbour.
+    Bond(u32, u32),
+    /// Nitrogen at the end of a triple bond to carbon.
+    Nitrile,
+}
+
+/// Surface tensions in water (cal/mol/Å²).
+const WATER: [(Of, f64); 13] = [
+    (Of::Atom(1), 48.69),
+    (Of::Atom(6), 129.74),
+    (Of::Bond(1, 6), -60.77),
+    (Of::Bond(6, 6), -72.95),
+    (Of::Bond(8, 6), 68.69),
+    (Of::Bond(7, 6), -48.22),
+    (Of::Nitrile, 84.10),
+    (Of::Bond(8, 7), 121.98),
+    (Of::Atom(9), 38.18),
+    (Of::Atom(17), 9.82),
+    (Of::Atom(35), -8.72),
+    (Of::Atom(16), -9.10),
+    (Of::Bond(8, 15), 68.85),
+];
+
+/// Those in other solvents, times n, α and β.
+const OTHERS: [(Of, [f64; 3]); 18] = [
+    (Of::Atom(6), [58.10, 48.10, 32.87]),
+    (Of::Bond(1, 6), [-36.37, 0.0, 0.0]),
+    (Of::Bond(6, 6), [-62.05, 0.0, 0.0]),
+    (Of::Atom(8), [-17.56, 193.06, -43.79]),
+    (Of::Bond(1, 8), [-19.39, 0.0, 0.0]),
+    (Of::Bond(8, 6), [-15.70, 95.99, 0.0]),
+    (Of::Atom(7), [32.62, 0.0, 0.0]),
+    (Of::Bond(6, 7), [-99.76, 152.20, 0.0]),
+    (Of::Atom(17), [-24.31, 0.0, 0.0]),
+    (Of::Atom(35), [-35.42, 0.0, 0.0]),
+    (Of::Atom(16), [-33.17, 0.0, 0.0]),
+    (Of::Atom(14), [-18.04, 0.0, 0.0]),
+    (Of::Bond(7, 6), [0.0, -41.00, 0.0]),
+    (Of::Bond(8, 8), [0.0, 0.0, -128.16]),
+    (Of::Bond(8, 7), [0.0, 0.0, 79.13]),
+    (Of::Atom(1), [0.0; 3]),
+    (Of::Atom(9), [0.0; 3]),
+    (Of::Bond(8, 15), [0.0; 3]),
+];
+
+/// Those of the whole surface in solvents other than water, times γ, φ² and ψ².
+const MOLECULE: [f64; 3] = [0.35, -4.19, -6.68];
+
+fn tension(of: Of, solvent: &Solvent) -> f64 {
+    if solvent.is_water() {
+        return WATER.iter().find(|t| t.0 == of).map_or(0.0, |t| t.1);
+    }
+    let [n, a, b] = OTHERS.iter().find(|t| t.0 == of).map_or([0.0; 3], |t| t.1);
+    n * solvent.n + a * solvent.alpha + b * solvent.beta
+}
+
+/// Where a bond between two elements ends: the distance and the width (Å) of [`bonded`]. None if no surface tension
+/// asks for it.
+fn reach(z: u32, neighbour: u32) -> Option<(f64, f64)> {
+    let pair = (z.min(neighbour), z.max(neighbour));
+    Some(match pair {
+        (1, 6) | (1, 8) => (1.55, 0.3),
+        (6, 6) | (6, 7) | (6, 9) => (1.84, 0.3),
+        (6, 8) => (1.33, 0.1),
+        (6, 15) | (6, 16) => (2.2, 0.3),
+        (6, 17) => (2.1, 0.3),
+        (6, 35) => (2.3, 0.3),
+        (6, 53) => (2.6, 0.3),
+        (7, 8) => (1.5, 0.3),
+        (8, 8) => (1.8, 0.3),
+        (8, 15) => (2.1, 0.3),
+        _ => return None,
+    })
+}
+
+/// How much two atoms at distance `r` are bonded: smoothly down to 0 at `end` + `width`.
+fn bonded(r: f64, (end, width): (f64, f64)) -> f64 {
+    if r < end + width { (width / (r - end - width)).exp() } else { 0.0 }
+}
+
+/// The surface tension of every atom (cal/mol/Å²), that of the whole molecule included. `at` in bohr.
+pub fn tensions(z: &[u32], at: &[[f64; 3]], solvent: &Solvent) -> Vec<f64> {
+    let r = |i: usize, j: usize| (0..3).map(|k| (at[i][k] - at[j][k]).powi(2)).sum::<f64>().sqrt() * ANGSTROM_PER_BOHR;
+    let bond = |i: usize, j: usize| reach(z[i], z[j]).map_or(0.0, |b| bonded(r(i, j), b));
+    let neighbours = |i: usize, element: u32| (0..z.len()).filter(move |&j| j != i && z[j] == element);
+    let bonds = |i: usize, element: u32| neighbours(i, element).map(|j| bond(i, j)).sum::<f64>();
+    let whole = if solvent.is_water() {
+        0.0
+    } else {
+        let [gamma, phi, psi] = MOLECULE;
+        gamma * solvent.gamma + phi * solvent.phi.powi(2) + psi * solvent.psi.powi(2)
+    };
+    let of = |i: usize| {
+        let to = |element: u32| tension(Of::Bond(z[i], element), solvent);
+        let more = match z[i] {
+            1 => to(6) * bonds(i, 6) + to(8) * bonds(i, 8),
+            6 => to(6) * bonds(i, 6) + to(7) * bonds(i, 7).powi(2),
+            7 => {
+                // Weighted by what else is at the carbon.
+                let others =
+                    |j: usize| (0..z.len()).filter(|&k| k != i && k != j).map(|k| carbon(j, k, z, &r)).sum::<f64>();
+                let sum: f64 = neighbours(i, 6).map(|j| bond(i, j) * others(j).powi(2)).sum();
+                let triple: f64 = neighbours(i, 6).map(|j| bonded(r(i, j), (1.225, 0.065))).sum();
+                to(6) * sum.powf(1.3) + tension(Of::Nitrile, solvent) * triple
+            }
+            8 => [6, 7, 8, 15].map(|e| to(e) * bonds(i, e)).iter().sum(),
+            _ => 0.0,
+        };
+        tension(Of::Atom(z[i]), solvent) + more + whole
+    };
+    (0..z.len()).map(of).collect()
+}
+
+/// How much atom `k` is bonded to the carbon `j`, as the nitrogen next to it counts it.
+fn carbon(j: usize, k: usize, z: &[u32], r: &impl Fn(usize, usize) -> f64) -> f64 {
+    // Oxygen is taken like carbon and nitrogen here, not by its own, narrower limit.
+    let limit = if z[k] == 8 { Some((1.84, 0.3)) } else { reach(6, z[k]) };
+    limit.map_or(0.0, |b| bonded(r(j, k), b))
+}
+
+/// The surface the solvent can reach.
+pub fn accessible(z: &[u32], at: &[[f64; 3]], points: usize) -> Cavity {
+    let radii: Vec<f64> = z.iter().map(|&z| (bondi(z as usize) + REACH) / ANGSTROM_PER_BOHR).collect();
+    Cavity::new(at, &radii, points)
+}
+
+/// The energy (hartree) of atoms of nuclear charges `z` at `at` (bohr), with the areas of a sum over `points` points per
+/// atom.
+pub fn energy(z: &[u32], at: &[[f64; 3]], solvent: &Solvent, points: usize) -> f64 {
+    used(&[Paper::Marenich2009]);
+    let areas = accessible(z, at, points).areas();
+    let sum: f64 = tensions(z, at, solvent).iter().zip(&areas).map(|(t, a)| t * a).sum();
+    sum * ANGSTROM_PER_BOHR * ANGSTROM_PER_BOHR / 1000.0 / KCAL
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::reference;
+
+    /// The energy and the area of every reference case, for the same points; and how far the points matter.
+    #[test]
+    fn the_cds_energy_is_that_of_the_reference() {
+        for case in reference::load("solvent") {
+            let request = case.request();
+            let (z, at) = (request.molecule.charges(), &request.molecule.coords_bohr);
+            let solvent = request.solvent.unwrap();
+            let e = energy(&z, at, solvent, 590);
+            let area: f64 = accessible(&z, at, 590).areas().iter().sum::<f64>() * ANGSTROM_PER_BOHR.powi(2);
+            for (property, value) in [("cds", e), ("accessible_area", area)] {
+                let expected = case.value(property, "pyscf");
+                let tolerance = reference::tolerance(property, expected);
+                assert!((value - expected).abs() < tolerance, "{}: {property} {value} {expected}", case.name);
+            }
+            let by_points: Vec<String> =
+                [302, 434, 590, 770].iter().map(|&n| format!("{:.4}", KCAL * energy(&z, at, solvent, n))).collect();
+            println!("{:<50} {} kcal/mol", case.name, by_points.join(" "));
+        }
+    }
+
+    /// Bonds that break change it smoothly, and an atom far away adds its own.
+    #[test]
+    fn surface_tensions_are_smooth_in_the_distances() {
+        let solvent = crate::solvent::named("methanol").unwrap();
+        let of = |x: f64| tensions(&[6, 8, 1], &[[0.0; 3], [x, 0.0, 0.0], [x + 1.8, 0.0, 0.0]], solvent);
+        let mut last = of(2.0);
+        for i in 1..4000 {
+            let next = of(2.0 + 1e-3 * i as f64);
+            assert!(next.iter().zip(&last).all(|(a, b)| (a - b).abs() < 1.0), "{i}");
+            last = next;
+        }
+        let alone = tensions(&[6], &[[0.0; 3]], solvent);
+        assert_eq!(last[0], alone[0]);
+    }
+
+    #[test]
+    fn elements_without_parameters_are_named() {
+        let symbols = |s: &str| s.split(' ').map(String::from).collect::<Vec<_>>();
+        assert!(without_parameters(&symbols("H C N O F Si P S Cl Br I")).is_empty());
+        assert_eq!(without_parameters(&symbols("Na C Na Fe")), ["Na", "Fe"]);
+        let solvent = crate::solvent::named("water").unwrap();
+        // They have a radius all the same.
+        assert!(cavity_radii(&[11, 26, 79, 96], solvent).iter().all(|r| (2.0..5.0).contains(r)));
+        assert_eq!(tensions(&[26], &[[0.0; 3]], solvent), [0.0]);
+    }
+}

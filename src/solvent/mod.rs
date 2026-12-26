@@ -3,6 +3,7 @@
 //! - this file: the solvents (`data/solvents.txt`)
 
 pub mod cavity;
+pub mod cds;
 
 #[cfg(test)]
 mod refusal_tests;

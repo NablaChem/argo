@@ -240,6 +240,16 @@ fn run(path: &str, report: &mut Report, limits: Limits) -> Result<(), Vec<String
     if !request.assumed.is_empty() {
         println!("{}", request.summary());
     }
+    if request.solvent.is_some() {
+        let unknown = argo::solvent::cds::without_parameters(&request.molecule.symbols);
+        if !unknown.is_empty() {
+            events::warning(&format!(
+                "the solvent model SMD has no parameters for {}: the radii of these atoms are those of van der Waals, \
+                 and the surface they show to the solvent adds nothing to the energy",
+                unknown.join(", ")
+            ));
+        }
+    }
     report.save().map_err(one)?;
     let edges = edges();
     if let Some(geometry) = &request.geometry {
