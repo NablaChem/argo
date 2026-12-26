@@ -1,0 +1,55 @@
+# Solvent: intent
+
+**A solvent is a continuum, by the SMD model** (Marenich, Cramer, Truhlar 2009): the polarization of a dielectric around
+the molecule (IEF-PCM), and an energy per area that the solvent can reach (CDS). Written from the papers; PySCF serves
+only as reference (`tests/solvent`). The names and descriptors of the solvents are those of the Minnesota Solvent
+Descriptor Database (`data/solvents.txt`).
+
+**Everything is smooth in the positions of the atoms.** The points of the cavity are Gaussian charges, and fade out where
+another sphere covers them, so that energies have derivatives of any order. The areas of CDS are sums over the same kind
+of points. The authors' code has the exact areas instead; the sums change the energy by about 0.02 kcal/mol
+(what is left between 590 and 770 points; those of two spheres are within 0.2 % of the exact area).
+
+**One matrix for energy and response.** Q, from potentials to charges, is the symmetric part of the equations' solution.
+Energy, Fock matrix and derivatives all follow from ½ Vᵀ Q V, so they fit together to the last digit whatever the
+number of points. (Without that, charges and energies are off by different amounts on a finite surface.) The dielectric
+constant is only in one factor of Q: static (ε) for what the solvent has time to follow, optical (n²) for electronic
+excitations and light (`Speed`).
+
+**The reaction field is one node, made once per geometry** (`ReactionField`). It holds the surface, what the nuclei do to
+it and CDS, and offers products only: potentials of densities, charges of potentials, matrices of charges, potentials of
+products of orbitals (for dense matrices over excitations, through the low rank of the surface). Its shape says what each
+of these costs and how much memory they take, so that the edges that use it can say what they cost. `Solved` keeps the
+parts of Q V that derivatives need, `Cavity::covering` the derivatives of the points' areas, `surface::radial` those of
+their interactions, and `Coulomb::at_sites` those of the electrons' potential.
+
+**Routes.** The equations are solved with factors of the matrices (memory of points², time of points³, once) or by
+iterations that keep nothing; the integrals are kept or made as the density comes. The planner chooses among all four
+by size and memory.
+
+| step (one core) | dense | iterative | kept | direct |
+|---|---|---|---|---|
+| gly4, cc-pVDZ, 4102 points: make it | 1.9 s | 0 | 2.9 s | 0 |
+| charges of one potential | 0.03 s | 4.5 s | | |
+| one potential, or one matrix from charges | | | 0.07 s | 0.7 s |
+
+**Points.** RMS deviation of the polarization energy of the ten reference cases from the converged one over five
+orientations of each molecule (kcal/mol):
+
+| points per sphere | 50 | 110 | 194 | 302 | 434 | 590 | 770 |
+|---|---|---|---|---|---|---|---|
+| water in water (−9.4) | 0.21 | 0.079 | 0.038 | 0.020 | 0.010 | 0.004 | 0.0001 |
+| ammonium in water (−84.8) | 0.50 | 0.23 | 0.13 | 0.071 | 0.034 | 0.016 | 0.002 |
+| acetonitrile in itself (−6.7) | 0.029 | 0.010 | 0.010 | 0.005 | 0.002 | 0.001 | 0.001 |
+| silyl phosphate, 2−, in water (−86.6) | 1.9 | 0.79 | 0.36 | 0.19 | 0.10 | 0.038 | 0.001 |
+
+Hence 110 points for `screening`, 302 for `chemical` and 590 for `spectroscopic`: each step costs 7 or 4 times the
+memory of the factors. CDS has 590 points at every level.
+
+**Choices where sources differ.**
+
+- Bromine (2.60 Å) and iodine (2.74 Å) have the radii of Engelage et al. (2018), as in PySCF, not the original 3.06 Å and
+  none. Iodine has no surface tension of its own, only carbon next to it.
+- Elements without SMD radii have those of van der Waals (Bondi, Mantina), and 2.0 Å without any. A warning names them.
+- For the same points and descriptors CDS equals PySCF's to 1e-12 hartree. Three of PySCF's descriptors are not those of
+  the database, whose values argo has: ψ of 1,2-ethanediol is 0, β of pentanal 0.45, n of dimethyl sulfoxide 1.4170.

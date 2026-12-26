@@ -93,7 +93,7 @@ impl Edge for Measured {
 }
 
 /// Edges whose memory is tested: those with these outputs.
-const TESTED: [Kind; 12] = [
+const TESTED: [Kind; 13] = [
     Kind::Gradient,
     Kind::Hessian,
     Kind::Scf,
@@ -106,6 +106,7 @@ const TESTED: [Kind; 12] = [
     Kind::OpticalRotation,
     Kind::MagneticResponse,
     Kind::NmrShieldings,
+    Kind::ReactionField,
 ];
 
 /// Held by the test that runs.
@@ -323,6 +324,24 @@ fn no_nmr_route_takes_more_memory_than_planned() {
     let target = Kind::NmrShieldings;
     for edge in argo::edges().iter().filter(|e| [Kind::MagneticResponse, target].contains(&e.output())) {
         check(&[edge.id()], [target, edge.output()], &cases, &mut failures);
+    }
+    assert!(failures.is_empty(), "{} failures:\n{}", failures.len(), failures.join("\n"));
+}
+
+/// What a solvent needs before the first density.
+#[test]
+#[cfg_attr(not(feature = "slow-tests"), ignore = "slow")]
+fn no_reaction_field_takes_more_memory_than_planned() {
+    let _alone = ALONE.lock().unwrap_or_else(|e| e.into_inner());
+    let mut failures = Vec::new();
+    let wet = |atoms: usize, basis: &str| {
+        let mut r = alkane(atoms, basis, "rhf", false);
+        r.solvent = argo::solvent::named("water");
+        r
+    };
+    let cases = [("many points", wet(12, "sto-3g")), ("many functions", wet(4, "cc-pvtz"))];
+    for edge in argo::edges().iter().filter(|e| e.output() == Kind::ReactionField) {
+        check(&[edge.id()], [edge.output(); 2], &cases, &mut failures);
     }
     assert!(failures.is_empty(), "{} failures:\n{}", failures.len(), failures.join("\n"));
 }

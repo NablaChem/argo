@@ -44,6 +44,7 @@ use planner::Edge;
 pub fn edges() -> Vec<Box<dyn Edge>> {
     let mut all = integrals::edges();
     all.extend(hf::edges());
+    all.extend(solvent::edges());
     all.extend(prop::edges());
     all
 }

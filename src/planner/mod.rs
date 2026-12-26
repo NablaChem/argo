@@ -50,6 +50,8 @@ pub enum Kind {
     Frequencies,
     /// What surrounds the molecule, if anything does (given).
     Solvent,
+    /// What a solvent does to densities and nuclei in it.
+    ReactionField,
     /// Temperature and pressure (given).
     Conditions,
     Thermochemistry,
@@ -121,6 +123,7 @@ impl Kind {
             | Kind::WibergBondOrders
             | Kind::Frequencies
             | Kind::Solvent
+            | Kind::ReactionField
             | Kind::Conditions
             | Kind::Thermochemistry
             | Kind::InfraredSpectrum
@@ -304,6 +307,7 @@ pub enum Shape {
     },
     Conditions,
     Solvent(Solvent),
+    ReactionField(crate::solvent::field::FieldShape),
     /// So many.
     Points(usize),
     StatesWanted(crate::hf::excited::Wanted),
@@ -364,6 +368,7 @@ impl Shape {
             Shape::Property { numbers, .. } => (*numbers * 8) as u64,
             Shape::Conditions => 16,
             Shape::Solvent(_) => 0,
+            Shape::ReactionField(f) => f.bytes(),
             Shape::StatesWanted(_) | Shape::Followed => 0,
             // Its matrices over functions, and factors of them; the orbitals over orthogonalized functions.
             Shape::RelaxedState { nbf, nocc, channels, .. } => {
@@ -468,6 +473,7 @@ pub enum Value {
     Property(Property, Model),
     Conditions(Conditions),
     Solvent(Solvent),
+    ReactionField(std::sync::Arc<crate::solvent::field::ReactionField>),
     /// In bohr.
     Points(Vec<[f64; 3]>),
     FieldResponse(Box<crate::hf::field::FieldResponse>),
@@ -625,6 +631,7 @@ impl Value {
             Value::Hessian { hessian, model, .. } => Shape::Hessian { natm: hessian.nrows() / 3, model: *model },
             Value::Conditions(_) => Shape::Conditions,
             Value::Solvent(s) => Shape::Solvent(*s),
+            Value::ReactionField(f) => Shape::ReactionField(f.shape()),
             Value::StatesWanted(w) => Shape::StatesWanted(*w),
             Value::Points(p) => Shape::Points(p.len()),
             Value::Light(l) => Shape::Light(l.wavelengths.len()),
@@ -699,6 +706,7 @@ impl Value {
             Value::Property(..) => "Property",
             Value::Conditions(_) => "Conditions",
             Value::Solvent(_) => "Solvent",
+            Value::ReactionField(_) => "ReactionField",
             Value::StatesWanted(_) => "StatesWanted",
             Value::Followed(_) => "Followed",
             Value::RelaxedState(_) => "RelaxedState",

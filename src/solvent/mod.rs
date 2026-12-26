@@ -1,13 +1,22 @@
 //! Solvents as a continuum: the SMD model of Marenich, Cramer and Truhlar, J. Phys. Chem. B 113, 6378 (2009).
 //!
 //! - this file: the solvents (`data/solvents.txt`)
+//! - `cavity.rs`: the points on the surface of the cavity
+//! - `surface.rs`: the charges that potentials induce there
+//! - `cds.rs`: cavity, dispersion and structure, and the radii of the atoms
+//! - `field.rs`: the reaction field, what everything else uses, and its routes
+//!
+//! Why it is like this: `intent.md`.
 
 pub mod cavity;
 pub mod cds;
+pub mod field;
 
 #[cfg(test)]
 mod refusal_tests;
 pub mod surface;
+
+pub use field::edges;
 
 use std::sync::OnceLock;
 
