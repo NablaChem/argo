@@ -19,6 +19,7 @@ use faer::Mat;
 
 use super::derivs::{densities, eri_gradient, eri_hessian_and_fock};
 use super::df_derivs::Fitting;
+use super::dipole_derivs;
 use super::linalg::dot;
 use super::{ScfResult, mo_ints, response};
 use crate::input::{Molecule, Reference};
@@ -174,17 +175,21 @@ impl Edge for HessExact {
         let t = std::time::Instant::now();
         let matrices = response::matrices_from_ints(&ints, &r.mo_energy, r.nocc);
         drop(ints);
-        hess += response::hessian_response(
+        let moments = dipole_derivs::occupied(mol, basis, &super::orbitals::Orbitals::of(r));
+        let response = response::hessian_response(
             &r.mo_coeff,
             &r.mo_energy,
             r.nocc,
             &h1mo,
             &s1,
+            &moments,
             matrices,
             &response::Modes::of(r),
         )?;
+        hess += response.hessian;
+        let dipole = dipole_derivs::total(mol, basis, &d, &response.dipole);
         ctx.progress(&format!("  response {:.2} s", t.elapsed().as_secs_f64()));
-        Ok(Value::Hessian { energy: r.energy, hessian: hess, model: Model::Exact })
+        Ok(Value::Hessian { energy: r.energy, hessian: hess, dipole, model: Model::Exact })
     }
 }
 
@@ -333,9 +338,13 @@ impl Edge for HessDf {
         let bvv = faer::MatRef::from_column_major_slice(&f.bvv, naux, nvir * nvir);
         let matrices = response::matrices_fitted(bpo, bvv, &r.mo_energy, nocc);
         drop(f);
-        hess += response::hessian_response(c, &r.mo_energy, nocc, &h1mo, &s1, matrices, &response::Modes::of(r))?;
+        let moments = dipole_derivs::occupied(mol, basis, &super::orbitals::Orbitals::of(r));
+        let modes = response::Modes::of(r);
+        let response = response::hessian_response(c, &r.mo_energy, nocc, &h1mo, &s1, &moments, matrices, &modes)?;
+        hess += response.hessian;
+        let dipole = dipole_derivs::total(mol, basis, &d, &response.dipole);
         ctx.progress(&format!("  response {:.2} s", t.elapsed().as_secs_f64()));
-        Ok(Value::Hessian { energy: r.energy, hessian: hess, model: Model::Fitted })
+        Ok(Value::Hessian { energy: r.energy, hessian: hess, dipole, model: Model::Fitted })
     }
 }
 

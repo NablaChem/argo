@@ -141,7 +141,7 @@ Each is requested with `name = true`. Where there are several flavours, `name = 
 | `polarizability.dynamic` | Polarizability at given wavelengths. | not available yet |
 | `hyperpolarizability` | First hyperpolarizability at frequency zero. | not available yet |
 | `ir_frequencies` | Harmonic vibrational frequencies and normal modes. |  |
-| `ir_spectrum.harmonic` | Vibrational frequencies and infrared intensities. | default, not available yet |
+| `ir_spectrum.harmonic` | Vibrational frequencies and infrared intensities. | default |
 | `ir_spectrum.anharmonic` | The same with anharmonic corrections. | not available yet |
 | `raman_spectrum` | Raman activities. | not available yet |
 | `thermochemistry` | Zero-point energy, enthalpy, entropy and free energy of the ideal gas. |  |
@@ -249,6 +249,8 @@ unzip -p water.npz events.jsonl | jq .message
 | `properties.atomic_charges.mulliken.unit` |  | unit of the array |
 | `properties.bond_orders.mayer.array` |  | name of the array |
 | `properties.bond_orders.wiberg.array` |  | name of the array |
+| `properties.ir_spectrum.harmonic.array` |  | name of the array |
+| `properties.ir_spectrum.harmonic.unit` |  | unit of the array |
 | `properties.ir_frequencies.array` |  | name of the array |
 | `properties.ir_frequencies.unit` |  | unit of the array |
 | `properties.ir_frequencies.imaginary` |  | how many are imaginary: 0 at a minimum, 1 at a transition state |
@@ -298,6 +300,7 @@ unzip -p water.npz events.jsonl | jq .message
 | `mayer_bond_orders` | atoms, atoms |  | Mayer bond orders; 0 on the diagonal |
 | `wiberg_bond_orders` | atoms, atoms |  | Wiberg bond orders; 0 on the diagonal |
 | `ir_frequencies` | modes | cm⁻¹ | harmonic frequencies, ascending; imaginary ones as negative numbers |
+| `ir_intensities` | modes | km/mol | integrated infrared absorption of each of `ir_frequencies` |
 | `normal_modes` | modes, atoms, 3 |  | displacements of the atoms in each mode, x, y, z; each normalized to 1 |
 | `reduced_masses` | modes | dalton | of the normal modes |
 | `atomic_numbers` | atoms |  | the elements, with [optimize] |

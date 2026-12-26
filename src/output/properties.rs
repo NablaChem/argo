@@ -38,6 +38,13 @@ impl Report {
                 self.array("normal_modes", vec![n, v.modes.nrows() / 3, 3], Data::F64(modes));
                 self.array("reduced_masses", vec![n], Data::F64(masses));
             }
+            (_, Property::Infrared(s)) => {
+                let n = s.wavenumbers.len();
+                self.set("properties.ir_spectrum.harmonic.array", "ir_intensities");
+                self.set("properties.ir_spectrum.harmonic.unit", "km/mol");
+                self.array("ir_frequencies", vec![n], Data::F64(s.wavenumbers.clone()));
+                self.array("ir_intensities", vec![n], Data::F64(s.intensities.clone()));
+            }
             (_, Property::Thermochemistry(t)) => {
                 for (field, value) in [
                     ("temperature", t.conditions.temperature),

@@ -10,6 +10,7 @@
 //! | `prop.bonds.wiberg`     | Molecule, Basis, Overlap, Scf | WibergBondOrders  | `populations.rs` |
 //! | `prop.frequencies`      | Molecule, Gradient, Hessian   | Frequencies       | `vibrations.rs` |
 //! | `prop.thermochemistry`  | Molecule, Conditions, Scf, Frequencies | Thermochemistry | `thermochemistry.rs` |
+//! | `prop.ir.harmonic`      | Frequencies, Hessian | InfraredSpectrum | `infrared.rs` |
 //!
 //! Conventions:
 //! - Moments refer to the centre of the nuclear charge ([`charge_centre`]): they move with the molecule, and do
@@ -17,6 +18,7 @@
 //! - The quadrupole is the plain second moment Σ q r r, its trace included.
 //! - Properties carry the energy model of what they are made of.
 
+mod infrared;
 mod multipoles;
 mod populations;
 #[cfg(test)]
@@ -26,6 +28,7 @@ mod vibrations;
 
 use faer::Mat;
 
+pub use infrared::Infrared;
 pub use thermochemistry::{Conditions, Thermochemistry};
 pub use vibrations::Vibrations;
 
@@ -42,6 +45,7 @@ pub fn edges() -> Vec<Box<dyn Edge>> {
         Box::new(populations::BondOrders { wiberg: true }),
         Box::new(vibrations::Frequencies),
         Box::new(thermochemistry::IdealGas),
+        Box::new(infrared::Harmonic),
     ]
 }
 
@@ -64,6 +68,7 @@ pub enum Property {
     BondOrders(Mat<f64>),
     Vibrations(Vibrations),
     Thermochemistry(Thermochemistry),
+    Infrared(Infrared),
 }
 
 /// The centre of the nuclear charge (bohr), which moments refer to.

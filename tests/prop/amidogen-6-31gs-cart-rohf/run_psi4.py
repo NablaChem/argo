@@ -58,7 +58,7 @@ S 1 1.00
 psi4.set_options({"puream": False, "scf_type": "pk", "ints_tolerance": 1e-14,
                   "e_convergence": 1e-12, "d_convergence": 1e-10, "reference": "rhf"})
 print(f"# Psi4 {psi4.__version__}")
-WANTED = ['dipole', 'quadrupole', 'atomic_charges.mulliken', 'bond_orders.mayer', 'bond_orders.wiberg', 'ir_frequencies']
+WANTED = ['dipole', 'quadrupole', 'atomic_charges.mulliken', 'bond_orders.mayer', 'bond_orders.wiberg', 'ir_frequencies', 'ir_spectrum.harmonic']
 METHOD = 'rohf'
 psi4.set_options({"reference": METHOD, "solver_convergence": 1e-9})
 for a, m in enumerate([14.00307400443, 1.00782503223, 1.00782503223]):
@@ -99,7 +99,7 @@ if "electrostatic_potential" in WANTED:
 if "polarizability.static" in WANTED and METHOD == "rhf":
     _, w = psi4.properties("scf", properties=["DIPOLE_POLARIZABILITIES"], return_wfn=True)
     show_all("polarizability", [[w.variable("DIPOLE POLARIZABILITY " + a + b) for b in "XYZ"] for a in "XYZ"])
-if ("ir_frequencies" in WANTED or "ir_spectrum.harmonic" in WANTED) and METHOD != "rohf":
+if {"ir_frequencies", "ir_spectrum.harmonic", "thermochemistry"} & set(WANTED) and METHOD != "rohf":
     with contextlib.redirect_stdout(io.StringIO()):  # it warns about low frequencies
         _, w = psi4.frequency("scf", return_wfn=True, dertype=2)
     dipole = w.variables().get("CURRENT DIPOLE GRADIENT")  # (RHF only)
@@ -112,3 +112,22 @@ if ("ir_frequencies" in WANTED or "ir_spectrum.harmonic" in WANTED) and METHOD !
     show_all("frequency", f.real - abs(f.imag))
     if "ir_spectrum.harmonic" in WANTED and dipole is not None:
         show_all("ir_intensity", [info["IR_intensity"].data[i].real for i in vib])
+    if "thermochemistry" in WANTED:
+        k = psi4.constants
+        masses = np.array([14.00307400443, 1.00782503223, 1.00782503223])
+        x = R - masses @ R / masses.sum()
+        moments = np.linalg.eigvalsh(np.eye(3) * (masses @ (x**2).sum(axis=1)) - (x.T * masses) @ x)
+        linear = moments[0] < 1e-6 * moments[2]
+        with np.errstate(divide="ignore"):  # rotational constants, cm^-1
+            constants = k.h / (8 * np.pi**2 * 100 * k.c * moments * k.amu2kg * (k.bohr2angstroms * 1e-10) ** 2)
+        sigma = mol.rotational_symmetry_number()
+        with contextlib.redirect_stdout(io.StringIO()):
+            t, _ = psi4.driver.qcdb.vib.thermo(
+                info, 298.15, 1.0 * 101325, mol.multiplicity(), masses.sum(), wfn.energy(), sigma,
+                constants, "RT_LINEAR" if linear else "RT_ASYMMETRIC_TOP")
+        show_all("symmetry_number", sigma)
+        for name, key in (("zero_point_energy", "ZPE_vib"), ("internal_energy", "E_tot"), ("enthalpy", "H_tot"),
+                          ("free_energy", "G_tot")):
+            show_all(name, t[key].data)
+        for name, key in (("entropy", "S_tot"), ("heat_capacity", "Cv_tot")):
+            show_all(name, t[key].data / 1000)

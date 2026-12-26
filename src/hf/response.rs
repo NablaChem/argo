@@ -15,6 +15,7 @@ use faer::linalg::triangular_solve::{solve_lower_triangular_in_place, solve_uppe
 use faer::reborrow::*;
 use faer::{Accum, Mat, MatRef, Scale};
 
+use super::dipole_derivs::Response;
 use super::mo_ints::MoInts;
 use super::second_order;
 
@@ -267,7 +268,7 @@ fn solve_modes(mut a: Mat<f64>, mut rhs: Mat<f64>, modes: &Modes) -> Result<Mat<
 /// The response part of the Hessian (3N × 3N) from the skeleton derivatives of the Fock matrix
 /// in the MO basis `h1mo` (nmo × nocc; one- and two-electron, at fixed orbitals) and of the
 /// overlap `s1ao`, for every coordinate, with the orbital Hessian factorized in place
-/// (without its zero modes: see [`Modes`]).
+/// (without its zero modes: see [`Modes`]), and that of the first `moments` (see `dipole_derivs.rs`).
 #[allow(clippy::too_many_arguments)]
 pub fn hessian_response(
     c: &Mat<f64>,
@@ -275,9 +276,10 @@ pub fn hessian_response(
     nocc: usize,
     h1mo: &[Mat<f64>],
     s1ao: &[Mat<f64>],
+    moments: &[Vec<Mat<f64>>; 3],
     m: ResponseMatrices,
     modes: &Modes,
-) -> Result<Mat<f64>, String> {
+) -> Result<Response, String> {
     let par = faer::get_global_parallelism();
     let nmo = c.ncols();
     used(&[Paper::GerrattMills1968, Paper::Pople1979]);
@@ -314,7 +316,11 @@ pub fn hessian_response(
     let mut h = Mat::<f64>::zeros(nx, nx);
     matmul(h.as_mut(), Accum::Replace, hm.transpose(), &u, 1.0, par);
     matmul(h.as_mut(), Accum::Add, s1oo.transpose(), &e1, -2.0, par);
-    Ok(Mat::from_fn(nx, nx, |x, y| 0.5 * (h[(x, y)] + h[(y, x)])))
+    let dipole = Mat::from_fn(nx, 3, |x, k| {
+        let u = u.col_as_slice(x);
+        4.0 * (0..npo).map(|r| u[r] * moments[k][0][(r / nocc, r % nocc)]).sum::<f64>()
+    });
+    Ok(Response { hessian: Mat::from_fn(nx, nx, |x, y| 0.5 * (h[(x, y)] + h[(y, x)])), dipole, builds: 0.0 })
 }
 #[cfg(test)]
 mod tests {

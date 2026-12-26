@@ -1,15 +1,15 @@
 # PySCF 2.15.1
-dipole_0 3.360089628e-16
-dipole_1 -9.325873407e-15
+dipole_0 5.508708123e-16
+dipole_1 -4.440892099e-15
 dipole_2 -0.809428072
 quadrupole_0 -5.229952562
-quadrupole_1 1.556053251e-15
-quadrupole_2 4.12337056e-16
-quadrupole_3 1.556053251e-15
+quadrupole_1 4.52402164e-15
+quadrupole_2 2.842655446e-16
+quadrupole_3 4.52402164e-15
 quadrupole_4 -3.064586364
-quadrupole_5 1.33226763e-15
-quadrupole_6 4.12337056e-16
-quadrupole_7 1.33226763e-15
+quadrupole_5 -2.886579864e-15
+quadrupole_6 2.842655446e-16
+quadrupole_7 -2.886579864e-15
 quadrupole_8 -4.375442559
 mulliken_0 -0.306050241
 mulliken_1 0.1530251205
@@ -30,6 +30,12 @@ enthalpy_0 -76.00064723
 entropy_0 7.180952418e-05
 free_energy_0 -76.02205724
 heat_capacity_0 9.540158296e-06
+ir_intensity_0 79.51656791
+ir_intensity_1 20.07293027
+ir_intensity_2 57.00677085
 frequency_df_0 1804.731996
 frequency_df_1 3953.910659
 frequency_df_2 4050.706662
+ir_intensity_df_0 79.55025429
+ir_intensity_df_1 20.03993096
+ir_intensity_df_2 56.97291643

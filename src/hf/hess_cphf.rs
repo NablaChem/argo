@@ -17,6 +17,7 @@ use faer::Mat;
 use super::cphf::hessian_response;
 use super::cphf_block::{self, Last};
 use super::derivs::{eri_fock_derivatives, eri_hessian, eri_hessian_and_fock};
+use super::dipole_derivs::{self, Response};
 use super::jk_direct::jk_direct_many;
 use super::orbitals::Orbitals;
 use crate::input::Reference;
@@ -261,11 +262,11 @@ impl Edge for HessExactCphf {
             let mut next = |d: &Option<Mat<f64>>| d.as_ref().map(|_| jk.next().expect("one J/K per density"));
             Ok(ds.iter().map(|d| o.response(d.iter().map(&mut next).collect())).collect())
         };
-        let (response, builds) = if self.block {
-            cphf_block::hessian_response(&o, &f1, &s1, residual(ctx), batch, Last::Kept, vresp)?
+        let moments = dipole_derivs::occupied(mol, basis, &o);
+        let Response { hessian: response, dipole, builds } = if self.block {
+            cphf_block::hessian_response(&o, &f1, &s1, &moments, residual(ctx), batch, Last::Kept, vresp)?
         } else {
-            let (response, builds) = hessian_response(&o, &f1, &s1, residual(ctx), batch, false, vresp)?;
-            (response, builds as f64)
+            hessian_response(&o, &f1, &s1, &moments, residual(ctx), batch, false, vresp)?
         };
         hess += response;
         ctx.progress(&format!(
@@ -274,7 +275,8 @@ impl Edge for HessExactCphf {
             channels * f1.len(),
             channels * batch
         ));
-        Ok(Value::Hessian { energy: r.energy, hessian: hess, model: Model::Exact })
+        let dipole = dipole_derivs::total(mol, basis, &d, &dipole);
+        Ok(Value::Hessian { energy: r.energy, hessian: hess, dipole, model: Model::Exact })
     }
 }
 
@@ -596,17 +598,18 @@ impl Edge for HessDfCphf {
         let t0 = std::time::Instant::now();
         let batch = (l.densities / cs.len()).max(1);
         let vresp = |us: &[Vec<Mat<f64>>], _| super::jk_df::response_df(t, &cs, None, us, false);
-        let (response, builds) = if self.block {
-            cphf_block::hessian_response(&o, &f1, &s1, residual(ctx), batch, Last::Kept, vresp)?
+        let moments = dipole_derivs::occupied(mol, basis, &o);
+        let Response { hessian: response, dipole, builds } = if self.block {
+            cphf_block::hessian_response(&o, &f1, &s1, &moments, residual(ctx), batch, Last::Kept, vresp)?
         } else {
-            let (response, builds) = hessian_response(&o, &f1, &s1, residual(ctx), batch, false, vresp)?;
-            (response, builds as f64)
+            hessian_response(&o, &f1, &s1, &moments, residual(ctx), batch, false, vresp)?
         };
         hess += response;
         ctx.progress(&format!(
             "  response {:.2} s ({builds:.1} passes over the fitted integrals for {m} responses in batches of {batch})",
             t0.elapsed().as_secs_f64()
         ));
-        Ok(Value::Hessian { energy: r.energy, hessian: hess, model: Model::Fitted })
+        let dipole = dipole_derivs::total(mol, basis, &d, &dipole);
+        Ok(Value::Hessian { energy: r.energy, hessian: hess, dipole, model: Model::Fitted })
     }
 }

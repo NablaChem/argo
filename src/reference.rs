@@ -124,6 +124,8 @@ pub fn tolerance(property: &str, reference: f64) -> f64 {
         "hessian_df" => 1e-5,
         // Linear in the density error.
         "frequency" => 1e-2,
+        "ir_intensity" => 1e-2,
+        "ir_intensity_df" => 1e-1,
         "symmetry_number" => 0.0,
         "zero_point_energy" | "internal_energy" | "enthalpy" | "free_energy" => 1e-7,
         "entropy" | "heat_capacity" => 1e-10,

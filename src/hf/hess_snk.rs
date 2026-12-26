@@ -21,6 +21,7 @@ use faer::{Accum, Mat, MatRef, Scale};
 
 use super::cphf::{Quality, hessian_response};
 use super::cphf_block::{self, Last};
+use super::dipole_derivs::{self, Response};
 use super::hess_cphf::{OPEN_FACTOR, OPEN_FACTOR_BLOCK, block_builds, channels, residual, response_builds, vectors};
 use super::jk_snk;
 use super::orbitals::Orbitals;
@@ -347,17 +348,17 @@ impl Edge for HessSnk {
             }
             Ok(out)
         };
-        let (response, builds) = if self.block {
+        let moments = dipole_derivs::occupied(mol, basis, &o);
+        let Response { hessian: response, dipole, builds } = if self.block {
             let last = match (two_grids, l.coordinates >= solved) {
                 (false, _) => Last::Kept,
                 (true, true) => Last::Forms(&mut forms),
                 (true, false) => Last::Again,
             };
-            cphf_block::hessian_response(&o, f1, s1, residual(ctx), l.coordinates, last, vresp)?
+            cphf_block::hessian_response(&o, f1, s1, &moments, residual(ctx), l.coordinates, last, vresp)?
         } else {
             let tol = residual(ctx);
-            let (response, builds) = hessian_response(&o, f1, s1, tol, l.coordinates, two_grids, vresp)?;
-            (response, builds as f64)
+            hessian_response(&o, f1, s1, &moments, tol, l.coordinates, two_grids, vresp)?
         };
         hess += if self.fused() {
             let part = |x: usize, y: usize| if x.max(y) < solved { response[(x, y)] } else { 0.0 };
@@ -371,7 +372,8 @@ impl Edge for HessSnk {
             [t.k.points()[0], last.grid.points],
             l.coordinates
         ));
-        Ok(Value::Hessian { energy: r.energy, hessian: hess, model: Model::Seminumerical })
+        let dipole = dipole_derivs::total(mol, basis, &d, &dipole);
+        Ok(Value::Hessian { energy: r.energy, hessian: hess, dipole, model: Model::Seminumerical })
     }
 }
 

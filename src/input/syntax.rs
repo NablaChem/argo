@@ -228,7 +228,12 @@ pub const PROPERTIES: &[Property] = &[
     property("polarizability", "dynamic", None, "Polarizability at given wavelengths."),
     property("hyperpolarizability", "", None, "First hyperpolarizability at frequency zero."),
     property("ir_frequencies", "", Some(Kind::Frequencies), "Harmonic vibrational frequencies and normal modes."),
-    property("ir_spectrum", "harmonic", None, "Vibrational frequencies and infrared intensities."),
+    property(
+        "ir_spectrum",
+        "harmonic",
+        Some(Kind::InfraredSpectrum),
+        "Vibrational frequencies and infrared intensities.",
+    ),
     property("ir_spectrum", "anharmonic", None, "The same with anharmonic corrections."),
     property("raman_spectrum", "", None, "Raman activities."),
     property(

@@ -50,6 +50,7 @@ pub enum Kind {
     /// Temperature and pressure (given).
     Conditions,
     Thermochemistry,
+    InfraredSpectrum,
 }
 
 /// Which energy an SCF solution, and every derivative of it, belongs to. Derivatives must
@@ -280,10 +281,12 @@ pub enum Value {
         gradient: Vec<[f64; 3]>,
         model: Model,
     },
-    /// Energy and the Hessian (hartree/bohr², coordinates 3·atom + direction).
+    /// Energy and the Hessian (hartree/bohr², coordinates 3·atom + direction), and what its response also gives.
     Hessian {
         energy: f64,
         hessian: Mat<f64>,
+        /// Derivatives of the dipole moment, 3N × 3.
+        dipole: Mat<f64>,
         model: Model,
     },
     Property(Property, Model),
@@ -461,11 +464,12 @@ impl Value {
                 "gradient": gradient,
                 "forces": gradient.iter().map(|g| g.map(|x| -x)).collect::<Vec<_>>(),
             }),
-            Value::Hessian { energy, hessian, model } => json!({
+            Value::Hessian { energy, hessian, dipole, model } => json!({
                 "kind": "hessian",
                 "energy": energy,
                 "model": format!("{model:?}").to_lowercase(),
                 "hessian": (0..hessian.nrows()).map(|i| (0..hessian.ncols()).map(|j| hessian[(i, j)]).collect::<Vec<_>>()).collect::<Vec<_>>(),
+                "dipole_derivatives": (0..dipole.nrows()).map(|i| [0, 1, 2].map(|k| dipole[(i, k)])).collect::<Vec<_>>(),
             }),
             other => json!({ "kind": format!("{:?}", other.kind()) }),
         }

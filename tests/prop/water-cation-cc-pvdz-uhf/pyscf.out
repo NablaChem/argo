@@ -23,6 +23,12 @@ wiberg_2 0.03126605541
 frequency_0 1557.032732
 frequency_1 3597.922292
 frequency_2 3821.500057
+ir_intensity_0 170.0681903
+ir_intensity_1 359.5564909
+ir_intensity_2 417.2231752
 frequency_df_0 1557.270233
 frequency_df_1 3597.893765
 frequency_df_2 3821.435917
+ir_intensity_df_0 170.1035789
+ir_intensity_df_1 359.5470698
+ir_intensity_df_2 417.1611161

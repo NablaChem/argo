@@ -17,6 +17,7 @@ fn numbers(kind: Kind, value: &Property) -> Vec<(&'static str, Vec<f64>)> {
             vec![(if kind == Kind::MayerBondOrders { "mayer" } else { "wiberg" }, pairs)]
         }
         (Kind::Frequencies, Property::Vibrations(v)) => vec![("frequency", v.wavenumbers.clone())],
+        (Kind::InfraredSpectrum, Property::Infrared(s)) => vec![("ir_intensity", s.intensities.clone())],
         (Kind::Thermochemistry, Property::Thermochemistry(t)) => vec![
             ("symmetry_number", vec![t.symmetry_number as f64]),
             ("zero_point_energy", vec![t.zero_point_energy]),
@@ -32,7 +33,7 @@ fn numbers(kind: Kind, value: &Property) -> Vec<(&'static str, Vec<f64>)> {
 
 fn compare(case: &Case, report: &mut Report) {
     let request = case.request();
-    let responses = [Kind::Frequencies];
+    let responses = [Kind::Frequencies, Kind::InfraredSpectrum];
     for kind in request.targets().into_iter().filter(|k| *k != Kind::Scf) {
         let mut compare = |route: Route, suffix: &str| {
             let solution = route.solve(&request, kind).expect("no plan").unwrap();

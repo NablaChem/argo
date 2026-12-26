@@ -34,6 +34,7 @@
 use crate::papers::{Paper, used};
 use faer::Mat;
 
+use super::dipole_derivs::{self, Response};
 use super::orbitals::{Orbitals, antisym, axpy, dot, largest, over};
 
 /// How accurate a response has to be (see [`hessian_response`]).
@@ -43,14 +44,14 @@ pub enum Quality {
     Iteration,
 }
 
-/// The response part of the Hessian (3N × 3N).
+/// The response part of the Hessian (3N × 3N), and that of the first `moments` (see `dipole_derivs.rs`).
 ///
 /// Per coordinate it takes `f1`, the derivatives of the Fock matrices at fixed orbitals, per
 /// channel ([`Orbitals::occupied_columns`]), and `s1`, the overlap derivative per set
 /// ([`Orbitals::overlap`]). `vresp` turns the occupied columns of U (per coordinate, per channel,
 /// nmo × n_c) into v_c[U] in the same layout, for at most `batch` coordinates at once. The equations
-/// are solved until the largest residual per electron of a pair is below `tol`. Returns the Hessian
-/// part and the number of times all unsolved coordinates went through `vresp`.
+/// are solved until the largest residual per electron of a pair is below `tol`. The number
+/// of builds is that of the times all unsolved coordinates went through `vresp`.
 ///
 /// With `approximate`, `vresp` may be cheaper and less accurate for [`Quality::Iteration`], which all
 /// calls but the last are. That one makes the response of the solution in full, and with it the residual,
@@ -59,11 +60,12 @@ pub fn hessian_response(
     o: &Orbitals,
     f1: &[Vec<Mat<f64>>],
     s1: &[Vec<Mat<f64>>],
+    moments: &[Vec<Mat<f64>>; 3],
     tol: f64,
     batch: usize,
     approximate: bool,
     mut vresp: impl FnMut(&[Vec<Mat<f64>>], Quality) -> Result<Vec<Vec<Mat<f64>>>, String>,
-) -> Result<(Mat<f64>, usize), String> {
+) -> Result<Response, String> {
     used(&[Paper::GerrattMills1968, Paper::Pople1979, Paper::HestenesStiefel1952]);
     let nx = f1.len();
     let nsets = o.sets.len();
@@ -119,6 +121,10 @@ pub fn hessian_response(
     drop(p);
     // The Hessian from U = Ū + κ − κᵀ and v = v[U].
     let u: Vec<Vec<Mat<f64>>> = (0..nx).map(|x| axpy(&o.columns(&ubar(x)), 1.0, &o.rotation_columns(&k[x]))).collect();
+    let dipole: Vec<[f64; 3]> = (0..nx)
+        .map(|x| dipole_derivs::contract(o, &axpy(&u[x], 1.0, &o.rotation_columns(&over(&r[x], &m))), moments))
+        .collect();
+    let dipole = Mat::from_fn(nx, 3, |x, k| dipole[x][k]);
     if approximate {
         v = response(u.clone(), Quality::Full)?;
         for x in 0..nx {
@@ -129,7 +135,7 @@ pub fn hessian_response(
                 .collect();
         }
     }
-    Ok((second_order(o, f1, s1, &u, &k, &v, &r), calls))
+    Ok(Response { hessian: second_order(o, f1, s1, &u, &k, &v, &r), dipole, builds: calls as f64 })
 }
 
 /// The response part of the Hessian from the solutions κ, the occupied columns of U = Ū + κ − κᵀ, their response v

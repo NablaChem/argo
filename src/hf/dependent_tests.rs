@@ -72,7 +72,11 @@ fn values(value: Value) -> Vec<f64> {
     match value {
         Value::Scf(s) => vec![s.energy],
         Value::Gradient { gradient, .. } => gradient.concat(),
-        Value::Hessian { hessian, .. } => (0..hessian.ncols()).flat_map(|j| hessian.col_as_slice(j).to_vec()).collect(),
+        Value::Hessian { hessian, dipole, .. } => {
+            let columns =
+                |m: &faer::Mat<f64>| (0..m.ncols()).flat_map(|j| m.col_as_slice(j).to_vec()).collect::<Vec<_>>();
+            [columns(&hessian), columns(&dipole)].concat()
+        }
         _ => panic!("not a number"),
     }
 }

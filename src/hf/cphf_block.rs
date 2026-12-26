@@ -19,6 +19,7 @@ use faer::linalg::matmul::matmul;
 use faer::{Accum, Mat, Side};
 
 use super::cphf::{Quality, second_order};
+use super::dipole_derivs::{self, Response};
 use super::orbitals::{Orbitals, antisym, axpy, over};
 
 /// Gives the products of all U with all v\[U\], w Σ_c 2 U_c · v_c[U'], for [`Last::Forms`].
@@ -34,18 +35,18 @@ pub enum Last<'a> {
     Forms(&'a mut Forms<'a>),
 }
 
-/// [`super::cphf::hessian_response`] by the block method, with the same arguments but `last`. Returns the Hessian
-/// part and how many responses were made, in units of all coordinates.
+/// [`super::cphf::hessian_response`] by the block method, with the same arguments but `last`.
 pub fn hessian_response(
     o: &Orbitals,
     f1: &[Vec<Mat<f64>>],
     s1: &[Vec<Mat<f64>>],
+    moments: &[Vec<Mat<f64>>; 3],
     tol: f64,
     batch: usize,
     last: Last,
     vresp: impl FnMut(&[Vec<Mat<f64>>], Quality) -> Result<Vec<Vec<Mat<f64>>>, String>,
-) -> Result<(Mat<f64>, f64), String> {
-    solve(o, f1, s1, tol, batch, last, vresp, |_| ())
+) -> Result<Response, String> {
+    solve(o, f1, s1, moments, tol, batch, last, vresp, |_| ())
 }
 
 /// A block of directions, their response, and the operator on them (scaled by the preconditioner).
@@ -61,15 +62,16 @@ fn solve(
     o: &Orbitals,
     f1: &[Vec<Mat<f64>>],
     s1: &[Vec<Mat<f64>>],
+    moments: &[Vec<Mat<f64>>; 3],
     tol: f64,
     batch: usize,
     last: Last,
     mut vresp: impl FnMut(&[Vec<Mat<f64>>], Quality) -> Result<Vec<Vec<Mat<f64>>>, String>,
     mut report: impl FnMut(f64),
-) -> Result<(Mat<f64>, f64), String> {
+) -> Result<Response, String> {
     let nx = f1.len();
     if nx == 0 {
-        return Ok((Mat::zeros(0, 0), 0.0));
+        return Ok(Response { hessian: Mat::zeros(0, 0), dipole: Mat::zeros(0, 3), builds: 0.0 });
     }
     used(&[Paper::GerrattMills1968, Paper::Pople1979, Paper::OLeary1980, Paper::Stiefel1955]);
     let tol = tol * o.weight;
@@ -150,9 +152,17 @@ fn solve(
     }
     drop(before);
 
+    let dipole: Vec<[f64; 3]> = (0..nx)
+        .map(|x| {
+            // (Scaled as both are, the preconditioner's step is the residual itself.)
+            let next = axpy(&unpack(&k, x, &of_k), 1.0, &unpack(&r, x, &of_k));
+            dipole_derivs::contract(o, &columns(x, &over(&next, &root)), moments)
+        })
+        .collect();
+    let dipole = Mat::from_fn(nx, 3, |x, k| dipole[x][k]);
     let k: Vec<Vec<Mat<f64>>> = (0..nx).map(|x| over(&unpack(&k, x, &of_k), &root)).collect();
     let u: Vec<Vec<Mat<f64>>> = (0..nx).map(|x| columns(x, &k[x])).collect();
-    let h = match last {
+    let hessian = match last {
         Last::Kept => {
             let v: Vec<_> = (0..nx).map(|x| unpack(&v, x, &of_v)).collect();
             let r: Vec<_> = (0..nx).map(|x| super::orbitals::times(&unpack(&r, x, &of_k), &root)).collect();
@@ -174,7 +184,7 @@ fn solve(
             second_order(o, f1, s1, &u, &k, &v, &r) + (&forms + forms.transpose()) * faer::Scale(0.5)
         }
     };
-    Ok((h, made as f64 / nx as f64))
+    Ok(Response { hessian, dipole, builds: made as f64 / nx as f64 })
 }
 
 /// Aᵀ B.
@@ -311,7 +321,8 @@ mod tests {
             Ok(us.iter().map(|u| vec![of(&u[0])]).collect())
         };
         let mut residuals = Vec::new();
-        let out = solve(&o, &f1, &s1, 1e-9, 9, Last::Kept, vresp, |r| residuals.push(r));
+        let moments = std::array::from_fn(|k| f1[k].clone());
+        let out = solve(&o, &f1, &s1, &moments, 1e-9, 9, Last::Kept, vresp, |r| residuals.push(r));
         assert!(out.is_err() && residuals.len() == 100, "{residuals:?}");
         let last = residuals[20..].iter().fold(0.0f64, |a, r| a.max(*r));
         assert!(last < 100.0 * noise, "{residuals:?}");

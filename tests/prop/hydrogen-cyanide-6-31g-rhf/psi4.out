@@ -24,6 +24,10 @@ frequency_0 920.1518383
 frequency_1 920.1518383
 frequency_2 2346.125831
 frequency_3 3625.784535
+ir_intensity_0 69.13730604
+ir_intensity_1 69.13730604
+ir_intensity_2 14.05581843
+ir_intensity_3 75.04487345
 symmetry_number_0 1
 zero_point_energy_0 0.01779753299
 internal_energy_0 -92.80800625

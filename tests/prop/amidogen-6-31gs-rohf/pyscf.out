@@ -7,9 +7,9 @@ quadrupole_1 -0.03680321747
 quadrupole_2 0.01464022528
 quadrupole_3 -0.03680321747
 quadrupole_4 -3.978192756
-quadrupole_5 -0.00921273049
+quadrupole_5 -0.009212730491
 quadrupole_6 0.01464022528
-quadrupole_7 -0.00921273049
+quadrupole_7 -0.009212730491
 quadrupole_8 -5.520925059
 mulliken_0 -0.6754824743
 mulliken_1 0.3381555664
@@ -23,6 +23,12 @@ wiberg_2 0.008197672663
 frequency_0 1713.672014
 frequency_1 3586.00105
 frequency_2 3699.088092
+ir_intensity_0 37.45879965
+ir_intensity_1 4.031521716
+ir_intensity_2 4.31887883
 frequency_df_0 1713.818656
 frequency_df_1 3585.867913
 frequency_df_2 3698.91215
+ir_intensity_df_0 37.44191045
+ir_intensity_df_1 4.032768489
+ir_intensity_df_2 4.319270287

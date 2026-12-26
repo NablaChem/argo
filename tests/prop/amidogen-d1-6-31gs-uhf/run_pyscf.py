@@ -352,7 +352,7 @@ def response_properties(mf, fitted, suffix):
         q = modes["norm_mode"]
         if "ir_spectrum.harmonic" in WANTED:
             # km/mol from (e / sqrt(amu))^2.
-            unit = nist.AVOGADRO * nist.E_CHARGE**2 / (12e3 * nist.E0_SI * nist.LIGHT_SPEED_SI**2 * nist.ATOMIC_MASS)
+            unit = nist.AVOGADRO * nist.E_CHARGE**2 / (12e3 * 8.8541878128e-12 * nist.LIGHT_SPEED_SI**2 * nist.ATOMIC_MASS)
             show_all("ir_intensity" + suffix, unit * np.sum(np.einsum("kax,iax->ik", first, q) ** 2, axis=1))
         if "raman_spectrum" in WANTED:
             xx, yy, zz, xy, xz, yz = np.einsum("kax,iax->ki", second, q) * nist.BOHR**2

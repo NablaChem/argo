@@ -77,7 +77,7 @@ P 1 1.00
 psi4.set_options({"puream": True, "scf_type": "pk", "ints_tolerance": 1e-14,
                   "e_convergence": 1e-12, "d_convergence": 1e-10, "reference": "rhf"})
 print(f"# Psi4 {psi4.__version__}")
-WANTED = ['dipole', 'quadrupole', 'atomic_charges.mulliken', 'bond_orders.mayer', 'bond_orders.wiberg', 'ir_frequencies', 'thermochemistry']
+WANTED = ['dipole', 'quadrupole', 'atomic_charges.mulliken', 'bond_orders.mayer', 'bond_orders.wiberg', 'ir_frequencies', 'ir_spectrum.harmonic', 'thermochemistry']
 METHOD = 'rhf'
 psi4.set_options({"reference": METHOD, "solver_convergence": 1e-9})
 for a, m in enumerate([1.00782503223, 12.0, 14.00307400443]):

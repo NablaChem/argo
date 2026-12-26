@@ -57,6 +57,7 @@ mod derivs;
 mod determinant;
 mod df_derivs;
 mod diis;
+mod dipole_derivs;
 mod grad;
 mod guess_core;
 mod guess_sad;
