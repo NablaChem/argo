@@ -291,14 +291,54 @@ impl Fitting {
     /// orbitals `cmats` and the total density `d`.
     pub fn gradient(&self, fs: &[Fitted], cmats: &[&Mat<f64>], d: &Mat<f64>, natm: usize, threshold: f64) -> Vec<f64> {
         let gamma3 = |p: usize| vec![self.gamma3(p, fs, cmats, d)];
-        self.gradient_with(natm, threshold, gamma3, &[self.gamma2(fs)]).remove(0)
+        self.gradient_with(natm, threshold, gamma3, self.blocks(), &[self.gamma2(fs)]).remove(0)
     }
 
     /// The gradient of the fitted Coulomb energy ½ dᵀ V⁻¹ d alone, from c = V⁻¹ d.
     pub fn coulomb_gradient(&self, c: &[f64], d: &Mat<f64>, natm: usize, threshold: f64) -> Vec<f64> {
-        let gamma3 = |p: usize| vec![(0..self.nf(p)).map(|k| d * Scale(c[self.astart[p] + k])).collect()];
         let g2 = Mat::from_fn(self.naux, self.naux, |p, q| -0.5 * c[p] * c[q]);
-        self.gradient_with(natm, threshold, gamma3, &[g2]).remove(0)
+        let gamma3 = |ib: usize, p: usize, out: &mut [Vec<f64>]| {
+            self.coulomb_block(ib, p, &[(d, &c[self.astart[p]..])], &mut out[0]);
+        };
+        self.gradient_with(natm, threshold, |_| (), |(), ib, p, out| gamma3(ib, p, out), &[g2]).remove(0)
+    }
+
+    /// The second derivatives of [`Self::coulomb_gradient`] with respect to a field, per pair of [`PAIRS`], from c and d
+    /// to all [`ORDERS`].
+    pub fn coulomb_gradient_in_field(
+        &self,
+        c: &Mat<f64>,
+        total: &[Mat<f64>],
+        natm: usize,
+        threshold: f64,
+    ) -> Vec<Vec<f64>> {
+        let of_order = |o: usize| c.col(o);
+        let gamma2 = |(q, &(i, j)): (usize, &(usize, usize))| {
+            let half = of_order(4 + q) * of_order(0).transpose() + of_order(1 + i) * of_order(1 + j).transpose();
+            (&half + half.transpose()) * Scale(-0.5)
+        };
+        let g2: Vec<Mat<f64>> = PAIRS.iter().enumerate().map(gamma2).collect();
+        let gamma3 = |ib: usize, p: usize, out: &mut [Vec<f64>]| {
+            let of = |o: usize, with: usize| (&total[o], &c.col_as_slice(with)[self.astart[p]..]);
+            for ((q, &(i, j)), out) in PAIRS.iter().enumerate().zip(out) {
+                self.coulomb_block(ib, p, &[of(4 + q, 0), of(0, 4 + q), of(1 + i, 1 + j), of(1 + j, 1 + i)], out);
+            }
+        };
+        self.gradient_with(natm, threshold, |_| (), |(), ib, p, out| gamma3(ib, p, out), &g2)
+    }
+
+    /// [`Self::gamma_block`] of Γ3 = Σ d ⊗ c over `terms`, made for this block alone; c from the first function of p on.
+    fn coulomb_block(&self, ib: usize, p: usize, terms: &[(&Mat<f64>, &[f64])], out: &mut Vec<f64>) {
+        let (pi, nf) = (&self.orbital.pairs()[ib], self.nf(p));
+        let deg = if pi.a == pi.b { 1.0 } else { 2.0 };
+        out.clear();
+        out.resize(pi.nfa * pi.nfb * nf, 0.0);
+        for (d, c) in terms {
+            for (ij, out) in out.chunks_exact_mut(nf).enumerate() {
+                let d = deg * d[(pi.start_a + ij / pi.nfb, pi.start_b + ij % pi.nfb)];
+                out.iter_mut().zip(*c).for_each(|(o, c)| *o += d * c);
+            }
+        }
     }
 
     /// The quantities of [`Self::gradient_in_field`] per channel, from its occupied orbitals to all [`ORDERS`]
@@ -353,7 +393,7 @@ impl Fitting {
 
     /// The second derivatives with respect to a field of [`Self::gradient`], one row of all coordinates per pair of
     /// [`PAIRS`]: those of Γ3 and Γ2, which are products of the orbitals, of c and of Z. `total`: the density to all
-    /// [`ORDERS`]. Without `channels` (as in [`Self::fitted_in_field`]) the Coulomb energy's alone.
+    /// [`ORDERS`].
     pub fn gradient_in_field(
         &self,
         f: &FittedInField,
@@ -415,15 +455,22 @@ impl Fitting {
             twice(g)
         };
         let g2: Vec<Mat<f64>> = PAIRS.iter().enumerate().map(gamma2).collect();
-        self.gradient_with(natm, threshold, gamma3, &g2)
+        self.gradient_with(natm, threshold, gamma3, self.blocks(), &g2)
     }
 
-    /// The gradients from several Γ3 (per auxiliary shell, `gamma3`) and Γ2 (`g2`).
-    fn gradient_with(
+    /// The blocks of several Γ3 made as a whole for an auxiliary shell, for [`Self::gradient_with`].
+    fn blocks(&self) -> impl Fn(&Vec<Vec<Mat<f64>>>, usize, usize, &mut [Vec<f64>]) + Sync {
+        |g3, ib, p, out| g3.iter().zip(out).for_each(|(g3, out)| self.gamma_block(ib, p, g3, out))
+    }
+
+    /// The gradients from several Γ3 and Γ2 (`g2`): `prepare` makes what an auxiliary shell needs, and `gamma3` of it
+    /// the blocks of Γ3 for (orbital pair | auxiliary shell), as [`Self::gamma_block`].
+    fn gradient_with<X>(
         &self,
         natm: usize,
         threshold: f64,
-        gamma3: impl Fn(usize) -> Vec<Vec<Mat<f64>>> + Sync,
+        prepare: impl Fn(usize) -> X + Sync,
+        gamma3: impl Fn(&X, usize, usize, &mut [Vec<f64>]) + Sync,
         g2: &[Mat<f64>],
     ) -> Vec<Vec<f64>> {
         let (m, many) = (3 * natm, g2.len());
@@ -441,12 +488,12 @@ impl Fitting {
             self.ap.len(),
             zero,
             |(grad, w, gammas, v), p| {
-                let g3 = gamma3(p);
+                let of_shell = prepare(p);
                 for ib in self.kept(p) {
                     if self.orbital.pairs()[ib].bound * self.qaux[p] < threshold {
                         continue;
                     }
-                    g3.iter().zip(&mut *gammas).for_each(|(g3, gamma)| self.gamma_block(ib, p, g3, gamma));
+                    gamma3(&of_shell, ib, p, gammas);
                     deriv::first_contracted_many(self.orbital.pair(ib), &self.ap[p], gammas, w, v);
                     add9(grad, v, &self.atoms(ib, p));
                 }

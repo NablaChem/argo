@@ -34,6 +34,7 @@
 //! | `hf.dpol.exact`      | Molecule, Basis, Scf, FieldResponse           | PolarizabilityDerivatives | `polarizability_derivs.rs` |
 //! | `hf.dpol.df`         | Molecule, Basis, AuxBasis, Scf, FieldResponse | PolarizabilityDerivatives | `polarizability_derivs.rs` |
 //! | `hf.dpol.snk`        | Molecule, Basis, Scf, Eri, FieldResponse      | PolarizabilityDerivatives | `polarizability_derivs.rs` |
+//! | `hf.dpol.snk.potential` | Molecule, Basis, Scf, Eri, FieldResponse   | PolarizabilityDerivatives | `polarizability_derivs.rs` |
 //!
 //! `hf.scf` is a composite edge: its J/K builds are a sub-problem (Eri + Density → Jk) that the
 //! planner solves with whichever J/K edge is cheapest for the given integral shape, so screening or
@@ -92,6 +93,7 @@ mod scf_df_refined;
 mod scf_grid_refined;
 mod second_order;
 mod snk_derivs;
+mod snk_field;
 mod snk_fused;
 mod snk_fused_second;
 mod snk_points;
@@ -151,7 +153,8 @@ pub fn edges() -> Vec<Box<dyn Edge>> {
         Box::new(field::FieldDf),
         Box::new(polarizability_derivs::Exact),
         Box::new(polarizability_derivs::Fitted),
-        Box::new(polarizability_derivs::Seminumerical),
+        Box::new(polarizability_derivs::Seminumerical { potential: false }),
+        Box::new(polarizability_derivs::Seminumerical { potential: true }),
     ]
 }
 

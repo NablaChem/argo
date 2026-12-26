@@ -54,6 +54,7 @@ const EXPECTED: &[(&str, &[Paper])] = &[
     ("hf.dpol.exact", &[Frisch1986, GerrattMills1968, DupuisRysKing1976]),
     ("hf.dpol.df", &[Frisch1986, GerrattMills1968, DupuisRysKing1976, Vahtras1993]),
     ("hf.dpol.snk", &[Frisch1986, GerrattMills1968, Neese2009, Johnson1993]),
+    ("hf.dpol.snk.potential", &[Frisch1986, GerrattMills1968, Neese2009, IzsakNeese2011, Manzer2015]),
     ("prop.charges.hirshfeld", &[Hirshfeld1977]),
     ("prop.potential", &[McMurchieDavidson1978]),
     ("prop.field_gradients", &[McMurchieDavidson1978]),

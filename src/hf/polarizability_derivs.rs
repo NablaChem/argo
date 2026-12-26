@@ -11,17 +11,20 @@
 //! one pass over the integrals' first derivatives for all six pairs of directions, whatever the number of atoms, and
 //! no response to the nuclei (2n + 1 rule). The error is linear in the residual of the responses.
 //!
-//! One edge per energy model, as the gradients: `hf.dpol.exact`, `hf.dpol.df` and `hf.dpol.snk`.
+//! As for the gradients: `hf.dpol.exact`, `hf.dpol.df`, and for energies on grids `hf.dpol.snk` and
+//! `hf.dpol.snk.potential`, which differ in the exchange: the derivative of the grid's energy, or a formula of the exact
+//! integrals on the grid, with far less work.
 
 use faer::{Mat, Scale};
 
 use super::ScfResult;
 use super::derivs::{ORDERS, eri_gradient_in_field};
-use super::df_derivs::{FittedInField, Fitting};
+use super::df_derivs::Fitting;
 use super::field::{FieldResponse, PAIRS, SecondOrder};
 use super::grad::{self, DERIV_SCREEN, SECONDS_SETUP, cores_within, one_electron_bytes, work_bytes};
 use super::linalg::{dot, max_abs};
 use crate::input::Molecule;
+use crate::integrals::eri_grid::{expected_points, grid_time};
 use crate::integrals::{Basis, SECONDS_PER_FLOP, SECONDS_PER_WORK2, SECONDS_PER_WORK3, moments, one_deriv};
 use crate::papers::{Paper, used};
 use crate::planner::{Edge, Eri, EriLayout, Estimate, FieldExtent, Kind, Model, PlanCtx, RunCtx, Shape, Value};
@@ -241,13 +244,19 @@ const FORMS: usize = 3 * 4 + 3 * 3;
 /// Time of each on one core, relative to a K build on the same grid.
 const FACTOR_GRID: f64 = 4.2;
 
-/// `hf.dpol.snk`.
-pub struct Seminumerical;
+/// Time of the potentials of all densities at once and of what is made of them, per channel, relative to the same.
+const FACTOR_POTENTIAL: f64 = 4.3;
+
+/// `hf.dpol.snk`: the exchange from the gradients of quadratic forms (`snk_derivs.rs`).
+pub struct Seminumerical {
+    /// `hf.dpol.snk.potential`: from the potentials of all densities at once (`snk_field.rs`).
+    pub potential: bool,
+}
 
 impl Seminumerical {
     /// Quadratic forms X[A] with factors, whose sum is the mixed derivative of X[D] for pair `p` of [`PAIRS`]:
     /// 2 B(D, D^ij) + 2 B(D^i, D^j), with X[A] = B(A, A).
-    fn forms(d: &[Mat<f64>], p: usize) -> Vec<(Mat<f64>, f64)> {
+    pub(super) fn forms(d: &[Mat<f64>], p: usize) -> Vec<(Mat<f64>, f64)> {
         let (i, j) = PAIRS[p];
         let second = &d[4 + p];
         let mut forms = Vec::with_capacity(4);
@@ -270,7 +279,7 @@ impl Seminumerical {
 
 impl Edge for Seminumerical {
     fn id(&self) -> &'static str {
-        "hf.dpol.snk"
+        if self.potential { "hf.dpol.snk.potential" } else { "hf.dpol.snk" }
     }
 
     fn inputs(&self) -> &'static [Kind] {
@@ -283,8 +292,8 @@ impl Edge for Seminumerical {
 
     fn estimate(&self, inputs: &[&Shape], ctx: &mut PlanCtx) -> Option<(Estimate, Shape)> {
         let [
-            Shape::Molecule { natm, .. },
-            Shape::Basis { screened_pair_work: w, .. },
+            molecule @ Shape::Molecule { natm, .. },
+            basis @ Shape::Basis { screened_pair_work: w, .. },
             Shape::Scf { model: Model::Seminumerical, .. },
             Shape::Eri(e),
             response,
@@ -292,12 +301,21 @@ impl Edge for Seminumerical {
         else {
             return None;
         };
-        if e.layout != EriLayout::DfGrid || !e.derivatives {
+        // (The potentials need no grid that is good enough for derivatives of the energy.)
+        if e.layout != EriLayout::DfGrid || !(e.derivatives || self.potential) {
             return None;
         }
         let (n, nocc, channels) = sizes(response)?;
-        let one = super::jk_snk::exchange_time(e.points[1] as f64, n as f64, *natm as f64, *w);
-        let k = FACTOR_GRID * (channels * FORMS) as f64 * one;
+        let time = |points: usize| super::jk_snk::exchange_time(points as f64, n as f64, *natm as f64, *w);
+        let k = if self.potential {
+            // On the grid of energies, which is set up for it.
+            let ([_, points], _) = expected_points(ctx.accuracy(), false, molecule, basis)?;
+            let (points, setup) =
+                if e.derivatives && points < e.points[1] { (points, points) } else { (e.points[1], 0) };
+            FACTOR_POTENTIAL * channels as f64 * time(points) + grid_time(setup, n as f64, *natm as f64)
+        } else {
+            FACTOR_GRID * (channels * FORMS) as f64 * time(e.points[1])
+        };
         let j = FACTOR_FITTED * SECONDS_PER_WORK3 * w * e.aux_work;
         let n2 = (n * n * 8) as u64;
         // As the gradient, with four densities per channel at once.
@@ -306,9 +324,12 @@ impl Edge for Seminumerical {
             + (14 + 4 * together) * n2
             + (9 * e.aux * e.aux * 8) as u64
             + super::snk_derivs::pair_bytes(*w, 1);
+        // From the potentials: the orbitals of all orders and Pᵀ C once more, and no matrix per core.
+        let fixed = if self.potential { fixed + (3 * channels * ORDERS * n * nocc * 8) as u64 } else { fixed };
+        let batch = super::snk_derivs::batch_bytes(n, *natm, 1, 1);
         let (cores, memory_bytes) = cores_within(ctx, |c| {
-            let grid = together * n2 + super::snk_derivs::batch_bytes(n, *natm, 1, 1);
-            fixed + c as u64 * grid.max((9 * 7 + 6) * n2)
+            let grid = if self.potential { batch } else { together * n2 + batch };
+            fixed + c as u64 * grid
         });
         let time_s = common_time(*natm, n, nocc, channels, cores)
             + crate::par::wall_time(j, cores, grad::EFFICIENCY_FITTED)
@@ -325,12 +346,21 @@ impl Edge for Seminumerical {
         let start = std::time::Instant::now();
         let d = Densities::of(r, response);
         let c = super::jk_snk::fit_densities(t, &d.total.iter().collect::<Vec<_>>());
-        let f = FittedInField { c, z: Vec::new(), weight: d.weight };
         let threshold = DERIV_SCREEN * ctx.accuracy().integral_threshold();
-        let mut two = t.df.gradient_in_field(&f, &[], &d.total, natm, threshold);
+        let mut two = t.df.coulomb_gradient_in_field(&c, &d.total, natm, threshold);
         ctx.progress(&format!("  Coulomb derivatives {:.2} s", start.elapsed().as_secs_f64()));
         let start = std::time::Instant::now();
-        let exchange = super::snk_derivs::Exchange::new(&t.k, super::jk_snk::threshold(ctx.accuracy()));
+        let threshold = super::jk_snk::threshold(ctx.accuracy());
+        if self.potential {
+            let of_energies = t.k.of_energies(mol, ctx.accuracy());
+            let grid = of_energies.as_ref().unwrap_or(t.k.grid(false));
+            let ks =
+                super::snk_field::gradient_in_field(&t.k, grid, &d.orbitals, &d.channels, d.weight, natm, threshold);
+            two.iter_mut().zip(&ks).for_each(|(two, k)| crate::par::add_into(two, k));
+            ctx.progress(&format!("  exchange derivatives {:.2} s", start.elapsed().as_secs_f64()));
+            return Ok(d.derivatives(mol, basis, &two, &[], Model::Seminumerical));
+        }
+        let exchange = super::snk_derivs::Exchange::new(&t.k, threshold);
         let mut added = Vec::with_capacity(PAIRS.len());
         for (p, two) in two.iter_mut().enumerate() {
             let forms: Vec<_> = d.channels.iter().flat_map(|d| Self::forms(d, p)).collect();

@@ -77,7 +77,7 @@ impl Occupied {
 
     /// The orbitals whose values at the points matter, and bounds of these, from the largest value of each
     /// shell on the batch.
-    fn near(&self, shells: &[usize], xmax: &[f64], need: f64) -> (Vec<usize>, Vec<f64>) {
+    pub(super) fn near(&self, shells: &[usize], xmax: &[f64], need: f64) -> (Vec<usize>, Vec<f64>) {
         let bound = |j: usize| shells.iter().zip(xmax).map(|(&s, x)| x * self.qcmax.col_as_slice(j)[s]).sum::<f64>();
         (0..self.c.ncols()).map(|j| (j, bound(j))).filter(|&(j, b)| b * self.reach[j] > ORBITAL_SHARE * need).unzip()
     }
