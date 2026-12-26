@@ -100,8 +100,9 @@ pub fn jk_direct_many(eri: &Direct, ds: &[&Mat<f64>], threshold: f64) -> Vec<(Ma
     let dense: Vec<Vec<f64>> =
         if nd == 1 { vec![(0..n * n).map(|x| ds[0][(x / n, x % n)]).collect()] } else { Vec::new() };
     // Several densities: interleaved, [μ][ν][density], so every integral meets them contiguously.
-    let dense_t: Vec<f64> =
-        if nd > 1 { (0..n * n * nd).map(|x| ds[x % nd][((x / nd) / n, (x / nd) % n)]).collect() } else { Vec::new() };
+    let nd = interleaved(nd);
+    let element = |x: usize| ds.get(x % nd).map_or(0.0, |d| d[((x / nd) / n, (x / nd) % n)]);
+    let dense_t: Vec<f64> = if nd > 1 { (0..n * n * nd).map(element).collect() } else { Vec::new() };
     let pairs = eri.pairs();
     let qmax = pairs.first().map_or(0.0, |p| p.bound);
     // Bra pairs on all cores, those with the most ket pairs first, each core adding into J and K of
@@ -137,7 +138,13 @@ pub fn jk_direct_many(eri: &Direct, ds: &[&Mat<f64>], threshold: f64) -> Vec<(Ma
                 let deg = p.degeneracy(q, ib == ik);
                 let (nb, nc, nd4) = (p.nfb, q.nfa, q.nfb);
                 if nd > 1 {
-                    digest_interleaved(p, q, block, deg, n, nd, &dense_t, jt, kt, scratch);
+                    match nd {
+                        2 => digest_fixed::<2>(p, q, block, deg, n, &dense_t, jt, kt),
+                        4 => digest_fixed::<4>(p, q, block, deg, n, &dense_t, jt, kt),
+                        8 => digest_fixed::<8>(p, q, block, deg, n, &dense_t, jt, kt),
+                        12 => digest_fixed::<12>(p, q, block, deg, n, &dense_t, jt, kt),
+                        _ => digest_interleaved(p, q, block, deg, n, nd, &dense_t, jt, kt, scratch),
+                    }
                     continue;
                 }
                 for (di, dense) in dense.iter().enumerate() {
@@ -180,13 +187,74 @@ pub fn jk_direct_many(eri: &Direct, ds: &[&Mat<f64>], threshold: f64) -> Vec<(Ma
     );
     // Density di of element (a, b): at di·n² + a·n + b for one density, (a·n + b)·nd + di for several.
     let at = |di: usize, a: usize, b: usize| if nd == 1 { a * n + b } else { (a * n + b) * nd + di };
-    (0..nd)
+    (0..ds.len())
         .map(|di| {
             let j = Mat::from_fn(n, n, |a, b| 0.25 * (jt[at(di, a, b)] + jt[at(di, b, a)]));
             let k = Mat::from_fn(n, n, |a, b| 0.125 * (kt[at(di, a, b)] + kt[at(di, b, a)]));
             (j, k)
         })
         .collect()
+}
+
+/// Densities a pass handles for `nd`: a few are filled up to whole groups of four, which vector registers of every
+/// size hold without remainder.
+pub(super) fn interleaved(nd: usize) -> usize {
+    if (3..=12).contains(&nd) { nd.next_multiple_of(4) } else { nd }
+}
+
+/// [`digest_interleaved`] of a few densities: their number known to the compiler, no loop is left over them.
+#[allow(clippy::too_many_arguments)]
+fn digest_fixed<const N: usize>(
+    p: &crate::integrals::PairInfo,
+    q: &crate::integrals::PairInfo,
+    block: &[f64],
+    deg: f64,
+    n: usize,
+    dense: &[f64],
+    jt: &mut [f64],
+    kt: &mut [f64],
+) {
+    fn add<const N: usize>(to: &mut [f64; N], d: &[f64; N], v: f64) {
+        for x in 0..N {
+            to[x] = d[x].mul_add(v, to[x]);
+        }
+    }
+    let (dense, jt, kt) = (dense.as_chunks::<N>().0, jt.as_chunks_mut::<N>().0, kt.as_chunks_mut::<N>().0);
+    let (nb, nc, nd) = (p.nfb, q.nfa, q.nfb);
+    for i in 0..p.nfa {
+        let f1 = p.start_a + i;
+        for j in 0..nb {
+            let f2 = p.start_b + j;
+            let mut j12 = [0.0; N];
+            let d12 = &dense[f1 * n + f2];
+            for k in 0..nc {
+                let f3 = q.start_a + k;
+                let row = &block[((i * nb + j) * nc + k) * nd..][..nd];
+                let (mut k13, mut k23) = ([0.0; N], [0.0; N]);
+                let (d13, d23) = (&dense[f1 * n + f3], &dense[f2 * n + f3]);
+                // The functions of the last shell are next to each other.
+                let along = |f: usize| f * n + q.start_b..f * n + q.start_b + nd;
+                let (d14, d24, d34) = (&dense[along(f1)], &dense[along(f2)], &dense[along(f3)]);
+                let j34 = &mut jt[along(f3)];
+                for (((&v0, d34), j34), (d14, d24)) in row.iter().zip(d34).zip(j34).zip(d14.iter().zip(d24)) {
+                    let v = v0 * deg;
+                    add(&mut j12, d34, v);
+                    add(j34, d12, v);
+                    add(&mut k13, d24, v);
+                    add(&mut k23, d14, v);
+                }
+                for (&v0, k24) in row.iter().zip(&mut kt[along(f2)]) {
+                    add(k24, d13, v0 * deg);
+                }
+                for (&v0, k14) in row.iter().zip(&mut kt[along(f1)]) {
+                    add(k14, d23, v0 * deg);
+                }
+                add(&mut kt[f1 * n + f3], &k13, 1.0);
+                add(&mut kt[f2 * n + f3], &k23, 1.0);
+            }
+            add(&mut jt[f1 * n + f2], &j12, 1.0);
+        }
+    }
 }
 
 /// A quartet's integrals into J and K of `nd` densities, all interleaved ([μ][ν][density]).
