@@ -349,7 +349,8 @@ fn no_reaction_field_takes_more_memory_than_planned() {
     assert!(failures.is_empty(), "{} failures:\n{}", failures.len(), failures.join("\n"));
 }
 
-/// The SCF in a solvent, with every reaction field and by every route, every gradient of it and every response to a field.
+/// The SCF in a solvent, with every reaction field and by every route, every gradient and Hessian of it and every response
+/// to a field.
 #[test]
 #[cfg_attr(not(feature = "slow-tests"), ignore = "slow")]
 fn no_route_in_a_solvent_takes_more_memory_than_planned() {
@@ -365,7 +366,7 @@ fn no_route_in_a_solvent_takes_more_memory_than_planned() {
     ];
     // Many points and few functions: the solvent takes most of the memory.
     let small = [("many points", wet(alkane(8, "sto-3g", "rhf", false)))];
-    // The parts of the gradient and of a response, next to which the slack above is not small.
+    // The parts of the derivatives and of a response, next to which the slack above is not small.
     for (atoms, basis) in [(12, "sto-3g"), (4, "cc-pvtz")] {
         let r = wet(alkane(atoms, basis, "rhf", false));
         let basis = Basis::new(&r.molecule, &r.basis).unwrap();
@@ -377,7 +378,21 @@ fn no_route_in_a_solvent_takes_more_memory_than_planned() {
                 let field = argo::solvent::field::ReactionField::new(&r.molecule, &basis, r.solvent.unwrap(), how);
                 let d = faer::Mat::<f64>::identity(basis.nbf, basis.nbf);
                 let response = || field.response(&[&d; 3], argo::solvent::Speed::Static);
+                let hessian = || {
+                    let at = field.second_derivatives(&d);
+                    field.fock_derivatives(&at, |_, _| ());
+                    at
+                };
+                let some = faer::Mat::<f64>::from_fn(basis.nbf, 5, |i, j| f64::from(u8::from(i == j)));
+                let interactions = || {
+                    let x = field.products(&some, &d);
+                    let q = field.charges_of(&x);
+                    (x, q)
+                };
+                let planned = field.shape().hessian_bytes(r.molecule.natm(), cores) as usize;
                 [
+                    ("Hessian", planned, peak_of(hessian).1),
+                    ("interactions", field.shape().interactions_bytes(5, basis.nbf) as usize, peak_of(interactions).1),
                     ("gradient", field.shape().gradient_bytes() as usize, peak_of(|| field.gradient(&d)).1),
                     ("response", field.shape().response_bytes(3) as usize, peak_of(response).1),
                 ]
@@ -398,6 +413,7 @@ fn no_route_in_a_solvent_takes_more_memory_than_planned() {
     for field in of(Kind::ReactionField) {
         check(&["hf.scf", field], [Kind::Scf; 2], &small, &mut failures);
         check(&["hf.grad.exact", field], [Kind::Gradient; 2], &small, &mut failures);
+        check(&["hf.hess.exact.block", field], [Kind::Hessian; 2], &small, &mut failures);
         for id in of(Kind::FieldResponse) {
             check(&[id, field], [Kind::Polarizability, Kind::FieldResponse], &small, &mut failures);
         }
@@ -410,6 +426,9 @@ fn no_route_in_a_solvent_takes_more_memory_than_planned() {
     }
     for id in of(Kind::Gradient) {
         check(&[id], [Kind::Gradient; 2], &cases, &mut failures);
+    }
+    for id in of(Kind::Hessian) {
+        check(&[id], [Kind::Hessian; 2], &cases, &mut failures);
     }
     for id in of(Kind::FieldResponse) {
         for target in [Kind::Polarizability, Kind::Hyperpolarizability] {

@@ -509,8 +509,8 @@ impl FieldShape {
         // (All of `Solved` with copies, and what the iterations keep.)
         let vectors = if self.dense { 12.0 } else { 24.0 };
         let solve = vectors * points * n.min(TOGETHER as f64);
-        // (Before these, integrals of some points where they are not kept, next to X as it is made.)
-        let made = if self.kept { 0.0 } else { BLOCK as f64 * self.function_pairs };
+        // (Before these, integrals of some points where they are not kept, and as many as they are made on the cores.)
+        let made = if self.kept { 0.0 } else { 2.0 * BLOCK as f64 * self.function_pairs };
         (8.0 * (2.0 * points * n + made.max(q + solve))) as u64
     }
 }
