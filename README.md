@@ -137,10 +137,10 @@ follows its kind of excitation when states cross, and says which number it has a
 
 ## Solvents
 
-`environment.solvent = "water"` puts the molecule into a solvent, by the model SMD: a polarizable continuum around the
-molecule, and an energy for the surface it shows to it. 179 solvents are known by their names (`argo docs`). The energy
-then includes the solvent; its parts are reported apart. The density is that in the solvent, and so are all properties
-made of it: orbital energies, moments, charges, bond orders, potentials and field gradients.
+`environment.solvent = "water"` puts the molecule into a solvent, by the model SMD (Marenich, Cramer, Truhlar 2009). 179
+solvents are known by their names (`argo docs`). The energy then has two more parts, which are reported apart: that of the
+polarized continuum around the molecule (IEF-PCM), and one for the surface the molecule shows to the solvent (cavity,
+dispersion and changes of the solvent's structure; CDS). Everything argo calculates is available in a solvent, on every route.
 
 ```toml
 [environment]
@@ -150,14 +150,27 @@ solvent = "acetonitrile"
 solvation_free_energy = true   # a second calculation, in the gas phase
 ```
 
-Forces, geometry optimization, vibrations and infrared intensities include the solvent too, as it follows the nuclei and
-the density at the static dielectric constant. The points on the surface turn with the molecule, so the solvent makes no
-result depend on how it stands in space. The free energy of `thermochemistry` is by default that at
-the pressure of 1 mol/L, the standard state of solutions (24.47 atm at 298.15 K); `pressure = 1` gives that of the gas.
-The solvent is also in static polarizabilities and hyperpolarizabilities, and so in Raman spectra: they
-are the derivatives of the energy in the solvent with respect to a uniform field that acts on the molecule alone, while
-the solvent follows its density at the static dielectric constant. The field that a cavity in the solvent would have
-instead of the one outside is not corrected for, in infrared intensities and Raman activities neither.
+The polarization answers with one of two dielectric constants: the static one where the solvent has the time to turn its
+molecules, the square of its refractive index where only its electrons can follow.
+
+| what | the solvent answers to | dielectric constant |
+|---|---|---|
+| energy, orbitals, density, and what is made of it: moments, charges, bond orders, potentials, field gradients | nuclei and electrons | static |
+| forces, optimization, vibrations, infrared intensities | their changes with the moving nuclei | static |
+| (hyper)polarizabilities, Raman activities | the changed density in a uniform field | static |
+| excited states at a given geometry | the density of the transition | optical |
+| optimization of an excited state | the same, and the relaxing orbitals | static |
+| optical rotation, circular dichroism | the changed density in the field of light | optical |
+| NMR shieldings | nothing more: a magnetic field does not change the charge density | |
+
+**Free energies.** `solvation_free_energy` is the energy in the solvent less that in the gas phase, at the same geometry, from
+1 mol/L of gas to 1 mol/L of solution. `thermochemistry` takes energy and frequencies in the solvent; its pressure is by
+default that of 1 mol/L, the standard state of solutions (24.47 atm at 298.15 K). `pressure = 1` gives that of the gas.
+What is made of the energy and its derivatives knows nothing else of the solvent.
+
+**Fields.** Polarizabilities, hyperpolarizabilities and Raman activities are the derivatives of the energy in the solvent with
+respect to a uniform field that acts on the molecule alone. The field that a cavity in the solvent would have instead of the
+one outside is not corrected for, in infrared intensities neither.
 
 Excited states in a solvent are vertical ones: its molecules have no time to move. The orbitals and their energies are those
 of the ground state in equilibrium with the solvent, and only the solvent's own electrons follow the excitation: they answer
@@ -174,6 +187,21 @@ vertical ones again, so the state optimized has two energies: the lower one in e
 and the vertical one of the state `optimization.final_state` in `excited_states`. That one is found by its overlap, and two
 more states than needed are computed to find it. What the solvent does with the changed charges of the state itself is not in
 either of them: states that move much charge are described less well.
+
+**Known limits.**
+
+- A continuum has no hydrogen bonds and no solvent molecules of its own.
+- The surface is made of points, 110, 302 or 590 per atom by accuracy. That leaves up to 0.2 kcal/mol in the energies of ions (0.8 of doubly charged ones) at
+  `screening`, less for neutral molecules, and moves bends by a few cm⁻¹, up to 20 cm⁻¹ in the cation of water. So compare
+  energies of the same accuracy only. The points turn with the molecule, and no result depends on how it stands in space. The
+  grids for exchange, which some routes use for large molecules, do not turn, with or without a solvent
+  ([issue 55](https://github.com/NablaChem/argo/issues/55)).
+- CDS takes the areas from such points, too, not from the exact formulas of the original program: a difference of about 0.02 kcal/mol.
+- Energies, forces, vibrations, polarizabilities and excitation energies are compared with PySCF. For Raman
+  activities, optical rotation, NMR shieldings and gradients of excited states in SMD there is no other program to compare
+  with: they are only checked against differences of argo's own energies and responses, and among its routes.
+- For radicals with a hole in one of two orbitals of the same energy, such as OH and CH, the SCF does not always converge in a
+  solvent ([issue 54](https://github.com/NablaChem/argo/issues/54)). Argo then ends with an error, not with a wrong result.
 
 ## Optical rotation and circular dichroism
 

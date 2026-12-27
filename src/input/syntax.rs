@@ -73,6 +73,9 @@ section! {
     Environment in Nothing {
         /// The solvent, by one of the names below. It is a continuum around the molecule, as in the SMD model: the
         /// charge it is polarized to, and what it costs to make room in it, count in every energy and its derivatives.
+        /// All properties are available. The solvent answers with its static dielectric constant to nuclei, electrons,
+        /// moving atoms, uniform fields and states that are optimized, and with the square of its refractive index to light
+        /// and vertical excitations.
         solvent: Option<Solvent> = None, "none";
     }
 }

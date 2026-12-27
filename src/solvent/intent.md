@@ -86,7 +86,7 @@ solutions. The cost of no route changes.
 What is left as a molecule turns is what the solvers leave (nine molecules and ions, 110 points):
 energies 1e-11 hartree, frequencies 1e-2 cm⁻¹, shieldings 1e-2 ppm. With a grid for exchange it is the change
 that grid makes without a solvent. The error of the points themselves is still there, the same for every orientation:
-another number of points gives a bend that differs by a few cm⁻¹. For checks: the third derivatives of the switching function have jumps, so
+another number of points gives a bend that differs by a few cm⁻¹, by 20 for the cation of water (302 and 590 points). For checks: the third derivatives of the switching function have jumps, so
 differences of gradients need steps of 1e-3 bohr or less.
 
 **Responses to fields are those of the energy in the solvent** to a uniform field on the molecule alone, for which the
@@ -179,3 +179,14 @@ memory of the factors. CDS has 590 points at every level.
 - Elements without SMD radii have those of van der Waals (Bondi, Mantina), and 2.0 Å without any. A warning names them.
 - For the same points and descriptors CDS equals PySCF's to 1e-12 hartree. Three of PySCF's descriptors are not those of
   the database, whose values argo has: ψ of 1,2-ethanediol is 0, β of pentanal 0.45, n of dimethyl sulfoxide 1.4170.
+
+**Known limits.**
+
+- No other program has Raman activities, optical rotation, NMR shieldings or gradients of excited states in SMD. These are
+  checked against differences of energies and responses, sums over states, other origins and among the routes.
+- The vertical states have linear response only: nothing answers to the changed charges of the state itself.
+- Where the hole of a radical can turn at no cost, the second-order SCF may not converge
+  ([issue 54](https://github.com/NablaChem/argo/issues/54)); it says so.
+- The grids for exchange do not turn with the molecule ([issue 55](https://github.com/NablaChem/argo/issues/55)). What seminumerical
+  routes give changes as much with the orientation as in the gas phase.
+- To plan many properties at once takes seconds, as every route is tried with every reaction field.
