@@ -96,7 +96,8 @@ impl Edge for Measured {
 }
 
 /// Edges whose memory is tested: those with these outputs.
-const TESTED: [Kind; 13] = [
+const TESTED: [Kind; 14] = [
+    Kind::ExcitedStates,
     Kind::Gradient,
     Kind::Hessian,
     Kind::Scf,
@@ -526,6 +527,52 @@ fn no_scf_route_takes_more_memory_than_planned() {
             // The J/K routes in the plain SCF.
             Kind::Jk => check(&["hf.scf", edge.id()], [Kind::Scf; 2], &cases, &mut failures),
             _ => {}
+        }
+    }
+    assert!(failures.is_empty(), "{} failures:\n{}", failures.len(), failures.join("\n"));
+}
+
+/// The two lowest singlets of an alkane, or states of its radical, in this solvent if any.
+fn with_states(atoms: usize, basis: &str, method: &str, solvent: &str) -> Request {
+    use argo::hf::excited::{Method, Spins, Wanted};
+    let mut r = alkane(atoms, basis, method, method == "uhf");
+    let spins = if method == "rhf" { Spins::Singlet } else { Spins::Mixed };
+    r.excited = Some(Wanted { method: Method::Tdhf, count: 2, spins, speed: argo::solvent::Speed::Optical });
+    r.solvent = argo::solvent::named(solvent);
+    r
+}
+
+/// Excited states by every route, without and with a solvent.
+#[test]
+#[cfg_attr(not(feature = "slow-tests"), ignore = "slow")]
+fn no_excited_state_takes_more_memory_than_planned() {
+    let _alone = ALONE.lock().unwrap_or_else(|e| e.into_inner());
+    let mut failures = Vec::new();
+    let edges = argo::edges();
+    for solvent in ["", "water"] {
+        let cases = [
+            ("closed shell", with_states(3, "cc-pvdz", "rhf", solvent)),
+            ("open shell", with_states(2, "cc-pvdz", "uhf", solvent)),
+        ];
+        for edge in edges.iter().filter(|e| e.output() == Kind::ExcitedStates) {
+            check(&[edge.id()], [Kind::ExcitedStates; 2], &cases, &mut failures);
+        }
+    }
+    assert!(failures.is_empty(), "{} failures:\n{}", failures.len(), failures.join("\n"));
+}
+
+/// The same with every reaction field where that takes most of the memory: many points and few functions.
+#[test]
+#[cfg_attr(not(feature = "slow-tests"), ignore = "slow")]
+fn no_excited_state_with_many_points_takes_more_memory_than_planned() {
+    let _alone = ALONE.lock().unwrap_or_else(|e| e.into_inner());
+    let mut failures = Vec::new();
+    let cases = [("many points", with_states(6, "sto-3g", "rhf", "water"))];
+    let edges = argo::edges();
+    let of = |kind: Kind| edges.iter().filter(move |e| e.output() == kind).map(|e| e.id());
+    for id in of(Kind::ExcitedStates) {
+        for field in of(Kind::ReactionField) {
+            check(&[id, field], [Kind::ExcitedStates; 2], &cases, &mut failures);
         }
     }
     assert!(failures.is_empty(), "{} failures:\n{}", failures.len(), failures.join("\n"));

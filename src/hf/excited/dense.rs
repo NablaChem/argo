@@ -209,7 +209,7 @@ pub(super) fn estimate(fitting: bool, inputs: &[&Shape], ctx: &mut PlanCtx) -> O
     let flop = |x: f64| crate::integrals::SECONDS_PER_FLOP * x;
     // (ai|bj) and (ab|ij) next to what makes them, then to A ± B and the matrices of the solution.
     let held = m * m + channels * (nv * no).powi(2);
-    let solution = 7.0;
+    let solution = if matches!(task, Shape::StatesWanted(_)) { 9.5 } else { 7.0 };
     let around = match (task, field) {
         (Shape::StatesWanted(w), Some(field)) => {
             solvent::of_matrix(w, field, (*nmo - *nocc, *nocc, channels as usize), ctx.cores())

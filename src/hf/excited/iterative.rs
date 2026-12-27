@@ -309,9 +309,9 @@ impl Sizes {
             Task::Light(wavelengths) => (3.0, (dynamic::COLUMNS * wavelengths) as f64),
             Task::Magnetic => (2.0, 18.0),
         };
-        // (The model's matrix, its eigenvectors and what they are made with: little next to many vectors.)
+        // (The model's matrix, its eigenvectors and what they are made with: little next to the many vectors for light.)
         let size = self.excitations().min(model::SIZE as f64);
-        let model = if matches!(self.task, Task::Magnetic) { 5.0 * size * size } else { 0.0 };
+        let model = if matches!(self.task, Task::Light(_)) { 0.0 } else { 5.0 * size * size };
         self.excitations() * (sets * 1.5 * vectors + results) + model
     }
 
