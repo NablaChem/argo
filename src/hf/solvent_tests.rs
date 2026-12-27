@@ -10,6 +10,7 @@ use super::second_order::{self, Integrals};
 use super::{ScfResult, exact_jk};
 use crate::input::{Request, request_of};
 use crate::planner::{Accuracy, Edge, Eri, Kept, Kind, Model, PlanCtx, Planner, RunCtx, Shape, Steering, Value};
+use crate::prop::Property;
 
 fn wet(method: &str, state: &str, atoms: &str, solvent: &str) -> Request {
     Request { solvent: crate::solvent::named(solvent), ..request_of(method, state, atoms) }
@@ -295,5 +296,43 @@ fn estimates_count_the_solvent_on_every_route() {
         println!("RESULT {}: {:.2} s, {more:.2} s more in water", edge.id(), gas.estimate.time_s);
         assert!(more > 8.0 * field.response(1, 1) && more < 80.0 * field.response(1, 1), "{}: {more}", edge.id());
         assert_eq!(wet.shape.bytes() - gas.shape.bytes(), field.bytes());
+    }
+}
+
+/// The free energy of solvation is the difference of two energies, those of PySCF and of the gas phase as if it had been
+/// asked for on its own, on every route to the solution; and the second SCF is one without the solvent.
+#[test]
+fn the_solvation_free_energy_is_that_to_the_gas_phase() {
+    let water = |solvent| wet("rhf/6-31g*", "0 1", "O 0 0 0\nH 0 0.76 0.59\nH 0 -0.76 0.59", solvent);
+    let case = crate::reference::load("solvent").into_iter().find(|c| c.name == "water-in-water-rhf").unwrap();
+    let expected = case.value("energy_in_solvent", "pyscf") - case.value("energy", "pyscf");
+    for id in routes() {
+        for accuracy in [Accuracy::Spectroscopic, Accuracy::Chemical] {
+            let force = [id];
+            let route = Route { force: &force, fitting: true, memory: 4 << 30, ..Route::at(accuracy) };
+            let Some(found) = route.solve(&water("water"), Kind::SolvationFreeEnergy) else { continue };
+            let found = found.unwrap();
+            let Value::Property(Property::Solvation(s), _) = found.value else { unreachable!() };
+            println!("RESULT {id} {accuracy:?}: {:.8}, {:+.1e}", s.free_energy, s.free_energy - expected);
+            // (The chemical level has fewer points.)
+            let allowed = if accuracy == Accuracy::Spectroscopic { 4e-9 } else { 6e-5 };
+            assert!((s.free_energy - expected).abs() < allowed, "{id} {accuracy:?}: {}", s.free_energy);
+            assert!(found.ids.iter().filter(|i| i.starts_with("solvent.") && !i.contains("free_energy")).count() == 1);
+        }
+    }
+    // An open shell and an ion.
+    for (method, state) in [("uhf/6-31g", "1 2"), ("rohf/6-31g", "1 2"), ("rhf/6-31g", "-2 1")] {
+        let request = wet(method, state, WATER, "methanol");
+        let route = Route::at(Accuracy::Spectroscopic);
+        let gas = route.scf(&Request { solvent: None, ..request.clone() }).0;
+        assert!(gas.solvent.is_none());
+        let energy = route.scf(&request).0.energy - gas.energy;
+        let Value::Property(Property::Solvation(s), _) =
+            route.solve(&request, Kind::SolvationFreeEnergy).unwrap().unwrap().value
+        else {
+            unreachable!()
+        };
+        println!("RESULT {method} {state}: {:.8} {energy:.8}", s.free_energy);
+        assert!((s.free_energy - energy).abs() < 2e-9 && (s.gas - gas.energy).abs() < 2e-9, "{method}: {energy}");
     }
 }

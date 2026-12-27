@@ -5,20 +5,32 @@
 //! - `surface.rs`: the charges that potentials induce there
 //! - `cds.rs`: cavity, dispersion and structure, and the radii of the atoms
 //! - `field.rs`: the reaction field, what everything else uses, and its routes
+//! - `free_energy.rs`: the free energy of solvation
 //!
 //! Why it is like this: `intent.md`.
 
 pub mod cavity;
 pub mod cds;
 pub mod field;
+mod free_energy;
 
 #[cfg(test)]
 mod refusal_tests;
 pub mod surface;
 
-pub use field::edges;
+pub use free_energy::Solvation;
 
 use std::sync::OnceLock;
+
+use crate::planner::Edge;
+
+/// Every edge that is about the solvent itself.
+pub fn edges() -> Vec<Box<dyn Edge>> {
+    let mut all = field::edges();
+    all.push(Box::new(free_energy::FreeEnergy { fitting: false }));
+    all.push(Box::new(free_energy::FreeEnergy { fitting: true }));
+    all
+}
 
 /// A solvent, by its descriptors in the Minnesota Solvent Descriptor Database.
 #[derive(Clone, Copy, Debug, PartialEq)]

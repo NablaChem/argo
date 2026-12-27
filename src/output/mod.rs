@@ -61,6 +61,23 @@ pub const FIELDS: &[(&str, &str, &str)] = &[
         "hartree",
         "of the cavity, dispersion and changes of the solvent's structure; in a solvent. All these parts add up to the value",
     ),
+    (
+        "properties.solvation_free_energy.value",
+        "hartree",
+        "energy in the solvent less that in the gas phase, at the same geometry; from 1 mol/L of gas to 1 mol/L of solution",
+    ),
+    ("properties.solvation_free_energy.unit", "", "unit of the numbers here"),
+    (
+        "properties.solvation_free_energy.electrostatic",
+        "hartree",
+        "its part from the polarization of solvent and molecule",
+    ),
+    (
+        "properties.solvation_free_energy.cds",
+        "hartree",
+        "its part from cavity, dispersion and structure of the solvent",
+    ),
+    ("properties.solvation_free_energy.gas_phase_energy", "hartree", "total energy in the gas phase"),
     ("properties.forces.array", "", "name of the array"),
     ("properties.forces.unit", "", "unit of the numbers here"),
     ("properties.forces.largest", "hartree/bohr", "largest component of all forces"),

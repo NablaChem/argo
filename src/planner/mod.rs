@@ -52,6 +52,8 @@ pub enum Kind {
     Solvent,
     /// What a solvent does to densities and nuclei in it.
     ReactionField,
+    /// Energy in the solvent less that in the gas phase.
+    SolvationFreeEnergy,
     /// Temperature and pressure (given).
     Conditions,
     Thermochemistry,
@@ -124,6 +126,7 @@ impl Kind {
             | Kind::Frequencies
             | Kind::Solvent
             | Kind::ReactionField
+            | Kind::SolvationFreeEnergy
             | Kind::Conditions
             | Kind::Thermochemistry
             | Kind::InfraredSpectrum

@@ -109,6 +109,7 @@ pub enum Property {
     Raman(Raman),
     OpticalRotation(OpticalRotation),
     Shieldings(Shieldings),
+    Solvation(crate::solvent::Solvation),
     Excited(crate::hf::excited::Excited),
     /// Per point, hartree/e.
     Potential(Vec<f64>),

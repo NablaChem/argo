@@ -165,6 +165,7 @@ Each is requested with `name = true`. Where there are several flavours, `name = 
 | `forces` | Forces on the atoms. |  |
 | `hessian` | Second derivatives of the energy with respect to the positions. |  |
 | `orbital_energies` | Energies of all orbitals. |  |
+| `solvation_free_energy` | Free energy of solvation, by a second calculation in the gas phase; needs `environment.solvent`. |  |
 | `dipole` | Dipole moment about the centre of the nuclear charge (matters for ions). |  |
 | `quadrupole` | Second moments of the charge about its nuclear centre, with their trace. |  |
 | `polarizability.static` | Polarizability at frequency zero. | default |
@@ -295,6 +296,11 @@ unzip -p water.npz events.jsonl | jq .message
 | `properties.energy.nuclear_repulsion` | hartree | repulsion of the nuclei |
 | `properties.energy.solvent_electrostatic` | hartree | of the polarized solvent with nuclei and electrons, what its polarization costs included; in a solvent |
 | `properties.energy.solvent_cds` | hartree | of the cavity, dispersion and changes of the solvent's structure; in a solvent. All these parts add up to the value |
+| `properties.solvation_free_energy.value` | hartree | energy in the solvent less that in the gas phase, at the same geometry; from 1 mol/L of gas to 1 mol/L of solution |
+| `properties.solvation_free_energy.unit` |  | unit of the numbers here |
+| `properties.solvation_free_energy.electrostatic` | hartree | its part from the polarization of solvent and molecule |
+| `properties.solvation_free_energy.cds` | hartree | its part from cavity, dispersion and structure of the solvent |
+| `properties.solvation_free_energy.gas_phase_energy` | hartree | total energy in the gas phase |
 | `properties.forces.array` |  | name of the array |
 | `properties.forces.unit` |  | unit of the numbers here |
 | `properties.forces.largest` | hartree/bohr | largest component of all forces |

@@ -160,10 +160,6 @@ pub fn estimated(planner: &Planner, given: &[(Kind, Shape)], targets: &[Kind]) -
     }
     let edge = |id: &str| planner.edges.iter().find(|e| e.id() == id).expect("traced edge exists");
     let given_kinds: Vec<Kind> = given.iter().map(|(k, _)| *k).collect();
-    let inputs = |e: &Box<dyn Edge>| match e.inputs_in_solvent() {
-        Some(inputs) if given_kinds.contains(&Kind::Solvent) => inputs,
-        _ => e.inputs(),
-    };
     let mut scopes: Vec<Option<&'static str>> = vec![None];
     for (i, _, _) in &nodes {
         if !scopes.contains(i) {
@@ -183,9 +179,9 @@ pub fn estimated(planner: &Planner, given: &[(Kind, Shape)], targets: &[Kind]) -
             writeln!(out, r##"    label="{label}"; style=dashed; color="#888888";"##).unwrap();
         }
         let mut kinds: Vec<Kind> = Vec::new();
-        for (_, id, _) in nodes.iter().filter(|n| n.0 == scope) {
+        for (_, id, ts) in nodes.iter().filter(|n| n.0 == scope) {
             let e = edge(id);
-            for k in inputs(e).iter().chain([e.output()].iter()) {
+            for k in ts[0].inputs.iter().chain([e.output()].iter()) {
                 if !kinds.contains(k) {
                     kinds.push(*k);
                 }
@@ -206,7 +202,7 @@ pub fn estimated(planner: &Planner, given: &[(Kind, Shape)], targets: &[Kind]) -
             } else {
                 REJECTED_STYLE
             };
-            let differs = distinguishing(ts, inputs(e).len());
+            let differs = distinguishing(ts, ts[0].inputs.len());
             // One line per distinct outcome; among several, the chosen one is marked.
             let mut lines: Vec<(String, bool)> = Vec::new();
             for t in ts {
@@ -231,7 +227,7 @@ pub fn estimated(planner: &Planner, given: &[(Kind, Shape)], targets: &[Kind]) -
             }
             writeln!(out, r#"{indent}"{prefix}{id}" [label="{label}", {style}];"#).unwrap();
             let bold = if is_chosen { r##" [penwidth=2, color="#2e7d32"]"## } else { "" };
-            for k in inputs(e) {
+            for k in ts[0].inputs {
                 writeln!(out, r#"{indent}"{prefix}{k:?}" -> "{prefix}{id}"{bold};"#).unwrap();
             }
             writeln!(out, r#"{indent}"{prefix}{id}" -> "{prefix}{:?}"{bold};"#, e.output()).unwrap();

@@ -29,6 +29,9 @@ stability analysis and second-order step has it from the same few lines (`hf/det
 as they are built, kept and refined stay those of the electrons alone. The solution carries the reaction field, and its
 shape the memory, so what is made of it needs no input of its own.
 
+**The solvation free energy is a property on request,** since it takes a second SCF. That one is planned without the
+solvent (`PlanCtx::subplan_in_gas_phase`), with the integrals of the first and from its density.
+
 **Routes.** The equations are solved with factors of the matrices (memory of points², time of points³, once) or by
 iterations that keep nothing; the integrals are kept or made as the density comes. The planner chooses among all four
 by size and memory.

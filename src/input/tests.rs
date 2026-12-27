@@ -528,6 +528,12 @@ fn solvents_are_named_in_the_environment() {
         let e = problem(&with(&format!("[environment]\n{line}")));
         assert!(e.contains(message), "{line}: {e}");
     }
+    // What a solvent does to the energy cannot be asked for without one.
+    let free = "[properties]\nsolvation_free_energy = true\n";
+    let e = problem(&with(free));
+    assert!(e.contains("properties.solvation_free_energy: say in environment.solvent"), "{e}");
+    let asked = parse(&with(&format!("{free}[environment]\nsolvent = \"water\""))).unwrap();
+    assert!(asked.targets().contains(&Kind::SolvationFreeEnergy));
     // It is a given node of the plan, and only then.
     let given = |line: &str| of(line).unwrap().given().unwrap().iter().any(|(k, _)| *k == Kind::Solvent);
     assert!(given("solvent = \"toluene\"") && !given(""));

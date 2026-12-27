@@ -107,6 +107,13 @@ impl Report {
                     self.array("nmr_spin_shielding_tensors", vec![n, 3, 3], Data::F64(spin));
                 }
             }
+            (_, Property::Solvation(s)) => {
+                self.set("properties.solvation_free_energy.value", s.free_energy);
+                self.set("properties.solvation_free_energy.unit", "hartree");
+                self.set("properties.solvation_free_energy.electrostatic", s.free_energy - s.cds);
+                self.set("properties.solvation_free_energy.cds", s.cds);
+                self.set("properties.solvation_free_energy.gas_phase_energy", s.gas);
+            }
             (_, Property::Polarizability(a)) => {
                 self.set("properties.polarizability.static.value", a.to_vec());
                 self.set("properties.polarizability.static.isotropic", (a[0][0] + a[1][1] + a[2][2]) / 3.0);

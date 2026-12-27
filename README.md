@@ -145,6 +145,9 @@ made of it: orbital energies, moments, charges, bond orders, potentials and fiel
 ```toml
 [environment]
 solvent = "acetonitrile"
+
+[properties]
+solvation_free_energy = true   # a second calculation, in the gas phase
 ```
 
 Forces, vibrations, responses to fields and excited states are not available in solvents yet: argo then says so and stops.

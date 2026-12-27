@@ -185,6 +185,8 @@ pub enum Outcome {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Trace {
     pub edge: &'static str,
+    /// What it was given, which depends on whether there is a solvent.
+    pub inputs: &'static [Kind],
     pub via: Vec<&'static str>,
     pub inside: Option<&'static str>,
     pub outcome: Outcome,
@@ -240,7 +242,12 @@ impl PlanCtx<'_, '_> {
     /// Cheapest way to produce `target` from `given`, repeated `repetitions` times (e.g. once per
     /// SCF iteration). The chosen inner plan is kept with the calling step.
     pub fn subplan(&mut self, target: Kind, given: &[(Kind, Shape)], repetitions: usize) -> Option<Estimate> {
-        self.subplan_with(None, target, given, repetitions)
+        self.subplan_with(None, false, target, given, repetitions)
+    }
+
+    /// The cheapest way to produce `target` from `given` without the solvent, of the energy model `model`.
+    pub fn subplan_in_gas_phase(&mut self, model: Model, target: Kind, given: &[(Kind, Shape)]) -> Option<Estimate> {
+        self.subplan_with(Some(model), true, target, given, 1)
     }
 
     /// [`Self::subplan`] of plans of the energy model `model` only: for steps that start from geometries or
@@ -252,19 +259,20 @@ impl PlanCtx<'_, '_> {
         given: &[(Kind, Shape)],
         repetitions: usize,
     ) -> Option<Estimate> {
-        self.subplan_with(Some(model), target, given, repetitions)
+        self.subplan_with(Some(model), false, target, given, repetitions)
     }
 
     fn subplan_with(
         &mut self,
         model: Option<Model>,
+        gas: bool,
         target: Kind,
         given: &[(Kind, Shape)],
         repetitions: usize,
     ) -> Option<Estimate> {
         let owner = &self.planner.edges[self.owner];
         assert!(owner.inner().contains(&target), "edge {} plans undeclared inner kind {target:?}", owner.id());
-        let context = Context { owner: owner.id(), inputs: self.inputs, via: self.via.clone(), model };
+        let context = Context { owner: owner.id(), inputs: self.inputs, via: self.via.clone(), model, gas };
         let plan = self.planner.with_context(context, || self.planner.inner(given, target))?;
         let cost = plan.cost().times(repetitions);
         self.sub.push((target, plan, repetitions));
@@ -280,6 +288,8 @@ struct Context {
     via: Vec<&'static str>,
     /// The only energy model allowed inside, if any.
     model: Option<Model>,
+    /// Inside there is no solvent, whatever is around the molecule.
+    gas: bool,
 }
 
 thread_local! {
@@ -424,10 +434,15 @@ impl<'a> Planner<'a> {
         r
     }
 
-    fn record(&self, edge: &'static str, via: Vec<&'static str>, outcome: Outcome) {
+    /// Whether what is planned now is in a solvent.
+    fn in_solvent(&self) -> bool {
+        self.solvated.load(Ordering::Relaxed) && !CONTEXT.with(|c| c.borrow().iter().any(|x| x.gas))
+    }
+
+    fn record(&self, (edge, inputs): (&'static str, &'static [Kind]), via: Vec<&'static str>, outcome: Outcome) {
         if let Some(t) = self.trace.lock().unwrap().as_mut() {
             let inside = CONTEXT.with(|c| c.borrow().last().map(|x| x.owner));
-            t.push(Trace { edge, via, inside, outcome });
+            t.push(Trace { edge, inputs, via, inside, outcome });
         }
     }
 
@@ -587,9 +602,9 @@ impl<'a> Planner<'a> {
             if edge.output() != kind || !self.allowed[idx] {
                 continue;
             }
-            let solvated = self.solvated.load(Ordering::Relaxed);
+            let solvated = self.in_solvent();
             let Some(inputs) = (if solvated { edge.inputs_in_solvent() } else { Some(edge.inputs()) }) else {
-                self.record(edge.id(), vec!["given"; edge.inputs().len()], Outcome::NotApplicable);
+                self.record((edge.id(), edge.inputs()), vec!["given"; edge.inputs().len()], Outcome::NotApplicable);
                 continue;
             };
             let mut partials = vec![partial.clone()];
@@ -613,19 +628,19 @@ impl<'a> Planner<'a> {
                 let once = |k: Kind| ctx.sub.iter().filter(|s| s.0 == k).count() == 1;
                 assert!(ctx.sub.iter().all(|s| once(s.0)), "edge {}: two inner plans for one kind", edge.id());
                 if variants.is_empty() {
-                    self.record(edge.id(), via.clone(), Outcome::NotApplicable);
+                    self.record((edge.id(), inputs), via.clone(), Outcome::NotApplicable);
                 }
                 let (sub, cores) = (ctx.sub, ctx.use_cores.unwrap_or(self.cores));
                 for (estimate, shape) in variants {
                     if estimate.memory_bytes > self.memory_bytes {
-                        self.record(edge.id(), via.clone(), Outcome::OverMemory(estimate));
+                        self.record((edge.id(), inputs), via.clone(), Outcome::OverMemory(estimate));
                         continue;
                     }
                     if estimate.disk_bytes > self.disk() {
-                        self.record(edge.id(), via.clone(), Outcome::OverDisk(estimate));
+                        self.record((edge.id(), inputs), via.clone(), Outcome::OverDisk(estimate));
                         continue;
                     }
-                    self.record(edge.id(), via.clone(), Outcome::Estimated(estimate));
+                    self.record((edge.id(), inputs), via.clone(), Outcome::Estimated(estimate));
                     let mut p = p.clone();
                     p.known.push((kind, shape.clone()));
                     p.steps.push(Step {

@@ -268,13 +268,18 @@ fn request(root: &toml::Node, input: syntax::Input, r: &mut Reading) -> Option<R
     properties.insert(0, &PROPERTIES[0]);
     let (method, geometry) = (input.method.0?.0, geometry.map_or(Some(None), |g| g.map(Some))?);
     let molecule = molecule.with_method(method).expect("the method is known");
-    if molecule.reference == Reference::RestrictedOpen
-        && let Some(name) = properties.iter().find(|p| p.target == Some(Kind::OpticalRotation)).map(|p| p.name)
-    {
+    let asked = |kind| properties.iter().find(|p| p.target == Some(kind)).map(|p| p.name);
+    let impossible = match molecule.reference {
+        Reference::RestrictedOpen => asked(Kind::OpticalRotation)
+            .map(|name| (name, "not defined for restricted open shells (ROHF): use method \"uhf\"")),
+        _ => None,
+    };
+    let without = if solvent.is_none() { asked(Kind::SolvationFreeEnergy) } else { None };
+    let message = "say in environment.solvent what the molecule is solvated in";
+    if let Some((name, message)) = impossible.or(without.map(|name| (name, message))) {
         let toml::Value::Table(t) = &root.value else { unreachable!("the root is a table") };
         let node = t.get("properties").expect("it was read");
         let node = if let toml::Value::Table(p) = &node.value { p.get(name) } else { None }.unwrap_or(node);
-        let message = "not defined for restricted open shells (ROHF): use method \"uhf\"";
         return r.fail(node, &format!("properties.{name}"), message);
     }
     let excited = match input.excited_states {

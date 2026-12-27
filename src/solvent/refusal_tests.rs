@@ -42,7 +42,7 @@ fn edges_that_do_not_know_solvents_refuse_them() {
         if !refuses {
             // Knowing of solvents means to be told of the one there is.
             let told = edge.inputs_in_solvent().unwrap();
-            let through_the_solution = told.contains(&Kind::Scf);
+            let through_the_solution = told.contains(&Kind::Scf) || told.contains(&Kind::Solvent);
             assert!(!feels || told != edge.inputs() || through_the_solution, "{}", edge.id());
             if edge.output() == Kind::Scf {
                 assert!(told.contains(&Kind::ReactionField), "{}", edge.id());
@@ -75,10 +75,27 @@ fn one_electron_properties_are_available_in_solvents() {
         WibergBondOrders,
         ElectrostaticPotential,
         FieldGradients,
+        SolvationFreeEnergy,
     ];
     for kind in kinds {
         plan(&wet, &[], kind).unwrap_or_else(|e| panic!("{kind:?}: {e}"));
     }
+    // The second SCF of the free energy is planned without the reaction field, whatever the first one uses.
+    let plan = plan(&wet, &[], SolvationFreeEnergy).unwrap();
+    let inner = &plan.steps.last().unwrap().sub[0].1;
+    assert!(inner.steps.iter().all(|s| s.kind != ReactionField && !s.inputs.contains(&ReactionField)));
+    assert!(plan.steps.iter().any(|s| s.kind == Scf && s.inputs.contains(&ReactionField)));
+}
+
+/// The graph of a plan with and without the solvent in it can be drawn.
+#[test]
+fn plans_in_solvents_are_drawn() {
+    let wet = request("rhf", "water");
+    let shapes: Vec<_> = wet.given().unwrap().iter().map(|(k, v)| (*k, v.shape())).collect();
+    let edges = crate::edges();
+    let planner = Planner::new(&edges, Accuracy::Chemical, 8 << 30, &Steering::default()).unwrap();
+    let (dot, plan) = crate::planner::graph::estimated(&planner, &shapes, &[Kind::SolvationFreeEnergy]);
+    assert!(plan.is_ok() && dot.contains("inner sub-problem of solvent.free_energy"), "{dot}");
 }
 
 /// The message names what is missing, and what to do.

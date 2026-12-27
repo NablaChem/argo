@@ -301,6 +301,12 @@ pub const PROPERTIES: &[Property] = &[
     property("hessian", "", Some(Kind::Hessian), "Second derivatives of the energy with respect to the positions."),
     property("orbital_energies", "", Some(Kind::Scf), "Energies of all orbitals."),
     property(
+        "solvation_free_energy",
+        "",
+        Some(Kind::SolvationFreeEnergy),
+        "Free energy of solvation, by a second calculation in the gas phase; needs `environment.solvent`.",
+    ),
+    property(
         "dipole",
         "",
         Some(Kind::Dipole),

@@ -49,7 +49,8 @@ algorithms are still chosen anew at every geometry.
 **No gas phase in solvent.** With a solvent among the given nodes, an edge that makes an energy, a response or a
 derivative (`Kind::feels_solvent`), or that computes such things inside, is used only if it says what it needs to take
 the solvent into account (`Edge::inputs_in_solvent`; by default it refuses). So a new edge cannot pass a result of the
-gas phase for one in solvent by forgetting about it. Edges to properties are the same in both.
+gas phase for one in solvent by forgetting about it. Edges to properties are the same in both. An inner step that is meant
+to be without the solvent is planned with `PlanCtx::subplan_in_gas_phase`.
 
 **Densities as given nodes.** An SCF starts from a Density. A walk over geometries gives one made from
 earlier solutions (`src/hf/restart.rs`), whose shape promises fewer iterations: the planner then weighs the

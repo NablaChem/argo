@@ -299,9 +299,10 @@ fn everything_documented_is_written_and_nothing_else() {
         arrays.extend(kept);
         assert!(events(&archive).iter().any(|e| e["event"] == "plan"), "{name}");
     }
-    // In a solvent: the parts add up.
+    // In a solvent: the parts add up, and the free energy is the difference to the gas phase.
     let dmso = "environment.solvent = \"DMSO\"\n";
-    let (ok, summary, _) = run("solvent", &input("hf", "sto-3g", dmso, (0, 1), WATER));
+    let asked = format!("{dmso}properties.solvation_free_energy = true\n");
+    let (ok, summary, _) = run("solvent", &input("hf", "sto-3g", &asked, (0, 1), WATER));
     assert!(ok, "{summary}");
     assert_eq!(summary["input"]["solvent"], "dimethylsulfoxide");
     assert_eq!(summary["warnings"], serde_json::json!([]));
@@ -309,6 +310,9 @@ fn everything_documented_is_written_and_nothing_else() {
     let parts = ["one_electron", "two_electron", "nuclear_repulsion", "solvent_electrostatic", "solvent_cds"];
     let sum: f64 = parts.iter().map(|p| number("energy", p)).sum();
     assert!((sum - number("energy", "value")).abs() < 1e-9, "{summary}");
+    let free = |field: &str| number("solvation_free_energy", field);
+    assert!((free("value") - (number("energy", "value") - free("gas_phase_energy"))).abs() < 1e-9, "{summary}");
+    assert!((free("value") - (free("electrostatic") + free("cds"))).abs() < 1e-9 && free("value") < 0.0, "{summary}");
     paths("", &summary, &mut fields);
     // What does not know of solvents yet fails and says so, never giving the result of the gas phase.
     let asked = format!("{dmso}properties.hessian = true\n");
