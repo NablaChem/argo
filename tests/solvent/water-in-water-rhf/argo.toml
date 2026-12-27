@@ -5,6 +5,15 @@ accuracy = "spectroscopic"
 [environment]
 solvent = "water"
 
+[properties]
+orbital_energies = true
+dipole = true
+quadrupole = true
+atomic_charges = { mulliken = true, hirshfeld = true }
+bond_orders = { mayer = true, wiberg = true }
+electrostatic_potential = { points = [[0, 0, 3], [1, 2, 3]] }
+electric_field_gradients = true
+
 [molecule]
 charge = 0
 multiplicity = 1

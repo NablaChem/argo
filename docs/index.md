@@ -293,6 +293,8 @@ unzip -p water.npz events.jsonl | jq .message
 | `properties.energy.one_electron` | hartree | kinetic energy and attraction to the nuclei |
 | `properties.energy.two_electron` | hartree | Coulomb and exchange energy |
 | `properties.energy.nuclear_repulsion` | hartree | repulsion of the nuclei |
+| `properties.energy.solvent_electrostatic` | hartree | of the polarized solvent with nuclei and electrons, what its polarization costs included; in a solvent |
+| `properties.energy.solvent_cds` | hartree | of the cavity, dispersion and changes of the solvent's structure; in a solvent. All these parts add up to the value |
 | `properties.forces.array` |  | name of the array |
 | `properties.forces.unit` |  | unit of the numbers here |
 | `properties.forces.largest` | hartree/bohr | largest component of all forces |

@@ -23,6 +23,12 @@ of these costs and how much memory they take, so that the edges that use it can 
 parts of Q V that derivatives need, `Cavity::covering` the derivatives of the points' areas, `surface::radial` those of
 their interactions, and `Coulomb::at_sites` those of the electrons' potential.
 
+**The SCF sees a matrix and a response.** What the nuclei do to the solvent joins the core Hamiltonian, what the density
+of all electrons does joins J, once per iteration, whatever makes J and K and whatever the reference; so every SCF route,
+stability analysis and second-order step has it from the same few lines (`hf/determinant.rs`, `hf/orbitals.rs`). J and K
+as they are built, kept and refined stay those of the electrons alone. The solution carries the reaction field, and its
+shape the memory, so what is made of it needs no input of its own.
+
 **Routes.** The equations are solved with factors of the matrices (memory of points², time of points³, once) or by
 iterations that keep nothing; the integrals are kept or made as the density comes. The planner chooses among all four
 by size and memory.

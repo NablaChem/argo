@@ -11,9 +11,13 @@
 //! level are redundant. q is thus always occupied in some channel, so κ is stored as nmo × n, n the
 //! largest n_c of the set.
 
+use std::sync::Arc;
+
 use faer::{Mat, Scale};
 
 use super::ScfResult;
+use crate::solvent::Speed;
+use crate::solvent::field::ReactionField;
 
 /// Orbitals (columns) of an exchange channel and how many, the first ones, are occupied.
 pub type Channel<'a> = (&'a Mat<f64>, usize);
@@ -37,6 +41,8 @@ pub struct Orbitals<'a> {
     level: Vec<Vec<u8>>,
     /// Per channel: its Fock matrix in the orbitals of its set (nmo × nmo).
     fmo: Vec<Mat<f64>>,
+    /// The solvent around them, if any.
+    field: Option<&'a ReactionField>,
 }
 
 impl<'a> Orbitals<'a> {
@@ -44,14 +50,20 @@ impl<'a> Orbitals<'a> {
     pub fn of(r: &'a ScfResult) -> Orbitals<'a> {
         let mut sets = vec![&r.mo_coeff];
         sets.extend(r.beta.as_ref().map(|(_, c)| c));
-        match &r.focks {
+        let o = match &r.focks {
             Some(f) => Orbitals::new(sets, &[r.nalpha, r.nbeta], f),
             None => {
                 let e = &r.mo_energy;
                 let fmo = Mat::from_fn(e.len(), e.len(), |p, q| if p == q { e[p] } else { 0.0 });
                 Orbitals::in_mo_basis(sets, &[r.nocc], vec![fmo])
             }
-        }
+        };
+        o.in_solvent(r.solvent.as_ref().map(|s| &s.field))
+    }
+
+    /// The same in a solvent, which follows changes of the density.
+    pub(super) fn in_solvent(self, field: Option<&'a Arc<ReactionField>>) -> Orbitals<'a> {
+        Orbitals { field: field.map(|f| &**f), ..self }
     }
 
     /// The sets, each with its occupied orbitals first, and per channel the count of occupied
@@ -76,7 +88,7 @@ impl<'a> Orbitals<'a> {
                 (0..sets[s].ncols()).map(level).collect()
             })
             .collect();
-        Orbitals { sets, weight: weight(chans.len()), chans, level, fmo }
+        Orbitals { sets, weight: weight(chans.len()), chans, level, fmo, field: None }
     }
 
     pub(super) fn nmo(&self) -> usize {
@@ -191,6 +203,21 @@ impl<'a> Orbitals<'a> {
             jt += j * Scale(self.weight);
         }
         jk.into_iter().map(|jk| jk.map_or_else(|| jt.clone(), |(_, k)| &jt - k)).collect()
+    }
+
+    /// What a solvent at rest adds to J (over the functions) of the change of the density of every U (occupied columns
+    /// per channel); nothing without one.
+    pub(super) fn solvent(&self, us: &[Vec<Mat<f64>>]) -> Vec<Mat<f64>> {
+        self.solvent_of(us.iter().map(|u| self.densities(u).into_iter().flatten().collect()))
+    }
+
+    /// The same for densities of the channels, one spin each.
+    pub(super) fn solvent_of(&self, densities: impl Iterator<Item = Vec<Mat<f64>>>) -> Vec<Mat<f64>> {
+        let Some(field) = self.field else { return Vec::new() };
+        let n = self.sets[0].nrows();
+        let total = |d: Vec<Mat<f64>>| d.iter().fold(Mat::zeros(n, n), |sum, d| sum + d * Scale(self.weight));
+        let totals: Vec<Mat<f64>> = densities.map(total).collect();
+        field.response(&totals.iter().collect::<Vec<_>>(), Speed::Static)
     }
 
     /// The columns of the occupied orbitals of every channel of U (one U per set).

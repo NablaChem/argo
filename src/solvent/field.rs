@@ -93,6 +93,12 @@ pub struct ReactionField {
     shape: FieldShape,
 }
 
+impl std::fmt::Debug for ReactionField {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "ReactionField({}, {} points)", self.solvent.name, self.cavity.len())
+    }
+}
+
 /// Potentials of nuclei of charges `z` at `at` for the charges of a cavity.
 pub fn nuclear_potentials(cavity: &Cavity, z: &[u32], at: &[[f64; 3]]) -> Mat<f64> {
     let of = |s: usize| -> f64 {

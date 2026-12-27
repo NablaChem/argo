@@ -135,6 +135,20 @@ Argo checks that it is a minimum and leaves saddle points. The method and its so
 With `[excited_states]`, `state = 2` optimizes the second excited state instead, counted from the lowest at the start geometry. Argo
 follows its kind of excitation when states cross, and says which number it has at the end.
 
+## Solvents
+
+`environment.solvent = "water"` puts the molecule into a solvent, by the model SMD: a polarizable continuum around the
+molecule, and an energy for the surface it shows to it. 179 solvents are known by their names (`argo docs`). The energy
+then includes the solvent; its parts are reported apart. The density is that in the solvent, and so are all properties
+made of it: orbital energies, moments, charges, bond orders, potentials and field gradients.
+
+```toml
+[environment]
+solvent = "acetonitrile"
+```
+
+Forces, vibrations, responses to fields and excited states are not available in solvents yet: argo then says so and stops.
+
 ## Optical rotation and circular dichroism
 
 `optical_rotation = true` under `[properties]` gives both over the visible, for Hartree-Fock over London orbitals: they do not

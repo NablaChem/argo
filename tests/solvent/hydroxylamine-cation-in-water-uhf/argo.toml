@@ -1,0 +1,26 @@
+method = "uhf"
+basis = "6-31g"
+accuracy = "spectroscopic"
+
+[environment]
+solvent = "water"
+
+[properties]
+orbital_energies = true
+dipole = true
+quadrupole = true
+atomic_charges = { mulliken = true, hirshfeld = true }
+bond_orders = { mayer = true, wiberg = true }
+electrostatic_potential = { points = [[0, 0, 3], [1, 2, 3]] }
+electric_field_gradients = true
+
+[molecule]
+charge = 1
+multiplicity = 2
+xyz = """
+N 0.00 0.00 0.00
+O 1.31 0.00 0.00
+H -0.52 0.87 0.12
+H -0.52 -0.87 0.12
+H 1.72 0.88 0.00
+"""

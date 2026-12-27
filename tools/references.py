@@ -85,6 +85,8 @@ DOC = {
     "integral of the potential of nuclei and electrons over the cavity (302 points per atom), its area (bohr^2), and the\n"
     "energy of nuclei, electrons and between them (hartree) in the polarized solvent, at its static (_static) and optical\n"
     "(_optical) dielectric constant; the solvent accessible area (A^2; 590 points per atom) and the CDS energy (hartree).\n"
+    "Last the total energy of the SCF in the solvent, whose cavity has 590 points per atom, and properties of its density\n"
+    "as in the module prop, as argo.toml asks for them.\n"
     "The solvent is argo's, from data/solvents.txt. PySCF's Python version of CDS is used, not the original library,\n"
     "which its package lacks: the patch below makes it run.\n",
 }
@@ -175,6 +177,106 @@ HESSIAN = '''def hessian(mf, fitted):
 
 def show(name, value):
     print(name, repr(float(value)))
+
+
+'''
+
+# Density and dipole moment of a solution, about ORIGIN.
+TOTAL = '''def total(mf):
+    dm = mf.make_rdm1()
+    return dm if dm.ndim == 2 else dm[0] + dm[1]
+
+
+def dipole(mf):
+    with mol.with_common_origin(ORIGIN):
+        return Z @ (R - ORIGIN) - np.einsum("kij,ji->k", mol.intor("int1e_r"), total(mf))
+
+
+'''
+
+# What the modules `prop` and `solvent` make of its density.
+DENSITY = '''def show(name, value):
+    print(name, f"{{float(value):.13g}}")
+
+
+def show_all(name, values):
+    for i, v in enumerate(np.ravel(values)):
+        show(f"{{name}}_{{i}}", v)
+
+
+def free_atoms():
+    # Spherical atoms on the molecule's functions: one density matrix per atom.
+    out = []
+    for a in range(mol.natm):
+        m = gto.M(atom=[(mol.atom_symbol(a), R[a])], unit="Bohr", basis=basis, spin=None, cart=mol.cart, verbose=0)
+        dm = scf.hf.init_guess_by_atom(m)
+        out.append((m, dm if dm.ndim == 2 else dm[0] + dm[1]))
+    return out
+
+
+def density_properties(mf):
+    dm, s = total(mf), mol.intor("int1e_ovlp")
+    spins = mf.make_rdm1()
+    spins = [dm / 2, dm / 2] if spins.ndim == 2 else spins
+    atoms = [slice(p, q) for _, _, p, q in mol.aoslice_by_atom()]
+    pairs = [(a, b) for a in range(mol.natm) for b in range(a)]
+    if "dipole" in WANTED:
+        show_all("dipole", dipole(mf))
+    if "quadrupole" in WANTED:
+        with mol.with_common_origin(ORIGIN):
+            rr = mol.intor("int1e_rr").reshape(3, 3, mol.nao, mol.nao)
+        q = np.einsum("a,ai,aj->ij", Z, R - ORIGIN, R - ORIGIN) - np.einsum("klij,ji->kl", rr, dm)
+        show_all("quadrupole", q)
+    if "atomic_charges.mulliken" in WANTED:
+        ds = np.einsum("ij,ji->i", dm, s)
+        show_all("mulliken", [Z[a] - ds[p].sum() for a, p in enumerate(atoms)])
+    if "bond_orders.mayer" in WANTED:
+        ps = [d @ s for d in spins]
+        show_all("mayer", [2 * sum(np.sum(x[atoms[a], atoms[b]] * x[atoms[b], atoms[a]].T) for x in ps) for a, b in pairs])
+    if "bond_orders.wiberg" in WANTED:
+        # The orthogonal functions depend on the normalization: as in Psi4 and argo, with xx, but not xy, of
+        # norm 1 (PySCF's Cartesian shells have another factor).
+        norm = np.concatenate([np.full(q - p, np.sqrt(np.diag(s)[p:q].max())) for p, q in zip(mol.ao_loc, mol.ao_loc[1:])])
+        w, u = np.linalg.eigh(s / np.outer(norm, norm))
+        half = u * np.sqrt(w) @ u.T * norm
+        ps = [half @ d @ half.T for d in spins]
+        show_all("wiberg", [2 * sum(np.sum(x[atoms[a], atoms[b]] ** 2) for x in ps) for a, b in pairs])
+    if "atomic_charges.hirshfeld" in WANTED:
+        grids = dft.gen_grid.Grids(mol)
+        grids.level = 8
+        grids.prune = None
+        grids.build()
+        c, w = grids.coords, grids.weights
+
+        def rho(m, d):
+            ao = dft.numint.eval_ao(m, c)
+            return np.einsum("gi,ij,gj->g", ao, d, ao, optimize=True)
+
+        free = np.array([rho(m, d) for m, d in free_atoms()])
+        share = free / np.maximum(free.sum(axis=0), 1e-300)
+        show_all("hirshfeld", Z - share @ (w * rho(mol, dm)))
+    if "electrostatic_potential" in WANTED:
+        v = []
+        for c in np.array({points!r}):
+            with mol.with_rinv_origin(c):
+                v.append(np.sum(Z / np.linalg.norm(R - c, axis=1)) - np.sum(mol.intor("int1e_rinv") * dm))
+        show_all("potential", v)
+    if "electric_field_gradients" in WANTED:
+        efg = []
+        for a in range(mol.natm):
+            with mol.with_rinv_origin(R[a]):
+                n = mol.nao
+                h = mol.intor("int1e_ipiprinv").reshape(3, 3, n, n), mol.intor("int1e_iprinvip").reshape(3, 3, n, n)
+            v = -2 * sum(np.einsum("klij,ij->kl", x, dm) for x in h)
+            v = 0.5 * (v + v.T)
+            v -= np.eye(3) * np.trace(v) / 3
+            for b in range(mol.natm):
+                if b != a:
+                    r = R[b] - R[a]
+                    d = np.linalg.norm(r)
+                    v += Z[b] * (3 * np.outer(r, r) - np.eye(3) * d * d) / d**5
+            efg.append(v)
+        show_all("field_gradient", efg)
 
 
 '''
@@ -293,17 +395,7 @@ Z, R = mol.atom_charges(), mol.atom_coords()
 ORIGIN = Z @ R / Z.sum()
 
 
-''' + SOLVE + HESSIAN + '''def total(mf):
-    dm = mf.make_rdm1()
-    return dm if dm.ndim == 2 else dm[0] + dm[1]
-
-
-def dipole(mf):
-    with mol.with_common_origin(ORIGIN):
-        return Z @ (R - ORIGIN) - np.einsum("kij,ji->k", mol.intor("int1e_r"), total(mf))
-
-
-def gradient(mf, f):
+''' + SOLVE + HESSIAN + TOTAL + '''def gradient(mf, f):
     # Of the energy in the field f: PySCF's own part lacks the change of the dipole integrals.
     g = mf.nuc_grad_method().kernel()
     r = mol.intor("int1e_irp").reshape(3, 3, mol.nao, mol.nao)
@@ -332,91 +424,7 @@ def in_field(mf, fitted, of):
     return np.array([o[0] for o in one]), np.array(second)
 
 
-def show(name, value):
-    print(name, f"{{float(value):.13g}}")
-
-
-def show_all(name, values):
-    for i, v in enumerate(np.ravel(values)):
-        show(f"{{name}}_{{i}}", v)
-
-
-def free_atoms():
-    # Spherical atoms on the molecule's functions: one density matrix per atom.
-    out = []
-    for a in range(mol.natm):
-        m = gto.M(atom=[(mol.atom_symbol(a), R[a])], unit="Bohr", basis=basis, spin=None, cart=mol.cart, verbose=0)
-        dm = scf.hf.init_guess_by_atom(m)
-        out.append((m, dm if dm.ndim == 2 else dm[0] + dm[1]))
-    return out
-
-
-def density_properties(mf):
-    dm, s = total(mf), mol.intor("int1e_ovlp")
-    spins = mf.make_rdm1()
-    spins = [dm / 2, dm / 2] if spins.ndim == 2 else spins
-    atoms = [slice(p, q) for _, _, p, q in mol.aoslice_by_atom()]
-    pairs = [(a, b) for a in range(mol.natm) for b in range(a)]
-    if "dipole" in WANTED:
-        show_all("dipole", dipole(mf))
-    if "quadrupole" in WANTED:
-        with mol.with_common_origin(ORIGIN):
-            rr = mol.intor("int1e_rr").reshape(3, 3, mol.nao, mol.nao)
-        q = np.einsum("a,ai,aj->ij", Z, R - ORIGIN, R - ORIGIN) - np.einsum("klij,ji->kl", rr, dm)
-        show_all("quadrupole", q)
-    if "atomic_charges.mulliken" in WANTED:
-        ds = np.einsum("ij,ji->i", dm, s)
-        show_all("mulliken", [Z[a] - ds[p].sum() for a, p in enumerate(atoms)])
-    if "bond_orders.mayer" in WANTED:
-        ps = [d @ s for d in spins]
-        show_all("mayer", [2 * sum(np.sum(x[atoms[a], atoms[b]] * x[atoms[b], atoms[a]].T) for x in ps) for a, b in pairs])
-    if "bond_orders.wiberg" in WANTED:
-        # The orthogonal functions depend on the normalization: as in Psi4 and argo, with xx, but not xy, of
-        # norm 1 (PySCF's Cartesian shells have another factor).
-        norm = np.concatenate([np.full(q - p, np.sqrt(np.diag(s)[p:q].max())) for p, q in zip(mol.ao_loc, mol.ao_loc[1:])])
-        w, u = np.linalg.eigh(s / np.outer(norm, norm))
-        half = u * np.sqrt(w) @ u.T * norm
-        ps = [half @ d @ half.T for d in spins]
-        show_all("wiberg", [2 * sum(np.sum(x[atoms[a], atoms[b]] ** 2) for x in ps) for a, b in pairs])
-    if "atomic_charges.hirshfeld" in WANTED:
-        grids = dft.gen_grid.Grids(mol)
-        grids.level = 8
-        grids.prune = None
-        grids.build()
-        c, w = grids.coords, grids.weights
-
-        def rho(m, d):
-            ao = dft.numint.eval_ao(m, c)
-            return np.einsum("gi,ij,gj->g", ao, d, ao, optimize=True)
-
-        free = np.array([rho(m, d) for m, d in free_atoms()])
-        share = free / np.maximum(free.sum(axis=0), 1e-300)
-        show_all("hirshfeld", Z - share @ (w * rho(mol, dm)))
-    if "electrostatic_potential" in WANTED:
-        v = []
-        for c in np.array({points!r}):
-            with mol.with_rinv_origin(c):
-                v.append(np.sum(Z / np.linalg.norm(R - c, axis=1)) - np.sum(mol.intor("int1e_rinv") * dm))
-        show_all("potential", v)
-    if "electric_field_gradients" in WANTED:
-        efg = []
-        for a in range(mol.natm):
-            with mol.with_rinv_origin(R[a]):
-                n = mol.nao
-                h = mol.intor("int1e_ipiprinv").reshape(3, 3, n, n), mol.intor("int1e_iprinvip").reshape(3, 3, n, n)
-            v = -2 * sum(np.einsum("klij,ij->kl", x, dm) for x in h)
-            v = 0.5 * (v + v.T)
-            v -= np.eye(3) * np.trace(v) / 3
-            for b in range(mol.natm):
-                if b != a:
-                    r = R[b] - R[a]
-                    d = np.linalg.norm(r)
-                    v += Z[b] * (3 * np.outer(r, r) - np.eye(3) * d * d) / d**5
-            efg.append(v)
-        show_all("field_gradient", efg)
-
-
-def response_properties(mf, fitted, suffix):
+''' + DENSITY + '''def response_properties(mf, fitted, suffix):
     if "polarizability.static" in WANTED or "hyperpolarizability" in WANTED:
         alpha, beta = in_field(mf, fitted, lambda m, _: dipole(m))
         if "polarizability.static" in WANTED:
@@ -791,7 +799,7 @@ for fitted, suffix in ((False, ""), (True, "_df")):
 ''',
     "solvent": '''import numpy as np
 import pyscf
-from pyscf import gto, scf
+from pyscf import dft, gto, scf
 from pyscf.data import radii
 from pyscf.solvent import pcm, smd, smd_experiment
 
@@ -799,20 +807,19 @@ BASIS = {pyscf_basis}
 METHOD = {method!r}
 # n, n (not used), alpha, beta, gamma, epsilon, phi, psi
 SOLVENT, DESCRIPTORS = {solvent!r}, {descriptors!r}
+WANTED = {wanted!r}
 
 basis = {{symbol: gto.basis.parse(text) for symbol, text in BASIS.items()}}
 mol = gto.M(atom={atom!r}, unit="Bohr", basis=basis, charge={charge}, spin={spin}, cart={cart}, verbose=0)
+Z, R = mol.atom_charges(), mol.atom_coords()
+# Moments refer to the centre of the nuclear charge.
+ORIGIN = Z @ R / Z.sum()
 
 
-''' + SOLVE + '''def show(name, value):
-    print(name, f"{{float(value):.13g}}", flush=True)
-
-
-print(f"# PySCF {{pyscf.__version__}}")
+''' + SOLVE + TOTAL + DENSITY + '''print(f"# PySCF {{pyscf.__version__}}")
 mf = solve(mol, False)
 show("energy", mf.e_tot)
-d = mf.make_rdm1()
-d = d if d.ndim == 2 else d[0] + d[1]
+d = total(mf)
 smd.SMD._solvent = property(lambda self: self.solvent)
 model = smd.SMD(mol)
 model.solvent_descriptors = DESCRIPTORS
@@ -836,6 +843,20 @@ model.sasa_ng = 590
 surface = pcm.gen_surface(mol, ng=590, rad=radii.VDW + 0.4 / radii.BOHR)
 show("accessible_area", surface["area"].sum() * radii.BOHR**2)
 show("cds", smd_experiment.get_cds(model))
+
+# The SCF in the solvent, with 590 points per atom, from the density in the gas phase.
+smd.get_cds_legacy = lambda self: (smd_experiment.get_cds(self), None)
+wet = smd.smd_for_scf(mf)
+wet.with_solvent.solvent_descriptors = DESCRIPTORS
+wet.with_solvent.solvent = model.solvent
+wet.kernel(mf.make_rdm1())
+assert wet.converged
+show("energy_in_solvent", wet.e_tot)
+density_properties(wet)
+if "orbital_energies" in WANTED:
+    for name, e, n in zip(("alpha", "beta"), np.atleast_2d(wet.mo_energy), mol.nelec):
+        show("homo_" + name, e[n - 1])
+        show("lumo_" + name, e[n])
 ''',
 }
 

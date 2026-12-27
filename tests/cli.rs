@@ -299,16 +299,25 @@ fn everything_documented_is_written_and_nothing_else() {
         arrays.extend(kept);
         assert!(events(&archive).iter().any(|e| e["event"] == "plan"), "{name}");
     }
-    // No energy knows of solvents yet: the calculation fails and says so, never giving that of the gas phase.
-    let (ok, summary, _) = run("solvent", &input("hf", "sto-3g", "environment.solvent = \"DMSO\"\n", (0, 1), WATER));
-    assert!(!ok && summary["errors"][0].as_str().unwrap().contains("not available in a solvent yet"), "{summary}");
+    // In a solvent: the parts add up.
+    let dmso = "environment.solvent = \"DMSO\"\n";
+    let (ok, summary, _) = run("solvent", &input("hf", "sto-3g", dmso, (0, 1), WATER));
+    assert!(ok, "{summary}");
     assert_eq!(summary["input"]["solvent"], "dimethylsulfoxide");
     assert_eq!(summary["warnings"], serde_json::json!([]));
+    let number = |property: &str, field: &str| summary["properties"][property][field].as_f64().unwrap();
+    let parts = ["one_electron", "two_electron", "nuclear_repulsion", "solvent_electrostatic", "solvent_cds"];
+    let sum: f64 = parts.iter().map(|p| number("energy", p)).sum();
+    assert!((sum - number("energy", "value")).abs() < 1e-9, "{summary}");
+    paths("", &summary, &mut fields);
+    // What does not know of solvents yet fails and says so, never giving the result of the gas phase.
+    let asked = format!("{dmso}properties.hessian = true\n");
+    let (ok, summary, _) = run("solvent-hessian", &input("hf", "sto-3g", &asked, (0, 1), WATER));
+    assert!(!ok && summary["errors"][0].as_str().unwrap().contains("not available in a solvent yet"), "{summary}");
     // Elements that the model of the solvent has no parameters for are named.
     let hydride = "Li 0 0 0\nH 0 0 1.6\n";
     let (_, summary, _) = run("lithium", &input("hf", "sto-3g", "environment.solvent = \"DMSO\"\n", (0, 1), hydride));
     assert!(summary["warnings"][0].as_str().unwrap().contains("no parameters for Li:"), "{summary}");
-    assert!(summary["properties"].as_object().is_none_or(|p| p.is_empty()), "{summary}");
     paths("", &summary, &mut fields);
     let declared: BTreeSet<String> = FIELDS.iter().map(|f| f.0.to_string()).collect();
     assert_eq!(fields, declared);

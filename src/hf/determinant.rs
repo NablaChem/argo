@@ -3,14 +3,28 @@
 //! closed shell's one is the total density, and
 //!
 //! F_c = h + Σ J[D_c'] − K[D_c] / w,  E = ½ Σ_c tr D_c (h + F_c) + E_nuc.
+//!
+//! In a solvent h has the matrix of the charges that the nuclei induce, J that of those that all electrons do, and
+//! E_nuc the solvent's constant (`solvent/field.rs`). J and K of the electrons themselves stay as they are built.
+
+use std::borrow::Cow;
+use std::sync::Arc;
 
 use faer::{Mat, Scale};
 
 use super::linalg::dot;
 use super::orbitals::{antisym, weight};
+use crate::input::Molecule;
+use crate::solvent::Speed;
+use crate::solvent::field::ReactionField;
 
 /// J and K of the densities of all channels.
-pub(super) type Jks = Vec<(Mat<f64>, Mat<f64>)>;
+#[derive(Clone)]
+pub(super) struct Jks {
+    pub channels: Vec<(Mat<f64>, Mat<f64>)>,
+    /// What the solvent adds to the J of all channels together.
+    pub solvent: Option<Mat<f64>>,
+}
 
 /// Densities of all channels and their J and K.
 #[derive(Clone)]
@@ -23,16 +37,21 @@ impl Known {
     /// Those of no electrons.
     pub fn nothing(n: usize, channels: usize) -> Known {
         let zero = || Mat::zeros(n, n);
-        Known { d: (0..channels).map(|_| zero()).collect(), jk: (0..channels).map(|_| (zero(), zero())).collect() }
+        let jk = Jks { channels: (0..channels).map(|_| (zero(), zero())).collect(), solvent: None };
+        Known { d: (0..channels).map(|_| zero()).collect(), jk }
     }
 
     /// Adds J and K of the change that leads to the densities `d`.
     pub fn advance(&mut self, d: Vec<Mat<f64>>, change: Jks) {
         self.d = d;
-        for ((j, k), (dj, dk)) in self.jk.iter_mut().zip(change) {
+        for ((j, k), (dj, dk)) in self.jk.channels.iter_mut().zip(change.channels) {
             *j += dj;
             *k += dk;
         }
+        self.jk.solvent = match (self.jk.solvent.take(), change.solvent) {
+            (Some(j), Some(dj)) => Some(j + dj),
+            (j, dj) => j.or(dj),
+        };
     }
 }
 
@@ -54,51 +73,94 @@ pub(crate) fn density(c: &Mat<f64>, nocc: usize, weight: f64) -> Mat<f64> {
     co * co.transpose() * Scale(weight)
 }
 
+/// What acts on the electrons besides themselves: the core Hamiltonian, and the solvent if there is one.
+pub(super) struct Surroundings<'a> {
+    /// Kinetic energy and nuclei.
+    pub gas: &'a Mat<f64>,
+    /// The same with the charges that the nuclei induce in the solvent.
+    pub h: Cow<'a, Mat<f64>>,
+    pub field: Option<&'a Arc<ReactionField>>,
+}
+
+impl<'a> Surroundings<'a> {
+    pub fn new(gas: &'a Mat<f64>, field: Option<&'a Arc<ReactionField>>) -> Self {
+        let h = field.map_or(Cow::Borrowed(gas), |f| Cow::Owned(gas + f.core()));
+        Surroundings { gas, h, field }
+    }
+}
+
 /// A determinant but for its orbitals, which come as sets (two for UHF, else one).
 #[derive(Clone, Copy)]
 pub(super) struct Determinant<'a> {
-    pub h: &'a Mat<f64>,
+    pub around: &'a Surroundings<'a>,
+    /// The repulsion of the nuclei.
     pub enuc: f64,
     /// Occupied orbitals of every channel.
     pub nocc: &'a [usize],
 }
 
-impl Determinant<'_> {
+impl<'a> Determinant<'a> {
+    pub fn new(mol: &Molecule, around: &'a Surroundings<'a>, nocc: &'a [usize]) -> Self {
+        Determinant { around, enuc: mol.nuclear_repulsion(), nocc }
+    }
+
     /// The densities of the orbitals `cs`.
     pub fn densities(&self, cs: &[Mat<f64>]) -> Vec<Mat<f64>> {
         let w = weight(self.nocc.len());
         self.nocc.iter().enumerate().map(|(c, &n)| density(&cs[c.min(cs.len() - 1)], n, w)).collect()
     }
 
-    /// J and K of the densities (or their changes) `d`; channels without electrons take no build.
+    /// J and K of the densities (or their changes) `d`, from the builds `jk` of the electrons' own; channels without
+    /// electrons take no build.
     pub fn build(
         &self,
         d: &[Mat<f64>],
         mut jk: impl FnMut(&Mat<f64>) -> Result<(Mat<f64>, Mat<f64>), String>,
     ) -> Result<Jks, String> {
-        let zero = || Mat::zeros(self.h.nrows(), self.h.nrows());
-        d.iter().zip(self.nocc).map(|(d, &n)| if n > 0 { jk(d) } else { Ok((zero(), zero())) }).collect()
+        let zero = || Mat::zeros(d[0].nrows(), d[0].nrows());
+        let build = |(d, &n): (&Mat<f64>, &usize)| if n > 0 { jk(d) } else { Ok((zero(), zero())) };
+        let channels = d.iter().zip(self.nocc).map(build).collect::<Result<_, String>>()?;
+        let solvent = self.around.field.map(|f| {
+            let total = d.iter().fold(zero(), |sum, d| sum + d);
+            f.response(&[&total], Speed::Static).remove(0)
+        });
+        Ok(Jks { channels, solvent })
     }
 
     pub fn focks(&self, jks: &Jks) -> Vec<Mat<f64>> {
-        let mut hj = jks[0].0.clone();
-        for (j, _) in &jks[1..] {
+        let mut hj = self.around.h.as_ref().clone();
+        for j in jks.channels.iter().map(|(j, _)| j).chain(&jks.solvent) {
             hj += j;
         }
-        hj += self.h;
         let share = Scale(1.0 / weight(self.nocc.len()));
-        jks.iter().map(|(_, k)| &hj - k * share).collect()
+        jks.channels.iter().map(|(_, k)| &hj - k * share).collect()
     }
 
     pub fn energy(&self, d: &[Mat<f64>], f: &[Mat<f64>]) -> Energy {
-        let one = d.iter().map(|d| dot(d, self.h)).sum::<f64>();
-        let two = 0.5 * d.iter().zip(f).map(|(d, f)| dot(d, &(f - self.h))).sum::<f64>();
+        let h = self.around.h.as_ref();
+        let one = d.iter().map(|d| dot(d, h)).sum::<f64>();
+        let two = 0.5 * d.iter().zip(f).map(|(d, f)| dot(d, &(f - h))).sum::<f64>();
         Energy { one, two }
+    }
+
+    /// All that does not depend on the electrons.
+    fn constant(&self) -> f64 {
+        self.enuc + self.around.field.map_or(0.0, |f| f.constant())
+    }
+
+    /// The part of `energy` that is the electrons' interaction with the charges in the solvent, those that the nuclei
+    /// induce (one-electron) and their own (two-electron).
+    pub fn of_solvent(&self, known: &Known) -> Energy {
+        let sum = |m: &Mat<f64>| known.d.iter().map(|d| dot(d, m)).sum::<f64>();
+        match (self.around.field, &known.jk.solvent) {
+            (Some(_), Some(j)) => Energy { one: sum(&(self.around.h.as_ref() - self.around.gas)), two: 0.5 * sum(j) },
+            _ => Energy { one: 0.0, two: 0.0 },
+        }
     }
 
     pub fn total(&self, d: &[Mat<f64>], f: &[Mat<f64>]) -> f64 {
         let e = self.energy(d, f);
-        e.one + e.two + self.enuc
+        e.one + e.two + self.constant()
     }
 
     /// The orbitals `cs` rotated by exp(κ − κᵀ), and the change of the densities. With

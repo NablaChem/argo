@@ -250,7 +250,7 @@ impl<'a> Integrals<'a> {
 /// J and K of a density, as the SCF builds them.
 pub(super) type JkFn<'a> = dyn FnMut(&mut RunCtx, &Mat<f64>) -> Result<(Mat<f64>, Mat<f64>), String> + 'a;
 
-/// The response v_c[U] of every channel for every U (occupied columns per channel): with kept
+/// The response v_c[U] of every channel, that of the solvent included, for every U (occupied columns per channel): with kept
 /// fitted integrals all in one pass over them, else from J/K builds of `jk`, one per channel. Fitted
 /// J/K factorize the density: the response density X C_oᵀ + C_o Xᵀ is built as
 /// ½ [(C_o + X)(C_o + X)ᵀ − (C_o − X)(C_o − X)ᵀ], from two positive semidefinite densities.
@@ -263,13 +263,19 @@ fn response(
     single: bool,
     jk: &mut JkFn,
 ) -> Result<Vec<Vec<Mat<f64>>>, String> {
-    match ints {
-        Integrals::Mo(m) => return Ok(super::jk_df::response_mo(m, us)),
-        Integrals::Blocks(t, blocks) => {
-            return super::jk_df::response_df(t, &o.channels(), Some(blocks), us, single);
+    let mut fitted = match ints {
+        Integrals::Mo(m) => Some(super::jk_df::response_mo(m, us)),
+        Integrals::Blocks(t, blocks) => Some(super::jk_df::response_df(t, &o.channels(), Some(blocks), us, single)?),
+        Integrals::Fitted { t, .. } => Some(super::jk_df::response_df(t, &o.channels(), None, us, single)?),
+        _ => None,
+    };
+    if let Some(v) = &mut fitted {
+        for (v, j) in v.iter_mut().zip(o.solvent(us)) {
+            v.iter_mut().enumerate().for_each(|(c, v)| *v += o.occupied_columns(c, &j));
         }
-        Integrals::Fitted { t, .. } => return super::jk_df::response_df(t, &o.channels(), None, us, single),
-        _ => {}
+    }
+    if let Some(v) = fitted {
+        return Ok(v);
     }
     // (One at a time: the potentials are large.)
     let mut out = Vec::with_capacity(us.len());
@@ -280,7 +286,8 @@ fn response(
     Ok(out)
 }
 
-/// The potentials J − K_c over the functions of every channel for every U (see [`response`]), from J/K builds.
+/// The potentials J − K_c over the functions of every channel for every U (see [`response`]), from J/K builds. J has the
+/// solvent's part.
 pub(super) fn potentials(
     ctx: &mut RunCtx,
     o: &Orbitals,
@@ -303,14 +310,19 @@ pub(super) fn potentials(
             _ => jk(ctx, &d),
         }
     };
-    us.iter()
+    let mut all = us
+        .iter()
         .map(|u| {
             let channels = o.channels().into_iter().zip(u);
             let jks: Result<_, String> =
                 channels.map(|(c, u)| if c.1 == 0 { Ok(None) } else { of_channel(c, u).map(Some) }).collect();
             Ok(o.potentials(jks?))
         })
-        .collect()
+        .collect::<Result<Vec<_>, String>>()?;
+    for (v, j) in all.iter_mut().zip(o.solvent(us)) {
+        v.iter_mut().for_each(|v| *v += &j);
+    }
+    Ok(all)
 }
 
 /// The potentials J − K_c of any densities A Aᵀ − B Bᵀ of the channels (`None`: no electrons).
@@ -333,13 +345,19 @@ pub(super) fn potentials_of(
             }
         }
     };
-    densities
+    let mut all = densities
         .iter()
         .map(|d| {
             let jks: Result<_, String> = d.iter().map(|d| d.as_ref().map(&mut of_channel).transpose()).collect();
             Ok(o.potentials(jks?))
         })
-        .collect()
+        .collect::<Result<Vec<_>, String>>()?;
+    let of_channel = |[a, b]: &[Mat<f64>; 2]| a * a.transpose() - b * b.transpose();
+    let solvent = o.solvent_of(densities.iter().map(|d| d.iter().flatten().map(of_channel).collect()));
+    for (v, j) in all.iter_mut().zip(solvent) {
+        v.iter_mut().for_each(|v| *v += &j);
+    }
+    Ok(all)
 }
 
 /// Seminumerical J and K of a change of the density, on the fine or the coarse grid. The change is
@@ -376,6 +394,20 @@ fn hessian(
     let us: Vec<Vec<Mat<f64>>> = b.iter().map(|k| o.rotation_columns(k)).collect();
     let v = response(ctx, o, &us, ints, single, jk)?;
     Ok(b.iter().zip(&v).map(|(k, v)| o.hessian(k, v)).collect())
+}
+
+/// [`hessian`] of one rotation with all that the integrals `ints` keep for many.
+#[cfg(test)]
+pub(super) fn product(
+    ctx: &mut RunCtx,
+    o: &Orbitals,
+    k: &Rotation,
+    ints: Integrals,
+    jk: &mut JkFn,
+) -> Result<Rotation, String> {
+    let (mo, blocks) = (mo_tensor(o, ints)?, ints.blocks(o)?);
+    let ints = mo.as_ref().map_or(ints.with(&blocks), Integrals::Mo);
+    Ok(hessian(ctx, o, std::slice::from_ref(k), ints, false, jk)?.remove(0))
 }
 
 /// `v` orthogonalized against `b` and `new` (twice) and normalized; `None` if nothing is left of it.
@@ -833,7 +865,7 @@ pub(super) fn newton(
     let mut share = f64::INFINITY;
     for step in 1..=NEWTON_STEPS {
         let t_step = std::time::Instant::now();
-        let o = Orbitals::new(cs.iter().collect(), det.nocc, &f);
+        let o = Orbitals::new(cs.iter().collect(), det.nocc, &f).in_solvent(det.around.field);
         let g = o.gradient();
         let gmax = largest(&g);
         if gmax < conv && watch.is_none() {

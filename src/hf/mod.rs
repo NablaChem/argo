@@ -40,6 +40,10 @@
 //! | `hf.dpol.snk`        | Molecule, Basis, Scf, Eri, FieldResponse      | PolarizabilityDerivatives | `polarizability_derivs.rs` |
 //! | `hf.dpol.snk.potential` | Molecule, Basis, Scf, Eri, FieldResponse   | PolarizabilityDerivatives | `polarizability_derivs.rs` |
 //!
+//! In a solvent the SCF edges also take the ReactionField, as their last input: an energy, a matrix and a response of the
+//! solvent to the density of all electrons, whatever makes J and K (`determinant.rs`, `orbitals.rs`). [`ScfResult`]
+//! carries it to everything that is made of the solution.
+//!
 //! `hf.scf` is a composite edge: its J/K builds are a sub-problem (Eri + Density → Jk) that the
 //! planner solves with whichever J/K edge is cheapest for the given integral shape, so screening or
 //! a different integral layout upstream changes the J/K choice inside the loop.
@@ -108,6 +112,8 @@ mod snk_stacked;
 #[cfg(test)]
 mod snk_tests;
 #[cfg(test)]
+mod solvent_tests;
+#[cfg(test)]
 mod stability_tests;
 #[cfg(test)]
 mod tests;
@@ -116,7 +122,7 @@ mod zero_mode_tests;
 
 use faer::Mat;
 
-use determinant::{Energy, density};
+use determinant::{Determinant, Known, Surroundings, density};
 use orbitals::{Channel, weight};
 use reference::{Occupation, Solved};
 pub use restart::{Guess, Restart};
@@ -125,6 +131,7 @@ pub(crate) use routes::Route;
 
 use crate::input::Reference;
 use crate::planner::{Edge, Eri, Estimate, Kept, Kind, Model, PlanCtx, RunCtx, Shape, Value};
+use crate::solvent::field::{FieldShape, ReactionField};
 
 /// Every edge that can take part in Hartree-Fock. The planner decides which are used.
 pub fn edges() -> Vec<Box<dyn Edge>> {
@@ -209,13 +216,43 @@ pub(crate) fn sad_density(mol: &crate::input::Molecule, basis: &crate::integrals
 /// SCF iterations from the density of solutions at nearby geometries (see `restart.rs`).
 pub const RESTARTED_ITERATIONS: usize = 10;
 
+/// The reaction field among the inputs of an edge, which is the last of them in a solvent, and the others.
+pub(crate) fn split_field<'a, 'b>(inputs: &'a [&'b Shape]) -> (&'a [&'b Shape], Option<&'b FieldShape>) {
+    match inputs.split_last() {
+        Some((Shape::ReactionField(f), others)) => (others, Some(f)),
+        _ => (inputs, None),
+    }
+}
+
+/// [`split_field`] of the values.
+pub(crate) fn split_reaction<'a, 'b>(
+    inputs: &'a [&'b Value],
+) -> (&'a [&'b Value], Option<&'b std::sync::Arc<ReactionField>>) {
+    match inputs.split_last() {
+        Some((Value::ReactionField(f), others)) => (others, Some(f)),
+        _ => (inputs, None),
+    }
+}
+
+/// The solvent of an SCF solution.
+#[derive(Clone, Debug)]
+pub struct InSolvent {
+    /// The energy of the charges in the solvent with nuclei and electrons, what it took to polarize it included
+    /// (hartree). The rest is `field.cds`.
+    pub electrostatic: f64,
+    /// For the responses and derivatives of the solution.
+    pub field: std::sync::Arc<ReactionField>,
+}
+
 /// Converged SCF solution.
 #[derive(Clone, Debug)]
 pub struct ScfResult {
+    /// The sum of the next three, and of the solvent's parts.
     pub energy: f64,
     pub e_one: f64,
     pub e_two: f64,
     pub enuc: f64,
+    pub solvent: Option<InSolvent>,
     /// Orbital energies (ascending) and orbitals (columns): of the α electrons for UHF; for ROHF
     /// the eigenvalues of Roothaan's effective Fock matrix (see `reference.rs`).
     pub mo_energy: Vec<f64>,
@@ -291,25 +328,30 @@ impl ScfResult {
         self.densities().into_iter().reduce(|a, b| a + b).expect("a channel")
     }
 
-    /// The solution of orbitals `solved` (per set) with the Fock matrices `focks` (per channel).
+    /// The solution `known` of orbitals `solved` (per set) with the Fock matrices `focks` (per channel).
     fn new(
         occupation: &Occupation,
-        energy: Energy,
-        enuc: f64,
+        det: &Determinant,
+        known: &Known,
         solved: Vec<Solved>,
         focks: Vec<Mat<f64>>,
         s: &Mat<f64>,
         iterations: usize,
     ) -> ScfResult {
         let s2 = occupation.s2(&solved, s);
+        let (all, solvent) = (det.energy(&known.d, &focks), det.of_solvent(known));
         let (nalpha, nbeta) = (occupation.nocc[0], *occupation.nocc.last().expect("a channel"));
         let mut solved = solved.into_iter();
         let (mo_energy, mo_coeff) = solved.next().expect("a set of orbitals");
         ScfResult {
-            energy: energy.one + energy.two + enuc,
-            e_one: energy.one,
-            e_two: energy.two,
-            enuc,
+            energy: det.total(&known.d, &focks),
+            e_one: all.one - solvent.one,
+            e_two: all.two - solvent.two,
+            enuc: det.enuc,
+            solvent: det
+                .around
+                .field
+                .map(|f| InSolvent { electrostatic: f.nuclear_energy + solvent.one + solvent.two, field: f.clone() }),
             mo_energy,
             mo_coeff,
             beta: solved.next(),
@@ -341,6 +383,13 @@ pub(crate) fn dense_time(n: usize, cores: usize) -> f64 {
     SECONDS_PER_N3 * n.powi(3) / (1.0 + 0.7 * (capacity - 1.0)) + SECONDS_PER_N2 * n * n + (cores - 1) as f64 * 1e-4
 }
 
+/// Seconds that the solvent adds to an SCF of so many builds and an analysis of the stability that is `likely`: what
+/// it does to the core Hamiltonian, and its response to one density at a time.
+fn solvent_time(field: Option<&FieldShape>, builds: f64, likely: f64, cores: usize) -> f64 {
+    let products = second_order::BUILDS as f64 * likely;
+    field.map_or(0.0, |f| f.contraction(1, cores) + (builds + products) * f.response(1, cores))
+}
+
 /// The SCF iteration: DIIS on the orthogonalized commutator Xᵀ(FDS − SDF)X, incremental J/K.
 ///
 /// Converged when the largest commutator element is below the orbital-gradient threshold of the
@@ -357,6 +406,18 @@ impl Edge for Scf {
         &[Kind::Molecule, Kind::Overlap, Kind::Hcore, Kind::Eri, Kind::Orthogonalizer, Kind::Density]
     }
 
+    fn inputs_in_solvent(&self) -> Option<&'static [Kind]> {
+        Some(&[
+            Kind::Molecule,
+            Kind::Overlap,
+            Kind::Hcore,
+            Kind::Eri,
+            Kind::Orthogonalizer,
+            Kind::Density,
+            Kind::ReactionField,
+        ])
+    }
+
     fn output(&self) -> Kind {
         Kind::Scf
     }
@@ -371,6 +432,7 @@ impl Edge for Scf {
 
     /// With kept fitted integrals: what is kept for the stability analysis.
     fn variants(&self, inputs: &[&Shape], ctx: &mut PlanCtx) -> Vec<(Estimate, Shape)> {
+        let (inputs, field) = split_field(inputs);
         let [
             Shape::Molecule { reference, natm, .. },
             _,
@@ -409,7 +471,9 @@ impl Edge for Scf {
         ) else {
             return Vec::new();
         };
-        let dense = |c: usize| scf_iterations as f64 * dense_time(*nbf, c);
+        // The solvent follows the electrons in every iteration, and in every product of the analysis.
+        let solvent = |c: usize| solvent_time(field, scf_iterations as f64, likely, c);
+        let dense = |c: usize| scf_iterations as f64 * dense_time(*nbf, c) + solvent(c);
         let (cores, _) = crate::par::best_cores(ctx.cores(), |c| dense(c) + likely * ways(c)[0].1);
         ctx.use_cores(cores);
         let model = eri.layout.model();
@@ -423,12 +487,14 @@ impl Edge for Scf {
                     + jk.memory_bytes
                     + ctx.cores() as u64 * 2_000_000,
             };
-            (jk.then(own), Shape::Scf { nbf: *nbf, nmo: *nmo, nocc, model, reference: *reference, kept })
+            let field = field.copied();
+            (jk.then(own), Shape::Scf { nbf: *nbf, nmo: *nmo, nocc, model, reference: *reference, kept, field })
         };
         ways(cores).into_iter().map(variant).collect()
     }
 
     fn run(&self, inputs: &[&Value], ctx: &mut RunCtx) -> Result<Value, String> {
+        let (inputs, field) = split_reaction(inputs);
         let [mol, s, h, eri, x, d0] = inputs else { unreachable!() };
         let x = x.mat();
         if x.ncols() < x.nrows() {
@@ -460,7 +526,8 @@ impl Edge for Scf {
         let mol = mol.molecule();
         let first = scf::First::of(d0);
         let analysis = first.analysis();
-        let mut r = scf::iterate(ctx, mol, s.mat(), h.mat(), x, &first, conv, ints, analysis, jk)?;
+        let around = Surroundings::new(h.mat(), field);
+        let mut r = scf::iterate(ctx, mol, s.mat(), &around, x, &first, conv, ints, analysis, jk)?;
         let Shape::Eri(shape) = eri.shape() else { unreachable!() };
         r.model = shape.layout.model();
         Ok(Value::Scf(Box::new(r)))

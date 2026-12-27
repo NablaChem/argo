@@ -27,9 +27,10 @@
 
 use faer::{Mat, Scale};
 
-use super::determinant::Known;
+use super::determinant::{Determinant, Known, Surroundings};
 use super::linalg::max_abs;
 use super::orbitals::weight;
+use super::reference::Occupation;
 use super::scf::Analysis;
 use super::second_order::{Integrals, Start};
 use super::{ScfResult, jk_snk, scf, scf_df_refined, second_order};
@@ -182,6 +183,10 @@ impl Edge for DfGridRefined {
         scf_df_refined::DfRefined.inputs()
     }
 
+    fn inputs_in_solvent(&self) -> Option<&'static [Kind]> {
+        scf_df_refined::DfRefined.inputs_in_solvent()
+    }
+
     fn output(&self) -> Kind {
         Kind::Scf
     }
@@ -232,6 +237,19 @@ impl Edge for GridRefined {
         &[Kind::Molecule, Kind::Basis, Kind::Overlap, Kind::Hcore, Kind::Eri, Kind::Orthogonalizer, Kind::Density]
     }
 
+    fn inputs_in_solvent(&self) -> Option<&'static [Kind]> {
+        Some(&[
+            Kind::Molecule,
+            Kind::Basis,
+            Kind::Overlap,
+            Kind::Hcore,
+            Kind::Eri,
+            Kind::Orthogonalizer,
+            Kind::Density,
+            Kind::ReactionField,
+        ])
+    }
+
     fn output(&self) -> Kind {
         Kind::Scf
     }
@@ -241,6 +259,7 @@ impl Edge for GridRefined {
     }
 
     fn estimate(&self, inputs: &[&Shape], ctx: &mut PlanCtx) -> Option<(Estimate, Shape)> {
+        let (inputs, field) = super::split_field(inputs);
         let [
             Shape::Molecule { reference, natm, .. },
             _,
@@ -273,7 +292,9 @@ impl Edge for GridRefined {
         let analysis = if open { second_order::BUILDS } else { second_order::expected_builds(*natm, eri.layout) };
         let stability = analysis as f64 * (c.j + c.coarse);
         let (cores, dense) = crate::par::best_cores(ctx.cores(), |cores| {
-            more * (COARSE_BUILDS + FINE_BUILDS) as f64 * super::dense_time(*nbf, cores)
+            let builds = more * (COARSE_BUILDS + FINE_BUILDS) as f64;
+            let likely = if open { 1.0 } else { second_order::likelihood(*natm) };
+            builds * super::dense_time(*nbf, cores) + super::solvent_time(field, builds, likely, cores)
         });
         ctx.use_cores(cores);
         cost.time_s += c.setup + spins as f64 * (builds + stability + c.coarse + c.fine) + dense;
@@ -281,43 +302,62 @@ impl Edge for GridRefined {
         if analysis > 0 {
             cost.memory_bytes += second_order::Sizes { nbf: *nbf, nmo: *nmo, nocc, channels: spins }.vectors_bytes();
         }
-        Some((cost, Shape::Scf { nbf: *nbf, nmo: *nmo, nocc, model, reference: *reference, kept: Kept::Nothing }))
+        let (kept, field) = (Kept::Nothing, field.copied());
+        Some((cost, Shape::Scf { nbf: *nbf, nmo: *nmo, nocc, model, reference: *reference, kept, field }))
     }
 
     fn run(&self, inputs: &[&Value], ctx: &mut RunCtx) -> Result<Value, String> {
-        let r = on_grids(inputs, ctx).or_else(|e| {
+        let (inputs, field) = super::split_reaction(inputs);
+        let [mol, basis, s, h, eri, x, d0] = inputs else { unreachable!() };
+        let around = Surroundings::new(h.mat(), field);
+        let given = Given { mol: mol.molecule(), s: s.mat(), around: &around, x: x.mat(), first: scf::First::of(d0) };
+        let r = on_grids(&given, basis.basis(), eri, ctx).or_else(|e| {
             // The grid does not fit the basis set, or its noise keeps a flat minimum from converging
             // (stretched N₂).
             ctx.set_tolerance(0.0);
             ctx.warn(&format!("all builds from four-index integrals: {e}"));
-            let [mol, _, s, h, eri, x, d0] = inputs else { unreachable!() };
             let conv = ctx.scf_gradient();
-            iterate(ctx, [mol, s, h, x, d0], conv, Integrals::Exact, scf::First::of(d0).analysis(), |ctx, d| {
-                four_index(ctx, eri, d.clone())
-            })
+            let analysis = given.first.analysis();
+            given.iterate(ctx, conv, Integrals::Exact, analysis, |ctx, d| four_index(ctx, eri, d.clone()))
         })?;
         Ok(Value::Scf(Box::new(r)))
     }
 }
 
-/// The SCF iteration from molecule, S, h, X and the first density.
-fn iterate(
-    ctx: &mut RunCtx,
-    [mol, s, h, x, d0]: [&Value; 5],
-    conv: f64,
-    ints: Integrals,
-    analysis: Analysis,
-    jk: impl FnMut(&mut RunCtx, &Mat<f64>) -> Result<(Mat<f64>, Mat<f64>), String>,
-) -> Result<ScfResult, String> {
-    scf::iterate(ctx, mol.molecule(), s.mat(), h.mat(), x.mat(), &scf::First::of(d0), conv, ints, analysis, jk)
+/// What the SCF iteration starts from.
+struct Given<'a> {
+    mol: &'a crate::input::Molecule,
+    s: &'a Mat<f64>,
+    around: &'a Surroundings<'a>,
+    x: &'a Mat<f64>,
+    first: scf::First<'a>,
 }
 
-fn on_grids(inputs: &[&Value], ctx: &mut RunCtx) -> Result<ScfResult, String> {
-    let [mol, basis, s, h, eri, x, d0] = inputs else { unreachable!() };
-    let t = grids(mol.molecule(), basis.basis())?;
+impl Given<'_> {
+    fn iterate(
+        &self,
+        ctx: &mut RunCtx,
+        conv: f64,
+        ints: Integrals,
+        analysis: Analysis,
+        jk: impl FnMut(&mut RunCtx, &Mat<f64>) -> Result<(Mat<f64>, Mat<f64>), String>,
+    ) -> Result<ScfResult, String> {
+        scf::iterate(ctx, self.mol, self.s, self.around, self.x, &self.first, conv, ints, analysis, jk)
+    }
+}
+
+fn on_grids(
+    given: &Given,
+    basis: &crate::integrals::Basis,
+    eri: &Value,
+    ctx: &mut RunCtx,
+) -> Result<ScfResult, String> {
+    let t = grids(given.mol, basis)?;
     let conv = ctx.scf_gradient();
+    let occupation = Occupation::of(given.mol);
+    let det = Determinant::new(given.mol, given.around, &occupation.nocc);
     let solve = |ctx: &mut RunCtx, conv: f64, ints: Integrals, analysis: Analysis| {
-        iterate(ctx, [mol, s, h, x, d0], conv, ints, analysis, |ctx, d| {
+        given.iterate(ctx, conv, ints, analysis, |ctx, d| {
             let j = t.j.build(d, ctx.accuracy().integral_threshold());
             Ok((j, jk_snk::build(&t.k, d, ctx, jk_snk::threshold(GRID))))
         })
@@ -331,10 +371,7 @@ fn on_grids(inputs: &[&Value], ctx: &mut RunCtx) -> Result<ScfResult, String> {
     for refinement in 0..MAX_REFINEMENTS {
         let d = r.densities();
         ctx.progress("  four-index build");
-        let jk = d
-            .iter()
-            .map(|d| if max_abs(d) == 0.0 { Ok((d.clone(), d.clone())) } else { four_index(ctx, eri, d.clone()) })
-            .collect::<Result<_, _>>()?;
+        let jk = det.build(&d, |d| four_index(ctx, eri, d.clone()))?;
         let known = Known { d, jk };
         let start = Start::Exact(&known);
         // The first refinement can go far, to another minimum. There the grid gives a zero mode a slope
@@ -343,7 +380,7 @@ fn on_grids(inputs: &[&Value], ctx: &mut RunCtx) -> Result<ScfResult, String> {
         let whole = if refinement == 0 { rough } else { conv };
         let ints = Integrals::Seminumerical { change: coarse_change(conv), fine: false, whole, start };
         let analysis = match refinement {
-            0 => scf::First::of(d0).analysis(),
+            0 => given.first.analysis(),
             _ if soft => Analysis::Soft(r.energy),
             _ => Analysis::Skip,
         };
@@ -352,7 +389,7 @@ fn on_grids(inputs: &[&Value], ctx: &mut RunCtx) -> Result<ScfResult, String> {
         iterations += r.iterations;
         let last = r.densities();
         let share = 1.0 / weight(last.len());
-        let errors = last.iter().zip(&known.d).map(|(d, from)| grid_error(&t, &(d - from), d, share, s.mat(), x.mat()));
+        let errors = last.iter().zip(&known.d).map(|(d, from)| grid_error(&t, &(d - from), d, share, given.s, given.x));
         let error = errors.fold(0.0, f64::max);
         ctx.progress(&format!("  error of the grid {error:.1e}"));
         // Another four-index build only if the grid's error asks for it, or the first refinement left

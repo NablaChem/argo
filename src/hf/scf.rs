@@ -8,7 +8,7 @@
 use crate::papers::{Paper, used};
 use faer::Mat;
 
-use super::determinant::{Determinant, Known, minus};
+use super::determinant::{Determinant, Known, Surroundings, minus};
 use super::diis::Diis;
 use super::linalg::{eigh, max_abs, side_by_side, split};
 use super::orbitals::{Orbitals, weight};
@@ -279,7 +279,7 @@ pub(super) fn iterate(
     ctx: &mut RunCtx,
     mol: &Molecule,
     s: &Mat<f64>,
-    h: &Mat<f64>,
+    around: &Surroundings,
     x: &Mat<f64>,
     first: &First,
     conv: f64,
@@ -297,7 +297,7 @@ pub(super) fn iterate(
     if nocc[0] > x.ncols() {
         return Err(format!("{} occupied orbitals but only {} functions", nocc[0], x.ncols()));
     }
-    let det = Determinant { h, enuc: mol.nuclear_repulsion(), nocc };
+    let det = Determinant::new(mol, around, nocc);
     let mut control = Control::new(conv, analysis);
     let mut builds = Builds::new(ints);
     let mut diis = Diis::new(DIIS_SPACE);
@@ -361,7 +361,7 @@ pub(super) fn iterate(
                 // A minimum, or the way down from a saddle point (see `second_order.rs`).
                 control.checks += 1;
                 let sets: Vec<&Mat<f64>> = solved.iter().map(|(_, c)| c).collect();
-                let o = Orbitals::new(sets.clone(), nocc, &f);
+                let o = Orbitals::new(sets.clone(), nocc, &f).in_solvent(around.field);
                 let Curvature { lowest, down, soft } = second_order::instability(ctx, &o, ints, &mut jk)?;
                 match down {
                     None => {
@@ -388,8 +388,7 @@ pub(super) fn iterate(
             }
             if restart.is_none() && newton.is_none() {
                 if control.finished() {
-                    let energy = det.energy(&d, &f);
-                    let mut r = ScfResult::new(&occupation, energy, det.enuc, solved, f, s, iter);
+                    let mut r = ScfResult::new(&occupation, &det, &built, solved, f, s, iter);
                     (r.soft, r.commutator) = (control.soft, err_max);
                     return Ok(r);
                 }
@@ -414,7 +413,7 @@ pub(super) fn iterate(
                     let mut down = None;
                     if close && control.in_doubt(occupation.gap(&solved)) {
                         control.checks += 1;
-                        let o = Orbitals::new(sets.clone(), nocc, &f);
+                        let o = Orbitals::new(sets.clone(), nocc, &f).in_solvent(around.field);
                         if let Curvature { lowest, down: Some(k), .. } =
                             second_order::instability(ctx, &o, ints, &mut jk)?
                             && lowest < -second_order::SOFT

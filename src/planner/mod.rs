@@ -296,6 +296,8 @@ pub enum Shape {
         model: Model,
         reference: Reference,
         kept: Kept,
+        /// The reaction field it carries, in a solvent.
+        field: Option<crate::solvent::field::FieldShape>,
     },
     Gradient {
         natm: usize,
@@ -362,7 +364,7 @@ impl Shape {
             Shape::Orthogonalizer { nbf, nmo } => mat(*nbf, *nmo),
             Shape::Density { nbf, .. } => mat(*nbf, *nbf),
             Shape::Jk { nbf } => 2 * mat(*nbf, *nbf),
-            Shape::Scf { nbf, nmo, .. } => mat(*nbf, *nmo) + (*nmo * 8) as u64,
+            Shape::Scf { nbf, nmo, field, .. } => mat(*nbf, *nmo) + (*nmo * 8) as u64 + field.map_or(0, |f| f.bytes()),
             Shape::Gradient { natm, .. } => (*natm * 24) as u64,
             Shape::Hessian { natm, .. } => mat(3 * natm, 3 * natm),
             Shape::Property { numbers, .. } => (*numbers * 8) as u64,
@@ -626,6 +628,7 @@ impl Value {
                 model: r.model,
                 reference: r.reference,
                 kept: Kept::Nothing,
+                field: r.solvent.as_ref().map(|s| s.field.shape()),
             },
             Value::Gradient { gradient, model, .. } => Shape::Gradient { natm: gradient.len(), model: *model },
             Value::Hessian { hessian, model, .. } => Shape::Hessian { natm: hessian.nrows() / 3, model: *model },
@@ -664,6 +667,10 @@ impl Value {
                     "mo_energies": r.mo_energy,
                     "model": format!("{:?}", r.model).to_lowercase(),
                 });
+                if let Some(s) = &r.solvent {
+                    j["solvent_electrostatic_energy"] = s.electrostatic.into();
+                    j["solvent_cds_energy"] = s.field.cds.into();
+                }
                 if r.reference != Reference::Restricted {
                     j["nalpha"] = r.nalpha.into();
                     j["nbeta"] = r.nbeta.into();

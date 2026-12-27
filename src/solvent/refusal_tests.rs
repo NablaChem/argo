@@ -42,7 +42,11 @@ fn edges_that_do_not_know_solvents_refuse_them() {
         if !refuses {
             // Knowing of solvents means to be told of the one there is.
             let told = edge.inputs_in_solvent().unwrap();
-            assert!(!feels || told != edge.inputs() || told.contains(&Kind::Scf), "{}", edge.id());
+            let through_the_solution = told.contains(&Kind::Scf);
+            assert!(!feels || told != edge.inputs() || through_the_solution, "{}", edge.id());
+            if edge.output() == Kind::Scf {
+                assert!(told.contains(&Kind::ReactionField), "{}", edge.id());
+            }
             continue;
         }
         refusing += 1;

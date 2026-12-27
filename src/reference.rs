@@ -117,6 +117,7 @@ pub fn tolerance(property: &str, reference: f64) -> f64 {
         "overlap_norm" | "hcore_norm" | "eri_norm" => 1e-10 * reference.abs(),
         // Quadratic in the density error.
         "energy" | "nuclear_repulsion" => 1e-9,
+        "energy_in_solvent" => 2e-9,
         // Linear in the density error.
         "one_electron_energy" | "homo" | "lumo" | "homo_alpha" | "lumo_alpha" | "homo_beta" | "lumo_beta" | "s2" => {
             1e-7
