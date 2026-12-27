@@ -313,6 +313,52 @@ fn no_optical_rotation_route_takes_more_memory_than_planned() {
     assert!(failures.is_empty(), "{} failures:\n{}", failures.len(), failures.join("\n"));
 }
 
+/// The magnetic field and the response to light in a solvent, by every route, and with every reaction field where that takes
+/// most of the memory.
+#[test]
+#[cfg_attr(not(feature = "slow-tests"), ignore = "slow")]
+fn no_optical_rotation_in_a_solvent_takes_more_memory_than_planned() {
+    let _alone = ALONE.lock().unwrap_or_else(|e| e.into_inner());
+    let mut failures = Vec::new();
+    let with_light = |atoms: usize, basis: &str, method: &str| {
+        let mut r = alkane(atoms, basis, method, method == "uhf");
+        r.properties.extend(argo::input::PROPERTIES.iter().filter(|p| p.name == "optical_rotation"));
+        r.solvent = argo::solvent::named("water");
+        r
+    };
+    let cases = [("closed shell", with_light(3, "cc-pvdz", "rhf")), ("open shell", with_light(2, "cc-pvdz", "uhf"))];
+    let points = [("many points", with_light(6, "sto-3g", "rhf"))];
+    // The solvent's part of the first-order equations alone, next to which the slack is not small.
+    for (atoms, basis) in [(12, "sto-3g"), (4, "cc-pvtz")] {
+        let r = with_light(atoms, basis, "rhf");
+        let basis = Basis::new(&r.molecule, &r.basis).unwrap();
+        for (cores, dense, kept) in [(1, true, true), (CORES, true, true), (CORES, false, false)] {
+            let pool = rayon::ThreadPoolBuilder::new().num_threads(cores).build().unwrap();
+            let residual = (!dense).then_some(1e-7);
+            let how = argo::solvent::field::How { per_sphere: 110, residual, kept, threshold: 1e-7 };
+            let (planned, measured) = pool.install(|| {
+                let field = argo::solvent::field::ReactionField::new(&r.molecule, &basis, r.solvent.unwrap(), how);
+                let d = faer::Mat::<f64>::identity(basis.nbf, basis.nbf);
+                let measured = peak_of(|| field.in_magnetic_field(&basis, &d, [0.0; 3])).1;
+                (field.shape().magnetic_bytes() as usize, measured)
+            });
+            let line = format!("{atoms} carbons, {cores} cores, dense {dense}: planned {planned}, measured {measured}");
+            println!("RESULT {line}");
+            if measured > planned + planned / 10 {
+                failures.push(line);
+            }
+        }
+    }
+    let (edges, target) = (argo::edges(), Kind::OpticalRotation);
+    for edge in edges.iter().filter(|e| [Kind::MagneticField, Kind::DynamicResponse].contains(&e.output())) {
+        check(&[edge.id()], [target, edge.output()], &cases, &mut failures);
+        for field in edges.iter().filter(|e| e.output() == Kind::ReactionField) {
+            check(&[edge.id(), field.id()], [target, edge.output()], &points, &mut failures);
+        }
+    }
+    assert!(failures.is_empty(), "{} failures:\n{}", failures.len(), failures.join("\n"));
+}
+
 /// The response to a magnetic field and the shieldings made of it.
 #[test]
 #[cfg_attr(not(feature = "slow-tests"), ignore = "slow")]
