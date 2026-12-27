@@ -37,6 +37,12 @@ functions for the points' motion, and with the charges' potential in Hermite fun
 What it needs of the integrals is made on the way even where they are kept. The derivative of a point's area is never
 divided by the area: points that fade out give what they should, also with charges from iterations.
 
+**Responses to fields are those of the energy in the solvent** to a uniform field on the molecule alone, for which the
+solvent has all the time it needs (static dielectric constant). The solvent stands beside J in every product and
+potential, to first and second order, by the same lines on every route (`Orbitals::add_solvent`), for three densities at a
+time; nothing in `prop` knows of it. There is no correction for the field in the cavity: that would be a factor for
+comparisons with measured macroscopic values, not a part of the derivatives.
+
 **The solvation free energy is a property on request,** since it takes a second SCF. That one is planned without the
 solvent (`PlanCtx::subplan_in_gas_phase`), with the integrals of the first and from its density.
 

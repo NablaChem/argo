@@ -6,7 +6,8 @@ energy of nuclei, electrons and between them (hartree) in the polarized solvent,
 (_optical) dielectric constant; the solvent accessible area (A^2; 590 points per atom) and the CDS energy (hartree).
 Last the total energy of the SCF in the solvent, whose cavity has 590 points per atom, its gradient
 (gradient_<x>, x = 3 atom + direction, hartree/bohr) and properties of its density as in the module prop, as
-argo.toml asks for them.
+argo.toml asks for them; polarizabilities are finite differences of dipoles in a field on the molecule alone, which
+the solvent follows at its static dielectric constant.
 The solvent is argo's, from data/solvents.txt. PySCF's Python version of CDS is used, not the original library,
 which its package lacks: the patch below makes it run.
 """
@@ -72,7 +73,7 @@ H S
 METHOD = 'uhf'
 # n, n (not used), alpha, beta, gamma, epsilon, phi, psi
 SOLVENT, DESCRIPTORS = 'water', [1.3328, 1.3328, 0.82, 0.35, 103.62, 78.355, 0.0, 0.0]
-WANTED = ['forces', 'orbital_energies', 'dipole', 'quadrupole', 'atomic_charges.mulliken', 'atomic_charges.hirshfeld', 'bond_orders.mayer', 'bond_orders.wiberg', 'electrostatic_potential', 'electric_field_gradients']
+WANTED = ['forces', 'polarizability.static', 'hyperpolarizability', 'orbital_energies', 'dipole', 'quadrupole', 'atomic_charges.mulliken', 'atomic_charges.hirshfeld', 'bond_orders.mayer', 'bond_orders.wiberg', 'electrostatic_potential', 'electric_field_gradients']
 
 basis = {symbol: gto.basis.parse(text) for symbol, text in BASIS.items()}
 mol = gto.M(atom=[('N', (0.0, 0.0, 0.0)), ('O', (2.475541223259759, 0.0, 0.0)), ('H', (-0.9826575848054006, 1.64406172842442, 0.22676713495509243)), ('H', (-0.9826575848054006, -1.64406172842442, 0.22676713495509243)), ('H', (3.250328934356325, 1.6629589896706778, 0.0))], unit="Bohr", basis=basis, charge=1, spin=1, cart=False, verbose=0)
@@ -266,3 +267,33 @@ if "orbital_energies" in WANTED:
 if "forces" in WANTED:
     for x, v in enumerate(wet.nuc_grad_method().kernel().ravel()):
         show(f"gradient_{x}", v)
+if "polarizability.static" in WANTED or "hyperpolarizability" in WANTED:
+    # Of the dipole in a field on the molecule, to which the solvent at its static dielectric constant adapts:
+    # five-point central differences.
+    FIELD = 1e-3
+    core, zero, start = wet.get_hcore(), dipole(wet), wet.make_rdm1()
+
+    def in_field(f):
+        with mol.with_common_orig(ORIGIN):
+            h = core + np.einsum("k,kij->ij", f, mol.intor("int1e_r"))
+        wet.get_hcore = lambda *_: h
+        wet.kernel(start)
+        assert wet.converged
+        return dipole(wet)
+
+    def along(axis):
+        v = {k: in_field(k * FIELD * axis) for k in (-2, -1, 1, 2)}
+        first = (8 * (v[1] - v[-1]) - (v[2] - v[-2])) / (12 * FIELD)
+        return first, (16 * (v[1] + v[-1]) - v[2] - v[-2] - 30 * zero) / (12 * FIELD**2)
+
+    e = np.eye(3)
+    one = [along(e[i]) for i in range(3)]
+    if "polarizability.static" in WANTED:
+        alpha = np.array([o[0] for o in one])
+        show_all("polarizability", 0.5 * (alpha + alpha.T))
+    if "hyperpolarizability" in WANTED:
+        # xx, yy, zz, xy, xz, yz (fields) times x, y, z (dipole).
+        second = [o[1] for o in one]
+        for i, j in ((0, 1), (0, 2), (1, 2)):
+            second.append(0.5 * (along(e[i] + e[j])[1] - second[i] - second[j]))
+        show_all("hyperpolarizability", np.array(second))

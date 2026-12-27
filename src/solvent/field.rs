@@ -382,6 +382,13 @@ impl FieldShape {
         2.0 * self.contraction(n, cores) + self.charges(n, cores)
     }
 
+    /// Bytes [`ReactionField::response`] of `n` densities needs beyond what the field keeps, and the matrices it gives.
+    pub fn response_bytes(&self, n: usize) -> u64 {
+        // Potentials, all of `Solved` and copies; densities and the matrices, also over pairs or Hermite functions.
+        let functions = 2.0 * (self.nbf as f64).powi(2) + if self.kept { self.function_pairs } else { self.pair_work };
+        (8.0 * n as f64 * (12.0 * self.points as f64 + functions)) as u64
+    }
+
     /// Seconds of [`ReactionField::derivatives`] of `forms` in the potentials of `sources`, with the static dielectric
     /// constant or, but for its factors, the optical one.
     pub fn derivatives(&self, sources: usize, forms: usize, cores: usize) -> f64 {

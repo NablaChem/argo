@@ -9,7 +9,9 @@ use super::routes::Route;
 use super::second_order::{self, Integrals};
 use super::{ScfResult, exact_jk};
 use crate::input::{Request, request_of};
-use crate::planner::{Accuracy, Edge, Eri, Kept, Kind, Model, PlanCtx, Planner, RunCtx, Shape, Steering, Value};
+use crate::planner::{
+    Accuracy, Edge, Eri, FieldExtent, Kept, Kind, Model, PlanCtx, Planner, RunCtx, Shape, Steering, Value,
+};
 use crate::prop::Property;
 
 fn wet(method: &str, state: &str, atoms: &str, solvent: &str) -> Request {
@@ -52,16 +54,33 @@ fn energies_match_pyscf() {
 /// Orbital energies and every property of the density, against PySCF.
 #[test]
 fn one_electron_properties_match_pyscf() {
+    assert!(compare_properties(|kind| !POLARIZABILITIES.contains(&kind)) > 100);
+}
+
+/// Static polarizabilities against finite differences of PySCF's dipoles in a field, with a solvent that adapts to it.
+#[test]
+#[cfg_attr(not(feature = "slow-tests"), ignore = "slow")]
+fn polarizabilities_match_pyscf() {
+    assert_eq!(compare_properties(|kind| POLARIZABILITIES.contains(&kind)), 5 * (9 + 18));
+}
+
+const POLARIZABILITIES: [Kind; 2] = [Kind::Polarizability, Kind::Hyperpolarizability];
+
+/// How many numbers of the kinds that are `wanted` were compared with PySCF.
+fn compare_properties(wanted: impl Fn(Kind) -> bool) -> usize {
     let mut compared = 0;
     for case in crate::reference::load("solvent") {
         let request = case.request();
         let mut check = |name: String, value: f64| {
             let expected = case.value(&name, "pyscf");
             let off = (value - expected).abs();
+            if name.contains("polarizability") {
+                println!("RESULT {} {name}: {value:.7} {off:.1e}", case.name);
+            }
             assert!(off < crate::reference::tolerance(&name, expected), "{} {name}: {value} {expected}", case.name);
             compared += 1;
         };
-        for kind in request.targets() {
+        for kind in request.targets().into_iter().filter(|k| wanted(*k)) {
             match Route::at(Accuracy::Spectroscopic).solve(&request, kind).expect("a plan").unwrap().value {
                 Value::Scf(r) if case.values.contains_key("homo_alpha") => {
                     let mut spins = vec![("alpha", &r.mo_energy, r.nalpha)];
@@ -82,7 +101,7 @@ fn one_electron_properties_match_pyscf() {
             }
         }
     }
-    assert!(compared > 100, "{compared}");
+    compared
 }
 
 /// The largest element of the energy's gradient with respect to rotations, with the Fock matrix from four-index
@@ -462,5 +481,362 @@ fn estimates_of_gradients_count_the_solvent() {
         println!("RESULT {id}: {:.2} s, {more:.2} s more in water", gas.time_s);
         assert!((more / field.gradient(1) - 1.0).abs() < 1e-6, "{id}: {more}");
         assert!(wet.memory_bytes >= gas.memory_bytes.max(field.gradient_bytes()), "{id}");
+    }
+}
+
+/// Every edge that makes the response to a field.
+fn field_routes() -> Vec<&'static str> {
+    let ids: Vec<_> = crate::edges().iter().filter(|e| e.output() == Kind::FieldResponse).map(|e| e.id()).collect();
+    assert!(ids.len() >= 3);
+    ids
+}
+
+/// Lays out what the response has at second order: per channel the derivatives of the density of one spin along x, y and
+/// z and of every pair of directions, then those of the energy-weighted density, pairs only, in one row.
+struct ToSecondOrder;
+
+const TO_SECOND_ORDER: &[Kind] = &[Kind::Scf, Kind::FieldResponse];
+
+impl Edge for ToSecondOrder {
+    fn id(&self) -> &'static str {
+        "test.to_second_order"
+    }
+
+    fn inputs(&self) -> &'static [Kind] {
+        TO_SECOND_ORDER
+    }
+
+    fn inputs_in_solvent(&self) -> Option<&'static [Kind]> {
+        Some(TO_SECOND_ORDER)
+    }
+
+    fn output(&self) -> Kind {
+        Kind::PolarizabilityDerivatives
+    }
+
+    fn estimate(&self, inputs: &[&Shape], _: &mut PlanCtx) -> Option<(crate::planner::Estimate, Shape)> {
+        let Shape::FieldResponse { extent: FieldExtent::SecondOrder, .. } = inputs[1] else { return None };
+        Some((crate::planner::Estimate { time_s: 0.0, memory_bytes: 0, disk_bytes: 0 }, Shape::Mat { n: 1 }))
+    }
+
+    fn run(&self, inputs: &[&Value], _: &mut RunCtx) -> Result<Value, String> {
+        let [Value::Scf(r), Value::FieldResponse(f)] = inputs else { unreachable!() };
+        let second = f.second.as_ref().unwrap();
+        let twice = |m: Mat<f64>| &m + m.transpose();
+        let mut all = Vec::new();
+        for (c, (x, n)) in r.channels().into_iter().enumerate() {
+            let of = |i: usize| &second.orbitals[i][c];
+            all.extend((0..3).map(|i| twice(of(i) * x.subcols(0, n).transpose())));
+            let pair = |(p, &(i, j)): (usize, &(usize, usize))| {
+                twice(of(3 + p) * x.subcols(0, n).transpose() + of(i) * of(j).transpose())
+            };
+            all.extend(super::field::PAIRS.iter().enumerate().map(pair));
+        }
+        all.extend(second.energy_weighted.iter().cloned());
+        let n = r.mo_coeff.nrows();
+        Ok(Value::Mat(Mat::from_fn(1, all.len() * n * n, |_, i| all[i / (n * n)][(i / n % n, i % n)])))
+    }
+}
+
+/// Solutions and responses in a weak field, everything made by the same J and K.
+struct InField<'a> {
+    request: &'a Request,
+    accuracy: Accuracy,
+    force: Vec<&'a str>,
+    hcore: Mat<f64>,
+    /// Made once for all fields, unless the route is to make it.
+    around: Option<std::sync::Arc<crate::solvent::field::ReactionField>>,
+}
+
+impl<'a> InField<'a> {
+    fn new(request: &'a Request, accuracy: Accuracy, force: &[&'a str]) -> InField<'a> {
+        let one = |kind| Route::at(accuracy).solve(request, kind).unwrap().unwrap().value;
+        let Value::Mat(hcore) = one(Kind::Hcore) else { unreachable!() };
+        let around = request.solvent.is_some() && !force.iter().any(|id| id.starts_with("solvent."));
+        let around = around.then(|| match one(Kind::ReactionField) {
+            Value::ReactionField(f) => f,
+            _ => unreachable!(),
+        });
+        InField { request, accuracy, force: force.to_vec(), hcore, around }
+    }
+
+    fn solve(&self, field: [f64; 3], targets: &[Kind]) -> Option<Vec<Value>> {
+        let mut edges = crate::edges();
+        if targets.contains(&Kind::PolarizabilityDerivatives) {
+            edges.push(Box::new(ToSecondOrder));
+        }
+        let basis = crate::integrals::Basis::new(&self.request.molecule, &self.request.basis).unwrap();
+        let moments = crate::integrals::moments::dipole(&basis, crate::prop::charge_centre(&self.request.molecule));
+        let mut given = self.request.given().unwrap();
+        let hcore = (0..3).fold(self.hcore.clone(), |h, k| h + &moments[k] * faer::Scale(field[k]));
+        given.push((Kind::Hcore, Value::Mat(hcore)));
+        given.extend(self.around.iter().map(|f| (Kind::ReactionField, Value::ReactionField(f.clone()))));
+        if self.accuracy != Accuracy::Spectroscopic {
+            let aux = crate::integrals::Basis::new(&self.request.molecule, crate::integrals::JKFIT).unwrap();
+            given.retain(|(k, _)| *k != Kind::AuxBasis);
+            given.push((Kind::AuxBasis, Value::Basis(aux)));
+        }
+        // (An edge that is forced has to have a use.)
+        let used = |id: &&&str| targets != [Kind::Scf] || !field_routes().contains(id);
+        let mut force: Vec<String> = self.force.iter().filter(used).map(|s| s.to_string()).collect();
+        if targets.contains(&Kind::PolarizabilityDerivatives) {
+            force.push("test.to_second_order".into());
+        }
+        let planner = Planner::new(&edges, self.accuracy, 4 << 30, &Steering { force, ..Default::default() }).unwrap();
+        let shapes: Vec<_> = given.iter().map(|(k, v)| (*k, v.shape())).collect();
+        let plan = planner.solve(&shapes, targets).ok()?;
+        let mut values = planner.execute(&plan, given).unwrap_or_else(|e| panic!("{:?}: {e}", self.force));
+        let mut of = |t: &Kind| values.swap_remove(values.iter().position(|v| v.0 == *t).unwrap()).1;
+        Some(targets.iter().map(&mut of).collect())
+    }
+
+    /// α (9 numbers) and β (27).
+    fn polarizabilities(&self, field: [f64; 3]) -> Option<(Vec<f64>, Vec<f64>)> {
+        let found = self.solve(field, &[Kind::Polarizability, Kind::Hyperpolarizability])?;
+        let [Value::Property(Property::Polarizability(a), _), Value::Property(Property::Hyperpolarizability(b), _)] =
+            &found[..]
+        else {
+            unreachable!()
+        };
+        Some((a.concat(), b.as_flattened().concat()))
+    }
+
+    /// The electrons' dipole moment, and the energy-weighted density.
+    fn solution(&self, field: [f64; 3]) -> (Vec<f64>, Vec<f64>) {
+        let Value::Scf(r) = self.solve(field, &[Kind::Scf]).unwrap().remove(0) else { unreachable!() };
+        let basis = crate::integrals::Basis::new(&self.request.molecule, &self.request.basis).unwrap();
+        let moments = crate::integrals::moments::dipole(&basis, crate::prop::charge_centre(&self.request.molecule));
+        let d = r.density();
+        let w = super::grad::all_densities(&r).1;
+        let n = w.nrows();
+        let w = (0..n * n).map(|i| w[(i / n, i % n)]).collect();
+        (moments.iter().map(|m| -super::linalg::dot(m, &d)).collect(), w)
+    }
+
+    fn to_second_order(&self, field: [f64; 3]) -> Option<Vec<f64>> {
+        let Value::Mat(m) = self.solve(field, &[Kind::PolarizabilityDerivatives])?.remove(0) else { unreachable!() };
+        Some((0..m.ncols()).map(|i| m[(0, i)]).collect())
+    }
+}
+
+/// The direction of the fields.
+const ALONG: [f64; 3] = [0.48, 0.6, 0.64];
+const FIELD: f64 = 4e-3;
+
+/// The first derivative of `of` along [`ALONG`], by five points.
+fn slope(of: impl Fn([f64; 3]) -> Vec<f64>) -> Vec<f64> {
+    let at = |t: f64| of(ALONG.map(|x| t * FIELD * x));
+    let v = [at(1.0), at(-1.0), at(2.0), at(-2.0)];
+    (0..v[0].len()).map(|i| (8.0 * (v[0][i] - v[1][i]) - (v[2][i] - v[3][i])) / (12.0 * FIELD)).collect()
+}
+
+/// Σ_j a_ij ALONG_j over the last index of `a`.
+fn along(a: &[f64]) -> Vec<f64> {
+    a.chunks(3).map(|a| a.iter().zip(ALONG).map(|(a, x)| a * x).sum()).collect()
+}
+
+fn furthest(a: &[f64], b: &[f64]) -> f64 {
+    assert_eq!(a.len(), b.len());
+    a.iter().zip(b).fold(0.0, |m, (a, b)| m.max((a - b).abs()))
+}
+
+/// Molecules and ions of every reference in polar and nonpolar solvents.
+const IN_FIELDS: [(&str, &str, &str, &str); 5] = [
+    ("rhf/6-31g", "0 1", "water", WATER),
+    ("rhf/6-31g", "0 1", "n-hexane", WATER),
+    ("rhf/6-31g", "-1 1", "water", HYDROXIDE),
+    ("uhf/6-31g", "1 2", "water", WATER),
+    ("rohf/6-31g", "1 2", "n-hexane", WATER),
+];
+
+const HYDROXIDE: &str = "O 0 0 0\nH 0.3 0.6 0.68\n";
+
+/// Polarizabilities are the slopes of dipoles in a field in the solvent, hyperpolarizabilities those of polarizabilities,
+/// on every route with every J and K it can use, with the energy model of the route.
+fn polarizabilities_are_slopes(cases: &[(&str, &str, &str, &str)], jks: &[&str]) {
+    let mut wrong = Vec::new();
+    crate::integrals::eri_grid::SINGLE_GRID.set(true);
+    for (method, state, solvent, atoms) in cases {
+        let request = wet(method, state, atoms, solvent);
+        let mut applied = std::collections::BTreeSet::new();
+        for id in field_routes() {
+            for jk in jks {
+                for accuracy in [Accuracy::Spectroscopic, Accuracy::Chemical] {
+                    let on = InField::new(&request, accuracy, &["hf.scf", jk, id]);
+                    let Some((a, b)) = on.polarizabilities([0.0; 3]) else { continue };
+                    applied.insert(id);
+                    let off = [
+                        furthest(&along(&a), &slope(|f| on.solution(f).0)),
+                        furthest(&along(&b), &slope(|f| on.polarizabilities(f).unwrap().0)),
+                    ];
+                    // Errors of the energies' derivatives are linear in the residual of the SCF; on grids J and K are
+                    // not derivatives of the same energy to the last digit.
+                    let allowed = match (accuracy, jk.contains("snk") || jk.contains("grid")) {
+                        (Accuracy::Spectroscopic, _) => [2e-5, 1e-3],
+                        (_, false) => [2e-3, 1e-2],
+                        (_, true) => [2e-3, 2e-2],
+                    };
+                    let line =
+                        format!("{method} {state} {solvent} {accuracy:?} {id} {jk}: {:.1e} {:.1e}", off[0], off[1]);
+                    println!("RESULT {line}");
+                    if off[0] > allowed[0] || off[1] > allowed[1] {
+                        wrong.push(line);
+                    }
+                }
+            }
+        }
+        assert!(applied.len() >= 2, "{method}: {applied:?}");
+        if jks.len() > 3 {
+            assert_eq!(applied.len(), field_routes().len(), "{method}: {applied:?}");
+        }
+    }
+    crate::integrals::eri_grid::SINGLE_GRID.set(false);
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[test]
+fn polarizabilities_are_slopes_in_a_solvent() {
+    polarizabilities_are_slopes(&IN_FIELDS[..1], &["hf.jk.direct", "hf.jk.df"]);
+}
+
+#[test]
+#[cfg_attr(not(feature = "slow-tests"), ignore = "slow")]
+fn polarizabilities_are_slopes_in_a_solvent_on_every_route() {
+    let jks: Vec<_> = crate::edges().iter().filter(|e| e.output() == Kind::Jk).map(|e| e.id()).collect();
+    polarizabilities_are_slopes(&IN_FIELDS, &jks);
+}
+
+/// The densities at second order in the field, and those weighted with energies, which the derivatives of
+/// polarizabilities take, on every route: slopes of those at first order, and curvatures.
+#[test]
+#[cfg_attr(not(feature = "slow-tests"), ignore = "slow")]
+fn responses_of_second_order_are_slopes_in_a_solvent() {
+    let mut wrong = Vec::new();
+    for (method, state, solvent, atoms) in [IN_FIELDS[0], IN_FIELDS[3], IN_FIELDS[4]] {
+        let request = wet(method, state, atoms, solvent);
+        let exact = [(Accuracy::Spectroscopic, "hf.jk.direct"), (Accuracy::Chemical, "hf.jk.df")];
+        for id in field_routes() {
+            let mut used = 0;
+            for (accuracy, jk) in exact {
+                let on = InField::new(&request, accuracy, &["hf.scf", jk, id]);
+                let Some(all) = on.to_second_order([0.0; 3]) else { continue };
+                used += 1;
+                let nn = basis_size(&request).pow(2);
+                let channels = (all.len() / nn - 6) / 9;
+                let block = |v: &[f64], i: usize| v[i * nn..(i + 1) * nn].to_vec();
+                // Of the pairs (i, j) in `first..first + 6`, those with i: Σ_j ALONG_j.
+                let contracted = |first: usize, i: usize| -> Vec<f64> {
+                    let of = |j: usize| super::field::PAIRS.iter().position(|p| *p == (i.min(j), i.max(j))).unwrap();
+                    let blocks: Vec<_> = (0..3).map(|j| block(&all, first + of(j))).collect();
+                    (0..nn).map(|x| (0..3).map(|j| ALONG[j] * blocks[j][x]).sum()).collect()
+                };
+                let slopes = slope(|f| on.to_second_order(f).unwrap());
+                let mut off = [0.0f64; 2];
+                for c in 0..channels {
+                    for i in 0..3 {
+                        let (found, expected) = (contracted(9 * c + 3, i), block(&slopes, 9 * c + i));
+                        off[0] = off[0].max(furthest(&found, &expected));
+                    }
+                }
+                // W has no derivative of first order there: its curvature.
+                const WIDE: f64 = 1.6e-2;
+                let at = |t: f64| on.solution(ALONG.map(|x| t * WIDE * x)).1;
+                let v = [at(0.0), at(1.0), at(-1.0), at(2.0), at(-2.0)];
+                let curvature: Vec<f64> = (0..nn)
+                    .map(|x| {
+                        let near = 16.0 * (v[1][x] + v[2][x]) - v[3][x] - v[4][x] - 30.0 * v[0][x];
+                        near / (12.0 * WIDE * WIDE)
+                    })
+                    .collect();
+                let rows: Vec<_> = (0..3).map(|i| contracted(9 * channels, i)).collect();
+                let found: Vec<f64> = (0..nn).map(|x| (0..3).map(|i| ALONG[i] * rows[i][x]).sum()).collect();
+                off[1] = furthest(&found, &curvature);
+                let largest = curvature.iter().fold(0.0f64, |m, x| m.max(x.abs()));
+                let line =
+                    format!("{method} {solvent} {accuracy:?} {id}: {:.1e} {:.1e}, W to {largest:.1}", off[0], off[1]);
+                println!("RESULT {line}");
+                let allowed = if accuracy == Accuracy::Spectroscopic { [1e-4, 5e-3] } else { [1e-2, 5e-2] };
+                if off[0] > allowed[0] || off[1] > allowed[1] {
+                    wrong.push(line);
+                }
+            }
+            assert!(used > 0, "{method}: no plan with {id}");
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+fn basis_size(request: &Request) -> usize {
+    crate::integrals::Basis::new(&request.molecule, &request.basis).unwrap().nbf
+}
+
+/// Whatever makes the reaction field, and whatever the route, the polarizabilities are the same at the accuracy of the
+/// level.
+#[test]
+fn polarizabilities_agree_for_every_reaction_field() {
+    agree_for_every_reaction_field(Accuracy::Screening, [1e-3, 1e-2]);
+}
+
+#[test]
+#[cfg_attr(not(feature = "slow-tests"), ignore = "slow")]
+fn precise_polarizabilities_agree_for_every_reaction_field() {
+    agree_for_every_reaction_field(Accuracy::Chemical, [2e-5, 1e-3]);
+    agree_for_every_reaction_field(Accuracy::Spectroscopic, [1e-6, 1e-5]);
+}
+
+fn agree_for_every_reaction_field(accuracy: Accuracy, allowed: [f64; 2]) {
+    let request = wet("uhf/6-31g", "1 2", WATER, "water");
+    let fields: Vec<_> = crate::edges().iter().filter(|e| e.output() == Kind::ReactionField).map(|e| e.id()).collect();
+    let mut first: Option<(Vec<f64>, Vec<f64>)> = None;
+    let mut used = 0;
+    for id in field_routes() {
+        for field in &fields {
+            let on = InField::new(&request, accuracy, &["hf.scf", id, field]);
+            let Some((a, b)) = on.polarizabilities([0.0; 3]) else { continue };
+            used += 1;
+            let fitted = id.ends_with(".df");
+            let first = first.get_or_insert_with(|| (a.clone(), b.clone()));
+            let off = [furthest(&a, &first.0), furthest(&b, &first.1)];
+            println!("RESULT {accuracy:?} {id} {field}: {:.1e} {:.1e}", off[0], off[1]);
+            let allowed = if fitted { [2e-2, 1e-1] } else { allowed };
+            assert!(
+                off[0] < allowed[0] && off[1] < allowed[1],
+                "{accuracy:?} {id} {field}: {:.1e} {:.1e}",
+                off[0],
+                off[1]
+            );
+        }
+    }
+    assert!(used >= 2 * fields.len(), "{accuracy:?}: {used}");
+}
+
+/// The estimate of every route counts the solvent for every density it asks for, in time and memory.
+#[test]
+fn estimates_of_responses_to_fields_count_the_solvent() {
+    let text = include_str!("../../tests/perf/acenes/naphthalene-cc-pvtz-energy/argo.toml").replace("cc-pvtz", "6-31g");
+    let gas = Request { solvent: None, ..crate::input::parse(&text).unwrap() };
+    let water = Request { solvent: crate::solvent::named("water"), ..gas.clone() };
+    let edges = crate::edges();
+    for id in field_routes() {
+        let mut before = 0.0;
+        for (target, builds) in [(Kind::Polarizability, 4.0..10.0), (Kind::Hyperpolarizability, 7.0..13.0)] {
+            let step = |request: &Request| {
+                let steering = Steering { force: vec![id.into(), "hf.scf".into()], ..Default::default() };
+                let planner = Planner::new(&edges, Accuracy::Chemical, 8 << 30, &steering).unwrap().with_cores(1);
+                let shapes: Vec<_> = request.given().unwrap().iter().map(|(k, v)| (*k, v.shape())).collect();
+                let plan = planner.solve(&shapes, &[target]).unwrap();
+                let field =
+                    plan.steps.iter().find_map(|s| if let Shape::Scf { field, .. } = &s.shape { *field } else { None });
+                (plan.steps.into_iter().find(|s| s.kind == Kind::FieldResponse).unwrap().estimate, field)
+            };
+            let ((gas, none), (wet, field)) = (step(&gas), step(&water));
+            assert!(none.is_none());
+            let field = field.expect("a field");
+            let more = (wet.time_s - gas.time_s) / field.response(3, 1);
+            println!("RESULT {id} {target:?}: {:.2} s, {more:.1} responses of the solvent more", gas.time_s);
+            assert!(builds.contains(&more) && more > before, "{id}: {more}");
+            assert_eq!(wet.memory_bytes - gas.memory_bytes, field.response_bytes(3), "{id}");
+            before = more;
+        }
     }
 }

@@ -349,7 +349,7 @@ fn no_reaction_field_takes_more_memory_than_planned() {
     assert!(failures.is_empty(), "{} failures:\n{}", failures.len(), failures.join("\n"));
 }
 
-/// The SCF in a solvent, with every reaction field and by every route, and every gradient of it.
+/// The SCF in a solvent, with every reaction field and by every route, every gradient of it and every response to a field.
 #[test]
 #[cfg_attr(not(feature = "slow-tests"), ignore = "slow")]
 fn no_route_in_a_solvent_takes_more_memory_than_planned() {
@@ -365,7 +365,7 @@ fn no_route_in_a_solvent_takes_more_memory_than_planned() {
     ];
     // Many points and few functions: the solvent takes most of the memory.
     let small = [("many points", wet(alkane(8, "sto-3g", "rhf", false)))];
-    // The gradient's own part, next to which the slack above is not small.
+    // The parts of the gradient and of a response, next to which the slack above is not small.
     for (atoms, basis) in [(12, "sto-3g"), (4, "cc-pvtz")] {
         let r = wet(alkane(atoms, basis, "rhf", false));
         let basis = Basis::new(&r.molecule, &r.basis).unwrap();
@@ -373,17 +373,23 @@ fn no_route_in_a_solvent_takes_more_memory_than_planned() {
             let pool = rayon::ThreadPoolBuilder::new().num_threads(cores).build().unwrap();
             let residual = (!dense).then_some(1e-7);
             let how = argo::solvent::field::How { per_sphere: 110, residual, kept, threshold: 1e-7 };
-            let (planned, measured) = pool.install(|| {
+            let parts = pool.install(|| {
                 let field = argo::solvent::field::ReactionField::new(&r.molecule, &basis, r.solvent.unwrap(), how);
                 let d = faer::Mat::<f64>::identity(basis.nbf, basis.nbf);
-                (field.shape().gradient_bytes() as usize, peak_of(|| field.gradient(&d)).1)
+                let response = || field.response(&[&d; 3], argo::solvent::Speed::Static);
+                [
+                    ("gradient", field.shape().gradient_bytes() as usize, peak_of(|| field.gradient(&d)).1),
+                    ("response", field.shape().response_bytes(3) as usize, peak_of(response).1),
+                ]
             });
-            let line = format!(
-                "gradient of {atoms} carbons, {cores} cores, dense {dense}: planned {planned}, measured {measured}"
-            );
-            println!("RESULT {line}");
-            if measured > planned + planned / 10 {
-                failures.push(line);
+            for (what, planned, measured) in parts {
+                let line = format!(
+                    "{what} of {atoms} carbons, {cores} cores, dense {dense}: planned {planned}, measured {measured}"
+                );
+                println!("RESULT {line}");
+                if measured > planned + planned / 10 {
+                    failures.push(line);
+                }
             }
         }
     }
@@ -392,6 +398,9 @@ fn no_route_in_a_solvent_takes_more_memory_than_planned() {
     for field in of(Kind::ReactionField) {
         check(&["hf.scf", field], [Kind::Scf; 2], &small, &mut failures);
         check(&["hf.grad.exact", field], [Kind::Gradient; 2], &small, &mut failures);
+        for id in of(Kind::FieldResponse) {
+            check(&[id, field], [Kind::Polarizability, Kind::FieldResponse], &small, &mut failures);
+        }
     }
     for id in of(Kind::Scf).filter(|id| *id != "hf.scf") {
         check(&[id], [Kind::Scf; 2], &cases, &mut failures);
@@ -401,6 +410,11 @@ fn no_route_in_a_solvent_takes_more_memory_than_planned() {
     }
     for id in of(Kind::Gradient) {
         check(&[id], [Kind::Gradient; 2], &cases, &mut failures);
+    }
+    for id in of(Kind::FieldResponse) {
+        for target in [Kind::Polarizability, Kind::Hyperpolarizability] {
+            check(&[id], [target, Kind::FieldResponse], &cases, &mut failures);
+        }
     }
     assert!(failures.is_empty(), "{} failures:\n{}", failures.len(), failures.join("\n"));
 }

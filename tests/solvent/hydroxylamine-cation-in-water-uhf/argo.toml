@@ -7,6 +7,8 @@ solvent = "water"
 
 [properties]
 forces = true
+polarizability.static = true
+hyperpolarizability = true
 orbital_energies = true
 dipole = true
 quadrupole = true

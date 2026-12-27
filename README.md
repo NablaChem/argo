@@ -150,7 +150,10 @@ solvent = "acetonitrile"
 solvation_free_energy = true   # a second calculation, in the gas phase
 ```
 
-Forces and geometry optimization include the solvent too. Vibrations, responses to fields and excited states are not
+Forces and geometry optimization include the solvent too. So do static polarizabilities and hyperpolarizabilities: they
+are the derivatives of the energy in the solvent with respect to a uniform field that acts on the molecule alone, while
+the solvent follows its density at the static dielectric constant. The field that a cavity in the solvent would have
+instead of the one outside is not corrected for. Vibrations, Raman spectra, optical rotation and excited states are not
 available in solvents yet: argo then says so and stops.
 
 ## Optical rotation and circular dichroism

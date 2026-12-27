@@ -7,6 +7,8 @@ solvent = "n-hexane"
 
 [properties]
 forces = true
+polarizability.static = true
+hyperpolarizability = true
 
 [molecule]
 charge = 0

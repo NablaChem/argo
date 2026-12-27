@@ -60,9 +60,10 @@ fn edges_that_do_not_know_solvents_refuse_them() {
     println!("{refusing} edges refuse solvents");
 }
 
-/// An energy, its gradient, the orbitals and all that is made of the density alone are there in a solvent.
+/// An energy, its gradient, the orbitals, all that is made of the density alone and static polarizabilities are there in
+/// a solvent.
 #[test]
-fn one_electron_properties_are_available_in_solvents() {
+fn properties_are_available_in_solvents() {
     use Kind::*;
     let wet = request("uhf", "water");
     let kinds = [
@@ -77,6 +78,8 @@ fn one_electron_properties_are_available_in_solvents() {
         ElectrostaticPotential,
         FieldGradients,
         SolvationFreeEnergy,
+        Polarizability,
+        Hyperpolarizability,
     ];
     for kind in kinds {
         plan(&wet, &[], kind).unwrap_or_else(|e| panic!("{kind:?}: {e}"));

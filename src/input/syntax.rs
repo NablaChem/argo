@@ -318,13 +318,20 @@ pub const PROPERTIES: &[Property] = &[
         Some(Kind::Quadrupole),
         "Second moments of the charge about its nuclear centre, with their trace.",
     ),
-    property("polarizability", "static", Some(Kind::Polarizability), "Polarizability at frequency zero."),
+    property(
+        "polarizability",
+        "static",
+        Some(Kind::Polarizability),
+        "Polarizability at frequency zero. In a solvent: of the dipole of the molecule in a field that acts on the molecule \
+         alone, with the solvent fully relaxed at its static dielectric constant and without a correction for the \
+         field in the cavity.",
+    ),
     property("polarizability", "dynamic", None, "Polarizability at given wavelengths."),
     property(
         "hyperpolarizability",
         "",
         Some(Kind::Hyperpolarizability),
-        "First hyperpolarizability at frequency zero.",
+        "First hyperpolarizability at frequency zero, in a solvent as `polarizability.static`.",
     ),
     property("ir_frequencies", "", Some(Kind::Frequencies), "Harmonic vibrational frequencies and normal modes."),
     property(

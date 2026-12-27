@@ -19,6 +19,10 @@
 //! - `hf.resp.field.jk`: from the J/K builds the plan has for one density at a time, of every energy model;
 //! - `hf.resp.field.direct`: from one pass over the exact integrals for all densities;
 //! - `hf.resp.field.df`: from one pass over kept fitted integrals for all orbitals.
+//!
+//! In a solvent J has the part of the solvent on every route and to every order (`Orbitals::add_solvent`): a uniform field
+//! acts on the molecule, and the solvent follows its density at the static dielectric constant. It feels the field
+//! only through the molecule, and how a cavity changes a field from outside is not counted.
 
 use faer::{Mat, Scale};
 
@@ -32,6 +36,7 @@ use crate::integrals::moments;
 use crate::planner::{
     Accuracy, Edge, Eri, EriLayout, Estimate, FieldExtent, Kind, Model, PlanCtx, RunCtx, Shape, Value,
 };
+use crate::solvent::field::FieldShape;
 
 /// Curvatures of the energy below this cannot be told from zero (as in the stability analysis).
 const FLAT: f64 = 1e-4;
@@ -278,15 +283,17 @@ struct Sizes {
     channels: usize,
     model: Model,
     reference: Reference,
+    field: Option<FieldShape>,
 }
 
 impl Sizes {
     fn of(scf: &Shape) -> Option<Sizes> {
-        let Shape::Scf { nbf, nmo, nocc, model, reference, .. } = *scf else { return None };
-        Some(Sizes { nbf, nmo, nocc, channels: channels(reference), model, reference })
+        let Shape::Scf { nbf, nmo, nocc, model, reference, field, .. } = *scf else { return None };
+        Some(Sizes { nbf, nmo, nocc, channels: channels(reference), model, reference, field })
     }
 
-    /// Bytes of the solver: ten vectors per direction and channel, and matrices over functions.
+    /// Bytes of the solver: ten vectors per direction and channel, and matrices over functions; and what the solvent
+    /// needs to follow three densities.
     fn bytes(&self, extent: FieldExtent) -> u64 {
         let (vectors, matrices) = match extent {
             FieldExtent::Polarizability => (30, 4),
@@ -294,7 +301,8 @@ impl Sizes {
             // (The first order; F^i, the turned matrices and the potentials of three densities; W.)
             FieldExtent::SecondOrder => (90, 24 + 9 * self.channels),
         };
-        ((vectors * self.channels * self.nmo * self.nocc + matrices * self.nbf * self.nbf) * 8) as u64
+        let own = ((vectors * self.channels * self.nmo * self.nocc + matrices * self.nbf * self.nbf) * 8) as u64;
+        own + self.field.map_or(0, |f| f.response_bytes(3))
     }
 
     /// Builds of three directions, but the last if that is another one.
@@ -314,6 +322,12 @@ impl Sizes {
             FieldExtent::Potentials => 1.0,
             FieldExtent::SecondOrder => 3.0 + 2.0 * f64::from(last),
         }
+    }
+
+    /// Wall time that the solvent adds: in every build it follows the densities of all electrons, three at a time.
+    fn solvent(&self, accuracy: Accuracy, extent: FieldExtent, last: bool, cores: usize) -> f64 {
+        let builds = self.builds(accuracy, extent) + Sizes::full_builds(extent, last);
+        self.field.map_or(0.0, |f| builds * f.response(3, cores))
     }
 
     /// Time of the products over orbitals in `builds` steps.
@@ -344,6 +358,11 @@ impl Edge for FieldJk {
         &[Kind::Molecule, Kind::Basis, Kind::Scf, Kind::Eri]
     }
 
+    fn inputs_in_solvent(&self) -> Option<&'static [Kind]> {
+        // (The solution has the solvent.)
+        Some(self.inputs())
+    }
+
     fn output(&self) -> Kind {
         Kind::FieldResponse
     }
@@ -366,7 +385,9 @@ impl Edge for FieldJk {
         // Fitted J and K need two densities for a change (see `second_order.rs`).
         let densities = 3 * z.channels * if eri.layout == EriLayout::DfDirect { 2 } else { 1 };
         let builds = WAYS.map(|e| z.builds(ctx.accuracy(), e));
-        let last = WAYS.map(|e| Sizes::full_builds(e, eri.layout == EriLayout::DfGrid));
+        let approximate = eri.layout == EriLayout::DfGrid;
+        let last = WAYS.map(|e| Sizes::full_builds(e, approximate));
+        let solvent = WAYS.map(|e| z.solvent(ctx.accuracy(), e, approximate, ctx.cores()));
         let counts = [0, 1, 2].map(|w| ((builds[w] + last[w]) * densities as f64).round());
         // On grids only the builds of full quality are on the fine one, about the same share in all ways: that of an
         // SCF of this many iterations.
@@ -377,7 +398,7 @@ impl Edge for FieldJk {
         let Some(jk) = ctx.subplan(Kind::Jk, &given, counts[0] as usize) else { return Vec::new() };
         let way = |w: usize| {
             let own = Estimate {
-                time_s: jk.time_s * (counts[w] / counts[0] - 1.0) + z.dense(builds[w], WAYS[w]),
+                time_s: jk.time_s * (counts[w] / counts[0] - 1.0) + z.dense(builds[w], WAYS[w]) + solvent[w],
                 memory_bytes: jk.memory_bytes + z.bytes(WAYS[w]),
                 disk_bytes: 0,
             };
@@ -423,6 +444,11 @@ impl Edge for FieldDirect {
         &[Kind::Molecule, Kind::Basis, Kind::Scf, Kind::Eri]
     }
 
+    fn inputs_in_solvent(&self) -> Option<&'static [Kind]> {
+        // (The solution has the solvent.)
+        Some(self.inputs())
+    }
+
     fn output(&self) -> Kind {
         Kind::FieldResponse
     }
@@ -450,7 +476,8 @@ impl Edge for FieldDirect {
             // Per density: J and K buffers on every core, the density, J and K.
             let buffers = jk_direct::interleaved(densities) * z.nbf * z.nbf * 8 * (2 * ctx.cores() + 3);
             let cost = Estimate {
-                time_s: crate::par::wall_time(serial, ctx.cores(), super::grad::EFFICIENCY),
+                time_s: crate::par::wall_time(serial, ctx.cores(), super::grad::EFFICIENCY)
+                    + z.solvent(ctx.accuracy(), extent, false, ctx.cores()),
                 memory_bytes: z.bytes(extent) + buffers as u64,
                 disk_bytes: 0,
             };
@@ -470,10 +497,14 @@ impl Edge for FieldDirect {
                     ds.iter().map(|d| d.iter().map(|d| d.as_ref().map(density)).collect()).collect()
                 }
             };
+            // (First, so that what it takes is gone when J and K are there.)
+            let solvent = o.solvent_of(ds.iter().map(|d| d.iter().flatten().cloned().collect()));
             let refs: Vec<&Mat<f64>> = ds.iter().flatten().flatten().collect();
             let mut jk = jk_direct::jk_direct_many(eri, &refs, threshold).into_iter();
             let mut next = |d: &Option<Mat<f64>>| d.as_ref().map(|_| jk.next().expect("one J/K per density"));
-            Ok(Made::Potentials(ds.iter().map(|d| o.potentials(d.iter().map(&mut next).collect())).collect()))
+            let mut all: Vec<_> = ds.iter().map(|d| o.potentials(d.iter().map(&mut next).collect())).collect();
+            Orbitals::add_solvent(&mut all, solvent);
+            Ok(Made::Potentials(all))
         })
     }
 }
@@ -502,6 +533,11 @@ impl Edge for FieldDf {
 
     fn inputs(&self) -> &'static [Kind] {
         &[Kind::Molecule, Kind::Basis, Kind::Scf, Kind::Eri]
+    }
+
+    fn inputs_in_solvent(&self) -> Option<&'static [Kind]> {
+        // (The solution has the solvent.)
+        Some(self.inputs())
     }
 
     fn output(&self) -> Kind {
@@ -535,7 +571,9 @@ impl Edge for FieldDf {
             let (once, every) = if blocks { (of_occupied, 0.0) } else { (0.0, of_occupied) };
             let wall = |serial: f64| crate::par::wall_time(serial, ctx.cores(), 0.58).max(read);
             let mut cost = Estimate {
-                time_s: steps * wall(flop(per_aux + every)) + f64::from(blocks) * wall(flop(once)),
+                time_s: steps * wall(flop(per_aux + every))
+                    + f64::from(blocks) * wall(flop(once))
+                    + z.solvent(ctx.accuracy(), extent, false, ctx.cores()),
                 memory_bytes: others + if blocks { jk_df::blocks_bytes(z.nmo, e.aux, z.nocc, z.channels) } else { 0 },
                 disk_bytes: 0,
             };
@@ -556,7 +594,8 @@ impl Edge for FieldDf {
         let [mol, basis, Value::Scf(r), eri @ Value::Eri(Eri::Df(t))] = inputs else { unreachable!() };
         let shape = ctx.shape().clone();
         let Shape::FieldResponse { nbf, nmo, nocc, channels, model, extent } = shape else { unreachable!() };
-        let z = Sizes { nbf, nmo, nocc, channels, model, reference: r.reference };
+        let field = r.solvent.as_ref().map(|s| s.field.shape());
+        let z = Sizes { nbf, nmo, nocc, channels, model, reference: r.reference, field };
         let others = fitted_bytes(&z, t.disk.is_some(), extent, ctx.cores()) + eri.shape().bytes();
         let cs = r.channels();
         let blocks = if keeps_blocks(&z, t.naux, others, ctx.memory_bytes()) {
@@ -568,7 +607,9 @@ impl Edge for FieldDf {
         let ints = Integrals::FittedDirect;
         respond(ctx, r, basis, mol, false, |ctx, o, of| match of {
             Of::Response(us, Quality::Iteration) => {
-                Ok(Made::Columns(jk_df::response_df(t, &cs, blocks.as_deref(), us, false)?))
+                let mut v = jk_df::response_df(t, &cs, blocks.as_deref(), us, false)?;
+                o.add_solvent_columns(&mut v, o.solvent(us));
+                Ok(Made::Columns(v))
             }
             Of::Response(us, Quality::Full) => {
                 Ok(Made::Potentials(second_order::potentials(ctx, o, us, ints, &mut jk)?))

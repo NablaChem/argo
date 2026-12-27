@@ -168,9 +168,9 @@ Each is requested with `name = true`. Where there are several flavours, `name = 
 | `solvation_free_energy` | Free energy of solvation, by a second calculation in the gas phase; needs `environment.solvent`. |  |
 | `dipole` | Dipole moment about the centre of the nuclear charge (matters for ions). |  |
 | `quadrupole` | Second moments of the charge about its nuclear centre, with their trace. |  |
-| `polarizability.static` | Polarizability at frequency zero. | default |
+| `polarizability.static` | Polarizability at frequency zero. In a solvent: of the dipole of the molecule in a field that acts on the molecule alone, with the solvent fully relaxed at its static dielectric constant and without a correction for the field in the cavity. | default |
 | `polarizability.dynamic` | Polarizability at given wavelengths. | not available yet |
-| `hyperpolarizability` | First hyperpolarizability at frequency zero. |  |
+| `hyperpolarizability` | First hyperpolarizability at frequency zero, in a solvent as `polarizability.static`. |  |
 | `ir_frequencies` | Harmonic vibrational frequencies and normal modes. |  |
 | `ir_spectrum.harmonic` | Vibrational frequencies and infrared intensities. | default |
 | `ir_spectrum.anharmonic` | The same with anharmonic corrections. | not available yet |

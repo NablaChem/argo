@@ -220,6 +220,21 @@ impl<'a> Orbitals<'a> {
         field.response(&totals.iter().collect::<Vec<_>>(), Speed::Static)
     }
 
+    /// Adds what the solvent makes of the densities (from [`Self::solvent`] or [`Self::solvent_of`]) to the potentials
+    /// J − K_c over the functions, per density and channel, that they have without it.
+    pub(super) fn add_solvent(potentials: &mut [Vec<Mat<f64>>], solvent: Vec<Mat<f64>>) {
+        for (v, j) in potentials.iter_mut().zip(solvent) {
+            v.iter_mut().for_each(|v| *v += &j);
+        }
+    }
+
+    /// The same for the occupied columns of the potentials alone, Cᵀ (J − K_c) C_o.
+    pub(super) fn add_solvent_columns(&self, columns: &mut [Vec<Mat<f64>>], solvent: Vec<Mat<f64>>) {
+        for (v, j) in columns.iter_mut().zip(solvent) {
+            v.iter_mut().enumerate().for_each(|(c, v)| *v += self.occupied_columns(c, &j));
+        }
+    }
+
     /// The columns of the occupied orbitals of every channel of U (one U per set).
     pub(super) fn columns(&self, us: &[Mat<f64>]) -> Vec<Mat<f64>> {
         self.chans.iter().map(|&(s, n)| us[s].subcols(0, n).to_owned()).collect()

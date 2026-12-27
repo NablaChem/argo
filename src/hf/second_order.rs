@@ -263,18 +263,14 @@ fn response(
     single: bool,
     jk: &mut JkFn,
 ) -> Result<Vec<Vec<Mat<f64>>>, String> {
-    let mut fitted = match ints {
+    let fitted = match ints {
         Integrals::Mo(m) => Some(super::jk_df::response_mo(m, us)),
         Integrals::Blocks(t, blocks) => Some(super::jk_df::response_df(t, &o.channels(), Some(blocks), us, single)?),
         Integrals::Fitted { t, .. } => Some(super::jk_df::response_df(t, &o.channels(), None, us, single)?),
         _ => None,
     };
-    if let Some(v) = &mut fitted {
-        for (v, j) in v.iter_mut().zip(o.solvent(us)) {
-            v.iter_mut().enumerate().for_each(|(c, v)| *v += o.occupied_columns(c, &j));
-        }
-    }
-    if let Some(v) = fitted {
+    if let Some(mut v) = fitted {
+        o.add_solvent_columns(&mut v, o.solvent(us));
         return Ok(v);
     }
     // (One at a time: the potentials are large.)
@@ -319,13 +315,11 @@ pub(super) fn potentials(
             Ok(o.potentials(jks?))
         })
         .collect::<Result<Vec<_>, String>>()?;
-    for (v, j) in all.iter_mut().zip(o.solvent(us)) {
-        v.iter_mut().for_each(|v| *v += &j);
-    }
+    Orbitals::add_solvent(&mut all, o.solvent(us));
     Ok(all)
 }
 
-/// The potentials J − K_c of any densities A Aᵀ − B Bᵀ of the channels (`None`: no electrons).
+/// The potentials J − K_c of any densities A Aᵀ − B Bᵀ of the channels (`None`: no electrons). J has the solvent's part.
 pub(super) fn potentials_of(
     ctx: &mut RunCtx,
     o: &Orbitals,
@@ -354,9 +348,7 @@ pub(super) fn potentials_of(
         .collect::<Result<Vec<_>, String>>()?;
     let of_channel = |[a, b]: &[Mat<f64>; 2]| a * a.transpose() - b * b.transpose();
     let solvent = o.solvent_of(densities.iter().map(|d| d.iter().flatten().map(of_channel).collect()));
-    for (v, j) in all.iter_mut().zip(solvent) {
-        v.iter_mut().for_each(|v| *v += &j);
-    }
+    Orbitals::add_solvent(&mut all, solvent);
     Ok(all)
 }
 

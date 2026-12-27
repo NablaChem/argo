@@ -8,6 +8,8 @@ solvent = "benzene"
 
 [properties]
 forces = true
+polarizability.static = true
+hyperpolarizability = true
 
 [molecule]
 charge = 1

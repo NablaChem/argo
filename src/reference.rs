@@ -139,7 +139,8 @@ pub fn tolerance(property: &str, reference: f64) -> f64 {
         "polarizability" => 1e-5,
         // Densities are first order in the residual of the SCF.
         "polarizability_df" => 1e-4,
-        "hyperpolarizability" => 1e-3,
+        // (The references have second differences: errors of 1e-9 in dipoles over the square of a step of 1e-3.)
+        "hyperpolarizability" => 2e-3,
         "hyperpolarizability_df" => 1e-2,
         // Linear in the residual of the SCF, which a resonance magnifies like the response itself: times the largest
         // element at the wavelength.
