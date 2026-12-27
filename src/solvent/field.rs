@@ -26,6 +26,7 @@ use crate::integrals::Basis;
 use crate::integrals::coulomb::sites::{FunctionPairs, Sites};
 use crate::integrals::coulomb::{Coulomb, SECONDS_PER_POINT};
 use crate::integrals::lanes::V;
+use crate::papers::{Paper, used};
 use crate::par::wall_time;
 use crate::planner::{Accuracy, Edge, Estimate, Kind, PlanCtx, RunCtx, Shape, Value};
 
@@ -118,6 +119,10 @@ pub fn nuclear_potentials(cavity: &Cavity, z: &[u32], at: &[[f64; 3]]) -> Mat<f6
 impl ReactionField {
     pub fn new(mol: &Molecule, basis: &Basis, solvent: &Solvent, how: How) -> ReactionField {
         let (z, at) = (mol.charges(), &mol.coords_bohr);
+        used(&[Paper::Marenich2009]);
+        if z.iter().any(|z| [35, 53].contains(z)) {
+            used(&[Paper::Engelage2018]);
+        }
         let cavity = Cavity::new(at, &cds::cavity_radii(&z, solvent), how.per_sphere);
         let surface = match how.residual {
             None => Surface::dense(&cavity, solvent),

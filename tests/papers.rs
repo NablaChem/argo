@@ -93,7 +93,14 @@ const EXPECTED: &[(&str, &[Paper])] = &[
     ("prop.bonds.mayer", &[Mayer1983]),
     ("prop.bonds.wiberg", &[Wiberg1968, Lowdin1950]),
     ("hf.hess.snk.block", &[GerrattMills1968, OLeary1980, Stiefel1955, Neese2009, Manzer2015]),
+    ("solvent.dense.kept", SOLVENT),
+    ("solvent.dense.direct", SOLVENT),
+    ("solvent.iterative.kept", &[Marenich2009, Cances1997, LangeHerbert2010, HestenesStiefel1952, SaadSchultz1986]),
+    ("solvent.iterative.direct", &[Marenich2009, Cances1997, LangeHerbert2010, HestenesStiefel1952, SaadSchultz1986]),
+    ("solvent.free_energy", SOLVENT),
+    ("solvent.free_energy.df", SOLVENT),
 ];
+const SOLVENT: &[Paper] = &[Marenich2009, Cances1997, LangeHerbert2010, YorkKarplus1999, Lebedev1976];
 const FIT: &[Paper] = &[Whitten1973, Dunlap1979, Vahtras1993, Weigend2008];
 const GRID: &[Paper] =
     &[Neese2009, Laqua2020, Laqua2021, IzsakNeese2011, TreutlerAhlrichs1995, Lebedev1976, Johnson1993];
@@ -106,7 +113,8 @@ fn alone() -> MutexGuard<'static, ()> {
 
 const WATER: &str = "O 0 0.05 0.10\nH 0 0.85 -0.45\nH 0.05 -0.70 -0.50";
 
-/// The papers of `target` for `atoms` with the edges `force`, and the edges used; `None` if there is no such plan.
+/// The papers of `target` for `atoms` with the edges `force`, and the edges used; `None` if there is no such plan. Edges of
+/// solvents are used in water.
 fn cited(
     method: &str,
     basis: &str,
@@ -118,8 +126,10 @@ fn cited(
 ) -> Option<(BTreeSet<Paper>, Vec<&'static str>)> {
     let states = [Kind::ExcitedStates, Kind::RelaxedState, Kind::StateGradient].contains(&target);
     let states = if states { "[excited_states]\nmethod = \"cis\"\ncount = 1\n" } else { "" };
+    let solvated = force.iter().any(|id| id.starts_with("solvent."));
+    let environment = if solvated { "[environment]\nsolvent = \"water\"\n" } else { "" };
     let text = format!(
-        "method = \"{method}\"\nbasis = \"{basis}\"\n{states}[molecule]\ncharge = {}\nmultiplicity = {}\n\
+        "method = \"{method}\"\nbasis = \"{basis}\"\n{environment}{states}[molecule]\ncharge = {}\nmultiplicity = {}\n\
          xyz = \"\"\"\n{atoms}\n\"\"\"\n",
         state.0, state.1
     );
@@ -170,6 +180,7 @@ fn every_route_cites_its_papers() {
             Kind::MagneticField | Kind::DynamicResponse => Kind::OpticalRotation,
             Kind::MagneticResponse => Kind::NmrShieldings,
             Kind::PolarizabilityDerivatives => Kind::RamanSpectrum,
+            k @ Kind::SolvationFreeEnergy => k,
             k if id.starts_with("prop.") => k,
             _ => Kind::Scf,
         };
@@ -204,8 +215,11 @@ fn every_route_cites_its_papers() {
                 "density fitting",
             ),
             (GRID, uses("snk") || uses("grid") || uses("hirshfeld"), "grids"),
+            (&SOLVENT[..3], uses("solvent."), "solvents"),
         ] {
-            let wrong: Vec<_> = papers.iter().filter(|p| !used && found.contains(p)).collect();
+            // (Surfaces of solvents have the points of a grid's spheres.)
+            let of_surface = |p: &Paper| *p == Lebedev1976 && uses("solvent.");
+            let wrong: Vec<_> = papers.iter().filter(|p| !used && !of_surface(p) && found.contains(p)).collect();
             if !wrong.is_empty() {
                 failures.push(format!("{id}: no {what} in {ids:?}, but cited: {wrong:?}"));
             }

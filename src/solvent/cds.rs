@@ -71,12 +71,9 @@ fn coulomb_radius(z: usize, alpha: f64) -> f64 {
     }
 }
 
-/// The radii (bohr) of the cavity's spheres for atoms of nuclear charges `z`.
+/// The radii (bohr) of the cavity's spheres for atoms of nuclear charges `z`. (Plans ask for them too, so they mark no
+/// paper as used.)
 pub fn cavity_radii(z: &[u32], solvent: &Solvent) -> Vec<f64> {
-    used(&[Paper::Marenich2009]);
-    if z.iter().any(|z| [35, 53].contains(z)) {
-        used(&[Paper::Engelage2018]);
-    }
     z.iter().map(|&z| coulomb_radius(z as usize, solvent.alpha) / ANGSTROM_PER_BOHR).collect()
 }
 

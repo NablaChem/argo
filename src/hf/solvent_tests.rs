@@ -51,10 +51,10 @@ fn energies_match_pyscf() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
-/// Orbital energies and every property of the density, against PySCF.
+/// Orbital energies and every property of the density, against PySCF. (Hessians: `hess_solvent_tests.rs`.)
 #[test]
 fn one_electron_properties_match_pyscf() {
-    assert!(compare_properties(|kind| !POLARIZABILITIES.contains(&kind)) > 100);
+    assert!(compare_properties(|kind| !POLARIZABILITIES.contains(&kind) && kind != Kind::Hessian) > 100);
 }
 
 /// Static polarizabilities against finite differences of PySCF's dipoles in a field, with a solvent that adapts to it.
