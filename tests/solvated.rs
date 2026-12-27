@@ -39,7 +39,9 @@ fn run(name: &str, text: &str) -> Result<Results, String> {
     let input = dir.join(format!("{name}.toml"));
     std::fs::write(&input, text).unwrap();
     let result = input.with_extension("json");
-    Command::new(env!("CARGO_BIN_EXE_argo")).arg("run").arg(&input).arg(&result).output().unwrap();
+    // (Tests run side by side.)
+    let few = ["run", "--max-cores", "2"];
+    Command::new(env!("CARGO_BIN_EXE_argo")).args(few).arg(&input).arg(&result).output().unwrap();
     let summary: Json = serde_json::from_str(&std::fs::read_to_string(&result).unwrap()).unwrap();
     if summary["status"] == "converged" {
         Ok(Results { summary, archive: input.with_extension("npz") })
