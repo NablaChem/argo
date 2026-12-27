@@ -20,7 +20,7 @@ use faer::{Accum, Mat, Par};
 
 use super::cavity::Cavity;
 use super::surface::{Solved, Surface, radial};
-use super::{Solvent, Speed, cds};
+use super::{Solvent, Speed, cds, hessian};
 use crate::input::Molecule;
 use crate::integrals::Basis;
 use crate::integrals::coulomb::sites::{FunctionPairs, Sites};
@@ -214,6 +214,29 @@ impl ReactionField {
         self.surface.solve(&self.cavity, v, speed)
     }
 
+    /// The charges Q v at the static dielectric constant for any number of potentials, the columns of `v`.
+    pub fn charges_of(&self, v: &Mat<f64>) -> Mat<f64> {
+        let points = v.nrows();
+        let some = |v: faer::MatRef<f64>| self.solve(&v.to_owned(), Speed::Static).charges().to_owned();
+        let all = |n: usize, of: &dyn Fn(usize, usize) -> Mat<f64>| {
+            let mut q = Mat::<f64>::zeros(points, n);
+            for first in (0..n).step_by(TOGETHER) {
+                let count = TOGETHER.min(n - first);
+                q.subcols_mut(first, count).copy_from(of(first, count));
+            }
+            q
+        };
+        if v.ncols() <= points {
+            return all(v.ncols(), &|first, count| some(v.subcols(first, count)));
+        }
+        // (Q itself takes fewer solutions.)
+        let unit = |first: usize, count| Mat::from_fn(points, count, |s, k| if s == first + k { 1.0 } else { 0.0 });
+        let q = all(points, &|first, count| some(unit(first, count).as_ref()));
+        let mut out = Mat::<f64>::zeros(points, v.ncols());
+        matmul(out.as_mut(), Accum::Replace, &q, v, 1.0, faer::get_global_parallelism());
+        out
+    }
+
     /// J[D] of every density of `d`: what the solvent adds to its Coulomb matrix.
     pub fn response(&self, d: &[&Mat<f64>], speed: Speed) -> Vec<Mat<f64>> {
         self.matrices(&self.solve(&self.potentials(d), speed).charges())
@@ -254,6 +277,9 @@ impl ReactionField {
     }
 }
 
+/// Potentials for which [`ReactionField::charges_of`] solves at a time.
+const TOGETHER: usize = 256;
+
 /// The size of a reaction field, and what it costs to use it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FieldShape {
@@ -288,6 +314,12 @@ const SECONDS_PER_SLOPE: [f64; 2] = [8e-9, 2e-9];
 /// made on the way.
 const SITE_SLOPES: f64 = 1.5;
 const CENTER_SLOPES: f64 = 1.5;
+/// Per pair of points for all [`surface::moved`](super::surface::moved) makes of it.
+const SECONDS_PER_MOVED: f64 = 4e-8;
+/// The integrals of the second derivatives, over potentials of one density that are made on the way, and per unit of pair
+/// work for the matrices with a function of every pair differentiated.
+const MOVED: f64 = 11.0;
+const SECONDS_PER_MATRIX: f64 = 4e-7;
 /// Products with S, G or Gᵀ in the iterations for the charges of a potential.
 const PRODUCTS: f64 = 60.0;
 /// Share of every further core put to use by what computes, and by what mostly moves data.
@@ -420,12 +452,61 @@ impl FieldShape {
         self.derivative_bytes(1, 1)
     }
 
+    /// Seconds for the second derivatives at a fixed density and those of the Fock matrix, for `atoms` atoms.
+    pub fn hessian(&self, atoms: usize, cores: usize) -> f64 {
+        let (nx, points) = (3 * atoms, self.points as f64);
+        let direct = FieldShape { kept: false, ..*self };
+        let together = 3 * hessian::ATOMS;
+        let batches = nx as f64 / together as f64;
+        let own = self.contraction(1, cores) + self.charges(1, cores);
+        let electrons = MOVED * direct.contraction(1, cores)
+            + wall_time(atoms as f64 * self.pair_work * SECONDS_PER_MATRIX, cores, COMPUTES);
+        let surface =
+            wall_time(self.squared() * SECONDS_PER_MOVED + 6.0 * (nx * nx) as f64 * points * 2e-11, cores, COMPUTES);
+        let changed = batches * (self.charges(together, cores) + self.contraction(together, cores));
+        1e-3 + own + electrons + surface + changed
+    }
+
+    /// Bytes these need beyond what the field keeps, and what is kept of them.
+    pub fn hessian_bytes(&self, atoms: usize, cores: usize) -> u64 {
+        let (nx, points, n2) = (3.0 * atoms as f64, self.points as f64, (self.nbf as f64).powi(2));
+        let together = 3.0 * (hessian::ATOMS.min(atoms)) as f64;
+        // Of every coordinate the changes of potential, equations and charges; of some all of `Solved`, with copies.
+        let vectors = points * (6.0 * nx + 20.0 * together);
+        // The Hessian on every core.
+        let hessians = 2.0 * cores as f64 * nx * nx;
+        // Matrices over the functions for the coordinates of some atoms, and potentials at Hermite functions.
+        let functions = if self.kept { self.function_pairs } else { 2.0 * self.pair_work };
+        let matrices = together * (2.0 * n2 + functions + 3.0 * self.pair_work) + 5.0 * n2;
+        (8.0 * (vectors + hessians + matrices)) as u64
+    }
+
     /// Seconds of [`ReactionField::products`] of `left` with `right` orbitals.
     pub fn products(&self, left: usize, right: usize, cores: usize) -> f64 {
         let (n, l, r) = (self.nbf as f64, left as f64, right as f64);
         let made = if self.kept { 0.0 } else { self.pair_work * SECONDS_PER_INTEGRAL };
         let each = made + (n * n * l + n * l * r) * 3.8e-11 + n * n * 2e-9;
         wall_time(self.points as f64 * each, cores, MOVES)
+    }
+
+    /// Seconds of the interactions Xᵀ Q X of all products of `left` with `right` orbitals over the solvent.
+    pub fn interactions(&self, left: usize, right: usize, cores: usize) -> f64 {
+        let (points, n) = (self.points as f64, (left * right) as f64);
+        let solutions = (left * right).min(self.points);
+        let solve = solutions as f64 / TOGETHER as f64 * self.charges(TOGETHER, cores);
+        let q = if left * right > self.points { 2.0 * points * points * n } else { 0.0 };
+        self.products(left, right, cores)
+            + solve
+            + wall_time(SECONDS_PER_FLOP * (q + 2.0 * points * n * n), cores, COMPUTES)
+    }
+
+    /// Bytes these need without the interactions themselves.
+    pub fn interactions_bytes(&self, left: usize, right: usize) -> u64 {
+        let (points, n) = (self.points as f64, (left * right) as f64);
+        let q = if n > points { points * points } else { 0.0 };
+        // (All of `Solved` with copies.)
+        let solve = 12.0 * points * n.min(TOGETHER as f64);
+        (8.0 * (2.0 * points * n + q + solve)) as u64
     }
 }
 
@@ -681,6 +762,11 @@ mod tests {
                         let full = Mat::from_fn(basis.nbf, basis.nbf, |i, j| 0.1 * ((i + j) as f64).cos());
                         let gradient = time(&mut || drop(f.gradient(&full)));
                         println!("  gradient {gradient:.4} ({:.4})", s.gradient(cores));
+                        let second = time(&mut || {
+                            let at = f.second_derivatives(&full);
+                            f.fock_derivatives(&at, |_, _| ());
+                        });
+                        println!("  Hessian {second:.4} ({:.4})", s.hessian(request.molecule.natm(), cores));
                         if dense && basis.nbf < 700 {
                             let products = time(&mut || drop(f.products(&left, &right)));
                             println!("  products {products:.3} ({:.3})", s.products(left.ncols(), right.ncols(), cores));

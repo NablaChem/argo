@@ -171,6 +171,37 @@ impl Cavity {
         out
     }
 
+    /// The second derivatives of [`Cavity::outside`] at point `i`, in blocks: with respect to the directions of one atom
+    /// (rows) and of another, for every two atoms (in both orders) that matter.
+    pub fn outside_second_derivatives(&self, i: usize) -> Vec<(usize, usize, [[f64; 3]; 3])> {
+        let own = self.atoms[i];
+        // Of every factor: atom, first and second derivatives with respect to the point's position from the atom, over
+        // the factor itself.
+        let factors: Vec<(usize, [f64; 3], [[f64; 3]; 3])> = (self.covering(i).into_iter())
+            .map(|(b, [f, d1, d2])| {
+                let r = distance(&self.points[i], &self.centers[b]);
+                let e: [f64; 3] = std::array::from_fn(|k| (self.points[i][k] - self.centers[b][k]) / r);
+                let second = |k: usize, l: usize| {
+                    let across = if k == l { 1.0 } else { 0.0 } - e[k] * e[l];
+                    (d2 * e[k] * e[l] + d1 / r * across) / f
+                };
+                (b, e.map(|e| d1 / f * e), std::array::from_fn(|k| std::array::from_fn(|l| second(k, l))))
+            })
+            .collect();
+        let mut out = Vec::with_capacity(4 * factors.len() * factors.len());
+        for (n, (b, d, second)) in factors.iter().enumerate() {
+            for (m, (c, e, _)) in factors.iter().enumerate() {
+                let x: [[f64; 3]; 3] = std::array::from_fn(|k| {
+                    std::array::from_fn(|l| self.outside[i] * if n == m { second[k][l] } else { d[k] * e[l] })
+                });
+                // A factor depends on where the point is from its atom.
+                let minus = x.map(|x| x.map(|x| -x));
+                out.extend([(own, own, x), (*b, own, minus), (own, *c, minus), (*b, *c, x)]);
+            }
+        }
+        out
+    }
+
     /// About how many points a cavity has, from few of them.
     pub fn count(centers: &[[f64; 3]], radii: &[f64], per_sphere: usize) -> usize {
         let few = EXPONENTS[0].0;

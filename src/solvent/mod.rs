@@ -6,6 +6,7 @@
 //! - `cds.rs`: cavity, dispersion and structure, and the radii of the atoms
 //! - `field.rs`: the reaction field, what everything else uses, and its routes
 //! - `gradient.rs`: derivatives with respect to the nuclei
+//! - `hessian.rs`: second derivatives, and how the solvent's part of the Fock matrix changes with the nuclei
 //! - `free_energy.rs`: the free energy of solvation
 //!
 //! Why it is like this: `intent.md`.
@@ -18,6 +19,7 @@ pub mod gradient;
 
 #[cfg(test)]
 mod gradient_tests;
+pub mod hessian;
 #[cfg(test)]
 mod refusal_tests;
 pub mod surface;

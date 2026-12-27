@@ -250,12 +250,23 @@ impl Surface {
         Surface { epsilon: [Speed::Static, Speed::Optical].map(|s| solvent.dielectric(s)), solver }
     }
 
-    /// Everything about the charges the potentials `v` (columns) induce in the solvent, as fast as `speed`.
-    pub fn solve(&self, c: &Cavity, v: &Mat<f64>, speed: Speed) -> Solved {
-        let f = f(self.epsilon[speed as usize]);
-        let couple = f / (2.0 * PI);
-        let (u, w, t, z) = match &self.solver {
-            Solver::Dense { s, one } => {
+    fn f(&self, speed: Speed) -> f64 {
+        f(self.epsilon[speed as usize])
+    }
+
+    /// S⁻¹ x.
+    fn over_coulomb(&self, c: &Cavity, x: &Mat<f64>) -> Mat<f64> {
+        match &self.solver {
+            Solver::Dense { s, .. } => s.solve(x),
+            Solver::Iterative { groups, atoms, residual } => conjugate_gradients(c, groups, atoms, *residual, x),
+        }
+    }
+
+    /// (1 − f/2π G)⁻¹ x, or with `transposed` (1 − f/2π Gᵀ)⁻¹ x.
+    fn over_normal(&self, c: &Cavity, x: &Mat<f64>, speed: Speed, transposed: bool) -> Mat<f64> {
+        let couple = self.f(speed) / (2.0 * PI);
+        match &self.solver {
+            Solver::Dense { one, .. } => {
                 let one = one[speed as usize].get_or_init(|| {
                     let mut g = normal(c);
                     for j in 0..c.len() {
@@ -264,22 +275,40 @@ impl Surface {
                     }
                     g.partial_piv_lu()
                 });
-                let (u, w) = (s.solve(v), one.solve(v));
-                let (t, z) = (s.solve(&w), one.solve_transpose(&u));
-                (u, w, t, z)
+                if transposed { one.solve_transpose(x) } else { one.solve(x) }
             }
-            Solver::Iterative { groups, atoms, residual } => {
-                let s = |x: &Mat<f64>| conjugate_gradients(c, groups, atoms, *residual, x);
-                let one = |what, x: &Mat<f64>| {
-                    let apply = |x: MatRef<f64>| x - product(c, groups, what, x) * faer::Scale(couple);
-                    minimal_residuals(&apply, *residual, x)
-                };
-                let (u, w) = (s(v), one(What::Normal, v));
-                let (t, z) = (s(&w), one(What::Transposed, &u));
-                (u, w, t, z)
+            Solver::Iterative { groups, residual, .. } => {
+                let what = if transposed { What::Transposed } else { What::Normal };
+                let apply = |x: MatRef<f64>| x - product(c, groups, what, x) * faer::Scale(couple);
+                minimal_residuals(&apply, *residual, x)
             }
-        };
-        Solved { u, w, t, z, rest: 1.0 - f }
+        }
+    }
+
+    /// Everything about the charges the potentials `v` (columns) induce in the solvent, as fast as `speed`.
+    pub fn solve(&self, c: &Cavity, v: &Mat<f64>, speed: Speed) -> Solved {
+        let (u, w) = (self.over_coulomb(c, v), self.over_normal(c, v, speed, false));
+        let (t, z) = (self.over_coulomb(c, &w), self.over_normal(c, &u, speed, true));
+        Solved { u, w, t, z, rest: 1.0 - self.f(speed) }
+    }
+
+    /// How `solved` (static, for one potential) changes with the coordinates `range`, from the change of the matrices and
+    /// that of the potential (coordinates × points).
+    pub fn changed(
+        &self,
+        c: &Cavity,
+        moved: &Moved,
+        potential: &Mat<f64>,
+        range: std::ops::Range<usize>,
+        rest: f64,
+    ) -> Solved {
+        let couple = (1.0 - rest) / (2.0 * PI);
+        let of = |m: &Mat<f64>| m.subrows(range.start, range.len()).transpose().to_owned();
+        let u = self.over_coulomb(c, &(of(potential) - of(&moved.su)));
+        let w = self.over_normal(c, &(of(potential) + of(&moved.gw) * faer::Scale(couple)), Speed::Static, false);
+        let t = self.over_coulomb(c, &(&w - of(&moved.st)));
+        let z = self.over_normal(c, &(&u + of(&moved.gz) * faer::Scale(couple)), Speed::Static, true);
+        Solved { u, w, t, z, rest }
     }
 }
 
@@ -485,6 +514,234 @@ pub fn derivatives(c: &Cavity, [a, b]: [&Mat<f64>; 2], [z, w]: [&Mat<f64>; 2], g
             }
         },
     )
+}
+
+/// How S and G change with the positions of the atoms, next to the vectors of a [`Solved`] of one potential v
+/// (coordinates × points), and what stays of ½ vᵀ Q v's second derivatives when these vectors do not change.
+pub struct Moved {
+    /// S^x u, S^x t, G^x w and (G^x)ᵀ z.
+    pub su: Mat<f64>,
+    pub st: Mat<f64>,
+    pub gw: Mat<f64>,
+    pub gz: Mat<f64>,
+    /// ½ uᵀ S^xy (u − (1 − f) t) + ½ (1 − f) c zᵀ G^xy w.
+    pub fixed: Mat<f64>,
+}
+
+/// The points in groups of lanes that all are on one sphere, the rest of the last group of a sphere filled up with points
+/// far away without charge.
+struct BySphere {
+    x: Vec<[V<f64>; 3]>,
+    normal: Vec<[V<f64>; 3]>,
+    zeta2: Vec<V<f64>>,
+    /// Of a group: its atom and its points.
+    atom: Vec<usize>,
+    points: Vec<std::ops::Range<usize>>,
+    /// Of a point: its group and lane.
+    place: Vec<(usize, usize)>,
+}
+
+impl BySphere {
+    fn of(c: &Cavity) -> BySphere {
+        let cut = |r: std::ops::Range<usize>| {
+            r.clone().step_by(LANES).map(move |a| a..(a + LANES).min(r.end)).collect::<Vec<_>>()
+        };
+        let points: Vec<_> = c.ranges().into_iter().flat_map(cut).collect();
+        let lanes = |r: &std::ops::Range<usize>, of: &dyn Fn(usize) -> f64, none: f64| {
+            V::from_fn(|l| if r.start + l < r.end { of(r.start + l) } else { none })
+        };
+        BySphere {
+            x: points.iter().map(|r| std::array::from_fn(|k| lanes(r, &|i| c.points[i][k], 1e10))).collect(),
+            normal: points.iter().map(|r| std::array::from_fn(|k| lanes(r, &|i| c.normals[i][k], 0.0))).collect(),
+            zeta2: points.iter().map(|r| lanes(r, &|i| c.zeta[i] * c.zeta[i], 1.0)).collect(),
+            atom: points.iter().map(|r| c.atoms[r.start]).collect(),
+            place: points.iter().enumerate().flat_map(|(g, r)| (0..r.len()).map(move |l| (g, l))).collect(),
+            points,
+        }
+    }
+
+    fn lanes(&self, x: impl Fn(usize) -> f64) -> Vec<V<f64>> {
+        let of = |r: &std::ops::Range<usize>| V::from_fn(|l| if r.start + l < r.end { x(r.start + l) } else { 0.0 });
+        self.points.iter().map(of).collect()
+    }
+}
+
+/// Adds a block (directions of atom `a` × directions of atom `b`) to a matrix over the coordinates.
+pub(super) fn add_block(m: &mut Mat<f64>, a: usize, b: usize, x: impl Fn(usize, usize) -> f64) {
+    for k in 0..3 {
+        for l in 0..3 {
+            m[(3 * a + k, 3 * b + l)] += x(k, l);
+        }
+    }
+}
+
+/// Where the second derivative along k and l is among xx, xy, xz, yy, yz and zz.
+const PAIR: [[usize; 3]; 3] = [[0, 1, 2], [1, 3, 4], [2, 4, 5]];
+
+/// See [`Moved`], in one pass over the pairs of points.
+pub fn moved(c: &Cavity, solved: &Solved) -> Moved {
+    let (n, atoms) = (c.len(), c.centers.len());
+    let nx = 3 * atoms;
+    let groups = BySphere::of(c);
+    let column = |m: &Mat<f64>, i: usize| m[(i, 0)];
+    let (u, t, z, w) = (&solved.u, &solved.t, &solved.z, &solved.w);
+    let half = |i: usize| 0.5 * (column(u, i) - solved.rest * column(t, i));
+    let scale = solved.rest * (1.0 - solved.rest) / (4.0 * PI);
+    let outside: Vec<Vec<(usize, [f64; 3])>> = crate::par::map(n, |i| c.outside_derivatives(i));
+    let of_u = groups.lanes(|j| column(u, j));
+    let of_t = groups.lanes(|j| column(t, j));
+    let of_half = groups.lanes(half);
+    let of_z = groups.lanes(|j| column(z, j));
+    let of_w = groups.lanes(|j| c.area(j) * column(w, j));
+    // w times the derivative of the area, by the atoms it depends on.
+    let of_area: Vec<Vec<(usize, [V<f64>; 3])>> = (groups.points.iter())
+        .map(|r| {
+            let mut out: Vec<(usize, [V<f64>; 3])> = Vec::new();
+            for (lane, j) in r.clone().enumerate() {
+                for (atom, d) in &outside[j] {
+                    let at = out.iter().position(|o| o.0 == *atom).unwrap_or_else(|| {
+                        out.push((*atom, Default::default()));
+                        out.len() - 1
+                    });
+                    (0..3).for_each(|k| out[at].1[k].0[lane] += c.whole[j] * column(w, j) * d[k]);
+                }
+            }
+            out
+        })
+        .collect();
+    let mut out: [Mat<f64>; 4] = std::array::from_fn(|_| Mat::zeros(nx, n));
+    let columns = out.each_mut().map(crate::par::DisjointMat::new);
+    /// Per atom of the other points: S^x u, S^x t, G^x w and (G^x)ᵀ z (without the own area), then G^x w from the areas.
+    type Sums = [[V<f64>; 3]; 5];
+    let fixed = crate::par::accumulate(
+        n.div_ceil(TASK),
+        || Mat::<f64>::zeros(nx, nx),
+        |fixed, task| {
+            let mut sums: Vec<Sums> = vec![Default::default(); atoms];
+            let mut second = vec![[V::<f64>::default(); 6]; atoms];
+            for i in task * TASK..((task + 1) * TASK).min(n) {
+                sums.fill(Default::default());
+                second.fill(Default::default());
+                let own = c.atoms[i];
+                let normal = c.normals[i].map(V::splat);
+                let zi2 = c.zeta[i] * c.zeta[i];
+                // zᵀ G^xy w and uᵀ S^xy ½(u − (1 − f) t) have these at i.
+                let (ui, zi) = (V::splat(column(u, i)), V::splat(scale * column(z, i)));
+                // (Dᵀ z)_i.
+                let mut flux = V::<f64>::default();
+                for g in 0..groups.atom.len() {
+                    let x: [V<f64>; 3] = std::array::from_fn(|k| V::splat(c.points[i][k]) - groups.x[g][k]);
+                    let along = |n: &[V<f64>; 3]| n[2].fma(x[2], n[1].fma(x[1], n[0] * x[0]));
+                    let zeta: V<f64> = V::from_fn(|l| {
+                        let zj2 = groups.zeta2[g].0[l];
+                        (zi2 * zj2 / (zi2 + zj2)).sqrt()
+                    });
+                    let [_, mut g1, mut g2, mut g3] = radial::<4>(zeta, along(&x));
+                    if groups.place[i].0 == g {
+                        // What a point does to itself does not change as it moves.
+                        let lane = groups.place[i].1;
+                        (g1.0[lane], g2.0[lane], g3.0[lane]) = (0.0, 0.0, 0.0);
+                    }
+                    let theirs = &groups.normal[g];
+                    let (from_own, from_theirs) = (along(&normal), along(theirs));
+                    let (own_1, own_2) = (g1 * from_own, g2 * from_own);
+                    let minus = V::splat(-1.0);
+                    let theirs_2 = g2 * from_theirs * minus;
+                    let sum = &mut sums[groups.atom[g]];
+                    let (uj, tj, zj, wj) = (of_u[g], of_t[g], of_z[g], of_w[g]);
+                    let (su, st) = (g1 * uj, g1 * tj);
+                    for k in 0..3 {
+                        sum[0][k] = su.fma(x[k], sum[0][k]);
+                        sum[1][k] = st.fma(x[k], sum[1][k]);
+                        // G_ij = −g₁ n_j·x A_j; D_ji = g₁ n_i·x.
+                        sum[2][k] = (theirs_2.fma(x[k], g1 * theirs[k] * minus)).fma(wj, sum[2][k]);
+                        sum[3][k] = (own_2.fma(x[k], g1 * normal[k])).fma(zj, sum[3][k]);
+                    }
+                    flux = own_1.fma(zj, flux);
+                    let of_area_i = g1 * from_theirs * minus;
+                    for (atom, d) in &of_area[g] {
+                        for k in 0..3 {
+                            sums[*atom][4][k] = of_area_i.fma(d[k], sums[*atom][4][k]);
+                        }
+                    }
+                    // Second derivatives with respect to x.
+                    let s = ui * of_half[g];
+                    let q = zi * wj;
+                    let across = s.fma(g1, q * theirs_2);
+                    let along = s.fma(g2, q * g3 * from_theirs * minus);
+                    let turned = q * g2 * minus;
+                    let second = &mut second[groups.atom[g]];
+                    let mut at = 0;
+                    for k in 0..3 {
+                        for l in k..3 {
+                            let mut v = (along * x[k]).fma(x[l], turned * (x[k] * theirs[l] + x[l] * theirs[k]));
+                            if k == l {
+                                v += across;
+                            }
+                            second[at] += v;
+                            at += 1;
+                        }
+                    }
+                }
+                let sum = |v: &V<f64>| v.0.iter().sum::<f64>();
+                let flux = sum(&flux) - c.zeta[i] / ((2.0 * PI).sqrt() * c.radii[own]) * column(z, i);
+                // SAFETY: every point writes its own columns.
+                let out = columns.each_ref().map(|m| unsafe { m.col(i) });
+                // The part of (G^x)ᵀ z without that of the area, over the area.
+                let mut plain = vec![0.0; nx];
+                for (atom, s) in sums.iter().enumerate() {
+                    for k in 0..3 {
+                        let v: [f64; 5] = std::array::from_fn(|m| sum(&s[m][k]));
+                        for m in 0..3 {
+                            out[m][3 * atom + k] -= v[m];
+                            out[m][3 * own + k] += v[m];
+                        }
+                        out[2][3 * atom + k] += v[4];
+                        plain[3 * atom + k] -= v[3];
+                        plain[3 * own + k] += v[3];
+                    }
+                }
+                out[3].iter_mut().zip(&plain).for_each(|(o, p)| *o = c.area(i) * p);
+                let (o, zeta) = (c.outside[i], c.zeta[i] * (2.0 / PI).sqrt());
+                let of_own = -zeta / (2.0 * c.radii[own]) * c.whole[i] * column(w, i);
+                for (atom, d) in &outside[i] {
+                    for k in 0..3 {
+                        let (x, d) = (3 * atom + k, d[k]);
+                        out[0][x] -= zeta / (o * o) * d * column(u, i);
+                        out[1][x] -= zeta / (o * o) * d * column(t, i);
+                        out[2][x] += of_own * d;
+                        out[3][x] += c.whole[i] * d * flux;
+                    }
+                }
+                for (atom, s) in second.iter().enumerate().filter(|(a, _)| *a != own) {
+                    let s = s.each_ref().map(sum);
+                    for (a, b, sign) in [(own, own, 1.0), (atom, atom, 1.0), (own, atom, -1.0), (atom, own, -1.0)] {
+                        add_block(fixed, a, b, |k, l| sign * s[PAIR[k][l]]);
+                    }
+                }
+                // What the areas do: S_ii has 1/o, column i of G has o.
+                let of_s = column(u, i) * half(i) * zeta / (o * o);
+                let of_g = scale * c.whole[i] * column(w, i);
+                for (a, da) in &outside[i] {
+                    for (b, db) in &outside[i] {
+                        add_block(fixed, *a, *b, |k, l| 2.0 * of_s / o * da[k] * db[l]);
+                    }
+                    for x in 0..nx {
+                        for k in 0..3 {
+                            fixed[(x, 3 * a + k)] += of_g * plain[x] * da[k];
+                            fixed[(3 * a + k, x)] += of_g * plain[x] * da[k];
+                        }
+                    }
+                }
+                for (a, b, d) in c.outside_second_derivatives(i) {
+                    add_block(fixed, a, b, |k, l| (of_g * flux - of_s) * d[k][l]);
+                }
+            }
+        },
+        |a, b| *a += b,
+    );
+    let [su, st, gw, gz] = out;
+    Moved { su, st, gw, gz, fixed }
 }
 
 #[cfg(test)]

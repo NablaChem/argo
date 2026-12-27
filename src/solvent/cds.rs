@@ -11,8 +11,14 @@
 //! points. The authors' own code has the exact area; here, as in PySCF, it is a sum over points of the smooth
 //! [`Cavity`], so that its derivatives are smooth too (see [`POINTS`]).
 
+use std::iter::Sum;
+use std::ops::{Add, Mul, Sub};
+
+use faer::Mat;
+
 use super::Solvent;
 use super::cavity::Cavity;
+use super::surface::add_block;
 use crate::input::{ANGSTROM_PER_BOHR, atomic_number};
 use crate::papers::{Paper, used};
 
@@ -169,17 +175,118 @@ fn reach(z: u32, neighbour: u32) -> Option<(f64, f64)> {
 /// Where the bond of a nitrile ends.
 const NITRILE: (f64, f64) = (1.225, 0.065);
 
+/// Numbers the surface tensions are computed with: plain ones, and those that carry a derivative.
+trait Number: Copy + Add<Output = Self> + Sub<Output = Self> + Mul<Output = Self> + Sum {
+    fn of(x: f64) -> Self;
+    fn value(self) -> f64;
+    /// f(self), from its value and derivative there.
+    fn map(self, value: f64, slope: f64) -> Self;
+
+    fn times(self, x: f64) -> Self {
+        self * Self::of(x)
+    }
+
+    fn inverse(self) -> Self {
+        let x = 1.0 / self.value();
+        self.map(x, -x * x)
+    }
+
+    fn exp(self) -> Self {
+        let x = self.value().exp();
+        self.map(x, x)
+    }
+
+    fn sqrt(self) -> Self {
+        let x = self.value().sqrt();
+        self.map(x, 0.5 / x)
+    }
+
+    /// self^n for self ≥ 0; at 0 it does not change.
+    fn powf(self, n: f64) -> Self {
+        let x = self.value();
+        self.map(x.powf(n), if x > 0.0 { n * x.powf(n - 1.0) } else { 0.0 })
+    }
+}
+
+impl Number for f64 {
+    fn of(x: f64) -> f64 {
+        x
+    }
+    fn value(self) -> f64 {
+        self
+    }
+    fn map(self, value: f64, _: f64) -> f64 {
+        value
+    }
+}
+
+/// A number and its derivative with respect to one coordinate.
+#[derive(Clone, Copy)]
+struct Moving {
+    x: f64,
+    slope: f64,
+}
+
+impl Number for Moving {
+    fn of(x: f64) -> Moving {
+        Moving { x, slope: 0.0 }
+    }
+    fn value(self) -> f64 {
+        self.x
+    }
+    fn map(self, value: f64, slope: f64) -> Moving {
+        Moving { x: value, slope: slope * self.slope }
+    }
+}
+
+impl Add for Moving {
+    type Output = Moving;
+    fn add(self, b: Moving) -> Moving {
+        Moving { x: self.x + b.x, slope: self.slope + b.slope }
+    }
+}
+
+impl Sub for Moving {
+    type Output = Moving;
+    fn sub(self, b: Moving) -> Moving {
+        Moving { x: self.x - b.x, slope: self.slope - b.slope }
+    }
+}
+
+impl Mul for Moving {
+    type Output = Moving;
+    fn mul(self, b: Moving) -> Moving {
+        Moving { x: self.x * b.x, slope: self.x * b.slope + self.slope * b.x }
+    }
+}
+
+impl Sum for Moving {
+    fn sum<I: Iterator<Item = Moving>>(all: I) -> Moving {
+        all.fold(Moving::of(0.0), |a, b| a + b)
+    }
+}
+
+/// The distance (Å) of atoms `i` and `j` at `at` (bohr).
+fn distance<T: Number>(at: &[[T; 3]], i: usize, j: usize) -> T {
+    let square = |k: usize| (at[i][k] - at[j][k]) * (at[i][k] - at[j][k]);
+    (0..3).map(square).sum::<T>().sqrt().times(ANGSTROM_PER_BOHR)
+}
+
 /// How much two atoms at distance `r` are bonded: smoothly down to 0 at `end` + `width`.
-fn bonded(r: f64, (end, width): (f64, f64)) -> f64 {
-    if r < end + width { (width / (r - end - width)).exp() } else { 0.0 }
+fn bonded<T: Number>(r: T, (end, width): (f64, f64)) -> T {
+    if r.value() < end + width { (r - T::of(end + width)).inverse().times(width).exp() } else { T::of(0.0) }
 }
 
 /// The surface tension of every atom (cal/mol/Å²), that of the whole molecule included. `at` in bohr.
 pub fn tensions(z: &[u32], at: &[[f64; 3]], solvent: &Solvent) -> Vec<f64> {
-    let r = |i: usize, j: usize| (0..3).map(|k| (at[i][k] - at[j][k]).powi(2)).sum::<f64>().sqrt() * ANGSTROM_PER_BOHR;
-    let bond = |i: usize, j: usize| reach(z[i], z[j]).map_or(0.0, |b| bonded(r(i, j), b));
+    tensions_of(z, at, solvent)
+}
+
+fn tensions_of<T: Number>(z: &[u32], at: &[[T; 3]], solvent: &Solvent) -> Vec<T> {
+    let r = |i: usize, j: usize| distance(at, i, j);
+    let bond = |i: usize, j: usize| reach(z[i], z[j]).map_or(T::of(0.0), |b| bonded(r(i, j), b));
     let neighbours = |i: usize, element: u32| (0..z.len()).filter(move |&j| j != i && z[j] == element);
-    let bonds = |i: usize, element: u32| neighbours(i, element).map(|j| bond(i, j)).sum::<f64>();
+    let bonds = |i: usize, element: u32| neighbours(i, element).map(|j| bond(i, j)).sum::<T>();
     let whole = if solvent.is_water() {
         0.0
     } else {
@@ -187,29 +294,29 @@ pub fn tensions(z: &[u32], at: &[[f64; 3]], solvent: &Solvent) -> Vec<f64> {
         gamma * solvent.gamma + phi * solvent.phi.powi(2) + psi * solvent.psi.powi(2)
     };
     let of = |i: usize| {
-        let to = |element: u32| tension(Of::Bond(z[i], element), solvent);
+        let to = |element: u32| T::of(tension(Of::Bond(z[i], element), solvent));
         let more = match z[i] {
             1 => to(6) * bonds(i, 6) + to(8) * bonds(i, 8),
-            6 => to(6) * bonds(i, 6) + to(7) * bonds(i, 7).powi(2),
+            6 => to(6) * bonds(i, 6) + to(7) * bonds(i, 7) * bonds(i, 7),
             7 => {
                 // Weighted by what else is at the carbon.
                 let others =
-                    |j: usize| (0..z.len()).filter(|&k| k != i && k != j).map(|k| carbon(j, k, z, &r)).sum::<f64>();
-                let sum: f64 = neighbours(i, 6).map(|j| bond(i, j) * others(j).powi(2)).sum();
-                let triple: f64 = neighbours(i, 6).map(|j| bonded(r(i, j), NITRILE)).sum();
-                to(6) * sum.powf(1.3) + tension(Of::Nitrile, solvent) * triple
+                    |j: usize| (0..z.len()).filter(|&k| k != i && k != j).map(|k| carbon(j, k, z, &r)).sum::<T>();
+                let sum: T = neighbours(i, 6).map(|j| bond(i, j) * others(j) * others(j)).sum();
+                let triple: T = neighbours(i, 6).map(|j| bonded(r(i, j), NITRILE)).sum();
+                to(6) * sum.powf(1.3) + triple.times(tension(Of::Nitrile, solvent))
             }
-            8 => [6, 7, 8, 15].map(|e| to(e) * bonds(i, e)).iter().sum(),
-            _ => 0.0,
+            8 => [6, 7, 8, 15].map(|e| to(e) * bonds(i, e)).into_iter().sum(),
+            _ => T::of(0.0),
         };
-        tension(Of::Atom(z[i]), solvent) + more + whole
+        more + T::of(tension(Of::Atom(z[i]), solvent) + whole)
     };
     (0..z.len()).map(of).collect()
 }
 
 /// How much atom `k` is bonded to the carbon `j`, as the nitrogen next to it counts it.
-fn carbon(j: usize, k: usize, z: &[u32], r: &impl Fn(usize, usize) -> f64) -> f64 {
-    carbon_reach(z[k]).map_or(0.0, |b| bonded(r(j, k), b))
+fn carbon<T: Number>(j: usize, k: usize, z: &[u32], r: &impl Fn(usize, usize) -> T) -> T {
+    carbon_reach(z[k]).map_or(T::of(0.0), |b| bonded(r(j, k), b))
 }
 
 /// [`reach`] of a carbon and element `z` in [`carbon`]. Oxygen is taken like carbon and nitrogen here, not by its own,
@@ -230,45 +337,56 @@ pub fn energy(z: &[u32], at: &[[f64; 3]], solvent: &Solvent, points: usize) -> f
     used(&[Paper::Marenich2009]);
     let areas = accessible(z, at, points).areas();
     let sum: f64 = tensions(z, at, solvent).iter().zip(&areas).map(|(t, a)| t * a).sum();
-    sum * ANGSTROM_PER_BOHR * ANGSTROM_PER_BOHR / 1000.0 / KCAL
+    sum * UNIT
 }
 
+/// hartree per bohr² of cal/mol/Å².
+const UNIT: f64 = ANGSTROM_PER_BOHR * ANGSTROM_PER_BOHR / 1000.0 / KCAL;
+
 /// The derivative of [`bonded`] with the distance.
-fn unbonding(r: f64, (end, width): (f64, f64)) -> f64 {
-    let left = r - end - width;
-    if left < 0.0 { -width / (left * left) * (width / left).exp() } else { 0.0 }
+fn unbonding<T: Number>(r: T, (end, width): (f64, f64)) -> T {
+    if r.value() < end + width {
+        let left = (r - T::of(end + width)).inverse();
+        (left * left * left.times(width).exp()).times(-width)
+    } else {
+        T::of(0.0)
+    }
 }
 
 /// The derivatives (atoms × directions, per bohr) of the sum of [`tensions`], each times its `areas`.
-fn tension_derivatives(z: &[u32], at: &[[f64; 3]], solvent: &Solvent, areas: &[f64]) -> Vec<[f64; 3]> {
+fn tension_derivatives<T: Number>(z: &[u32], at: &[[T; 3]], solvent: &Solvent, areas: &[T]) -> Vec<[T; 3]> {
     let n = z.len();
-    let from = |i: usize, j: usize| -> [f64; 3] { std::array::from_fn(|k| at[i][k] - at[j][k]) };
-    let r = |i: usize, j: usize| from(i, j).iter().map(|x| x * x).sum::<f64>().sqrt() * ANGSTROM_PER_BOHR;
-    let mut out = vec![[0.0; 3]; n];
+    let r = |i: usize, j: usize| distance(at, i, j);
+    let mut out = vec![[T::of(0.0); 3]; n];
     // `slope` per Å of the distance of i and j.
-    let mut pull = |i: usize, j: usize, slope: f64| {
-        let (x, scale) = (from(i, j), slope * ANGSTROM_PER_BOHR * ANGSTROM_PER_BOHR / r(i, j));
+    let mut pull = |i: usize, j: usize, slope: T| {
+        let scale = (slope * r(i, j).inverse()).times(ANGSTROM_PER_BOHR * ANGSTROM_PER_BOHR);
         for k in 0..3 {
-            out[i][k] += scale * x[k];
-            out[j][k] -= scale * x[k];
+            let x = scale * (at[i][k] - at[j][k]);
+            out[i][k] = out[i][k] + x;
+            out[j][k] = out[j][k] - x;
         }
     };
     let neighbours = |i: usize, element: u32| (0..n).filter(move |&j| j != i && z[j] == element);
     for i in 0..n {
-        let to = |element: u32| areas[i] * tension(Of::Bond(z[i], element), solvent);
+        let to = |element: u32| areas[i].times(tension(Of::Bond(z[i], element), solvent));
         // The derivative of the tension with the number of bonds to an element.
-        let bonds = |element: u32| -> f64 {
-            reach(z[i], element).map_or(0.0, |b| neighbours(i, element).map(|j| bonded(r(i, j), b)).sum())
+        let bonds = |element: u32| -> T {
+            let of = |b| neighbours(i, element).map(|j| bonded(r(i, j), b)).sum();
+            reach(z[i], element).map_or(T::of(0.0), of)
         };
-        let linear: Vec<(u32, f64)> = match z[i] {
+        let linear: Vec<(u32, T)> = match z[i] {
             1 => vec![(6, to(6)), (8, to(8))],
-            6 => vec![(6, to(6)), (7, 2.0 * to(7) * bonds(7))],
+            6 => vec![(6, to(6)), (7, (to(7) * bonds(7)).times(2.0))],
             8 => [6, 7, 8, 15].map(|e| (e, to(e))).to_vec(),
             _ => Vec::new(),
         };
         for (element, slope) in linear {
             let Some(b) = reach(z[i], element) else { continue };
-            neighbours(i, element).for_each(|j| pull(i, j, slope * unbonding(r(i, j), b)));
+            // (Those beyond have none, and may be many.)
+            for j in neighbours(i, element).filter(|&j| r(i, j).value() < b.0 + b.1) {
+                pull(i, j, slope * unbonding(r(i, j), b));
+            }
         }
         if z[i] != 7 {
             continue;
@@ -276,16 +394,16 @@ fn tension_derivatives(z: &[u32], at: &[[f64; 3]], solvent: &Solvent, areas: &[f
         let Some(b) = reach(7, 6) else { continue };
         let others = |j: usize| (0..n).filter(move |&k| k != i && k != j);
         // Per carbon: how much it is bonded, and to what else.
-        let carbons: Vec<(usize, f64, f64)> =
+        let carbons: Vec<(usize, T, T)> =
             neighbours(i, 6).map(|j| (j, bonded(r(i, j), b), others(j).map(|k| carbon(j, k, z, &r)).sum())).collect();
-        let sum: f64 = carbons.iter().map(|(_, bond, more)| bond * more * more).sum();
-        let slope = 1.3 * to(6) * sum.powf(0.3);
+        let sum: T = carbons.iter().map(|&(_, bond, more)| bond * more * more).sum();
+        let slope = (to(6) * sum.powf(0.3)).times(1.3);
         for (j, bond, more) in carbons {
-            let nitrile = areas[i] * tension(Of::Nitrile, solvent) * unbonding(r(i, j), NITRILE);
+            let nitrile = (areas[i] * unbonding(r(i, j), NITRILE)).times(tension(Of::Nitrile, solvent));
             pull(i, j, slope * more * more * unbonding(r(i, j), b) + nitrile);
             for k in others(j) {
                 if let Some(b) = carbon_reach(z[k]) {
-                    pull(j, k, slope * 2.0 * bond * more * unbonding(r(j, k), b));
+                    pull(j, k, (slope * bond * more * unbonding(r(j, k), b)).times(2.0));
                 }
             }
         }
@@ -304,9 +422,43 @@ pub fn gradient(z: &[u32], at: &[[f64; 3]], solvent: &Solvent, points: usize) ->
             (0..3).for_each(|k| out[atom][k] += scale * d[k]);
         }
     }
-    let unit = ANGSTROM_PER_BOHR * ANGSTROM_PER_BOHR / 1000.0 / KCAL;
-    out.as_flattened_mut().iter_mut().for_each(|x| *x *= unit);
+    out.as_flattened_mut().iter_mut().for_each(|x| *x *= UNIT);
     out
+}
+
+/// The second derivatives of [`energy`] (coordinates × coordinates, hartree/bohr²): those of the areas, and for every
+/// coordinate how the tensions and their derivatives change with it.
+pub fn hessian(z: &[u32], at: &[[f64; 3]], solvent: &Solvent, points: usize) -> Mat<f64> {
+    used(&[Paper::Marenich2009]);
+    let (surface, tensions) = (accessible(z, at, points), tensions(z, at, solvent));
+    let nx = 3 * z.len();
+    let mut out = Mat::<f64>::zeros(nx, nx);
+    // Atoms × coordinates.
+    let mut slopes = Mat::<f64>::zeros(z.len(), nx);
+    for i in 0..surface.len() {
+        let own = surface.atoms[i];
+        for (atom, d) in surface.outside_derivatives(i) {
+            (0..3).for_each(|k| slopes[(own, 3 * atom + k)] += surface.whole[i] * d[k]);
+        }
+        let scale = tensions[own] * surface.whole[i];
+        for (a, b, d) in surface.outside_second_derivatives(i) {
+            add_block(&mut out, a, b, |k, l| scale * d[k][l]);
+        }
+    }
+    let areas = surface.areas();
+    let columns = crate::par::map(nx, |y| {
+        let mut moving: Vec<[Moving; 3]> = at.iter().map(|r| r.map(Moving::of)).collect();
+        moving[y / 3][y % 3].slope = 1.0;
+        let areas: Vec<Moving> = (0..z.len()).map(|i| Moving { x: areas[i], slope: slopes[(i, y)] }).collect();
+        let first = tension_derivatives(z, &moving, solvent, &areas);
+        let tensions = tensions_of(z, &moving, solvent);
+        let of = |x: usize| {
+            let rest: f64 = tensions.iter().enumerate().map(|(i, t)| t.slope * slopes[(i, x)]).sum();
+            first[x / 3][x % 3].slope + rest
+        };
+        (0..nx).map(of).collect::<Vec<f64>>()
+    });
+    Mat::from_fn(nx, nx, |x, y| UNIT * (out[(x, y)] + columns[y][x]))
 }
 
 #[cfg(test)]
@@ -334,10 +486,8 @@ mod tests {
         }
     }
 
-    /// The gradient is the derivative of the energy for all elements, in water and others, also where bonds are half broken.
-    #[test]
-    fn the_gradient_is_the_derivative_of_the_energy() {
-        let solvents = ["water", "methanol", "dimethylsulfoxide"].map(|s| crate::solvent::named(s).unwrap());
+    /// The reference cases, and atoms of all elements where bonds are half broken.
+    fn cases() -> Vec<(String, Vec<u32>, Vec<[f64; 3]>)> {
         let mut cases: Vec<(String, Vec<u32>, Vec<[f64; 3]>)> = (reference::load("solvent").iter())
             .map(|c| (c.name.clone(), c.request().molecule.charges(), c.request().molecule.coords_bohr.clone()))
             .collect();
@@ -349,7 +499,41 @@ mod tests {
                 cases.push((format!("{a}-{b}"), vec![a, b, 7, 6, 8], at.to_vec()));
             }
         }
-        for (name, z, at) in cases {
+        cases
+    }
+
+    /// The Hessian is the derivative of the gradient, and symmetric.
+    #[test]
+    fn the_hessian_is_the_derivative_of_the_gradient() {
+        let solvents = ["water", "methanol", "dimethylsulfoxide"].map(|s| crate::solvent::named(s).unwrap());
+        for (name, z, at) in cases() {
+            for solvent in solvents {
+                let found = hessian(&z, &at, solvent, 110);
+                assert!((&found - found.transpose()).norm_max() < 1e-14, "{name}");
+                assert!(found.norm_max() > 1e-5, "{name}");
+                for y in 0..3 * z.len() {
+                    let g = |h: f64| {
+                        let mut at = at.clone();
+                        at[y / 3][y % 3] += h;
+                        gradient(&z, &at, solvent, 110).concat()
+                    };
+                    let h = 2e-4;
+                    let [p, m, pp, mm] = [h, -h, 2.0 * h, -2.0 * h].map(g);
+                    for x in 0..3 * z.len() {
+                        let expected = (8.0 * (p[x] - m[x]) - pp[x] + mm[x]) / (12.0 * h);
+                        let off = (found[(x, y)] - expected).abs();
+                        assert!(off < 2e-7, "{name} {} {x} {y}: {} {expected}", solvent.name, found[(x, y)]);
+                    }
+                }
+            }
+        }
+    }
+
+    /// The gradient is the derivative of the energy for all elements, in water and others, also where bonds are half broken.
+    #[test]
+    fn the_gradient_is_the_derivative_of_the_energy() {
+        let solvents = ["water", "methanol", "dimethylsulfoxide"].map(|s| crate::solvent::named(s).unwrap());
+        for (name, z, at) in cases() {
             for solvent in solvents {
                 let g = gradient(&z, &at, solvent, 110);
                 let largest = g.as_flattened().iter().fold(0.0f64, |m, x| m.max(x.abs()));

@@ -19,7 +19,7 @@ pub struct Sites<'a> {
 }
 
 /// √2 π^{−1/4}: [p|C] = 2π/p R_p(p, P − C), and the pairs' k has √2 π^{5/4}/p.
-fn factor() -> f64 {
+pub(super) fn factor() -> f64 {
     std::f64::consts::SQRT_2 * std::f64::consts::PI.powf(-0.25)
 }
 
@@ -37,7 +37,7 @@ impl Sites<'_> {
 
     /// α and √(α/p) for site `i`.
     #[inline(always)]
-    fn exponent(&self, i: usize, p: V<f64>) -> (V<f64>, V<f64>) {
+    pub(super) fn exponent(&self, i: usize, p: V<f64>) -> (V<f64>, V<f64>) {
         match self.zeta {
             None => (p, V::splat(1.0)),
             Some(zeta) => smeared(V::splat(zeta[i] * zeta[i]), p),
