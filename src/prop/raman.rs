@@ -11,6 +11,9 @@
 //!
 //! The numerical ones are there twice, with the auxiliary basis (`.df`) and without. All steps inside are of the
 //! energy model of the frequencies.
+//!
+//! A solvent is in the derivatives the analytic route takes. The numerical ones pass it on to the steps inside: the
+//! solvent itself for other geometries, each with a cavity of its own, and the reaction field as it is for fields.
 
 use faer::Scale;
 
@@ -52,9 +55,18 @@ fn raman(v: &Vibrations, derivatives: &[[[f64; 3]; 3]]) -> Raman {
     Raman { wavenumbers: v.wavenumbers.clone(), activities, depolarization }
 }
 
-/// Largest displacement of a coordinate (bohr).
-fn displacement(accuracy: Accuracy) -> f64 {
-    if accuracy == Accuracy::Spectroscopic { 0.01 } else { 0.02 }
+/// Largest displacement of a coordinate (bohr). A cavity that moves along bends the polarizability more, and the third
+/// derivatives of its surface have jumps, but errors stay quadratic in the step. Deviations from the analytic activities
+/// over those of the strongest line, water with its ions, amidogen and hydrogen peroxide in water, toluene and n-hexane,
+/// by steps of 0.02, 0.01, 0.005 and 0.002: spectroscopic 4e-4, 2e-4, 3e-5, 6e-6; chemical 4e-4, 2e-4, 1e-4, 2e-4;
+/// screening, where the solutions leave more, 4e-4, 1e-3, 4e-3, 1e-2.
+fn displacement(accuracy: Accuracy, in_solvent: bool) -> f64 {
+    match (accuracy, in_solvent) {
+        (Accuracy::Spectroscopic, false) => 0.01,
+        (Accuracy::Spectroscopic, true) => 0.002,
+        (Accuracy::Chemical, true) => 0.01,
+        _ => 0.02,
+    }
 }
 
 /// `prop.raman.geometries` (see the module documentation).
@@ -72,6 +84,13 @@ impl Edge for Geometries {
         if self.fitting { INPUTS } else { &INPUTS[..4] }
     }
 
+    fn inputs_in_solvent(&self) -> Option<&'static [Kind]> {
+        // (Every geometry has a cavity of its own.)
+        const INPUTS: &[Kind] =
+            &[Kind::Molecule, Kind::Basis, Kind::Scf, Kind::Frequencies, Kind::Solvent, Kind::AuxBasis];
+        Some(if self.fitting { INPUTS } else { &INPUTS[..5] })
+    }
+
     fn output(&self) -> Kind {
         Kind::RamanSpectrum
     }
@@ -86,16 +105,21 @@ impl Edge for Geometries {
         let density = Shape::Density { nbf: *nbf, nocc: *nocc, rank: *nocc, scf_iterations: RESTARTED_ITERATIONS };
         let mut given =
             vec![(Kind::Molecule, inputs[0].clone()), (Kind::Basis, inputs[1].clone()), (Kind::Density, density)];
-        given.extend(inputs.get(4).map(|aux| (Kind::AuxBasis, (*aux).clone())));
+        for more in &inputs[4..] {
+            let kind = if matches!(more, Shape::Solvent(_)) { Kind::Solvent } else { Kind::AuxBasis };
+            given.push((kind, (*more).clone()));
+        }
         let cost = ctx.subplan_of(*model, Kind::Polarizability, &given, 6 * natm)?;
         // (The basis sets, the molecule and the density are small next to an SCF.)
         Some((cost, shape(9 * natm, *model)))
     }
 
     fn run(&self, inputs: &[&Value], ctx: &mut RunCtx) -> Result<Value, String> {
-        let [mol, basis, Value::Scf(r), Value::Property(Property::Vibrations(v), model), aux @ ..] = inputs else {
+        let [mol, basis, Value::Scf(r), Value::Property(Property::Vibrations(v), model), more @ ..] = inputs else {
             unreachable!()
         };
+        let solvent = more.iter().copied().find(|v| matches!(v, Value::Solvent(_)));
+        let aux = more.iter().find(|v| matches!(v, Value::Basis(_)));
         let (mol, basis) = (mol.molecule(), basis.basis());
         let mut restart = Restart::default();
         restart.learn(mol, basis, r);
@@ -105,10 +129,11 @@ impl Edge for Geometries {
             m.coords_bohr.as_flattened_mut().iter_mut().zip(along).for_each(|(x, d)| *x += step * d);
             let b = basis.moved(&m.coords_bohr);
             let guess = restart.guess(&m, &b, true).expect("a solution to start from");
-            let fitting = aux.first().map(|a| Value::Basis(a.basis().moved(&m.coords_bohr)));
+            let fitting = aux.map(|a| Value::Basis(a.basis().moved(&m.coords_bohr)));
             let (m, b, guess) = (Value::Molecule(m), Value::Basis(b), Value::Guess(guess));
             let mut given = vec![(Kind::Molecule, &m), (Kind::Basis, &b), (Kind::Density, &guess)];
             given.extend(fitting.as_ref().map(|f| (Kind::AuxBasis, f)));
+            given.extend(solvent.map(|s| (Kind::Solvent, s)));
             match ctx.run_sub(Kind::Polarizability, &given)? {
                 Value::Property(Property::Polarizability(a), _) => Ok(a),
                 _ => unreachable!(),
@@ -117,7 +142,7 @@ impl Edge for Geometries {
         let mut derivatives = Vec::with_capacity(v.wavenumbers.len());
         for k in 0..v.wavenumbers.len() {
             let along = v.modes.col_as_slice(k);
-            let h = displacement(accuracy) / along.iter().fold(0.0, |m: f64, x| m.max(x.abs()));
+            let h = displacement(accuracy, solvent.is_some()) / along.iter().fold(0.0, |m: f64, x| m.max(x.abs()));
             let (plus, minus) = (polarizability(along, h)?, polarizability(along, -h)?);
             derivatives.push(std::array::from_fn(|i| std::array::from_fn(|j| (plus[i][j] - minus[i][j]) / (2.0 * h))));
         }
@@ -140,12 +165,9 @@ pub struct Fields {
     pub fitting: bool,
 }
 
-impl Edge for Fields {
-    fn id(&self) -> &'static str {
-        if self.fitting { "prop.raman.field.df" } else { "prop.raman.field" }
-    }
-
-    fn inputs(&self) -> &'static [Kind] {
+impl Fields {
+    /// The inputs, with or without a solvent: the cavity stays as it is in a field.
+    fn kinds(&self, in_solvent: bool) -> &'static [Kind] {
         const INPUTS: &[Kind] = &[
             Kind::Molecule,
             Kind::Basis,
@@ -157,7 +179,34 @@ impl Edge for Fields {
             Kind::Eri,
             Kind::AuxBasis,
         ];
-        if self.fitting { INPUTS } else { &INPUTS[..8] }
+        const IN_SOLVENT: &[Kind] = &[
+            Kind::Molecule,
+            Kind::Basis,
+            Kind::Scf,
+            Kind::Frequencies,
+            Kind::Overlap,
+            Kind::Hcore,
+            Kind::Orthogonalizer,
+            Kind::Eri,
+            Kind::ReactionField,
+            Kind::AuxBasis,
+        ];
+        let all = if in_solvent { IN_SOLVENT } else { INPUTS };
+        if self.fitting { all } else { &all[..all.len() - 1] }
+    }
+}
+
+impl Edge for Fields {
+    fn id(&self) -> &'static str {
+        if self.fitting { "prop.raman.field.df" } else { "prop.raman.field" }
+    }
+
+    fn inputs(&self) -> &'static [Kind] {
+        self.kinds(false)
+    }
+
+    fn inputs_in_solvent(&self) -> Option<&'static [Kind]> {
+        Some(self.kinds(true))
     }
 
     fn output(&self) -> Kind {
@@ -185,7 +234,7 @@ impl Edge for Fields {
             scf_iterations: RESTARTED_ITERATIONS + MORE_ITERATIONS,
         };
         let mut given: Vec<(Kind, Shape)> = self
-            .inputs()
+            .kinds(inputs.iter().any(|s| matches!(s, Shape::ReactionField(_))))
             .iter()
             .zip(inputs)
             .filter(|(k, _)| **k != Kind::Frequencies)
@@ -214,7 +263,7 @@ impl Edge for Fields {
         let mut restart = Restart::default();
         restart.learn(molecule, functions, r);
         let given: Vec<(Kind, &Value)> = self
-            .inputs()
+            .kinds(inputs.iter().any(|v| matches!(v, Value::ReactionField(_))))
             .iter()
             .copied()
             .zip(inputs.iter().copied())
@@ -317,6 +366,7 @@ impl Edge for Analytic {
 mod tests {
     use super::*;
     use crate::hf::Route;
+    use crate::input::Request;
     use faer::Mat;
 
     /// A breathing sphere scatters light without a change of its polarization; without a trace it is depolarized by 3/4.
@@ -330,34 +380,49 @@ mod tests {
         assert!((r.activities[1] / BOHR.powi(4) - 21.0).abs() < 1e-10 && (r.depolarization[1] - 0.75).abs() < 1e-14);
     }
 
+    const ATOMS: &str = "O 0 0.03 0.1173\nH 0 0.7572 -0.4692\nH 0.1 -0.7872 -0.4392\n";
+
+    fn spectrum(request: &Request, route: Route) -> Option<(Raman, Model)> {
+        match route.solve(request, Kind::RamanSpectrum)?.unwrap().value {
+            Value::Property(Property::Raman(r), model) => Some((r, model)),
+            _ => panic!("another property"),
+        }
+    }
+
+    /// The largest deviation of the activities relative to the strongest line, and of the depolarization ratios of all
+    /// but the weakest lines.
+    fn deviation(a: &Raman, b: &Raman) -> [f64; 2] {
+        let largest = b.activities.iter().fold(0.0, |a: f64, b| a.max(*b));
+        let of =
+            |x: &[f64], y: &[f64], k: usize| if b.activities[k] > 1e-2 * largest { (x[k] - y[k]).abs() } else { 0.0 };
+        let all = 0..b.activities.len();
+        let activities = all.clone().map(|k| (a.activities[k] - b.activities[k]).abs() / largest).fold(0.0, f64::max);
+        [activities, all.map(|k| of(&a.depolarization, &b.depolarization, k)).fold(0.0, f64::max)]
+    }
+
     /// Every route with every energy model against differences of exact polarizabilities.
     #[test]
     #[cfg_attr(not(feature = "slow-tests"), ignore = "slow")]
     fn every_route_gives_the_raman_activities() {
-        let atoms = "O 0 0.03 0.1173\nH 0 0.7572 -0.4692\nH 0.1 -0.7872 -0.4392\n";
         let mut failures = Vec::new();
         for (method, state) in [("rhf", "0 1"), ("uhf", "1 2"), ("rohf", "1 2")] {
-            let request = crate::input::request_of(&format!("{method}/6-31g"), state, atoms);
-            let of = |route: Route| -> Option<(Vec<f64>, Model)> {
-                match route.solve(&request, Kind::RamanSpectrum)?.unwrap().value {
-                    Value::Property(Property::Raman(r), model) => Some((r.activities, model)),
-                    _ => panic!("another property"),
-                }
-            };
+            let request = crate::input::request_of(&format!("{method}/6-31g"), state, ATOMS);
             let differences = ["prop.raman.geometries"];
-            let (exact, _) = of(Route { force: &differences, ..Route::at(Accuracy::Spectroscopic) }).unwrap();
+            let route = Route { force: &differences, ..Route::at(Accuracy::Spectroscopic) };
+            let (exact, _) = spectrum(&request, route).unwrap();
             for edge in crate::edges().iter().filter(|e| e.output() == Kind::RamanSpectrum) {
                 let mut applies = false;
-                for hessian in ["hf.hess.exact.cphf", "hf.hess.df.cphf", "hf.hess.snk"] {
+                for hessian in HESSIANS {
                     let force = [edge.id(), hessian];
                     let route =
                         Route { force: &force, memory: 4 << 30, fitting: true, ..Route::at(Accuracy::Chemical) };
-                    let Some((activities, model)) = of(route) else { continue };
+                    let Some((found, model)) = spectrum(&request, route) else { continue };
                     applies = true;
-                    // (Relative to the strongest line.)
-                    let largest = exact.iter().fold(0.0, |a: f64, b| a.max(*b));
-                    let worst = activities.iter().zip(&exact).map(|(a, b)| (a - b).abs()).fold(0.0, f64::max) / largest;
-                    let line = format!("{force:?} {method} {model:?}: {worst:.1e} {activities:?} {exact:?}");
+                    let [worst, _] = deviation(&found, &exact);
+                    let line = format!(
+                        "{force:?} {method} {model:?}: {worst:.1e} {:?} {:?}",
+                        found.activities, exact.activities
+                    );
                     println!("RESULT {line}");
                     if worst > 2e-3 {
                         failures.push(line);
@@ -369,5 +434,133 @@ mod tests {
             }
         }
         assert!(failures.is_empty(), "{} failures:\n{}", failures.len(), failures.join("\n"));
+    }
+
+    const HESSIANS: [&str; 3] = ["hf.hess.exact.cphf", "hf.hess.df.cphf", "hf.hess.snk"];
+
+    /// Method, charge and multiplicity, solvent, atoms.
+    const IN_SOLVENTS: [(&str, &str, &str, &str); 6] = [
+        ("rhf", "0 1", "water", ATOMS),
+        ("rhf", "-1 1", "water", "O 0 0 0\nH 0.3 0.6 0.68\n"),
+        ("uhf", "1 2", "water", ATOMS),
+        ("rohf", "1 2", "n-hexane", ATOMS),
+        ("uhf", "0 2", "toluene", "N 0 0.03 0.14\nH 0 0.80 -0.49\nH 0.1 -0.80 -0.47\n"),
+        ("rhf", "0 1", "water", "O 0 0.70 0\nO 0 -0.70 0\nH 0.80 0.88 0.47\nH -0.80 -0.88 0.47\n"),
+    ];
+
+    /// The numerical routes against the analytic one of the same level, energy model and Hessian. (Levels have different
+    /// points on the surface, and so slightly different vibrations.)
+    fn numerical_routes_agree(
+        cases: &[(&str, &str, &str, &str)],
+        levels: &[Accuracy],
+        hessians: &[&str],
+        forbid: &[&str],
+    ) {
+        const ANALYTIC: &str = "prop.raman.analytic";
+        let edges = crate::edges();
+        let numerical: Vec<_> = edges
+            .iter()
+            .filter(|e| e.output() == Kind::RamanSpectrum)
+            .map(|e| e.id())
+            .filter(|id| *id != ANALYTIC)
+            .collect();
+        let (mut failures, mut applied) = (Vec::new(), std::collections::BTreeSet::new());
+        for (method, state, solvent, atoms) in cases {
+            let request = crate::input::request_of(&format!("{method}/6-31g"), state, atoms);
+            let request = Request { solvent: crate::solvent::named(solvent), ..request };
+            for &accuracy in levels {
+                for hessian in hessians {
+                    let of = |id: &str| {
+                        let force = [id, hessian];
+                        let fitting = accuracy != Accuracy::Spectroscopic;
+                        spectrum(
+                            &request,
+                            Route { force: &force, forbid, memory: 4 << 30, fitting, ..Route::at(accuracy) },
+                        )
+                    };
+                    let Some((analytic, model)) = of(ANALYTIC) else { continue };
+                    for id in &numerical {
+                        let Some((found, made)) = of(id) else { continue };
+                        assert_eq!(made, model);
+                        applied.insert(*id);
+                        let [activities, ratios] = deviation(&found, &analytic);
+                        // Of the strongest line, and of a ratio. (The field's errors are the same in the gas phase.)
+                        let allowed = match accuracy {
+                            Accuracy::Spectroscopic => [2e-5, 2e-5],
+                            Accuracy::Chemical => [1e-3, 1e-3],
+                            Accuracy::Screening => [6e-3, 6e-3],
+                        };
+                        let line = format!(
+                            "{id} {hessian} {method} {state} {solvent} {accuracy:?}: {activities:.1e} {ratios:.1e}"
+                        );
+                        println!("RESULT {line}");
+                        if activities > allowed[0] || ratios > allowed[1] {
+                            failures.push(format!("{line} {:?} {:?}", found.activities, analytic.activities));
+                        }
+                    }
+                }
+            }
+        }
+        failures.extend(numerical.iter().filter(|id| !applied.contains(*id)).map(|id| format!("{id}: never applies")));
+        assert!(failures.is_empty(), "{} failures:\n{}", failures.len(), failures.join("\n"));
+    }
+
+    #[test]
+    fn numerical_routes_agree_in_a_solvent() {
+        numerical_routes_agree(&IN_SOLVENTS[1..2], &[Accuracy::Screening], &HESSIANS[..2], &[]);
+    }
+
+    #[test]
+    #[cfg_attr(not(feature = "slow-tests"), ignore = "slow")]
+    fn numerical_routes_agree_in_solvents_with_every_model() {
+        use Accuracy::*;
+        numerical_routes_agree(&IN_SOLVENTS, &[Screening, Chemical, Spectroscopic], &HESSIANS, &[]);
+    }
+
+    /// Whatever makes the reaction fields, also those of the steps inside.
+    #[test]
+    #[cfg_attr(not(feature = "slow-tests"), ignore = "slow")]
+    fn numerical_routes_agree_with_every_reaction_field() {
+        use Accuracy::*;
+        let fields: Vec<_> =
+            crate::edges().iter().filter(|e| e.output() == Kind::ReactionField).map(|e| e.id()).collect();
+        for field in &fields {
+            println!("RESULT {field}");
+            let others: Vec<_> = fields.iter().copied().filter(|f| f != field).collect();
+            numerical_routes_agree(&IN_SOLVENTS[1..2], &[Screening, Chemical, Spectroscopic], &HESSIANS[..2], &others);
+        }
+    }
+
+    /// The estimate of a numerical route has the solvent in all the calculations inside; that of the analytic one has
+    /// nothing of it.
+    #[test]
+    fn estimates_count_the_solvent_inside() {
+        let text =
+            include_str!("../../tests/perf/acenes/naphthalene-cc-pvtz-energy/argo.toml").replace("cc-pvtz", "6-31g");
+        let gas = Request { solvent: None, ..crate::input::parse(&text).unwrap() };
+        let water = Request { solvent: crate::solvent::named("water"), ..gas.clone() };
+        let edges = crate::edges();
+        for id in edges.iter().filter(|e| e.output() == Kind::RamanSpectrum).map(|e| e.id()) {
+            let step = |request: &Request| {
+                let steering = crate::planner::Steering { force: vec![id.into()], ..Default::default() };
+                let planner =
+                    crate::planner::Planner::new(&edges, Accuracy::Chemical, 8 << 30, &steering).unwrap().with_cores(1);
+                let shapes: Vec<_> = request.given().unwrap().iter().map(|(k, v)| (*k, v.shape())).collect();
+                let plan = planner.solve(&shapes, &[Kind::RamanSpectrum]).unwrap();
+                let field =
+                    plan.steps.iter().find_map(|s| if let Shape::Scf { field, .. } = &s.shape { *field } else { None });
+                (plan.steps.last().unwrap().estimate.time_s, field)
+            };
+            let ((gas, _), (wet, field)) = (step(&gas), step(&water));
+            let field = field.expect("a field");
+            // At least a response for each of 6 · 18 polarizabilities, or 13 gradients.
+            let least = match id {
+                "prop.raman.analytic" => 0.0,
+                id if id.contains("geometries") => 108.0 * field.response(3, 1),
+                _ => 13.0 * field.gradient(1),
+            };
+            println!("RESULT {id}: {gas:.2} s, in water {wet:.2} s, at least {least:.2} s more");
+            assert!(wet - gas >= least, "{id}: {gas} {wet} {least}");
+        }
     }
 }

@@ -767,6 +767,13 @@ mod tests {
                         let full = Mat::from_fn(basis.nbf, basis.nbf, |i, j| 0.1 * ((i + j) as f64).cos());
                         let gradient = time(&mut || drop(f.gradient(&full)));
                         println!("  gradient {gradient:.4} ({:.4})", s.gradient(cores));
+                        // (As for the derivatives of polarizabilities.)
+                        let sources = [crate::solvent::gradient::Source { nuclei: 1.0, density: Some(&full) }; 10];
+                        let forms: Vec<_> =
+                            (0..6).map(|p| [(0, 4 + p, 1.0), (1 + p % 3, 1 + if p < 3 { p } else { (p + 1) % 3 }, 1.0)]).collect();
+                        let forms: Vec<&[_]> = forms.iter().map(|f| &f[..]).collect();
+                        let forms = time(&mut || drop(f.derivatives(&sources, &forms, Speed::Static)));
+                        println!("  forms {forms:.4} ({:.4})", s.derivatives(10, 21, cores));
                         let second = time(&mut || {
                             let at = f.second_derivatives(&full);
                             f.fock_derivatives(&at, |_, _| ());

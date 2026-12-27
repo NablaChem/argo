@@ -346,7 +346,8 @@ pub const PROPERTIES: &[Property] = &[
         "raman_spectrum",
         "",
         Some(Kind::RamanSpectrum),
-        "Raman activities and depolarization ratios of the harmonic frequencies.",
+        "Raman activities and depolarization ratios of the harmonic frequencies, in a solvent from polarizabilities \
+             as those of `polarizability.static`.",
     ),
     property(
         "thermochemistry",

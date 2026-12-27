@@ -174,7 +174,7 @@ Each is requested with `name = true`. Where there are several flavours, `name = 
 | `ir_frequencies` | Harmonic vibrational frequencies and normal modes. |  |
 | `ir_spectrum.harmonic` | Vibrational frequencies and infrared intensities. | default |
 | `ir_spectrum.anharmonic` | The same with anharmonic corrections. | not available yet |
-| `raman_spectrum` | Raman activities and depolarization ratios of the harmonic frequencies. |  |
+| `raman_spectrum` | Raman activities and depolarization ratios of the harmonic frequencies, in a solvent from polarizabilities as those of `polarizability.static`. |  |
 | `thermochemistry` | Zero-point energy, enthalpy, entropy and free energy of the ideal gas. |  |
 | `nmr.shieldings` | NMR shieldings of all nuclei, and the signals they give: shifts and intensities. | default |
 | `nmr.couplings` | Spin-spin couplings of all nuclei. | not available yet |

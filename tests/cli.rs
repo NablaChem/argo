@@ -315,8 +315,8 @@ fn everything_documented_is_written_and_nothing_else() {
     assert!((free("value") - (free("electrostatic") + free("cds"))).abs() < 1e-9 && free("value") < 0.0, "{summary}");
     paths("", &summary, &mut fields);
     // What does not know of solvents yet fails and says so, never giving the result of the gas phase.
-    let asked = format!("{dmso}properties.hessian = true\n");
-    let (ok, summary, _) = run("solvent-hessian", &input("hf", "sto-3g", &asked, (0, 1), WATER));
+    let asked = format!("{dmso}properties.nmr = true\n");
+    let (ok, summary, _) = run("solvent-nmr", &input("hf", "sto-3g", &asked, (0, 1), WATER));
     assert!(!ok && summary["errors"][0].as_str().unwrap().contains("not available in a solvent yet"), "{summary}");
     // Elements that the model of the solvent has no parameters for are named.
     let hydride = "Li 0 0 0\nH 0 0 1.6\n";

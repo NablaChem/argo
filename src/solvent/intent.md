@@ -55,6 +55,12 @@ potential, to first and second order, by the same lines on every route (`Orbital
 time; nothing in `prop` knows of it. There is no correction for the field in the cavity: that would be a factor for
 comparisons with measured macroscopic values, not a part of the derivatives.
 
+**Derivatives of polarizabilities are forms, too** (`hf/polarizability_derivs.rs`): V[D]ᵀ Q V[D^ij] + V[D^i]ᵀ Q V[D^j] with the
+densities of all orders in the field, six forms in ten potentials in one call, on every route the same. The numerical
+Raman routes hand the solvent on to their polarizabilities, and the reaction field to their SCFs in a field. Errors of the
+former stay quadratic in the step, as polarizabilities bend with the surface's second derivatives, which are continuous;
+only the factor is larger, so the steps are shorter (0.002 bohr at spectroscopic accuracy instead of 0.01).
+
 **The solvation free energy is a property on request,** since it takes a second SCF. That one is planned without the
 solvent (`PlanCtx::subplan_in_gas_phase`), with the integrals of the first and from its density.
 
