@@ -209,6 +209,92 @@ fn energy_of(found: &Optimized, number: usize) -> f64 {
     energy
 }
 
+/// The request, and those of `optimized`, in this solvent.
+fn within(request: Request, solvent: &str) -> Request {
+    Request { solvent: crate::solvent::named(solvent), ..request }
+}
+
+/// Energy of state `number` of the molecule of `request`, ground state included, with a solvent of this speed.
+fn calculated(request: &Request, molecule: &Molecule, speed: crate::solvent::Speed, number: usize) -> f64 {
+    let excited = request.excited.map(|w| Wanted { speed, ..w });
+    let request = Request { molecule: molecule.clone(), excited, ..request.clone() };
+    let route = Route { memory: 4 << 30, ..Route::at(request.accuracy) };
+    let found = route.solve(&request, Kind::ExcitedStates).expect("a plan").unwrap();
+    let Value::Property(crate::prop::Property::Excited(e), _) = found.value else { panic!("states") };
+    route.scf(&request).0.energy + e.states[number - 1].energy
+}
+
+/// In a solvent the surface is that of the state in equilibrium with it, and the spectrum at the end that of a solvent whose
+/// electrons alone follow: both energies are given, and the state is found again in the spectrum. The end is a stationary
+/// point of the former.
+#[test]
+fn an_excited_state_is_optimized_in_a_solvent() {
+    use crate::solvent::Speed;
+    let request = of_state("method = \"rhf\"\nbasis = \"6-31g\"", 1, "method = \"tdhf\"\ncount = 2", FORMALDEHYDE);
+    let wet = within(request.clone(), "water");
+    let (gas, found) = (optimized(&request, &[]).unwrap().unwrap(), optimized(&wet, &[]).unwrap().unwrap());
+    let o = &found.outcome;
+    assert!(o.failure.is_none(), "{:?}", o.failure);
+    assert_eq!(o.minimum.unwrap().nature, opt::Nature::Minimum);
+    assert!(o.gradient.iter().all(|g| g.abs() < 1e-4), "{:?}", o.gradient);
+    let state = found.state.as_ref().unwrap();
+    assert!((state.start, state.number) == (1, Some(1)) && state.overlap > 0.99, "{state:?}");
+    let ground = found.values.iter().find_map(|(_, v)| if let Value::Scf(r) = v { Some(r.energy) } else { None });
+    assert!((ground.unwrap() + state.energy - o.energy).abs() < 1e-7, "{} {}", state.energy, o.energy);
+    let [slow, fast] = [Speed::Static, Speed::Optical].map(|speed| calculated(&wet, &found.molecule, speed, 1));
+    println!("RESULT {:.6}: {slow:.6}, vertical {fast:.6}; in the gas phase {:.6}", o.energy, gas.outcome.energy);
+    assert!((o.energy - slow).abs() < 1e-5 && (energy_of(&found, 1) - fast).abs() < 1e-5);
+    assert!(slow < fast - 1e-5, "the solvent answers to this state");
+    // Lower than at the geometry of the gas phase.
+    assert!(o.energy < calculated(&wet, &gas.molecule, Speed::Static, 1) + 1e-7);
+    // (Without a solvent the energies are the same.)
+    assert!((energy_of(&gas, 1) - gas.outcome.energy).abs() < 1e-5);
+}
+
+/// A radical whose hole can turn: with the solvent in equilibrium that is no state, but in the spectrum at the end, where the
+/// solvent's molecules stand still, it is the lowest one, and the optimized one the next.
+#[test]
+fn a_state_is_found_again_above_one_the_optimization_did_not_have() {
+    let text = "method = \"uhf\"\nbasis = \"6-31g\"\naccuracy = \"screening\"";
+    let atoms = "O 0 0 0\nH 0.096 0.549 0.794";
+    let request = within(of_state(text, 1, "method = \"tdhf\"\ncount = 1", atoms), "water");
+    let found = optimized(&request, &[]).unwrap().unwrap();
+    let state = found.state.unwrap();
+    println!("RESULT {state:?} {:.6}", found.outcome.energy);
+    assert!(found.outcome.failure.is_none(), "{:?}", found.outcome.failure);
+    assert_eq!((state.start, state.number), (1, Some(2)));
+    assert!(state.overlap > 0.99 && state.energy > 0.1);
+}
+
+/// The states of a solvent in equilibrium are found again among the vertical ones, whatever their order.
+#[test]
+fn states_in_equilibrium_are_found_in_the_spectrum() {
+    use crate::hf::excited::follow::Reference;
+    use crate::solvent::Speed;
+    for atoms in
+        [FORMALDEHYDE, "C 0 0 0.67\nC 0 0 -0.67\nH 0 0.92 1.24\nH 0 -0.92 1.24\nH 0 0.92 -1.24\nH 0 -0.92 -1.24"]
+    {
+        let head = "method = \"rhf\"\nbasis = \"6-31g*\"";
+        let request = within(of_state(head, 1, "method = \"tdhf\"\ncount = 6\nspin = \"both\"", atoms), "water");
+        let basis = crate::integrals::Basis::new(&request.molecule, &request.basis).unwrap();
+        let of = |speed| {
+            let excited = request.excited.map(|w| Wanted { speed, ..w });
+            let route = Route::at(Accuracy::Spectroscopic);
+            match route.solve(&Request { excited, ..request.clone() }, Kind::ExcitedStates).unwrap().unwrap().value {
+                Value::Property(crate::prop::Property::Excited(e), _) => e,
+                _ => panic!("states"),
+            }
+        };
+        let r = Route::at(Accuracy::Spectroscopic).scf(&request).0;
+        let (slow, fast) = (of(Speed::Static), of(Speed::Optical));
+        for s in &slow.states[..10] {
+            let found = find_again(&Reference::new(&basis, &r, s), &basis, &r, &fast).unwrap();
+            println!("RESULT {:.5} {:.5} number {}: {:?}", s.energy, found.state.energy, found.number, found.overlaps);
+            assert!(!found.doubtful() && found.state.energy > s.energy - 1e-5);
+        }
+    }
+}
+
 const FORMALDEHYDE: &str = "C 0 0 -0.53\nO 0 0 0.67\nH 0 0.94 -1.11\nH 0 -0.94 -1.11";
 
 /// The lowest singlet of formaldehyde (n→π*) is pyramidal with a long bond: from the plane, a saddle point, to its
@@ -273,6 +359,17 @@ fn a_degenerate_state_is_optimized() {
 #[test]
 #[cfg_attr(not(feature = "slow-tests"), ignore = "slow")]
 fn every_route_optimizes_an_excited_state() {
+    optimize_states("", &[Accuracy::Chemical, Accuracy::Screening, Accuracy::Spectroscopic]);
+}
+
+/// So they do in a solvent. (Levels of accuracy have different points on its surface: only one is compared.)
+#[test]
+#[cfg_attr(not(feature = "slow-tests"), ignore = "slow")]
+fn every_route_optimizes_an_excited_state_in_a_solvent() {
+    optimize_states("water", &[Accuracy::Chemical]);
+}
+
+fn optimize_states(solvent: &str, levels: &[Accuracy]) {
     let mut wrong = Vec::new();
     for (head, state, states, atoms) in [
         ("method = \"rhf\"\nbasis = \"6-31g\"", 2, "method = \"tdhf\"\ncount = 3\nspin = \"both\"", FORMALDEHYDE),
@@ -284,13 +381,13 @@ fn every_route_optimizes_an_excited_state() {
         ),
     ] {
         let mut exact = of_state(head, state, states, atoms);
-        exact.accuracy = Accuracy::Spectroscopic;
-        let exact = optimized(&exact, &["hf.exc.grad.exact"]).unwrap().unwrap().outcome.energy;
+        exact.accuracy = if solvent.is_empty() { Accuracy::Spectroscopic } else { levels[0] };
+        let exact = optimized(&within(exact, solvent), &["hf.exc.grad.exact"]).unwrap().unwrap().outcome.energy;
         let kinds = [Kind::StateGradient, Kind::RelaxedState, Kind::ExcitedStates];
         for edge in crate::edges().iter().filter(|e| kinds.contains(&e.output())) {
             let mut applied = false;
-            for accuracy in [Accuracy::Chemical, Accuracy::Screening, Accuracy::Spectroscopic] {
-                let mut request = of_state(head, state, states, atoms);
+            for &accuracy in levels {
+                let mut request = within(of_state(head, state, states, atoms), solvent);
                 request.accuracy = accuracy;
                 let Some(found) = optimized(&request, &[edge.id()]) else { continue };
                 applied = true;
@@ -303,7 +400,13 @@ fn every_route_optimizes_an_excited_state() {
                 let line = format!("{} {accuracy:?} {head:?}: {line} (exact {exact:.6})", edge.id());
                 println!("RESULT {line}");
                 let fine = found.is_ok_and(|f| {
-                    let own = f.state.as_ref().unwrap().number.map(|n| energy_of(&f, n));
+                    let state = f.state.as_ref().unwrap();
+                    let ground =
+                        f.values.iter().find_map(|(_, v)| if let Value::Scf(r) = v { Some(r.energy) } else { None });
+                    // (In a solvent the spectrum has another energy.)
+                    let own = state
+                        .number
+                        .map(|n| if solvent.is_empty() { energy_of(&f, n) } else { ground.unwrap() + state.energy });
                     f.outcome.failure.is_none()
                         && (f.outcome.energy - exact).abs() < 1e-3
                         && own.is_some_and(|e| (e - f.outcome.energy).abs() < 1e-4)

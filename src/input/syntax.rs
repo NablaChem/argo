@@ -85,7 +85,9 @@ section! {
         /// The excited state to optimize: its number at the start geometry, from 1 for the lowest, singlets and triplets
         /// counted together. `[excited_states]` says how it is computed, with a `count` of at least this number. From
         /// there the optimization follows the kind of excitation, so the number may be another one at the end.
-        /// `[properties]` are still those of the ground state, at the final geometry.
+        /// `[properties]` are still those of the ground state, at the final geometry. In a solvent, that is in equilibrium
+        /// with the state on the way (linear response with the static dielectric constant, in energies and gradients
+        /// alike); the states listed at the end are vertical ones again.
         state: Option<Count> = None, "the ground state";
         /// How well the geometry has to be converged.
         convergence: Convergence = Convergence::Tight, "\"tight\"";

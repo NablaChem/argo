@@ -158,7 +158,7 @@ The solvent is also in static polarizabilities and hyperpolarizabilities, and so
 are the derivatives of the energy in the solvent with respect to a uniform field that acts on the molecule alone, while
 the solvent follows its density at the static dielectric constant. The field that a cavity in the solvent would have
 instead of the one outside is not corrected for, in infrared intensities and Raman activities neither. Optical rotation
-and optimizations of excited states are not available in solvents yet: argo then says so and stops.
+is not available in solvents yet: argo then says so and stops.
 
 Excited states in a solvent are vertical ones: its molecules have no time to move. The orbitals and their energies are those
 of the ground state in equilibrium with the solvent, and only the solvent's own electrons follow the excitation: they answer
@@ -167,6 +167,14 @@ lowers strong transitions; triplets of closed shells get no such answer. What th
 excited state does to the solvent, as state-specific models have it, is not in the energies. As the slow part of the solvent
 stays as it is, a radical whose hole can turn among orbitals of the same energy gets a low state for that: OH in water at
 0.19 eV.
+
+Optimizing an excited state is another matter: the solvent has all the time it needs. Excitation energy, response of the
+orbitals and gradient then all have the static dielectric constant, still by linear response, so they belong to one energy
+surface, on which the solvent follows the state all the way. After the optimization the states at the final geometry are
+vertical ones again, so the state optimized has two energies: the lower one in equilibrium, `optimization.excitation_energy`,
+and the vertical one of the state `optimization.final_state` in `excited_states`. That one is found by its overlap, and two
+more states than needed are computed to find it. What the solvent does with the changed charges of the state itself is not in
+either of them: states that move much charge are described less well.
 
 ## Optical rotation and circular dichroism
 

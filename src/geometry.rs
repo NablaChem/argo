@@ -8,6 +8,10 @@
 //! the optimization stays with the kind of excitation when states cross. Where no state is clearly the old one (a long
 //! step, or an avoided crossing, where the states mix), shorter steps are asked for; if they do not
 //! help, it goes on with the best match and says so.
+//!
+//! In a solvent the surface is that of a state in equilibrium with it: excitation energy, response of the orbitals and
+//! gradient all have the static dielectric constant (`Speed::Static`). The states at the end, a spectrum, are vertical, with
+//! the solvent's electrons alone to follow: energies there are others, and the state is found among them by its overlap.
 
 use serde_json::json;
 
@@ -20,6 +24,7 @@ use crate::opt::{self, Convergence, Noise, Options, Outcome, Point, Surface};
 use crate::output::events;
 use crate::planner::{Accuracy, Kind, Model, Plan, Planner, Shape, Value};
 use crate::prop::Property;
+use crate::solvent::Speed;
 
 #[cfg(test)]
 #[path = "geometry_tests.rs"]
@@ -59,6 +64,9 @@ pub struct OptimizedState {
     pub number: Option<usize>,
     /// Its overlap with the state followed there.
     pub overlap: f64,
+    /// Its energy above the ground state on the surface it was optimized on: in a solvent in equilibrium, and not that
+    /// among the states computed at the end.
+    pub energy: f64,
 }
 
 /// A geometry computed on the way: the molecule, its energy and gradient.
@@ -87,11 +95,21 @@ struct Follow {
     start: usize,
     /// Its place among the states of its spin, once known.
     rank: usize,
-    /// The state and its place at the geometry the steps start from, and at those tried from there.
-    known: Vec<(Vec<f64>, usize, Reference)>,
+    /// The state at the geometry the steps start from, and at those tried from there.
+    known: Vec<Known>,
     /// Shorter steps asked for in a row, and whether the last point is a reason for one more.
     asked: usize,
     doubtful: bool,
+}
+
+/// The state at a geometry.
+struct Known {
+    x: Vec<f64>,
+    /// Its place among the states of its spin.
+    rank: usize,
+    /// Its energy above the ground state.
+    energy: f64,
+    reference: Reference,
 }
 
 impl Follow {
@@ -101,18 +119,18 @@ impl Follow {
 
     /// The steps start from `x` now: only the state there is known from here on.
     fn stands_at(&mut self, x: &[f64]) {
-        if let Some(i) = self.known.iter().rposition(|k| k.0 == x) {
+        if let Some(i) = self.known.iter().rposition(|k| k.x == x) {
             self.known = vec![self.known.swap_remove(i)];
-            self.rank = self.known[0].1;
+            self.rank = self.known[0].rank;
         }
     }
 
     /// The state where the steps start.
     fn old(&self) -> Option<&Reference> {
-        self.known.first().map(|k| &k.2)
+        self.known.first().map(|k| &k.reference)
     }
 
-    /// The states to compute on the way: once its spin is known only those of it, as the others cannot be it.
+    /// The states to compute on the way, in equilibrium with a solvent: once its spin is known only those of it, as the others cannot be it.
     fn wanted(&self, asked: Wanted) -> Wanted {
         let spins = match self.old().map(Reference::spin) {
             None => asked.spins,
@@ -120,7 +138,7 @@ impl Follow {
             Some(Spin::Triplet) => Spins::Triplet,
             Some(Spin::Mixed) => Spins::Mixed,
         };
-        Wanted { count: self.rank + SPARE, spins, ..asked }
+        Wanted { count: self.rank + SPARE, spins, speed: Speed::Static, ..asked }
     }
 
     /// Takes note of the state `chosen` at `x`.
@@ -163,7 +181,8 @@ impl Follow {
             ));
         }
         self.rank = chosen.rank;
-        self.known.push((x.to_vec(), chosen.rank, reference.clone()));
+        let (x, reference) = (x.to_vec(), reference.clone());
+        self.known.push(Known { x, rank: chosen.rank, energy: chosen.state.energy, reference });
     }
 }
 
@@ -280,8 +299,9 @@ impl<'a, 'e> Scf<'a, 'e> {
                 let from = f.old().map(|r| Followed::From(Box::new(r.clone())));
                 given.push((Kind::Followed, Value::Followed(from.unwrap_or(Followed::Number(f.start)))));
             } else {
-                // (It may have moved up.)
-                with_states(&mut given, Wanted { count: asked.count.max(f.rank), ..asked });
+                // (It may have moved up. In a solvent the states of the spectrum have other energies, maybe in another order.)
+                let least = f.rank + if request.solvent.is_some() { SPARE } else { 0 };
+                with_states(&mut given, Wanted { count: asked.count.max(least), ..asked });
             }
             Ok(given)
         };
@@ -387,7 +407,7 @@ impl Follow {
     fn at_the_end(&self, request: &Request, values: &[(Kind, Value)]) -> Result<OptimizedState, String> {
         let (r, found) = states(values).ok_or("no states at the final geometry")?;
         let basis = crate::integrals::Basis::new(&request.molecule, &request.basis)?;
-        let reference = self.old().ok_or("no state was followed")?;
+        let Known { reference, energy, .. } = self.known.first().ok_or("no state was followed")?;
         let chosen = find_again(reference, &basis, r, found);
         let (number, overlap) = match &chosen {
             Ok(c) => ((!c.doubtful()).then_some(c.number), c.overlaps.expect("compared")[0]),
@@ -406,7 +426,17 @@ impl Follow {
                 self.start
             )),
         }
-        Ok(OptimizedState { start: self.start, number, overlap })
+        if request.solvent.is_some() {
+            let vertical = match (number, &chosen) {
+                (Some(_), Ok(c)) => format!(": {:.4} hartree", c.state.energy),
+                _ => String::new(),
+            };
+            events::decision(&format!(
+                "it is {energy:.4} hartree above the ground state with the solvent in equilibrium, as optimized; the states \
+                 listed are vertical, only the solvent's electrons follow them{vertical}"
+            ));
+        }
+        Ok(OptimizedState { start: self.start, number, overlap, energy: *energy })
     }
 }
 

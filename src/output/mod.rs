@@ -202,6 +202,12 @@ pub const FIELDS: &[(&str, &str, &str)] = &[
         "its number at the end, where states may have crossed; `null` if it is not clearly one of `excited_states`",
     ),
     ("optimization.state_overlap", "", "overlap of that state with the one followed; 1 is the same"),
+    (
+        "optimization.excitation_energy",
+        "hartree",
+        "of the state optimized above the ground state, at the final geometry. In a solvent it is that in equilibrium, \
+         which `optimization.energy` includes, and lower than the vertical one of the same state in `excited_states`",
+    ),
     ("optimization.convergence", "", "as asked for, or the default"),
     ("optimization.geometries", "", "geometries computed so far, without those of the check"),
     (
@@ -468,6 +474,7 @@ impl Report {
         if let Some(state) = &found.state {
             self.set("optimization.final_state", state.number);
             self.set("optimization.state_overlap", state.overlap);
+            self.set("optimization.excitation_energy", state.energy);
         }
         self.set("optimization.scf_iterations", found.scf_iterations.iter().sum::<usize>());
         self.set("optimization.coordinates", format!("{:?}", o.coordinates).to_lowercase());
