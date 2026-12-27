@@ -152,6 +152,9 @@ fn costs(molecule: &Shape, basis: &Shape, ctx: &PlanCtx) -> Option<Costs> {
         return None;
     }
     let (n, natm) = (*nbf as f64, *natm as f64);
+    // Per core and batch of points the functions near it, times weights, densities and potentials.
+    let near = n * eri_grid::near(natm) / natm;
+    let batch = (8.0 * crate::grid::BATCH as f64 * near * 6.0) as u64 + 1_000_000;
     let (points, setup) = eri_grid::expected_points(GRID, false, molecule, basis)?;
     let [coarse, fine] = points.map(|p| {
         crate::par::wall_time(jk_snk::exchange_time(p as f64, n, natm, *screened_pair_work), cores, EFFICIENCY)
@@ -162,9 +165,10 @@ fn costs(molecule: &Shape, basis: &Shape, ctx: &PlanCtx) -> Option<Costs> {
         j: crate::par::wall_time(SECONDS_PER_HERMITE_WORK * hermite_work.powf(J_POWER), cores, EFFICIENCY),
         coarse,
         fine,
-        // J adds up in Hermite functions, at most twice as many as the pair work, per core.
+        // J adds up in Hermite functions, at most twice as many as the pair work, per core; K has the values of a batch.
         memory_bytes: 8
-            * ((cores as f64 + 8.0) * n * n + (2.0 * cores as f64 + VALUES_PER_PAIR_WORK) * screened_pair_work) as u64,
+            * ((cores as f64 + 8.0) * n * n + (2.0 * cores as f64 + VALUES_PER_PAIR_WORK) * screened_pair_work) as u64
+            + cores as u64 * batch,
     })
 }
 

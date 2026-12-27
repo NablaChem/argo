@@ -73,6 +73,9 @@ impl Edge for Measured {
     fn inputs(&self) -> &'static [Kind] {
         self.0.inputs()
     }
+    fn inputs_in_solvent(&self) -> Option<&'static [Kind]> {
+        self.0.inputs_in_solvent()
+    }
     fn output(&self) -> Kind {
         self.0.output()
     }
@@ -342,6 +345,62 @@ fn no_reaction_field_takes_more_memory_than_planned() {
     let cases = [("many points", wet(12, "sto-3g")), ("many functions", wet(4, "cc-pvtz"))];
     for edge in argo::edges().iter().filter(|e| e.output() == Kind::ReactionField) {
         check(&[edge.id()], [edge.output(); 2], &cases, &mut failures);
+    }
+    assert!(failures.is_empty(), "{} failures:\n{}", failures.len(), failures.join("\n"));
+}
+
+/// The SCF in a solvent, with every reaction field and by every route, and every gradient of it.
+#[test]
+#[cfg_attr(not(feature = "slow-tests"), ignore = "slow")]
+fn no_route_in_a_solvent_takes_more_memory_than_planned() {
+    let _alone = ALONE.lock().unwrap_or_else(|e| e.into_inner());
+    let mut failures = Vec::new();
+    let wet = |mut r: Request| {
+        r.solvent = argo::solvent::named("water");
+        r
+    };
+    let cases = [
+        ("closed shell", wet(alkane(4, "cc-pvdz", "rhf", false))),
+        ("open shell", wet(alkane(3, "cc-pvdz", "uhf", true))),
+    ];
+    // Many points and few functions: the solvent takes most of the memory.
+    let small = [("many points", wet(alkane(8, "sto-3g", "rhf", false)))];
+    // The gradient's own part, next to which the slack above is not small.
+    for (atoms, basis) in [(12, "sto-3g"), (4, "cc-pvtz")] {
+        let r = wet(alkane(atoms, basis, "rhf", false));
+        let basis = Basis::new(&r.molecule, &r.basis).unwrap();
+        for (cores, dense, kept) in [(1, true, true), (CORES, true, true), (CORES, false, false)] {
+            let pool = rayon::ThreadPoolBuilder::new().num_threads(cores).build().unwrap();
+            let residual = (!dense).then_some(1e-7);
+            let how = argo::solvent::field::How { per_sphere: 110, residual, kept, threshold: 1e-7 };
+            let (planned, measured) = pool.install(|| {
+                let field = argo::solvent::field::ReactionField::new(&r.molecule, &basis, r.solvent.unwrap(), how);
+                let d = faer::Mat::<f64>::identity(basis.nbf, basis.nbf);
+                (field.shape().gradient_bytes() as usize, peak_of(|| field.gradient(&d)).1)
+            });
+            let line = format!(
+                "gradient of {atoms} carbons, {cores} cores, dense {dense}: planned {planned}, measured {measured}"
+            );
+            println!("RESULT {line}");
+            if measured > planned + planned / 10 {
+                failures.push(line);
+            }
+        }
+    }
+    let edges = argo::edges();
+    let of = |kind: Kind| edges.iter().filter(move |e| e.output() == kind).map(|e| e.id());
+    for field in of(Kind::ReactionField) {
+        check(&["hf.scf", field], [Kind::Scf; 2], &small, &mut failures);
+        check(&["hf.grad.exact", field], [Kind::Gradient; 2], &small, &mut failures);
+    }
+    for id in of(Kind::Scf).filter(|id| *id != "hf.scf") {
+        check(&[id], [Kind::Scf; 2], &cases, &mut failures);
+    }
+    for id in of(Kind::Jk) {
+        check(&["hf.scf", id], [Kind::Scf; 2], &cases, &mut failures);
+    }
+    for id in of(Kind::Gradient) {
+        check(&[id], [Kind::Gradient; 2], &cases, &mut failures);
     }
     assert!(failures.is_empty(), "{} failures:\n{}", failures.len(), failures.join("\n"));
 }
