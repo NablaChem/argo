@@ -86,7 +86,7 @@ impl OpticalRotation {
         self.beta(part).iter().zip(&self.light.wavelengths).map(|(b, l)| factor * (1e7 / l).powi(2) * b).collect()
     }
 
-    /// [α] (deg/(dm·g/mL)), without the refraction of a solvent.
+    /// [α] (deg/(dm·g/mL)), without a factor for the field of light in a medium.
     pub fn specific(&self) -> Vec<f64> {
         self.molar(0).iter().map(|m| 100.0 * m / self.mass).collect()
     }

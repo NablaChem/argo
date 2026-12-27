@@ -392,7 +392,9 @@ pub const PROPERTIES: &[Property] = &[
         "optical_rotation",
         "",
         Some(Kind::OpticalRotation),
-        "Optical rotation and electronic circular dichroism of TD-HF over the visible, or at given wavelengths.",
+        "Optical rotation and electronic circular dichroism of TD-HF over the visible, or at given wavelengths. In a \
+         solvent: of the molecule in equilibrium with it, while only the solvent's electrons follow the light (the square \
+         of its refractive index as dielectric constant).",
     ),
     property("magnetizability", "", None, "Magnetizability."),
 ];

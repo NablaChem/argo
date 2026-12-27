@@ -281,7 +281,8 @@ pub const ARRAYS: &[(&str, &str, &str, &str)] = &[
         "optical_rotations",
         "wavelengths",
         "deg/(dm·g/mL)",
-        "specific rotation of an isotropic sample, without the effect of a solvent",
+        "specific rotation of an isotropic sample: of the molecule in its solvent if there is one, else of the molecule \
+         alone; without a factor for the field of light in a medium, such as Lorentz's",
     ),
     ("circular_dichroism", "wavelengths", "L/(mol·cm)", "electronic circular dichroism Δε = ε_L − ε_R"),
     (

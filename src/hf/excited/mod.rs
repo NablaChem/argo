@@ -31,7 +31,7 @@
 //! In a solvent all of them add its answer to A + B, by the same lines (`solvent.rs`), and so do gradients.
 //!
 //! Their gradients are in `gradient.rs`. The response to light of a given frequency has the same equations with a right
-//! side, and the same five routes: `dynamic.rs`.
+//! side, and the same five routes, with the same solvent: `dynamic.rs`.
 
 pub mod davidson;
 pub mod dense;
@@ -41,6 +41,8 @@ pub mod gradient;
 #[cfg(test)]
 mod gradient_solvent_tests;
 pub mod iterative;
+#[cfg(test)]
+mod light_solvent_tests;
 pub mod magnetic_response;
 mod model;
 mod moments;

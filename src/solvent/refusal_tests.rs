@@ -61,7 +61,7 @@ fn edges_that_do_not_know_solvents_refuse_them() {
 }
 
 /// An energy, its gradient, the orbitals, all that is made of the density alone, static polarizabilities, Raman spectra, excited
-/// states and their gradients are there in a solvent.
+/// states and their gradients, and the optical rotation are there in a solvent.
 #[test]
 fn properties_are_available_in_solvents() {
     use Kind::*;
@@ -89,6 +89,9 @@ fn properties_are_available_in_solvents() {
         ExcitedStates,
         RelaxedState,
         StateGradient,
+        MagneticField,
+        DynamicResponse,
+        OpticalRotation,
     ];
     for kind in kinds {
         plan(&wet, &[], kind).unwrap_or_else(|e| panic!("{kind:?}: {e}"));

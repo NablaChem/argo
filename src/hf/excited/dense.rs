@@ -224,6 +224,10 @@ pub(super) fn estimate(fitting: bool, inputs: &[&Shape], ctx: &mut PlanCtx) -> O
         (Shape::StatesWanted(w), Some(field)) => {
             solvent::of_matrix(w, field, (*nmo - *nocc, *nocc, channels as usize), ctx.cores())
         }
+        (Shape::Light(_), Some(field)) => {
+            let of = super::dynamic::excited(channels == 1.0);
+            solvent::of_matrix(&of, field, (*nmo - *nocc, *nocc, channels as usize), ctx.cores())
+        }
         _ => Costs::default(),
     };
     let cost = Estimate {

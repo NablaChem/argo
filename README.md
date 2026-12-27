@@ -157,8 +157,8 @@ the pressure of 1 mol/L, the standard state of solutions (24.47 atm at 298.15 K)
 The solvent is also in static polarizabilities and hyperpolarizabilities, and so in Raman spectra: they
 are the derivatives of the energy in the solvent with respect to a uniform field that acts on the molecule alone, while
 the solvent follows its density at the static dielectric constant. The field that a cavity in the solvent would have
-instead of the one outside is not corrected for, in infrared intensities and Raman activities neither. Optical rotation
-is not available in solvents yet: argo then says so and stops.
+instead of the one outside is not corrected for, in infrared intensities and Raman activities neither. NMR shifts
+are not available in solvents yet: argo then says so and stops.
 
 Excited states in a solvent are vertical ones: its molecules have no time to move. The orbitals and their energies are those
 of the ground state in equilibrium with the solvent, and only the solvent's own electrons follow the excitation: they answer
@@ -188,6 +188,10 @@ optical_rotation = { range_nm = [200, 400, 2], broadening_ev = 0.15 }   # or wav
 
 All wavelengths come from one calculation; more of them cost little. Use a basis set with diffuse functions, such as
 `aug-cc-pvdz`.
+
+In a solvent (`environment.solvent`) the molecule is in equilibrium with it, and only the solvent's own electrons follow
+the light, as for vertical excitations. Without one the values are those of the molecule alone. Neither contains a factor for
+the field of light in a solution, such as Lorentz's (n² + 2)/3, which some tables of measured and calculated values do.
 
 ## NMR shifts
 

@@ -259,9 +259,14 @@ impl Sizes {
 
     /// What a solvent adds.
     fn solvent(&self, cores: usize) -> Costs {
-        let (Task::States(wanted), Some(field)) = (&self.task, &self.field) else { return Costs::default() };
+        let Some(field) = &self.field else { return Costs::default() };
+        let wanted = match self.task {
+            Task::States(wanted) => wanted,
+            Task::Light(_) => dynamic::excited(self.channels == 1.0),
+            Task::Magnetic => return Costs::default(),
+        };
         let (iterations, products) = self.search();
-        solvent::of_products(wanted, field, (iterations, products, self.together()), cores)
+        solvent::of_products(&wanted, field, (iterations, products, self.together()), cores)
     }
 
     /// Whether products are made in single precision. (Not for the response to light: at a resonance it is much larger

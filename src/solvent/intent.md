@@ -70,6 +70,20 @@ need ε. The factors for n² are given up at the end, so the reaction field take
 says. The points of the surface split degenerate states by up to 8e-5 hartree, so in a solvent states within 1e-4
 belong together (`Excited::same`), as they do on grids.
 
+**Light meets a molecule in equilibrium, and the fast half of the solvent** (`hf/excited/dynamic.rs`): the response has the
+A + B of vertical excitations, by the same lines, so rotation and circular dichroism are the sum over all of these states, at
+every wavelength. No factor for the field of light in the solvent (Lorentz's, say): the results are for the vacuum's field
+at the molecule.
+
+**A magnetic field changes the functions, not the charges** (`hf/magnetic.rs`). The density changes by an imaginary
+antisymmetric matrix, which has no potential, so the solvent does not answer. But London orbitals change their products,
+and these are in the potential of the charges that nuclei and electrons have induced at rest: one more one-electron integral,
+made for all charges at once from the potentials at Hermite functions of one order more (`Coulomb::moments_of_charges`).
+With it the rotation does not depend on the origin, though the ground state has ε and the response n².
+What it depends on is the orientation of the molecule, as the points on the surface do not turn: at 589 nm hydrogen peroxide
+in water turns light by up to 0.3 % more or less with the points of `screening` and 0.1 % with more, the cation of
+hydroxylamine, whose rotation is small there, by 5 % and 1 %.
+
 **The surface an excited state is optimized on is that of a solvent in equilibrium** (`hf/excited/{relaxed,gradient}.rs`): the
 orbitals respond to moving nuclei with ε, so the excitation has to have it too, or energy and gradient would be of two
 surfaces. The solvent's part of the energy, ground state included, is one form in three potentials, those of the ground

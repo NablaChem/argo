@@ -184,7 +184,7 @@ Each is requested with `name = true`. Where there are several flavours, `name = 
 | `bond_orders.wiberg` | Wiberg bond orders, over symmetrically orthogonalized functions. |  |
 | `electrostatic_potential` | Electrostatic potential at given points (a table, see below). |  |
 | `electric_field_gradients` | Electric field gradients at all nuclei, without their trace. |  |
-| `optical_rotation` | Optical rotation and electronic circular dichroism of TD-HF over the visible, or at given wavelengths. |  |
+| `optical_rotation` | Optical rotation and electronic circular dichroism of TD-HF over the visible, or at given wavelengths. In a solvent: of the molecule in equilibrium with it, while only the solvent's electrons follow the light (the square of its refractive index as dielectric constant). |  |
 | `magnetizability` | Magnetizability. | not available yet |
 
 `thermochemistry` can take a table in place of `true`:
@@ -432,7 +432,7 @@ unzip -p water.npz events.jsonl | jq .message
 | `transition_dipoles_velocity` | states, 3 | 1/bohr | ⟨0|∇|n⟩ |
 | `transition_dipoles_magnetic` | states, 3 |  | ⟨0|r × ∇|n⟩ about the centre of the nuclear charge |
 | `wavelengths` | wavelengths | nm | of the light of the next four arrays |
-| `optical_rotations` | wavelengths | deg/(dm·g/mL) | specific rotation of an isotropic sample, without the effect of a solvent |
+| `optical_rotations` | wavelengths | deg/(dm·g/mL) | specific rotation of an isotropic sample: of the molecule in its solvent if there is one, else of the molecule alone; without a factor for the field of light in a medium, such as Lorentz's |
 | `circular_dichroism` | wavelengths | L/(mol·cm) | electronic circular dichroism Δε = ε_L − ε_R |
 | `optical_rotation_beta` | wavelengths, 2 | atomic units | β, a third of the trace of the tensor, real and imaginary part; both arrays above are proportional to it |
 | `optical_rotation_tensors` | wavelengths, 2, 3, 3 | atomic units | G, real and imaginary part: rows electric, columns magnetic field; about the centre of the nuclear charge, which its elements depend on, unlike its trace |

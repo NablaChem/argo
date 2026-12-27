@@ -8,6 +8,10 @@
 //! γ, the half width of every excitation's line at half its height, keeps them finite at resonance, and their imaginary
 //! part is what the light loses. Nothing is summed over excited states.
 //!
+//! A solvent answers to what the light does to the density as fast as to a vertical excitation, with n², around a ground
+//! state in equilibrium: its part is in H₊ (`solvent.rs`), at all wavelengths. The light is that at the molecule: a factor
+//! for the field in the cavity would be one for comparisons with measurements.
+//!
 //! | edge                  | integrals and products | equations        |
 //! |-----------------------|------------------------|------------------|
 //! | `hf.dynamic.dense`    | those of `hf.exc.dense`    | the whole matrix |
@@ -27,7 +31,8 @@ use faer::{Accum, Mat, MatRef};
 
 use super::iterative::{self, Space};
 use super::model::Solved;
-use super::{Method, Spin, davidson, dense, model};
+use super::solvent::Around;
+use super::{Method, Spin, Spins, Wanted, davidson, dense, model};
 use crate::hf::linalg::eigh;
 use crate::hf::{ScfResult, jk_df};
 use crate::input::Molecule;
@@ -35,6 +40,7 @@ use crate::integrals::{Basis, moments};
 use crate::papers::{Paper, used};
 use crate::planner::{Edge, Eri, Estimate, Kind, Model, PlanCtx, RunCtx, Shape, Value};
 use crate::prop::Light;
+use crate::solvent::Speed;
 
 /// The response at every wavelength.
 pub struct DynamicResponse {
@@ -70,6 +76,17 @@ pub(super) fn shape(excitations: f64, vectors: f64, wavelengths: usize, model: M
 /// The spin of the excitations light makes.
 fn spin(r: &ScfResult) -> Spin {
     if r.channels().len() == 1 { Spin::Singlet } else { Spin::Mixed }
+}
+
+/// What light excites, for the solvent: it is as fast as light, for all of the response to it.
+pub(super) fn excited(closed: bool) -> Wanted {
+    let spins = if closed { Spins::Singlet } else { Spins::Mixed };
+    Wanted { method: Method::Tdhf, count: 0, spins, speed: Speed::Optical }
+}
+
+/// The solvent around the solution, for the response to light.
+fn around(r: &ScfResult) -> Option<Around<'_>> {
+    Around::of(r, &excited(r.channels().len() == 1))
 }
 
 /// r: a column per direction.
@@ -111,10 +128,10 @@ fn over_solutions(e: &[f64], plus: &Mat<f64>, r: &Mat<f64>, light: &Light) -> Ve
     light.frequencies().into_iter().map(at).collect()
 }
 
-/// All solutions of H±, or why there is no response.
-fn solutions(plus: &Mat<f64>, minus: &Mat<f64>, spin: Spin) -> Result<(Vec<f64>, Mat<f64>, Mat<f64>), String> {
+/// All solutions of H± of the solution `r`, or why there is no response.
+fn solutions(r: &ScfResult, plus: &Mat<f64>, minus: &Mat<f64>) -> Result<(Vec<f64>, Mat<f64>, Mat<f64>), String> {
     let (e, xpy, xmy, _) =
-        dense::solve(plus, minus, Method::Tdhf, spin, dense::ZERO).map_err(|_| UNSTABLE.to_string())?;
+        dense::solve(plus, minus, Method::Tdhf, spin(r), dense::zero(r)).map_err(|_| UNSTABLE.to_string())?;
     Ok((e, xpy, xmy))
 }
 
@@ -132,6 +149,7 @@ fn search(
     products: &mut Products,
 ) -> Result<DynamicResponse, String> {
     let start = std::time::Instant::now();
+    let around = around(scf);
     let (space, spin) = (Space::of(scf), spin(scf));
     let model = model::Model::new(mol, basis, &space)?.solve(spin);
     let r = dipoles(mol, basis, &space);
@@ -156,6 +174,9 @@ fn search(
             return Ok(DynamicResponse { p_space: v.clone(), y_space: v, at, model: scf.model });
         }
         let [mut p, mut q] = products(ctx, &space, &new)?;
+        if let Some(around) = &around {
+            around.add_to_products(&space, Method::Tdhf, spin, &new, &mut p);
+        }
         for k in 0..new.ncols() {
             for ((p, q), (b, gap)) in (p.col_as_slice_mut(k).iter_mut())
                 .zip(q.col_as_slice_mut(k))
@@ -172,7 +193,7 @@ fn search(
             let h = mul(v.transpose(), h.as_ref());
             (&h + h.transpose()) * faer::Scale(0.5)
         };
-        let (e, plus, minus) = solutions(&projected(&hp), &projected(&hm), spin)?;
+        let (e, plus, minus) = solutions(scf, &projected(&hp), &projected(&hm))?;
         // From the solutions in the space to the space.
         at = over_solutions(&e, &plus, &mul(v.transpose(), r.as_ref()), light);
         for c in &mut at {
@@ -309,6 +330,10 @@ impl Edge for Dense {
         if self.fitting { INPUTS } else { &[Kind::Light, Kind::Molecule, Kind::Basis, Kind::Scf] }
     }
 
+    fn inputs_in_solvent(&self) -> Option<&'static [Kind]> {
+        Some(self.inputs())
+    }
+
     fn output(&self) -> Kind {
         Kind::DynamicResponse
     }
@@ -322,9 +347,13 @@ impl Edge for Dense {
         used(&[Paper::Casida1995, Paper::Norman2001]);
         let (mol, basis) = (mol.molecule(), basis.basis());
         let ints = dense::integrals(ctx, basis, r, eri)?;
-        let (plus, minus) = dense::matrices(r, &ints, spin(r));
+        let around = around(r);
+        let (mut plus, minus) = dense::matrices(r, &ints, spin(r));
         drop(ints);
-        let (e, xpy, xmy) = solutions(&plus, &minus, spin(r))?;
+        if let Some(around) = around {
+            around.add_to_matrix(r, spin(r), &mut plus);
+        }
+        let (e, xpy, xmy) = solutions(r, &plus, &minus)?;
         let at = over_solutions(&e, &xpy, &dipoles(mol, basis, &Space::of(r)), light);
         Ok(Value::DynamicResponse(Box::new(DynamicResponse { y_space: xmy, p_space: xpy, at, model: r.model })))
     }
@@ -347,6 +376,10 @@ impl Edge for Direct {
 
     fn inputs(&self) -> &'static [Kind] {
         INPUTS
+    }
+
+    fn inputs_in_solvent(&self) -> Option<&'static [Kind]> {
+        Some(self.inputs())
     }
 
     fn output(&self) -> Kind {
@@ -379,6 +412,10 @@ impl Edge for Builds {
         INPUTS
     }
 
+    fn inputs_in_solvent(&self) -> Option<&'static [Kind]> {
+        Some(self.inputs())
+    }
+
     fn output(&self) -> Kind {
         Kind::DynamicResponse
     }
@@ -408,6 +445,10 @@ impl Edge for Kept {
 
     fn inputs(&self) -> &'static [Kind] {
         INPUTS
+    }
+
+    fn inputs_in_solvent(&self) -> Option<&'static [Kind]> {
+        Some(self.inputs())
     }
 
     fn output(&self) -> Kind {
