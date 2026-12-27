@@ -163,6 +163,12 @@ pub const FIELDS: &[(&str, &str, &str)] = &[
         "",
         "compound the shift is counted from, calculated in the same basis set; `given` in the input; or `null`",
     ),
+    (
+        "properties.nmr.shieldings.signals[].reference_medium",
+        "",
+        "what that compound is in, whatever solvent this calculation is in: `vacuum`, or for calculations in a solvent the \
+         name of the reference's own; `null` for a reference given",
+    ),
     ("properties.nmr.shieldings.temperature", "K", "of the unpaired electrons; for open shells"),
     ("excited_states.method", "", "as asked for"),
     ("excited_states.energy_unit", "", "unit of the energies"),

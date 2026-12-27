@@ -1,8 +1,10 @@
-"""Shieldings of the reference compounds of NMR, in every basis set of argo: data/nmr-references.txt.
+"""Shieldings of the reference compounds of NMR, in every basis set of argo: data/nmr-references.txt without a solvent, and
+data/nmr-references-in-solvents.txt with each compound in one solvent (SMD), whatever solvent it is compared with.
 
 Usage: python tools/nmr_references.py [--argo target/release/argo] [--cores 8] [--memory 40GB]
 
-The geometries are optimized once with Hartree-Fock/def2-TZVP and kept in data/nmr-references/. A line is appended as soon
+The geometries are optimized once with Hartree-Fock/def2-TZVP, without a solvent, and kept in data/nmr-references/: both
+tables are for these. A line is appended as soon
 as it is known, and what is there already is not calculated again: delete lines to renew them. Accuracy `spectroscopic`
 where argo expects that to take less than --longest seconds, else `chemical` (errors of about 0.01 ppm).
 """
@@ -15,12 +17,30 @@ import tempfile
 import numpy
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-TABLE = f"{ROOT}/data/nmr-references.txt"
-HEADER = """\
+GAS = """\
 # NMR shieldings (ppm) of reference compounds from Hartree-Fock over London orbitals, averaged over equivalent nuclei,
 # at the geometries in nmr-references/ (Hartree-Fock/def2-TZVP). Made by tools/nmr_references.py.
 # basis set, element, compound, shielding
 """
+IN_SOLVENTS = """\
+# NMR shieldings (ppm) of reference compounds in solvents (SMD) from Hartree-Fock over London orbitals, averaged over
+# equivalent nuclei, at the geometries in nmr-references/ (Hartree-Fock/def2-TZVP, without a solvent). Made by
+# tools/nmr_references.py.
+# basis set, element, compound, solvent, shielding
+"""
+# Files, what they start with, and whether the compounds are in solvents.
+TABLES = [
+    (f"{ROOT}/data/nmr-references.txt", GAS, False),
+    (f"{ROOT}/data/nmr-references-in-solvents.txt", IN_SOLVENTS, True),
+]
+# (Trichlorofluoromethane is measured as a liquid, but no solvent of the database.)
+SOLVENTS = {
+    "water": "water",
+    "nitromethane": "nitromethane",
+    "trichlorofluoromethane": "chloroform",
+    "phosphoric_acid": "water",
+    "tetramethylsilane": "chloroform",
+}
 T = 0.577350269
 # Compound: elements it is the reference of, and a geometry to start from.
 COMPOUNDS = {
@@ -79,6 +99,37 @@ def seconds(estimate):
     return float(value) * {"ms": 1e-3, "s": 1, "min": 60, "h": 3600, "d": 86400}[unit]
 
 
+def fill(args, names, table, header, in_solvents):
+    """Appends to `table` what it lacks."""
+    if not os.path.exists(table) or not open(table).read():
+        open(table, "w").write(header)
+    done = {tuple(line.split()[:2]) for line in open(table) if not line.startswith("#")}
+    for basis in names:
+        for compound, (elements, _) in COMPOUNDS.items():
+            missing = [e for e in elements.split() if (basis, e) not in done]
+            if not missing:
+                continue
+            with open(f"{ROOT}/data/nmr-references/{compound}.xyz") as f:
+                atoms = "".join(f.readlines()[2:])
+            wanted = "[properties]\nnmr.shieldings = true"
+            if in_solvents:
+                wanted = f'[environment]\nsolvent = "{SOLVENTS[compound]}"\n' + wanted
+            try:
+                exact = text(basis, "spectroscopic", atoms, wanted)
+                quick = seconds(argo(args, "estimate", exact)) < args.longest
+                values = argo(args, "run", exact if quick else text(basis, "chemical", atoms, wanted))["nmr_shieldings"]
+            except RuntimeError as e:
+                print("FAILED", basis, compound, str(e)[:300], flush=True)
+                continue
+            symbols = [line.split()[0] for line in atoms.splitlines()]
+            for e in missing:
+                mean = numpy.mean([v for s, v in zip(symbols, values) if s == e])
+                line = " ".join([basis, e, compound] + [SOLVENTS[compound]] * in_solvents + [f"{mean:.4f}"])
+                with open(table, "a") as f:
+                    f.write(line + "\n")
+                print(line, "" if quick else "(chemical)", flush=True)
+
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--argo", default=f"{ROOT}/target/release/argo")
@@ -89,9 +140,6 @@ def main():
     basis_names = re.findall(r'^    \("([^"]+)", include_str', open(f"{ROOT}/src/integrals/basis.rs").read(), re.M)
     names = [b for b in basis_names if not b.endswith("jkfit")]
     names += [f"{b}:cart" for b in names if b.startswith("6-31") and "*" in b]
-    if not os.path.exists(TABLE) or not open(TABLE).read():
-        open(TABLE, "w").write(HEADER)
-    done = {tuple(line.split()[:2]) for line in open(TABLE) if not line.startswith("#")}
     names.sort(key=lambda b: ("qz" in b, "tz" in b))
     for compound, (elements, start) in COMPOUNDS.items():
         path = f"{ROOT}/data/nmr-references/{compound}.xyz"
@@ -103,28 +151,8 @@ def main():
             with open(path, "w") as f:
                 f.write(f"{len(lines)}\n{compound}, Hartree-Fock/def2-TZVP\n" + "".join(lines))
             print("optimized", compound, flush=True)
-    for basis in names:
-        for compound, (elements, _) in COMPOUNDS.items():
-            missing = [e for e in elements.split() if (basis, e) not in done]
-            if not missing:
-                continue
-            with open(f"{ROOT}/data/nmr-references/{compound}.xyz") as f:
-                atoms = "".join(f.readlines()[2:])
-            wanted = "[properties]\nnmr.shieldings = true"
-            try:
-                exact = text(basis, "spectroscopic", atoms, wanted)
-                quick = seconds(argo(args, "estimate", exact)) < args.longest
-                values = argo(args, "run", exact if quick else text(basis, "chemical", atoms, wanted))["nmr_shieldings"]
-            except RuntimeError as e:
-                print("FAILED", basis, compound, str(e)[:300], flush=True)
-                continue
-            symbols = [line.split()[0] for line in atoms.splitlines()]
-            for e in missing:
-                mean = numpy.mean([v for s, v in zip(symbols, values) if s == e])
-                line = f"{basis} {e} {compound} {mean:.4f}"
-                with open(TABLE, "a") as f:
-                    f.write(line + "\n")
-                print(line, "" if quick else "(chemical)", flush=True)
+    for table, header, in_solvents in TABLES:
+        fill(args, names, table, header, in_solvents)
 
 
 if __name__ == "__main__":

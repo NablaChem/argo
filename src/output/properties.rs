@@ -95,6 +95,7 @@ impl Report {
                     json!({
                         "element": x.element, "atoms": x.atoms, "intensity": x.atoms.len(),
                         "shielding": x.shielding, "shift": x.shift, "reference": x.reference,
+                        "reference_medium": x.medium,
                     })
                 };
                 self.set("properties.nmr.shieldings.signals", s.signals.iter().map(signal).collect::<Vec<_>>());

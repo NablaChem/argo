@@ -220,7 +220,7 @@ Each is requested with `name = true`. Where there are several flavours, `name = 
 
 | Field | Value | Default | Meaning |
 |---|---|---|---|
-| `reference_ppm` | a table of numbers (ppm) by element, { H = 32.1 } | those argo has for the basis set | Shieldings (ppm) of the nuclei of reference compounds, such as H and C of tetramethylsilane, from a calculation with the same method and basis. Elements without one get no shifts, only shieldings. |
+| `reference_ppm` | a table of numbers (ppm) by element, { H = 32.1 } | those argo has for the basis set | Shieldings (ppm) of the nuclei of reference compounds, such as H and C of tetramethylsilane, from a calculation with the same method and basis. Elements without one get no shifts, only shieldings. Those argo has are for geometries from HF/def2-TZVP in the gas phase: without a solvent for each compound in vacuum; with any solvent for tetramethylsilane (H, C, Si) and trichlorofluoromethane (F) in chloroform, water (O) and phosphoric acid (P) in water, and nitromethane (N) in itself. |
 | `temperature` | a positive number | `298.15` | Temperature (K) of the unpaired electrons of open shells, whose spins the field aligns. |
 
 ### Not available yet
@@ -362,6 +362,7 @@ unzip -p water.npz events.jsonl | jq .message
 | `properties.nmr.shieldings.signals[].shielding` | ppm | isotropic, their average |
 | `properties.nmr.shieldings.signals[].shift` | ppm | from the reference of the element, or `null` without one |
 | `properties.nmr.shieldings.signals[].reference` |  | compound the shift is counted from, calculated in the same basis set; `given` in the input; or `null` |
+| `properties.nmr.shieldings.signals[].reference_medium` |  | what that compound is in, whatever solvent this calculation is in: `vacuum`, or for calculations in a solvent the name of the reference's own; `null` for a reference given |
 | `properties.nmr.shieldings.temperature` | K | of the unpaired electrons; for open shells |
 | `excited_states.method` |  | as asked for |
 | `excited_states.energy_unit` |  | unit of the energies |

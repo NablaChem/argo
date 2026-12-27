@@ -91,7 +91,8 @@ impl Request {
             given.push((Kind::Light, Value::Light(self.light.clone())));
         }
         if self.targets().contains(&Kind::NmrShieldings) {
-            given.push((Kind::NmrStandards, Value::NmrStandards(self.standards.with_table(&self.basis))));
+            let standards = self.standards.with_table(&self.basis, self.solvent.is_some());
+            given.push((Kind::NmrStandards, Value::NmrStandards(standards)));
         }
         given.extend(self.solvent.map(|s| (Kind::Solvent, Value::Solvent(*s))));
         given.extend(self.excited.map(|w| (Kind::StatesWanted, Value::StatesWanted(w))));

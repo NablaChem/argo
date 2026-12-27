@@ -37,16 +37,30 @@ const G: f64 = 2.00231930436256;
 /// Boltzmann's constant in hartree/K (CODATA 2018).
 const BOLTZMANN: f64 = 3.1668115634556e-6;
 
-/// Lines of basis set, element, compound, shielding (ppm); see tools/nmr_references.py.
+/// Lines of basis set, element, compound, shielding (ppm), without solvents; see tools/nmr_references.py.
 const TABLE: &str = include_str!("../../data/nmr-references.txt");
+
+/// The same with the solvent before the shielding.
+const TABLE_IN_SOLVENTS: &str = include_str!("../../data/nmr-references-in-solvents.txt");
+
+/// A compound that shifts are counted from, for one of its elements.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Reference {
+    pub element: &'static str,
+    pub compound: &'static str,
+    /// The solvent it is in, or `vacuum`.
+    pub medium: &'static str,
+    /// ppm.
+    pub shielding: f64,
+}
 
 /// What shifts are counted from, and the temperature of the unpaired electrons.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Standards {
     /// Shieldings (ppm) by element, of the user.
     pub given: Vec<(String, f64)>,
-    /// Those argo has for the basis set: element, compound, shielding (ppm).
-    pub table: Vec<(&'static str, &'static str, f64)>,
+    /// Those argo has for the basis set.
+    pub table: Vec<Reference>,
     /// K.
     pub temperature: f64,
 }
@@ -58,23 +72,29 @@ impl Default for Standards {
 }
 
 impl Standards {
-    /// With what argo has for the basis set `basis`: nothing for one from a file.
-    pub fn with_table(&self, basis: &str) -> Standards {
+    /// With what argo has for the basis set `basis`, each compound alone in vacuum or `in_solvents`, always in the same one
+    /// whatever the molecule is in; nothing for a basis set from a file.
+    pub fn with_table(&self, basis: &str, in_solvents: bool) -> Standards {
         let basis = canonical_name(basis);
         let line = |l: &'static str| {
             let w: Vec<&'static str> = l.split_whitespace().collect();
             let mine = !l.starts_with('#') && w.first().copied() == basis.as_deref();
-            mine.then(|| (w[1], w[2], w[3].parse().expect("a shielding")))
+            mine.then(|| Reference {
+                element: w[1],
+                compound: w[2],
+                medium: if in_solvents { w[3] } else { "vacuum" },
+                shielding: w[w.len() - 1].parse().expect("a shielding"),
+            })
         };
-        Standards { table: TABLE.lines().filter_map(line).collect(), ..self.clone() }
+        let table = if in_solvents { TABLE_IN_SOLVENTS } else { TABLE };
+        Standards { table: table.lines().filter_map(line).collect(), ..self.clone() }
     }
 
-    /// Shielding of the reference of an element, and which compound it is of (none: one of the user).
-    fn reference(&self, symbol: &str) -> Option<(f64, Option<&'static str>)> {
+    /// Shielding of the reference of an element, and what it is of (none: one of the user).
+    fn reference(&self, symbol: &str) -> Option<(f64, Option<Reference>)> {
         let given = self.given.iter().find(|s| s.0.eq_ignore_ascii_case(symbol)).map(|s| (s.1, None));
-        given.or_else(|| {
-            self.table.iter().find(|s| s.0.eq_ignore_ascii_case(symbol)).map(|&(_, compound, x)| (x, Some(compound)))
-        })
+        let known = || self.table.iter().find(|s| s.element.eq_ignore_ascii_case(symbol));
+        given.or_else(|| known().map(|x| (x.shielding, Some(*x))))
     }
 
     pub fn of(&self, symbol: &str) -> Option<f64> {
@@ -93,6 +113,8 @@ pub struct Signal {
     pub shift: Option<f64>,
     /// What the shift is counted from: a compound, or `given`.
     pub reference: Option<&'static str>,
+    /// The solvent that compound is in, or `vacuum`.
+    pub medium: Option<&'static str>,
 }
 
 #[derive(Clone, Debug)]
@@ -177,8 +199,10 @@ fn signals(mol: &Molecule, s: &[f64], spin: &[f64], standards: &Standards) -> Ve
             let shielding = average(&atoms);
             let reference = standards.reference(&kind.0);
             let shift = reference.map(|(r, _)| (r - shielding) / (1.0 - 1e-6 * r));
-            let reference = reference.map(|(_, compound)| compound.unwrap_or("given"));
-            out.push(Signal { element: kind.0.clone(), atoms, shielding, shift, reference });
+            let known = reference.and_then(|r| r.1);
+            let reference = reference.map(|_| known.map_or("given", |r| r.compound));
+            let medium = known.map(|r| r.medium);
+            out.push(Signal { element: kind.0.clone(), atoms, shielding, shift, reference, medium });
         }
     }
     out
@@ -478,6 +502,25 @@ mod tests {
         // An isotope is another nucleus.
         let request = request("rhf", "sto-3g", (0, 1), "true", &ethene.replacen("H ", "2H ", 1));
         assert_eq!(of(Route::at(Accuracy::Chemical), &request).unwrap().0.signals.len(), 3);
+    }
+
+    /// Both tables have the same compounds for every basis set, the one in solvents in one that argo knows.
+    #[test]
+    fn references_in_solvents_are_those_of_the_gas_phase() {
+        let names = |table: &'static str| -> Vec<Vec<&str>> {
+            table.lines().filter(|l| !l.starts_with('#')).map(|l| l.split(' ').take(3).collect()).collect()
+        };
+        let mut both = [names(TABLE), names(TABLE_IN_SOLVENTS)];
+        both.iter_mut().for_each(|x| x.sort());
+        assert_eq!(both[0], both[1]);
+        let of = |in_solvents| Standards::default().with_table("cc-pVTZ", in_solvents).table;
+        assert_eq!(of(true).len(), 7);
+        for (gas, wet) in of(false).iter().zip(&of(true)) {
+            assert_eq!((gas.element, gas.compound, gas.medium), (wet.element, wet.compound, "vacuum"));
+            assert_eq!(crate::solvent::named(wet.medium).expect(wet.medium).name, wet.medium);
+            let off = (gas.shielding - wet.shielding).abs();
+            assert!(off > 1e-3 && off < 30.0, "{gas:?} {wet:?}");
+        }
     }
 
     /// Measurements, not a test: planned and measured time of the edges to the response and the shieldings, for alkanes.

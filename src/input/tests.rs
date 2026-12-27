@@ -497,9 +497,11 @@ fn reference_shieldings_of_the_nmr_shifts() {
     assert_eq!(r.standards.of("O"), None);
     assert_eq!(of("nmr.shieldings = { temperature = 310 }").standards.temperature, 310.0);
     // Those of the basis set take the place of what is not given.
-    let all = r.standards.with_table("cc-pvdz");
-    assert_eq!(all.of("H"), Some(32.1));
-    assert!(all.of("O").is_some() && r.standards.with_table("mine.nw").of("O").is_none());
+    for in_solvents in [false, true] {
+        let all = r.standards.with_table("cc-pvdz", in_solvents);
+        assert_eq!(all.of("H"), Some(32.1));
+        assert!(all.of("O").is_some() && r.standards.with_table("mine.nw", in_solvents).of("O").is_none());
+    }
     for (line, message) in [
         ("nmr.shieldings = { reference_ppm = { Xx = 1 } }", "unknown element"),
         ("nmr.shieldings = { reference_ppm = { H = 1, h = 2 } }", "given twice"),

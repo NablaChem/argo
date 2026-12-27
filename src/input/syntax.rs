@@ -193,7 +193,10 @@ section! {
     /// What NMR shifts are counted from.
     Shieldings in Nothing {
         /// Shieldings (ppm) of the nuclei of reference compounds, such as H and C of tetramethylsilane, from a calculation
-        /// with the same method and basis. Elements without one get no shifts, only shieldings.
+        /// with the same method and basis. Elements without one get no shifts, only shieldings. Those argo has are for
+        /// geometries from HF/def2-TZVP in the gas phase: without a solvent for each compound in vacuum; with any
+        /// solvent for tetramethylsilane (H, C, Si) and trichlorofluoromethane (F) in chloroform, water (O) and phosphoric
+        /// acid (P) in water, and nitromethane (N) in itself.
         reference_ppm: ReferenceShieldings = Default::default(), "those argo has for the basis set";
         /// Temperature (K) of the unpaired electrons of open shells, whose spins the field aligns.
         temperature: Positive = Positive(298.15), "298.15";
