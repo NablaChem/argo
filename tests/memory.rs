@@ -438,6 +438,76 @@ fn no_route_in_a_solvent_takes_more_memory_than_planned() {
     assert!(failures.is_empty(), "{} failures:\n{}", failures.len(), failures.join("\n"));
 }
 
+/// The responses of second order to a field in a solvent, and the derivatives of polarizabilities they are for, with every
+/// reaction field and by every route.
+#[test]
+#[cfg_attr(not(feature = "slow-tests"), ignore = "slow")]
+fn no_polarizability_derivative_in_a_solvent_takes_more_memory_than_planned() {
+    let _alone = ALONE.lock().unwrap_or_else(|e| e.into_inner());
+    let mut failures = Vec::new();
+    let wet = |mut r: Request| {
+        r.solvent = argo::solvent::named("water");
+        r
+    };
+    // The solvent's part, next to which the slack is not small.
+    for (atoms, basis) in [(12, "sto-3g"), (4, "cc-pvtz")] {
+        use argo::solvent::gradient::Source;
+        let r = wet(alkane(atoms, basis, "rhf", false));
+        let basis = Basis::new(&r.molecule, &r.basis).unwrap();
+        for (cores, dense, kept) in [(1, true, true), (CORES, true, true), (CORES, false, false)] {
+            let pool = rayon::ThreadPoolBuilder::new().num_threads(cores).build().unwrap();
+            let how = argo::solvent::field::How {
+                per_sphere: 110,
+                residual: (!dense).then_some(1e-7),
+                kept,
+                threshold: 1e-7,
+            };
+            let (planned, measured) = pool.install(|| {
+                let field = argo::solvent::field::ReactionField::new(&r.molecule, &basis, r.solvent.unwrap(), how);
+                let d = faer::Mat::<f64>::identity(basis.nbf, basis.nbf);
+                let sources = [Source { nuclei: 1.0, density: Some(&d) }; 10];
+                let forms: Vec<_> = (0..6)
+                    .map(
+                        |p| if p < 3 { [(0, 4 + p, 1.0), (1 + p, 1 + p, 1.0)] } else { [(0, 4 + p, 1.0), (1, 2, 1.0)] },
+                    )
+                    .collect();
+                let forms: Vec<&[_]> = forms.iter().map(|f| &f[..]).collect();
+                let speed = argo::solvent::Speed::Static;
+                let peak = peak_of(|| field.derivatives(&sources, &forms, speed)).1;
+                (field.shape().derivative_bytes(10, 21) as usize, peak)
+            });
+            let line = format!(
+                "forms of {atoms} carbons, {cores} cores, dense {dense}: planned {planned}, measured {measured}"
+            );
+            println!("RESULT {line}");
+            if measured > planned + planned / 10 {
+                failures.push(line);
+            }
+        }
+    }
+    let small = [("many points", wet(alkane(8, "sto-3g", "rhf", false)))];
+    let cases = [
+        ("closed shell", wet(alkane(4, "cc-pvdz", "rhf", false))),
+        ("open shell", wet(alkane(3, "cc-pvdz", "uhf", true))),
+    ];
+    let edges = argo::edges();
+    let of = |kind: Kind| edges.iter().filter(move |e| e.output() == kind).map(|e| e.id());
+    let target = Kind::PolarizabilityDerivatives;
+    for field in of(Kind::ReactionField) {
+        check(&["hf.dpol.exact", field], [target; 2], &small, &mut failures);
+        for id in of(Kind::FieldResponse) {
+            check(&[id, field], [target, Kind::FieldResponse], &small, &mut failures);
+        }
+    }
+    for id in of(target) {
+        check(&[id], [target; 2], &cases, &mut failures);
+    }
+    for id in of(Kind::FieldResponse) {
+        check(&[id], [target, Kind::FieldResponse], &cases, &mut failures);
+    }
+    assert!(failures.is_empty(), "{} failures:\n{}", failures.len(), failures.join("\n"));
+}
+
 /// Issue #7: the stability analysis, which all of these SCFs run, took several times the memory
 /// planned for the SCF.
 #[test]

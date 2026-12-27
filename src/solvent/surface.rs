@@ -434,8 +434,14 @@ fn minimal_residuals(apply: &dyn Fn(MatRef<f64>) -> Mat<f64>, residual: f64, b: 
 }
 
 /// The derivatives (atoms × directions) of Σ_k a_kᵀ S b_k + z_kᵀ G w_k with fixed vectors, the columns of `a`, `b`, `z` and
-/// `w`: sums over `group` columns at a time. The matrices are made on the way.
-pub fn derivatives(c: &Cavity, [a, b]: [&Mat<f64>; 2], [z, w]: [&Mat<f64>; 2], group: usize) -> Vec<Vec<[f64; 3]>> {
+/// `w`: column k counts in sum number `of`[k] of `sums`. The matrices are made on the way.
+pub fn derivatives(
+    c: &Cavity,
+    [a, b]: [&Mat<f64>; 2],
+    [z, w]: [&Mat<f64>; 2],
+    of: &[usize],
+    sums: usize,
+) -> Vec<Vec<[f64; 3]>> {
     let (n, vectors, atoms) = (c.len(), a.ncols(), c.centers.len());
     let groups = Groups::of(c);
     /// a, b, z and w times the area, of a group of points.
@@ -448,7 +454,7 @@ pub fn derivatives(c: &Cavity, [a, b]: [&Mat<f64>; 2], [z, w]: [&Mat<f64>; 2], g
             [of(&|j| a[(j, k)]), of(&|j| b[(j, k)]), of(&|j| z[(j, k)]), of(&|j| c.area(j) * w[(j, k)])]
         })
         .collect();
-    let zero = || vec![vec![[0.0; 3]; atoms]; vectors.div_ceil(group)];
+    let zero = || vec![vec![[0.0; 3]; atoms]; sums];
     crate::par::accumulate(
         n.div_ceil(TASK),
         zero,
@@ -494,7 +500,7 @@ pub fn derivatives(c: &Cavity, [a, b]: [&Mat<f64>; 2], [z, w]: [&Mat<f64>; 2], g
                 let outside = c.outside_derivatives(i);
                 for (k, (force, [turn, area])) in sums.iter().enumerate() {
                     let sum = |v: &V<f64>| v.0.iter().sum::<f64>();
-                    let out = &mut out[k / group];
+                    let out = &mut out[of[k]];
                     for axis in 0..3 {
                         out[c.atoms[i]][axis] += sum(&force[axis]) + sum(turn) * c.normals[i][axis];
                     }

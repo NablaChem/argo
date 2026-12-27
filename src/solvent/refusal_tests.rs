@@ -60,7 +60,7 @@ fn edges_that_do_not_know_solvents_refuse_them() {
     println!("{refusing} edges refuse solvents");
 }
 
-/// An energy, its gradient, the orbitals, all that is made of the density alone and static polarizabilities are there in
+/// An energy, its gradient, the orbitals, all that is made of the density alone, static polarizabilities and Raman spectra are there in
 /// a solvent.
 #[test]
 fn properties_are_available_in_solvents() {
@@ -80,6 +80,8 @@ fn properties_are_available_in_solvents() {
         SolvationFreeEnergy,
         Polarizability,
         Hyperpolarizability,
+        PolarizabilityDerivatives,
+        RamanSpectrum,
         Hessian,
         Frequencies,
         InfraredSpectrum,

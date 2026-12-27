@@ -422,20 +422,20 @@ impl FieldShape {
         (8.0 * n as f64 * (12.0 * self.points as f64 + functions)) as u64
     }
 
-    /// Seconds of [`ReactionField::derivatives`] of `forms` in the potentials of `sources`, with the static dielectric
-    /// constant or, but for its factors, the optical one.
-    pub fn derivatives(&self, sources: usize, forms: usize, cores: usize) -> f64 {
-        let columns = (sources * forms) as f64;
-        let points = self.squared() * (SECONDS_PER_SLOPE[0] + columns * SECONDS_PER_SLOPE[1]);
+    /// Seconds of [`ReactionField::derivatives`] of forms in the potentials of `sources`, with the static dielectric
+    /// constant or, but for its factors, the optical one. `columns`: how many sources every form has, summed over the
+    /// forms.
+    pub fn derivatives(&self, sources: usize, columns: usize, cores: usize) -> f64 {
+        let points = self.squared() * (SECONDS_PER_SLOPE[0] + columns as f64 * SECONDS_PER_SLOPE[1]);
         let direct = FieldShape { kept: false, ..*self };
-        let functions = SITE_SLOPES * direct.contraction(sources, cores)
-            + CENTER_SLOPES * direct.contraction(sources * forms, cores);
+        let functions =
+            SITE_SLOPES * direct.contraction(sources, cores) + CENTER_SLOPES * direct.contraction(columns, cores);
         self.contraction(sources, cores) + self.charges(sources, cores) + wall_time(points, cores, COMPUTES) + functions
     }
 
     /// Bytes [`ReactionField::derivatives`] needs beyond what the field keeps.
-    pub fn derivative_bytes(&self, sources: usize, forms: usize) -> u64 {
-        let columns = (sources * forms) as f64;
+    pub fn derivative_bytes(&self, sources: usize, columns: usize) -> u64 {
+        let columns = columns as f64;
         // Potentials and all of `Solved`, with copies, for every source and column; densities, and potentials at Hermite
         // functions of one order more, twice.
         let points = self.points as f64 * (12.0 * sources as f64 + 12.0 * columns);

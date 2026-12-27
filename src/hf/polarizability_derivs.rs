@@ -14,6 +14,10 @@
 //! As for the gradients: `hf.dpol.exact`, `hf.dpol.df`, and for energies on grids `hf.dpol.snk` and
 //! `hf.dpol.snk.potential`, which differ in the exchange: the derivative of the grid's energy, or a formula of the exact
 //! integrals on the grid, with far less work.
+//!
+//! A solvent (`src/solvent`) adds ½ V[D]ᵀ Q V[D] to the energy, V the potential of nuclei and electrons, and so
+//! V[D]ᵀ Q V[D^ij] + V[D^i]ᵀ Q V[D^j] differentiated at fixed densities, the electrons alone in the changes. It follows
+//! the field as in the polarizability, at the static dielectric constant.
 
 use faer::{Mat, Scale};
 
@@ -29,6 +33,9 @@ use crate::integrals::{Basis, SECONDS_PER_FLOP, SECONDS_PER_WORK2, SECONDS_PER_W
 use crate::papers::{Paper, used};
 use crate::planner::{Edge, Eri, EriLayout, Estimate, FieldExtent, Kind, Model, PlanCtx, RunCtx, Shape, Value};
 use crate::prop::{Property, charge_centre};
+use crate::solvent::Speed;
+use crate::solvent::field::FieldShape;
+use crate::solvent::gradient::{Form, Source};
 
 /// What all routes contract the derivatives of the integrals with.
 struct Densities<'a> {
@@ -73,6 +80,21 @@ impl<'a> Densities<'a> {
         Densities { second, orbitals, channels, total, weight }
     }
 
+    /// What the solvent of the solution adds to the two-electron part, for each of [`PAIRS`]. Made before the other parts, so
+    /// that its work space is not needed next to theirs.
+    fn of_solvent(&self, r: &ScfResult, ctx: &mut RunCtx) -> Vec<Vec<f64>> {
+        let Some(s) = &r.solvent else { return vec![Vec::new(); PAIRS.len()] };
+        let start = std::time::Instant::now();
+        let source = |(o, d)| Source { nuclei: f64::from(u8::from(o == 0)), density: Some(d) };
+        let sources: Vec<Source> = self.total.iter().enumerate().map(source).collect();
+        let of_pair = |(p, &(i, j)): (usize, &(usize, usize))| [(0, 4 + p, 1.0), (1 + i, 1 + j, 1.0)];
+        let forms: Vec<_> = PAIRS.iter().enumerate().map(of_pair).collect();
+        let forms: Vec<Form> = forms.iter().map(|f| &f[..]).collect();
+        let derivatives = s.field.derivatives(&sources, &forms, Speed::Static);
+        ctx.progress(&format!("  solvent {:.2} s", start.elapsed().as_secs_f64()));
+        derivatives.iter().map(|d| d.concat()).collect()
+    }
+
     /// The derivatives from their two-electron part `two` and, for grids, what is added to the energy-weighted
     /// densities.
     fn derivatives(&self, mol: &Molecule, basis: &Basis, two: &[Vec<f64>], added: &[Mat<f64>], model: Model) -> Value {
@@ -96,6 +118,10 @@ impl<'a> Densities<'a> {
     }
 }
 
+fn add(two: &mut [Vec<f64>], more: &[Vec<f64>]) {
+    two.iter_mut().zip(more).for_each(|(two, more)| crate::par::add_into(two, more));
+}
+
 /// Functions, occupied orbitals and channels of a response to second order.
 fn sizes(response: &Shape) -> Option<(usize, usize, usize)> {
     match *response {
@@ -106,10 +132,29 @@ fn sizes(response: &Shape) -> Option<(usize, usize, usize)> {
     }
 }
 
+/// Bytes of the orbitals and densities.
+fn density_bytes(n: usize, nocc: usize, channels: usize) -> u64 {
+    (((channels + 1) * ORDERS * n * n + channels * ORDERS * n * nocc) * 8) as u64
+}
+
 /// Bytes all routes need: the one-electron derivatives, and the orbitals and densities.
 fn common_bytes(natm: usize, n: usize, nocc: usize, channels: usize) -> u64 {
-    let densities = (channels + 1) * ORDERS * n * n + channels * ORDERS * n * nocc;
-    one_electron_bytes(natm, n) + (densities * 8) as u64
+    one_electron_bytes(natm, n) + density_bytes(n, nocc, channels)
+}
+
+/// The sources of the solvent's forms, and how many of them all forms have: D, D^ij, D^i and D^j.
+const IN_FORMS: [usize; 2] = [ORDERS, 3 * 3 + 3 * 4];
+
+/// The estimate of a route with what the solvent adds: its time, and its memory next to that of the densities, where that
+/// is more than the route needs after it.
+fn with_solvent(own: Estimate, field: Option<&FieldShape>, densities: u64, cores: usize) -> Estimate {
+    let Some(f) = field else { return own };
+    let [sources, columns] = IN_FORMS;
+    Estimate {
+        time_s: own.time_s + f.derivatives(sources, columns, cores),
+        memory_bytes: own.memory_bytes.max(densities + f.derivative_bytes(sources, columns)),
+        ..own
+    }
 }
 
 /// Time of the products that make the densities and of the traces with the one-electron derivatives.
@@ -139,6 +184,11 @@ impl Edge for Exact {
         &[Kind::Molecule, Kind::Basis, Kind::Scf, Kind::FieldResponse]
     }
 
+    fn inputs_in_solvent(&self) -> Option<&'static [Kind]> {
+        // (The solution has the solvent.)
+        Some(self.inputs())
+    }
+
     fn output(&self) -> Kind {
         Kind::PolarizabilityDerivatives
     }
@@ -147,7 +197,7 @@ impl Edge for Exact {
         let [
             Shape::Molecule { natm, .. },
             Shape::Basis { lmax, screened_pair_work: w, .. },
-            Shape::Scf { model: Model::Exact, .. },
+            Shape::Scf { model: Model::Exact, field, .. },
             response,
         ] = inputs
         else {
@@ -161,7 +211,9 @@ impl Edge for Exact {
         let (cores, memory_bytes) = cores_within(ctx, |c| fixed + work_bytes(*lmax, 1, c));
         let time_s =
             common_time(*natm, n, nocc, channels, cores) + crate::par::wall_time(serial, cores, grad::EFFICIENCY);
-        Some((Estimate { time_s, memory_bytes, disk_bytes: 0 }, shape(*natm, Model::Exact)))
+        let own = Estimate { time_s, memory_bytes, disk_bytes: 0 };
+        let densities = density_bytes(n, nocc, channels);
+        Some((with_solvent(own, field.as_ref(), densities, cores), shape(*natm, Model::Exact)))
     }
 
     fn run(&self, inputs: &[&Value], ctx: &mut RunCtx) -> Result<Value, String> {
@@ -169,8 +221,10 @@ impl Edge for Exact {
         let (mol, basis) = (mol.molecule(), basis.basis());
         let start = std::time::Instant::now();
         let d = Densities::of(r, response);
+        let solvent = d.of_solvent(r, ctx);
         let threshold = DERIV_SCREEN * ctx.accuracy().integral_threshold();
-        let two = eri_gradient_in_field(basis, &d.total, &d.channels, d.weight, mol.natm(), threshold);
+        let mut two = eri_gradient_in_field(basis, &d.total, &d.channels, d.weight, mol.natm(), threshold);
+        add(&mut two, &solvent);
         ctx.progress(&format!("  derivative integrals {:.2} s", start.elapsed().as_secs_f64()));
         Ok(d.derivatives(mol, basis, &two, &[], Model::Exact))
     }
@@ -191,6 +245,11 @@ impl Edge for Fitted {
         &[Kind::Molecule, Kind::Basis, Kind::AuxBasis, Kind::Scf, Kind::FieldResponse]
     }
 
+    fn inputs_in_solvent(&self) -> Option<&'static [Kind]> {
+        // (The solution has the solvent.)
+        Some(self.inputs())
+    }
+
     fn output(&self) -> Kind {
         Kind::PolarizabilityDerivatives
     }
@@ -200,7 +259,7 @@ impl Edge for Fitted {
             Shape::Molecule { natm, .. },
             Shape::Basis { screened_pair_work: w, .. },
             Shape::Basis { nbf: naux, work: aux_work, .. },
-            Shape::Scf { model: Model::Fitted, .. },
+            Shape::Scf { model: Model::Fitted, field, .. },
             response,
         ] = inputs
         else {
@@ -221,7 +280,9 @@ impl Edge for Fitted {
         let (cores, memory_bytes) = cores_within(ctx, |c| fixed + (c * (9 * 7 + 6) * n * n * 8) as u64);
         let time_s = common_time(*natm, n, nocc, channels, cores)
             + crate::par::wall_time(serial, cores, grad::EFFICIENCY_FITTED);
-        Some((Estimate { time_s, memory_bytes, disk_bytes: 0 }, shape(*natm, Model::Fitted)))
+        let own = Estimate { time_s, memory_bytes, disk_bytes: 0 };
+        let densities = density_bytes(n, nocc, channels);
+        Some((with_solvent(own, field.as_ref(), densities, cores), shape(*natm, Model::Fitted)))
     }
 
     fn run(&self, inputs: &[&Value], ctx: &mut RunCtx) -> Result<Value, String> {
@@ -229,10 +290,12 @@ impl Edge for Fitted {
         let (mol, basis, aux) = (mol.molecule(), basis.basis(), aux.basis());
         let start = std::time::Instant::now();
         let d = Densities::of(r, response);
+        let solvent = d.of_solvent(r, ctx);
         let threshold = ctx.accuracy().integral_threshold();
         let fit = Fitting::new(basis, aux, threshold);
         let f = fit.fitted_in_field(&d.orbitals, d.weight);
-        let two = fit.gradient_in_field(&f, &d.orbitals, &d.total, mol.natm(), DERIV_SCREEN * threshold);
+        let mut two = fit.gradient_in_field(&f, &d.orbitals, &d.total, mol.natm(), DERIV_SCREEN * threshold);
+        add(&mut two, &solvent);
         ctx.progress(&format!("  derivative integrals {:.2} s", start.elapsed().as_secs_f64()));
         Ok(d.derivatives(mol, basis, &two, &[], Model::Fitted))
     }
@@ -286,6 +349,11 @@ impl Edge for Seminumerical {
         &[Kind::Molecule, Kind::Basis, Kind::Scf, Kind::Eri, Kind::FieldResponse]
     }
 
+    fn inputs_in_solvent(&self) -> Option<&'static [Kind]> {
+        // (The solution has the solvent.)
+        Some(self.inputs())
+    }
+
     fn output(&self) -> Kind {
         Kind::PolarizabilityDerivatives
     }
@@ -294,7 +362,7 @@ impl Edge for Seminumerical {
         let [
             molecule @ Shape::Molecule { natm, .. },
             basis @ Shape::Basis { screened_pair_work: w, .. },
-            Shape::Scf { model: Model::Seminumerical, .. },
+            Shape::Scf { model: Model::Seminumerical, field, .. },
             Shape::Eri(e),
             response,
         ] = inputs
@@ -334,7 +402,9 @@ impl Edge for Seminumerical {
         let time_s = common_time(*natm, n, nocc, channels, cores)
             + crate::par::wall_time(j, cores, grad::EFFICIENCY_FITTED)
             + crate::par::wall_time(k, cores, grad::EFFICIENCY_GRID);
-        Some((Estimate { time_s, memory_bytes, disk_bytes: 0 }, shape(*natm, Model::Seminumerical)))
+        let own = Estimate { time_s, memory_bytes, disk_bytes: 0 };
+        let densities = density_bytes(n, nocc, channels);
+        Some((with_solvent(own, field.as_ref(), densities, cores), shape(*natm, Model::Seminumerical)))
     }
 
     fn run(&self, inputs: &[&Value], ctx: &mut RunCtx) -> Result<Value, String> {
@@ -345,9 +415,11 @@ impl Edge for Seminumerical {
         let natm = mol.natm();
         let start = std::time::Instant::now();
         let d = Densities::of(r, response);
+        let solvent = d.of_solvent(r, ctx);
         let c = super::jk_snk::fit_densities(t, &d.total.iter().collect::<Vec<_>>());
         let threshold = DERIV_SCREEN * ctx.accuracy().integral_threshold();
         let mut two = t.df.coulomb_gradient_in_field(&c, &d.total, natm, threshold);
+        add(&mut two, &solvent);
         ctx.progress(&format!("  Coulomb derivatives {:.2} s", start.elapsed().as_secs_f64()));
         let start = std::time::Instant::now();
         let threshold = super::jk_snk::threshold(ctx.accuracy());
@@ -356,7 +428,7 @@ impl Edge for Seminumerical {
             let grid = of_energies.as_ref().unwrap_or(t.k.grid(false));
             let ks =
                 super::snk_field::gradient_in_field(&t.k, grid, &d.orbitals, &d.channels, d.weight, natm, threshold);
-            two.iter_mut().zip(&ks).for_each(|(two, k)| crate::par::add_into(two, k));
+            add(&mut two, &ks);
             ctx.progress(&format!("  exchange derivatives {:.2} s", start.elapsed().as_secs_f64()));
             return Ok(d.derivatives(mol, basis, &two, &[], Model::Seminumerical));
         }
@@ -386,9 +458,8 @@ mod tests {
         Route { force, memory: 4 << 30, fitting: true, ..Route::at(accuracy) }
     }
 
-    /// ∂α/∂x of `request` by differences of polarizabilities.
-    fn differences(request: &Request, route: Route) -> Mat<f64> {
-        const STEP: f64 = 5e-3;
+    /// ∂α/∂x of `request` by differences of polarizabilities, by steps of `step`.
+    fn differences(request: &Request, route: Route, step: f64) -> Mat<f64> {
         let at = |x: usize, step: f64| {
             let mut request = request.clone();
             request.molecule.coords_bohr[x / 3][x % 3] += step;
@@ -398,53 +469,60 @@ mod tests {
             }
         };
         let of = |x: usize| {
-            let (a, b) = (at(x, STEP), at(x, -STEP));
-            PAIRS.map(|(i, j)| (a[i][j] - b[i][j]) / (2.0 * STEP))
+            let (a, b) = (at(x, step), at(x, -step));
+            PAIRS.map(|(i, j)| (a[i][j] - b[i][j]) / (2.0 * step))
         };
         let rows: Vec<[f64; 6]> = (0..3 * request.molecule.natm()).map(of).collect();
         Mat::from_fn(rows.len(), 6, |x, p| rows[x][p])
     }
 
-    /// Every route to the derivatives with every route to the response and every J/K build it can use, for every
-    /// reference, against differences of the polarizabilities of its own energy model; moving the whole molecule
-    /// changes nothing.
-    #[test]
-    #[cfg_attr(not(feature = "slow-tests"), ignore = "slow")]
-    fn every_route_gives_the_differences_of_polarizabilities() {
+    fn derivatives(request: &Request, route: Route) -> Option<(Mat<f64>, Model)> {
+        match route.solve(request, Kind::PolarizabilityDerivatives)?.unwrap().value {
+            Value::Property(Property::PolarizabilityDerivatives(got), model) => Some((got, model)),
+            _ => panic!("another property"),
+        }
+    }
+
+    const MODELS: [(Model, &str, Accuracy); 3] = [
+        (Model::Exact, "hf.jk.direct", Accuracy::Spectroscopic),
+        (Model::Fitted, "hf.jk.df", Accuracy::Chemical),
+        (Model::Seminumerical, "hf.jk.snk", Accuracy::Chemical),
+    ];
+
+    /// The largest sum over the atoms: what moving the whole molecule changes.
+    fn moved_as_a_whole(d: &Mat<f64>) -> f64 {
+        let sum = |p: usize, k: usize| (0..d.nrows() / 3).map(|a| d[(3 * a + k, p)]).sum::<f64>().abs();
+        (0..18).map(|x| sum(x / 3, x % 3)).fold(0.0, f64::max)
+    }
+
+    /// Every route to the derivatives with every route to the response and every J/K build of `jks` it can use, against
+    /// differences of the polarizabilities of its own energy model; moving the whole molecule changes nothing. With all
+    /// builds, every route has to apply to the cases.
+    fn routes_give_the_differences(
+        cases: &[(String, Request)],
+        jks: &[&str],
+        models: &[(Model, &str, Accuracy)],
+        step: f64,
+    ) {
         let edges = crate::edges();
         let of = |kind: Kind| edges.iter().filter(move |e| e.output() == kind).map(|e| e.id());
         let mut failures = Vec::new();
-        let mut applied = std::collections::BTreeSet::new();
-        for (method, state) in [("rhf", "0 1"), ("uhf", "1 2"), ("rohf", "1 2")] {
-            let request = crate::input::request_of(&format!("{method}/6-31g"), state, WATER);
-            for (model, jk, accuracy) in [
-                (Model::Exact, "hf.jk.direct", Accuracy::Spectroscopic),
-                (Model::Fitted, "hf.jk.df", Accuracy::Chemical),
-                (Model::Seminumerical, "hf.jk.snk", Accuracy::Chemical),
-            ] {
-                let want = differences(&request, with(&[jk], accuracy));
+        for (name, request) in cases {
+            let mut applied = std::collections::BTreeSet::new();
+            for &(model, jk, accuracy) in models {
+                let want = differences(request, with(&[jk], accuracy), step);
                 let largest = max_abs(&want);
                 for route in of(Kind::PolarizabilityDerivatives) {
                     for response in of(Kind::FieldResponse) {
-                        for jk in of(Kind::Jk) {
+                        for jk in jks {
                             let force = [route, response, jk];
-                            let Some(solution) =
-                                with(&force, accuracy).solve(&request, Kind::PolarizabilityDerivatives)
-                            else {
-                                continue;
-                            };
-                            let Value::Property(Property::PolarizabilityDerivatives(got), made) =
-                                solution.unwrap().value
-                            else {
-                                panic!("another property")
-                            };
+                            let Some((got, made)) = derivatives(request, with(&force, accuracy)) else { continue };
                             if made != model {
                                 continue;
                             }
                             applied.extend(force);
                             let worst = max_abs(&(&got - &want));
-                            let moved = |p: usize, k: usize| (0..3).map(|a| got[(3 * a + k, p)]).sum::<f64>().abs();
-                            let rigid = (0..18).map(|x| moved(x / 3, x % 3)).fold(0.0, f64::max);
+                            let rigid = moved_as_a_whole(&got);
                             // (The differences' own errors: of the step, and what the solutions leave.)
                             let tolerance = match model {
                                 Model::Exact => 2e-4,
@@ -452,7 +530,7 @@ mod tests {
                                 Model::Seminumerical => 2e-2,
                             };
                             let line = format!(
-                                "{force:?} {method} {accuracy:?}: {worst:.1e} of {largest:.1} (tolerance \
+                                "{force:?} {name} {accuracy:?}: {worst:.1e} of {largest:.1} (tolerance \
                                  {tolerance:.0e}), moved as a whole {rigid:.1e}"
                             );
                             println!("RESULT {line}");
@@ -463,10 +541,122 @@ mod tests {
                     }
                 }
             }
-        }
-        for kind in [Kind::PolarizabilityDerivatives, Kind::FieldResponse] {
-            failures.extend(of(kind).filter(|r| !applied.contains(r)).map(|r| format!("{r}: never applies")));
+            assert!(!applied.is_empty(), "{name}: no route applies");
+            for kind in [Kind::PolarizabilityDerivatives, Kind::FieldResponse] {
+                let missing = of(kind).filter(|r| models.len() == MODELS.len() && !applied.contains(r));
+                failures.extend(missing.map(|r| format!("{r}: does not apply to {name}")));
+            }
         }
         assert!(failures.is_empty(), "{} failures:\n{}", failures.len(), failures.join("\n"));
+    }
+
+    fn all_jks() -> Vec<&'static str> {
+        crate::edges().iter().filter(|e| e.output() == Kind::Jk).map(|e| e.id()).collect()
+    }
+
+    /// For every reference.
+    #[test]
+    #[cfg_attr(not(feature = "slow-tests"), ignore = "slow")]
+    fn every_route_gives_the_differences_of_polarizabilities() {
+        let of = |(method, state): (&str, &str)| {
+            (method.to_string(), crate::input::request_of(&format!("{method}/6-31g"), state, WATER))
+        };
+        let cases = [("rhf", "0 1"), ("uhf", "1 2"), ("rohf", "1 2")].map(of);
+        routes_give_the_differences(&cases, &all_jks(), &MODELS, 5e-3);
+    }
+
+    /// Molecules and ions of every reference in polar and nonpolar solvents.
+    fn in_solvents() -> Vec<(String, Request)> {
+        const HYDROXIDE: &str = "O 0 0 0\nH 0.3 0.6 0.68\n";
+        const AMIDOGEN: &str = "N 0 0.03 0.14\nH 0 0.80 -0.49\nH 0.1 -0.80 -0.47\n";
+        let cases = [
+            ("rhf", "0 1", "water", WATER),
+            ("rhf", "-1 1", "n-hexane", HYDROXIDE),
+            ("uhf", "1 2", "water", WATER),
+            ("rohf", "1 2", "toluene", WATER),
+            ("rohf", "0 2", "water", AMIDOGEN),
+        ];
+        let of = |(method, state, solvent, atoms): (&str, &str, &str, &str)| {
+            let request = crate::input::request_of(&format!("{method}/6-31g"), state, atoms);
+            let request = Request { solvent: crate::solvent::named(solvent), ..request };
+            (format!("{method} {state} in {solvent}"), request)
+        };
+        cases.map(of).into()
+    }
+
+    /// (Small steps, as the points of the surface come and go: see `src/solvent/intent.md`.)
+    const IN_SOLVENT: f64 = 1e-3;
+
+    #[test]
+    fn derivatives_are_differences_in_a_solvent() {
+        routes_give_the_differences(&in_solvents()[1..2], &["hf.jk.direct"], &MODELS[..1], IN_SOLVENT);
+    }
+
+    #[test]
+    #[cfg_attr(not(feature = "slow-tests"), ignore = "slow")]
+    fn every_route_gives_the_differences_of_polarizabilities_in_a_solvent() {
+        routes_give_the_differences(&in_solvents(), &all_jks(), &MODELS, IN_SOLVENT);
+    }
+
+    /// Whatever makes the reaction field, on every route.
+    #[test]
+    #[cfg_attr(not(feature = "slow-tests"), ignore = "slow")]
+    fn derivatives_agree_for_every_reaction_field() {
+        let edges = crate::edges();
+        let of = |kind: Kind| edges.iter().filter(move |e| e.output() == kind).map(|e| e.id());
+        let (name, request) = &in_solvents()[2];
+        for accuracy in [Accuracy::Spectroscopic, Accuracy::Chemical, Accuracy::Screening] {
+            let allowed = match accuracy {
+                Accuracy::Spectroscopic => 1e-5,
+                Accuracy::Chemical => 2e-4,
+                Accuracy::Screening => 5e-3,
+            };
+            for route in of(Kind::PolarizabilityDerivatives) {
+                let of = |field| derivatives(request, with(&[route, field], accuracy)).map(|d| d.0);
+                let found: Vec<_> = of_fields(&edges).into_iter().map(|f| (f, of(f))).collect();
+                let Some(first) = found[0].1.as_ref() else {
+                    assert!(found.iter().all(|f| f.1.is_none()) && accuracy == Accuracy::Spectroscopic, "{route}");
+                    continue;
+                };
+                for (field, d) in &found {
+                    let off = max_abs(&(d.as_ref().unwrap_or_else(|| panic!("{route} {field}: no plan")) - first));
+                    println!("RESULT {name} {accuracy:?} {route} {field}: {off:.1e}");
+                    assert!(off < allowed, "{accuracy:?} {route} {field}: {off:e}");
+                }
+            }
+        }
+    }
+
+    fn of_fields(edges: &[Box<dyn Edge>]) -> Vec<&'static str> {
+        edges.iter().filter(|e| e.output() == Kind::ReactionField).map(|e| e.id()).collect()
+    }
+
+    /// The estimate of every route has the solvent's part, in time and memory.
+    #[test]
+    fn estimates_count_the_solvent() {
+        let text =
+            include_str!("../../tests/perf/acenes/naphthalene-cc-pvtz-energy/argo.toml").replace("cc-pvtz", "6-31g");
+        let gas = Request { solvent: None, ..crate::input::parse(&text).unwrap() };
+        let water = Request { solvent: crate::solvent::named("water"), ..gas.clone() };
+        let edges = crate::edges();
+        for edge in edges.iter().filter(|e| e.output() == Kind::PolarizabilityDerivatives) {
+            let step = |request: &Request| {
+                let steering = crate::planner::Steering { force: vec![edge.id().into()], ..Default::default() };
+                let planner =
+                    crate::planner::Planner::new(&edges, Accuracy::Chemical, 8 << 30, &steering).unwrap().with_cores(1);
+                let shapes: Vec<_> = request.given().unwrap().iter().map(|(k, v)| (*k, v.shape())).collect();
+                let plan = planner.solve(&shapes, &[Kind::PolarizabilityDerivatives]).unwrap();
+                let field =
+                    plan.steps.iter().find_map(|s| if let Shape::Scf { field, .. } = &s.shape { *field } else { None });
+                (plan.steps.last().unwrap().estimate, field)
+            };
+            let ((gas, _), (wet, field)) = (step(&gas), step(&water));
+            let field = field.expect("a field");
+            // Ten densities, of which every pair of directions has three or four.
+            let own = field.derivatives(10, 21, 1);
+            println!("RESULT {}: {:.2} s, {own:.2} s more in water", edge.id(), gas.time_s);
+            assert!(((wet.time_s - gas.time_s) / own - 1.0).abs() < 0.05, "{}: {} {own}", edge.id(), wet.time_s);
+            assert!(wet.memory_bytes >= gas.memory_bytes.max(field.derivative_bytes(10, 21)), "{}", edge.id());
+        }
     }
 }
