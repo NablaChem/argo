@@ -14,6 +14,7 @@ plain `#[ignore]` are measurements, run by hand only.
 - `perf.rs`, `perf/`: end-to-end performance cases; run with `make perf` (see below).
 - `geoopt.rs`: Hartree-Fock geometry optimizations: a few small ones against optking (`make test-full`), and whole sets of molecules (`make test-geoopt`, hours: run it after changes of the optimizer, the SCF restarts or the gradients).
 - `geometry/`: the start geometries, their sources and the numbers recorded for them (see its `README.md`); also used by the tests of `src/opt`.
+- `solvated.rs`: everything argo calculates, for a small molecule in water, from the input file to the result files: every property on its own, and with every reference at every accuracy; optimizations and excited states. The properties come from the program's own list, so a new one is tested here without further work, and fails if it does not know the solvent.
 - `external.rs`, `external/<source>/<case>/`: Hartree-Fock (RHF, UHF, ROHF) numbers copied literally from the test suites of Psi4 and PySCF (`argo.toml`, `expected.json`; each source directory has its `LICENSE` and a `README.md` naming the origin). Run by `make test`, four slow ones by `make test-full`. Only converged, exact-integral references are kept (see `missing.md` for what was left out and why).
 - `<module>/<case>/`: reference values from other codes for the tests of `src/<module>`.
 

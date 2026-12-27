@@ -150,3 +150,45 @@ fn plans_in_solvents_are_drawn() {
     let (dot, plan) = crate::planner::graph::estimated(&planner, &shapes, &[Kind::SolvationFreeEnergy]);
     assert!(plan.is_ok() && dot.contains("inner sub-problem of solvent.free_energy"), "{dot}");
 }
+
+/// What follows from a Hessian alone does not know of solvents: with the same energy and second derivatives,
+/// frequencies and thermochemistry are the same to the last digit, whatever the molecule is in.
+#[test]
+fn what_is_made_of_a_hessian_does_not_know_the_solvent() {
+    let steering = Steering::default();
+    let edges = crate::edges();
+    let planner = Planner::new(&edges, Accuracy::Chemical, 8 << 30, &steering).unwrap();
+    let (gas, wet) = (request("rhf", ""), request("rhf", "water"));
+    let solve = |given: Vec<(Kind, Value)>, targets: &[Kind]| {
+        let shapes: Vec<_> = given.iter().map(|(k, v)| (*k, v.shape())).collect();
+        let plan = planner.solve(&shapes, targets).unwrap();
+        let steps = plan.ids();
+        (planner.execute(&plan, given).unwrap(), steps)
+    };
+    let copy = |v: &Value| match v {
+        Value::Scf(r) => Value::Scf(r.clone()),
+        Value::Gradient { energy, gradient, model } => {
+            Value::Gradient { energy: *energy, gradient: gradient.clone(), model: *model }
+        }
+        Value::Hessian { energy, hessian, dipole, model } => {
+            Value::Hessian { energy: *energy, hessian: hessian.clone(), dipole: dipole.clone(), model: *model }
+        }
+        _ => unreachable!(),
+    };
+    for source in [&gas, &wet] {
+        let (made, _) = solve(source.given().unwrap(), &[Kind::Scf, Kind::Gradient, Kind::Hessian]);
+        let results = [&gas, &wet].map(|around| {
+            // (Conditions of the gas phase: the standard state is a choice of the input.)
+            let mut given = Request { conditions: gas.conditions, ..around.clone() }.given().unwrap();
+            given.extend(made.iter().map(|(kind, v)| (*kind, copy(v))));
+            let (found, steps) = solve(given, &[Kind::Frequencies, Kind::Thermochemistry]);
+            assert_eq!(steps, ["prop.frequencies", "prop.thermochemistry"]);
+            let shown = |(_, v): &(Kind, Value)| match v {
+                Value::Property(p, _) => format!("{p:?}"),
+                _ => unreachable!(),
+            };
+            found.iter().map(shown).collect::<Vec<String>>()
+        });
+        assert_eq!(results[0], results[1]);
+    }
+}
