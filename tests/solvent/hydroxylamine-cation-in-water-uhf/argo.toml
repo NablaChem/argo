@@ -6,6 +6,7 @@ accuracy = "spectroscopic"
 solvent = "water"
 
 [properties]
+forces = true
 orbital_energies = true
 dipole = true
 quadrupole = true

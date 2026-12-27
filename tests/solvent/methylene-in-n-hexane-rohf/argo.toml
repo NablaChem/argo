@@ -5,6 +5,9 @@ accuracy = "spectroscopic"
 [environment]
 solvent = "n-hexane"
 
+[properties]
+forces = true
+
 [molecule]
 charge = 0
 multiplicity = 3

@@ -71,7 +71,8 @@ fn one_electron_properties_match_pyscf() {
                         check(format!("lumo_{spin}"), e[n]);
                     }
                 }
-                Value::Scf(_) => {}
+                // (Gradients: see below.)
+                Value::Scf(_) | Value::Gradient { .. } => {}
                 Value::Property(p, _) => {
                     for (name, v) in crate::prop::tests::numbers(kind, &p) {
                         v.iter().enumerate().for_each(|(i, v)| check(format!("{name}_{i}"), *v));
@@ -334,5 +335,132 @@ fn the_solvation_free_energy_is_that_to_the_gas_phase() {
         };
         println!("RESULT {method} {state}: {:.8} {energy:.8}", s.free_energy);
         assert!((s.free_energy - energy).abs() < 2e-9 && (s.gas - gas.energy).abs() < 2e-9, "{method}: {energy}");
+    }
+}
+
+/// Energy and gradient (hartree/bohr) by a route, of the model it is for.
+fn slopes(request: &Request, accuracy: Accuracy, force: &[&str]) -> Option<(f64, Vec<f64>)> {
+    let route = Route { force, fitting: true, memory: 4 << 30, ..Route::at(accuracy) };
+    let found = route.solve(request, Kind::Gradient)?.unwrap_or_else(|e| panic!("{force:?}: {e}"));
+    assert!(found.ids.iter().any(|i| i.starts_with("solvent.")), "{force:?}: {:?}", found.ids);
+    let Value::Gradient { energy, gradient, .. } = found.value else { unreachable!() };
+    Some((energy, gradient.concat()))
+}
+
+/// Every edge that makes a gradient of the ground state.
+fn gradient_routes() -> Vec<&'static str> {
+    let ids: Vec<_> = crate::edges().iter().filter(|e| e.output() == Kind::Gradient).map(|e| e.id()).collect();
+    assert!(ids.len() >= 4);
+    ids
+}
+
+fn sums(g: &[f64]) -> f64 {
+    (0..3).map(|k| g.iter().skip(k).step_by(3).sum::<f64>().abs()).fold(0.0, f64::max)
+}
+
+/// Gradients in a solvent against PySCF: neutral and charged, RHF, UHF and ROHF, polar and nonpolar solvents.
+#[test]
+fn gradients_match_pyscf() {
+    let mut wrong = Vec::new();
+    let mut compared = 0;
+    for case in crate::reference::load("solvent") {
+        let (_, g) = slopes(&case.request(), Accuracy::Spectroscopic, &[]).expect("a plan");
+        let of = |(x, g): (usize, &f64)| (g - case.value(&format!("gradient_{x}"), "pyscf")).abs();
+        let worst = g.iter().enumerate().map(of).fold(0.0, f64::max);
+        println!("RESULT {}: {worst:.1e}, sum {:.1e}", case.name, sums(&g));
+        if worst > crate::reference::tolerance("gradient", 0.0) || sums(&g) > 1e-8 {
+            wrong.push(format!("{}: {worst:e}", case.name));
+        }
+        compared += g.len();
+    }
+    assert!(wrong.is_empty() && compared > 100, "{wrong:#?}");
+}
+
+/// The gradient of every route is the slope of its own energy, for each reference, molecules and ions; and the forces add
+/// up to zero.
+#[test]
+#[cfg_attr(not(feature = "slow-tests"), ignore = "slow")]
+fn gradients_are_the_slopes_of_the_energy_on_every_route() {
+    let mut wrong = Vec::new();
+    crate::integrals::eri_grid::SINGLE_GRID.set(true);
+    for (method, state, solvent) in [
+        ("rhf/6-31g", "0 1", "water"),
+        ("rhf/6-31g", "0 1", "n-hexane"),
+        ("uhf/6-31g", "1 2", "water"),
+        ("rohf/6-31g", "1 2", "n-hexane"),
+    ] {
+        let request = wet(method, state, WATER, solvent);
+        for id in gradient_routes() {
+            let mut used = 0;
+            for accuracy in [Accuracy::Spectroscopic, Accuracy::Chemical] {
+                let grid = id.contains(".snk");
+                // (An SCF for its energy alone has a smaller grid: the energy is that of the gradient.)
+                let at = |x: usize, h: f64| {
+                    let mut r = request.clone();
+                    r.molecule.coords_bohr[x / 3][x % 3] += h;
+                    slopes(&r, accuracy, &[id]).map(|s| s.0).unwrap()
+                };
+                let Some((_, g)) = slopes(&request, accuracy, &[id]) else { continue };
+                used += 1;
+                let (h, allowed) = if grid { (2e-2, 3e-6) } else { (1e-2, 5e-7) };
+                let mut worst = 0.0f64;
+                for x in [1, 5, 6] {
+                    let expected = (8.0 * (at(x, h) - at(x, -h)) - at(x, 2.0 * h) + at(x, -2.0 * h)) / (12.0 * h);
+                    worst = worst.max((g[x] - expected).abs());
+                }
+                println!("RESULT {method} {solvent} {accuracy:?} {id}: {worst:.1e}, sum {:.1e}", sums(&g));
+                if worst > allowed || sums(&g) > 1e-7 {
+                    wrong.push(format!("{method} {solvent} {accuracy:?} {id}: {worst:e}, sum {:e}", sums(&g)));
+                }
+            }
+            assert!(used > 0, "{method}: no plan with {id}");
+        }
+    }
+    crate::integrals::eri_grid::SINGLE_GRID.set(false);
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// Whatever makes the reaction field, the gradient is the same at the accuracy of the level.
+#[test]
+fn gradients_agree_for_every_reaction_field() {
+    let request = wet("uhf/6-31g", "1 2", WATER, "water");
+    for (accuracy, allowed) in
+        [(Accuracy::Spectroscopic, 1e-8), (Accuracy::Chemical, 1e-6), (Accuracy::Screening, 1e-4)]
+    {
+        let mut first: Option<Vec<f64>> = None;
+        for edge in crate::edges().iter().filter(|e| e.output() == Kind::ReactionField) {
+            let (_, g) = slopes(&request, accuracy, &["hf.grad.exact", edge.id()]).expect("a plan");
+            let first = first.get_or_insert_with(|| g.clone());
+            let off = first.iter().zip(&g).fold(0.0f64, |m, (a, b)| m.max((a - b).abs()));
+            println!("RESULT {accuracy:?} {}: {off:.1e}", edge.id());
+            assert!(off < allowed, "{accuracy:?} {}: {off:e}", edge.id());
+        }
+    }
+}
+
+/// The estimate of every gradient route counts the solvent, in time and memory.
+#[test]
+fn estimates_of_gradients_count_the_solvent() {
+    let text = include_str!("../../tests/perf/acenes/naphthalene-cc-pvtz-energy/argo.toml").replace("cc-pvtz", "6-31g");
+    let gas = Request { solvent: None, ..crate::input::parse(&text).unwrap() };
+    let water = Request { solvent: crate::solvent::named("water"), ..gas.clone() };
+    let edges = crate::edges();
+    for id in gradient_routes() {
+        let step = |request: &Request| {
+            let steering = Steering { force: vec![id.into()], ..Default::default() };
+            let planner = Planner::new(&edges, Accuracy::Chemical, 8 << 30, &steering).unwrap().with_cores(1);
+            let shapes: Vec<_> = request.given().unwrap().iter().map(|(k, v)| (*k, v.shape())).collect();
+            let plan = planner.solve(&shapes, &[Kind::Gradient]).unwrap();
+            let field =
+                plan.steps.iter().find_map(|s| if let Shape::Scf { field, .. } = &s.shape { *field } else { None });
+            (plan.steps.into_iter().find(|s| s.kind == Kind::Gradient).unwrap().estimate, field)
+        };
+        let ((gas, none), (wet, field)) = (step(&gas), step(&water));
+        assert!(none.is_none());
+        let more = wet.time_s - gas.time_s;
+        let field = field.expect("a field");
+        println!("RESULT {id}: {:.2} s, {more:.2} s more in water", gas.time_s);
+        assert!((more / field.gradient(1) - 1.0).abs() < 1e-6, "{id}: {more}");
+        assert!(wet.memory_bytes >= gas.memory_bytes.max(field.gradient_bytes()), "{id}");
     }
 }

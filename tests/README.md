@@ -32,7 +32,7 @@ electric fields and over displaced atoms, for every reference; Psi4 adds analyti
 
 Module `solvent` holds the parts of the solvent's energy for the density of the gas phase, from PySCF's SMD: each of its
 terms on 302 points per atom for the static and the optical dielectric constant, and that of cavity, dispersion and
-structure (CDS) on 590.
+structure (CDS) on 590. Then the energy of the SCF in the solvent (590 points) with its gradient and properties.
 
 Modules `integrals` and `hf` (restricted energies) are compared with PySCF and Psi4; module `scf`
 with PySCF only. An `scf` case names its method (`hf`, `rhf`, `uhf`, `rohf`; the case name ends in

@@ -8,6 +8,8 @@
 //! | `hf.hess.df`     | Molecule, Basis, AuxBasis, Scf | Hessian  |
 //! | `hf.grad.snk`    | Molecule, Basis, Scf, Eri | Gradient |
 //!
+//! The gradients take a solvent into account, which the solution carries ([`of_solvent`]).
+//!
 //! The exact edges apply to the exact energy only, the fitted ones to the fitted energy only,
 //! `hf.grad.snk` to that of `hf.jk.snk` only (the
 //! planner pairs models, see [`crate::planner::Model`]). The gradients serve every reference: for
@@ -25,6 +27,7 @@ use super::{ScfResult, mo_ints, response};
 use crate::input::{Molecule, Reference};
 use crate::integrals::{Basis, one_deriv};
 use crate::planner::{Edge, Eri, EriLayout, Estimate, Kind, Model, PlanCtx, RunCtx, Shape, Value};
+use crate::solvent::field::FieldShape;
 
 /// Derivative contributions below this share of the integral threshold are skipped.
 pub(super) const DERIV_SCREEN: f64 = 1e-2;
@@ -75,22 +78,33 @@ impl Edge for GradExact {
         &[Kind::Molecule, Kind::Basis, Kind::Scf]
     }
 
+    fn inputs_in_solvent(&self) -> Option<&'static [Kind]> {
+        // (The solution has the solvent.)
+        Some(self.inputs())
+    }
+
     fn output(&self) -> Kind {
         Kind::Gradient
     }
 
     fn estimate(&self, inputs: &[&Shape], ctx: &mut PlanCtx) -> Option<(Estimate, Shape)> {
-        let [Shape::Molecule { natm, .. }, Shape::Basis { nbf, lmax, screened_pair_work: w, .. }, Shape::Scf { .. }] =
-            inputs
+        let [
+            Shape::Molecule { natm, .. },
+            Shape::Basis { nbf, lmax, screened_pair_work: w, .. },
+            Shape::Scf { field, .. },
+        ] = inputs
         else {
             return None;
         };
         let serial = FIRST_FACTOR * crate::integrals::SECONDS_PER_WORK2 * w * w / 2.0;
         // The one-electron derivatives are kept while the integrals are made.
-        let (cores, memory_bytes) = cores_within(ctx, |c| one_electron_bytes(*natm, *nbf) + work_bytes(*lmax, 1, c));
+        let bytes = |c| solvent_bytes(field.as_ref()).max(one_electron_bytes(*natm, *nbf) + work_bytes(*lmax, 1, c));
+        let (cores, memory_bytes) = cores_within(ctx, bytes);
         let cost = Estimate {
             disk_bytes: 0,
-            time_s: SECONDS_SETUP[0] + crate::par::wall_time(serial, cores, EFFICIENCY),
+            time_s: SECONDS_SETUP[0]
+                + crate::par::wall_time(serial, cores, EFFICIENCY)
+                + solvent_time(field.as_ref(), cores),
             memory_bytes,
         };
         Some((cost, Shape::Gradient { natm: *natm, model: Model::Exact }))
@@ -101,9 +115,11 @@ impl Edge for GradExact {
         let (mol, basis) = (mol.molecule(), basis.basis());
         let natm = mol.natm();
         let (d, w, spins) = all_densities(r);
+        let solvent = of_solvent(r, &d);
         let (s1, h1) = one_deriv::first(mol, basis);
         let spins = spins.as_ref().map(|[a, b]| [a, b]);
-        let two = eri_gradient(basis, &d, spins, natm, DERIV_SCREEN * ctx.accuracy().integral_threshold());
+        let mut two = eri_gradient(basis, &d, spins, natm, DERIV_SCREEN * ctx.accuracy().integral_threshold());
+        crate::par::add_into(&mut two, &solvent);
         let gradient = with_one_electron(mol, &d, &w, &s1, &h1, &two);
         Ok(Value::Gradient { energy: r.energy, gradient, model: Model::Exact })
     }
@@ -200,11 +216,13 @@ fn fitted_cost(inputs: &[&Shape], hessian: bool, ctx: &mut PlanCtx) -> Option<(E
         Shape::Molecule { natm, .. },
         Shape::Basis { nbf, screened_pair_work: w, .. },
         Shape::Basis { nbf: naux, work: aux_work, .. },
-        Shape::Scf { nmo, nocc, reference, .. },
+        Shape::Scf { nmo, nocc, reference, field, .. },
     ] = inputs
     else {
         return None;
     };
+    // (Hessians refuse solvents.)
+    let field = field.as_ref();
     if hessian && *reference != Reference::Restricted {
         return None;
     }
@@ -240,12 +258,17 @@ fn fitted_cost(inputs: &[&Shape], hessian: bool, ctx: &mut PlanCtx) -> Option<(E
         // integrals of an auxiliary shell as dense matrices (up to 9 functions) and its Γ.
         // The one-electron derivatives are kept meanwhile.
         let arrays = 8.0 * (2.0 * na * no * no + 2.0 * na * na);
-        cores_within(ctx, |c| arrays as u64 + one_electron_bytes(*natm, *nbf) + (c * 18 * nbf * nbf * 8) as u64)
+        cores_within(ctx, |c| {
+            let own = arrays as u64 + one_electron_bytes(*natm, *nbf) + (c * 18 * nbf * nbf * 8) as u64;
+            own.max(solvent_bytes(field))
+        })
     };
     Some((
         Estimate {
             disk_bytes: 0,
-            time_s: SECONDS_SETUP[hessian as usize] + crate::par::wall_time(serial, cores, EFFICIENCY_FITTED),
+            time_s: SECONDS_SETUP[hessian as usize]
+                + crate::par::wall_time(serial, cores, EFFICIENCY_FITTED)
+                + solvent_time(field, cores),
             memory_bytes: memory,
         },
         *natm,
@@ -263,6 +286,11 @@ impl Edge for GradDf {
         &[Kind::Molecule, Kind::Basis, Kind::AuxBasis, Kind::Scf]
     }
 
+    fn inputs_in_solvent(&self) -> Option<&'static [Kind]> {
+        // (The solution has the solvent.)
+        Some(self.inputs())
+    }
+
     fn output(&self) -> Kind {
         Kind::Gradient
     }
@@ -278,12 +306,14 @@ impl Edge for GradDf {
         let natm = mol.natm();
         let threshold = ctx.accuracy().integral_threshold();
         let (d, w, _) = all_densities(r);
+        let solvent = of_solvent(r, &d);
         let (s1, h1) = one_deriv::first(mol, basis);
         let fit = Fitting::new(basis, aux, threshold);
         let cs = r.channels();
         let cmats: Vec<&Mat<f64>> = cs.iter().map(|c| c.0).collect();
         let fs = fit.fitted(&cs, false, false);
-        let two = fit.gradient(&fs, &cmats, &d, natm, DERIV_SCREEN * threshold);
+        let mut two = fit.gradient(&fs, &cmats, &d, natm, DERIV_SCREEN * threshold);
+        crate::par::add_into(&mut two, &solvent);
         let gradient = with_one_electron(mol, &d, &w, &s1, &h1, &two);
         Ok(Value::Gradient { energy: r.energy, gradient, model: Model::Fitted })
     }
@@ -374,6 +404,11 @@ impl Edge for GradSnk {
         &[Kind::Molecule, Kind::Basis, Kind::Scf, Kind::Eri]
     }
 
+    fn inputs_in_solvent(&self) -> Option<&'static [Kind]> {
+        // (The solution has the solvent.)
+        Some(self.inputs())
+    }
+
     fn output(&self) -> Kind {
         Kind::Gradient
     }
@@ -382,7 +417,7 @@ impl Edge for GradSnk {
         let [
             Shape::Molecule { natm, .. },
             Shape::Basis { nbf, screened_pair_work: w, .. },
-            Shape::Scf { model: Model::Seminumerical, reference, .. },
+            Shape::Scf { model: Model::Seminumerical, reference, field, .. },
             Shape::Eri(e),
         ] = inputs
         else {
@@ -403,13 +438,16 @@ impl Edge for GradSnk {
             + (e.aux * e.aux * 8) as u64
             + super::snk_derivs::pair_bytes(*w, 1);
         let (cores, memory_bytes) = cores_within(ctx, |c| {
-            fixed + c as u64 * (9 * n2).max(channels * n2 + super::snk_derivs::batch_bytes(*nbf, *natm, 1, 1))
+            let own =
+                fixed + c as u64 * (9 * n2).max(channels * n2 + super::snk_derivs::batch_bytes(*nbf, *natm, 1, 1));
+            own.max(solvent_bytes(field.as_ref()))
         });
         let cost = Estimate {
             disk_bytes: 0,
             time_s: SECONDS_SETUP[0]
                 + crate::par::wall_time(j, cores, EFFICIENCY_FITTED)
-                + crate::par::wall_time(channels as f64 * k, cores, EFFICIENCY_GRID),
+                + crate::par::wall_time(channels as f64 * k, cores, EFFICIENCY_GRID)
+                + solvent_time(field.as_ref(), cores),
             memory_bytes,
         };
         Some((cost, Shape::Gradient { natm: *natm, model: Model::Seminumerical }))
@@ -421,6 +459,7 @@ impl Edge for GradSnk {
         let natm = mol.natm();
         let start = std::time::Instant::now();
         let (d, w, _) = all_densities(r);
+        let solvent = of_solvent(r, &d);
         let (s1, h1) = one_deriv::first(mol, basis);
         let c = super::jk_snk::fit_densities(t, &[&d]);
         let threshold = DERIV_SCREEN * ctx.accuracy().integral_threshold();
@@ -434,10 +473,29 @@ impl Edge for GradSnk {
             super::snk_derivs::Exchange::new(&t.k, threshold).gradient(&r.channels(), natm)
         };
         crate::par::add_into(&mut two, &k.gradient);
+        crate::par::add_into(&mut two, &solvent);
         ctx.progress(&format!("  exchange derivatives {:.2} s", start.elapsed().as_secs_f64()));
         let gradient = with_one_electron(mol, &d, &(w + k.energy_weighted), &s1, &h1, &two);
         Ok(Value::Gradient { energy: r.energy, gradient, model: Model::Seminumerical })
     }
+}
+
+/// The derivatives (x = 3·atom + direction) of what a solvent adds to the energy of the solution `r`, at its density `d`: 0
+/// without one. Made before the other parts, so that its work space is not needed next to theirs.
+fn of_solvent(r: &ScfResult, d: &Mat<f64>) -> Vec<f64> {
+    match &r.solvent {
+        Some(s) => s.field.gradient(d).concat(),
+        None => Vec::new(),
+    }
+}
+
+/// Seconds and bytes of [`of_solvent`].
+fn solvent_time(field: Option<&FieldShape>, cores: usize) -> f64 {
+    field.map_or(0.0, |f| f.gradient(cores))
+}
+
+fn solvent_bytes(field: Option<&FieldShape>) -> u64 {
+    field.map_or(0, FieldShape::gradient_bytes)
 }
 
 /// The energy gradient from its two-electron part `two` (x = 3·atom + direction) and the derivatives

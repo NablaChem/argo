@@ -301,7 +301,7 @@ fn everything_documented_is_written_and_nothing_else() {
     }
     // In a solvent: the parts add up, and the free energy is the difference to the gas phase.
     let dmso = "environment.solvent = \"DMSO\"\n";
-    let asked = format!("{dmso}properties.solvation_free_energy = true\n");
+    let asked = format!("{dmso}properties.solvation_free_energy = true\nproperties.forces = true\n");
     let (ok, summary, _) = run("solvent", &input("hf", "sto-3g", &asked, (0, 1), WATER));
     assert!(ok, "{summary}");
     assert_eq!(summary["input"]["solvent"], "dimethylsulfoxide");

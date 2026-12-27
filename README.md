@@ -150,7 +150,8 @@ solvent = "acetonitrile"
 solvation_free_energy = true   # a second calculation, in the gas phase
 ```
 
-Forces, vibrations, responses to fields and excited states are not available in solvents yet: argo then says so and stops.
+Forces and geometry optimization include the solvent too. Vibrations, responses to fields and excited states are not
+available in solvents yet: argo then says so and stops.
 
 ## Optical rotation and circular dichroism
 

@@ -5,6 +5,9 @@ accuracy = "spectroscopic"
 [environment]
 solvent = "water"
 
+[properties]
+forces = true
+
 [molecule]
 charge = 0
 multiplicity = 1

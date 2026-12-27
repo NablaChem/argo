@@ -60,13 +60,14 @@ fn edges_that_do_not_know_solvents_refuse_them() {
     println!("{refusing} edges refuse solvents");
 }
 
-/// An energy, the orbitals and all that is made of the density alone are there in a solvent, by every edge.
+/// An energy, its gradient, the orbitals and all that is made of the density alone are there in a solvent.
 #[test]
 fn one_electron_properties_are_available_in_solvents() {
     use Kind::*;
     let wet = request("uhf", "water");
     let kinds = [
         Scf,
+        Gradient,
         Dipole,
         Quadrupole,
         MullikenCharges,

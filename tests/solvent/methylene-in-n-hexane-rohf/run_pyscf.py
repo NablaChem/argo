@@ -4,8 +4,9 @@ Parts of the SMD model for the density of a Hartree-Fock (ROHF) solution in the 
 integral of the potential of nuclei and electrons over the cavity (302 points per atom), its area (bohr^2), and the
 energy of nuclei, electrons and between them (hartree) in the polarized solvent, at its static (_static) and optical
 (_optical) dielectric constant; the solvent accessible area (A^2; 590 points per atom) and the CDS energy (hartree).
-Last the total energy of the SCF in the solvent, whose cavity has 590 points per atom, and properties of its density
-as in the module prop, as argo.toml asks for them.
+Last the total energy of the SCF in the solvent, whose cavity has 590 points per atom, its gradient
+(gradient_<x>, x = 3 atom + direction, hartree/bohr) and properties of its density as in the module prop, as
+argo.toml asks for them.
 The solvent is argo's, from data/solvents.txt. PySCF's Python version of CDS is used, not the original library,
 which its package lacks: the patch below makes it run.
 """
@@ -14,6 +15,7 @@ import pyscf
 from pyscf import dft, gto, scf
 from pyscf.data import radii
 from pyscf.solvent import pcm, smd, smd_experiment
+from pyscf.solvent.grad import smd_experiment as smd_experiment_gradient
 
 BASIS = {
     "C": """
@@ -48,7 +50,7 @@ H P
 METHOD = 'rohf'
 # n, n (not used), alpha, beta, gamma, epsilon, phi, psi
 SOLVENT, DESCRIPTORS = 'n-hexane', [1.3749, 1.3749, 0.0, 0.0, 25.75, 1.8819, 0.0, 0.0]
-WANTED = []
+WANTED = ['forces']
 
 basis = {symbol: gto.basis.parse(text) for symbol, text in BASIS.items()}
 mol = gto.M(atom=[('C', (0.0, 0.0, 0.18897261246257704)), ('H', (0.0, 1.8708288633795125, -0.5858150986339887)), ('H', (0.0, -1.8708288633795125, -0.5858150986339887))], unit="Bohr", basis=basis, charge=0, spin=2, cart=False, verbose=0)
@@ -227,7 +229,7 @@ show("accessible_area", surface["area"].sum() * radii.BOHR**2)
 show("cds", smd_experiment.get_cds(model))
 
 # The SCF in the solvent, with 590 points per atom, from the density in the gas phase.
-smd.get_cds_legacy = lambda self: (smd_experiment.get_cds(self), None)
+smd.get_cds_legacy = lambda self: (smd_experiment.get_cds(self), smd_experiment_gradient.get_cds(self))
 wet = smd.smd_for_scf(mf)
 wet.with_solvent.solvent_descriptors = DESCRIPTORS
 wet.with_solvent.solvent = model.solvent
@@ -239,3 +241,6 @@ if "orbital_energies" in WANTED:
     for name, e, n in zip(("alpha", "beta"), np.atleast_2d(wet.mo_energy), mol.nelec):
         show("homo_" + name, e[n - 1])
         show("lumo_" + name, e[n])
+if "forces" in WANTED:
+    for x, v in enumerate(wet.nuc_grad_method().kernel().ravel()):
+        show(f"gradient_{x}", v)
