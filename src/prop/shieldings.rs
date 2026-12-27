@@ -19,7 +19,7 @@ use faer::Mat;
 
 use super::Property;
 use super::potentials::{PLACE, SECONDS_PER_PAIR};
-use crate::input::{Molecule, atomic_number};
+use crate::input::{ANGSTROM_PER_BOHR, Molecule, atomic_number};
 use crate::integrals::coulomb::{Coulomb, SECONDS_PER_POINT};
 use crate::integrals::shielding::{self, SECONDS_PER_DENSITY, SECONDS_PER_NUCLEUS};
 use crate::integrals::{Basis, canonical_name};
@@ -140,9 +140,30 @@ impl Shieldings {
 /// Atoms closer than this times the sum of their covalent radii are bonded.
 const BONDED: f64 = 1.3;
 
-/// Shieldings (ppm) of an element that differ by less are those of equivalent nuclei, up to the grids and the geometry.
+/// Shieldings (ppm) of an element that differ by less make one signal, up to the grids and the geometry.
 fn same(symbol: &str) -> f64 {
     if atomic_number(symbol) == Some(1) { 0.02 } else { 0.2 }
+}
+
+/// The same for nuclei whose places differ in nothing, so that only grids make their shieldings differ. The points on the
+/// surface of a solvent do so by up to 0.005 ppm for hydrogen, 0.03 for carbon, fluorine and phosphorus and 0.4 for oxygen
+/// in nitrate, at the accuracy `screening`, and a fifth of that at the others.
+fn same_for_equivalent(symbol: &str) -> f64 {
+    if atomic_number(symbol) == Some(1) { 0.05 } else { 1.0 }
+}
+
+/// Distances (Å) of two nuclei to all others that differ by less are the same.
+const SAME_DISTANCE: f64 = 1e-3;
+
+/// What the shielding of the nuclei `g` depends on: the distances of all atoms from their centre (bohr) with their
+/// elements, sorted. (In mirror images they are the same, as shieldings are.)
+fn surroundings(mol: &Molecule, g: &[usize]) -> Vec<(u32, f64)> {
+    let x = &mol.coords_bohr;
+    let centre: [f64; 3] = std::array::from_fn(|k| g.iter().map(|&a| x[a][k]).sum::<f64>() / g.len() as f64);
+    let distance = |x: &[f64; 3]| (0..3).map(|k| (x[k] - centre[k]).powi(2)).sum::<f64>().sqrt();
+    let mut out: Vec<(u32, f64)> = mol.charges().into_iter().zip(x.iter().map(distance)).collect();
+    out.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
+    out
 }
 
 /// The hydrogen atoms of every CH₃, SiH₃ and NH₃⁺ group: they turn too fast to be told from each other.
@@ -190,11 +211,31 @@ fn signals(mol: &Molecule, s: &[f64], spin: &[f64], standards: &Standards) -> Ve
             groups.iter().filter(|g| nuclide(g[0]) == *kind).map(|g| (average(g), g)).collect();
         mine.sort_by(|a, b| a.0.total_cmp(&b.0));
         // (The part of the spins is as exact as their density: relative to its size.)
-        let near = |a: &(f64, &Vec<usize>), b: &(f64, &Vec<usize>)| {
-            b.0 - a.0 < same(&kind.0) + spin.get(a.1[0]).map_or(0.0, |s| 1e-3 * s.abs())
+        let near = |a: usize, b: usize, tolerance: f64| {
+            mine[b].0 - mine[a].0 < tolerance + spin.get(mine[a].1[0]).map_or(0.0, |s| 1e-3 * s.abs())
         };
-        for some in mine.chunk_by(near) {
-            let mut atoms: Vec<usize> = some.iter().flat_map(|g| g.1.iter().copied()).collect();
+        let places: Vec<_> = mine.iter().map(|g| surroundings(mol, g.1)).collect();
+        let equivalent = |a: usize, b: usize| {
+            let same =
+                |x: &(u32, f64), y: &(u32, f64)| x.0 == y.0 && (x.1 - y.1).abs() < SAME_DISTANCE / ANGSTROM_PER_BOHR;
+            mine[a].1.len() == mine[b].1.len() && places[a].iter().zip(&places[b]).all(|(x, y)| same(x, y))
+        };
+        let start = out.len();
+        // Per group the first one of its signal.
+        let mut first: Vec<usize> = (0..mine.len()).collect();
+        for b in 1..mine.len() {
+            let with = |a: usize| {
+                let next = a + 1 == b && near(a, b, same(&kind.0));
+                next || (near(a, b, same_for_equivalent(&kind.0)) && equivalent(a, b))
+            };
+            for a in (0..b).filter(|&a| with(a)) {
+                let (x, y) = (first[a].min(first[b]), first[a].max(first[b]));
+                first.iter_mut().filter(|f| **f == y).for_each(|f| *f = x);
+            }
+        }
+        for of in (0..mine.len()).filter(|&g| first[g] == g) {
+            let some = mine.iter().zip(&first).filter(|(_, f)| **f == of).map(|(g, _)| g);
+            let mut atoms: Vec<usize> = some.flat_map(|g| g.1.iter().copied()).collect();
             atoms.sort_unstable();
             let shielding = average(&atoms);
             let reference = standards.reference(&kind.0);
@@ -204,6 +245,7 @@ fn signals(mol: &Molecule, s: &[f64], spin: &[f64], standards: &Standards) -> Ve
             let medium = known.map(|r| r.medium);
             out.push(Signal { element: kind.0.clone(), atoms, shielding, shift, reference, medium });
         }
+        out[start..].sort_by(|a, b| a.shielding.total_cmp(&b.shielding));
     }
     out
 }
@@ -502,6 +544,26 @@ mod tests {
         // An isotope is another nucleus.
         let request = request("rhf", "sto-3g", (0, 1), "true", &ethene.replacen("H ", "2H ", 1));
         assert_eq!(of(Route::at(Accuracy::Chemical), &request).unwrap().0.signals.len(), 3);
+    }
+
+    /// Shieldings of nuclei in places that differ in nothing may be further apart, as grids do not have the symmetry of the
+    /// molecule; those of nuclei in different places never make one signal for that.
+    #[test]
+    fn equivalent_nuclei_are_found_by_their_places() {
+        let of = |atoms: &str, s: &[f64]| -> Vec<Vec<usize>> {
+            let mol = request("rhf", "sto-3g", (-1, 1), "true", atoms).molecule;
+            signals(&mol, s, &[], &Standards::default()).into_iter().map(|x| x.atoms).collect()
+        };
+        let nitrate = "N 0 0 0\nO 1.2250 0 0\nO -0.6125 1.06088 0\nO -0.6125 -1.06088 0\n";
+        assert_eq!(of(nitrate, &[-155.0, -44.9, -44.6, -45.3]), [vec![0], vec![1, 2, 3]]);
+        // One bond longer than the others, by 0.01 Å.
+        let longer = nitrate.replace("1.2250", "1.2350");
+        assert_eq!(of(&longer, &[-155.0, -44.9, -44.6, -45.3]), [vec![0], vec![2, 3], vec![1]]);
+        assert_eq!(of(&longer, &[-155.0, -44.6, -45.0, -45.3]), [vec![0], vec![2, 3], vec![1]]);
+        // With one of another place in between.
+        assert_eq!(of(&longer, &[-155.0, -45.05, -44.7, -45.3]), [vec![0], vec![1], vec![2, 3]]);
+        // Too far apart for a grid: a solution without the symmetry of the molecule.
+        assert_eq!(of(nitrate, &[-155.0, -44.9, -44.6, -60.0]), [vec![0], vec![3], vec![1, 2]]);
     }
 
     /// Both tables have the same compounds for every basis set, the one in solvents in one that argo knows.
