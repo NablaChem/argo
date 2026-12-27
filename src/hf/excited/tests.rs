@@ -168,7 +168,7 @@ fn an_unstable_triplet_is_left_out_and_the_rest_kept() {
 fn an_invalid_reference_is_an_error() {
     let good = faer::Mat::<f64>::identity(2, 2);
     let bad = faer::Mat::from_fn(2, 2, |i, j| if i != j { 0.0 } else { [-0.1, 1.0][i] });
-    let solve = |p, m, method, spin| super::dense::solve(p, m, method, spin);
+    let solve = |p, m, method, spin| super::dense::solve(p, m, method, spin, super::dense::ZERO);
     for spin in [Spin::Singlet, Spin::Triplet, Spin::Mixed] {
         assert_eq!(solve(&good, &bad, Method::Tdhf, spin).unwrap_err(), super::dense::COMPLEX);
         assert!(solve(&good, &bad, Method::Cis, spin).is_ok());
@@ -349,7 +349,15 @@ fn hidden(n: usize, blocks: usize) -> (Vec<f64>, [faer::Mat<f64>; 2]) {
 fn the_iterative_solver_finds_all_states() {
     use super::davidson::{Search, lowest};
     let run = |gaps: &[f64], parts: &[faer::Mat<f64>; 2], method, spin, count| {
-        let search = Search { method, spin, count, residual: 1e-7, coarse: None, same: super::DEGENERATE };
+        let search = Search {
+            method,
+            spin,
+            count,
+            residual: 1e-7,
+            coarse: None,
+            same: super::DEGENERATE,
+            zero: super::dense::ZERO,
+        };
         let mut products = |b: &faer::Mat<f64>, _: bool| {
             Ok(match method {
                 Method::Tdhf => [&parts[0] * b, &parts[1] * b],
@@ -362,7 +370,7 @@ fn the_iterative_solver_finds_all_states() {
         let of = |m: &faer::Mat<f64>| {
             faer::Mat::from_fn(m.nrows(), m.ncols(), |i, j| m[(i, j)] + if i == j { gaps[i] } else { 0.0 })
         };
-        super::dense::solve(&of(&parts[0]), &of(&parts[1]), method, spin)
+        super::dense::solve(&of(&parts[0]), &of(&parts[1]), method, spin, super::dense::ZERO)
     };
     for method in [Method::Tdhf, Method::Cis] {
         for (n, blocks) in [(400, 2), (400, 4), (300, 7)] {
@@ -400,7 +408,7 @@ fn the_iterative_solver_finds_all_states() {
 }
 
 /// The gradient of state `number` of `request` by the edges `force`, with the states' own edges; `None` without a plan.
-fn state_gradient(
+pub(super) fn state_gradient(
     request: &crate::input::Request,
     number: usize,
     accuracy: Accuracy,
@@ -427,11 +435,11 @@ fn state_gradient(
     Some(StateOf { energy, gradient: gradient.concat(), model, ids })
 }
 
-struct StateOf {
-    energy: f64,
-    gradient: Vec<f64>,
-    model: crate::planner::Model,
-    ids: Vec<&'static str>,
+pub(super) struct StateOf {
+    pub energy: f64,
+    pub gradient: Vec<f64>,
+    pub model: crate::planner::Model,
+    pub ids: Vec<&'static str>,
 }
 
 /// Every edge that makes the densities of a state or its gradient, with every J/K build, against PySCF: the lowest

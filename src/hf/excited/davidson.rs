@@ -37,6 +37,8 @@ pub struct Search {
     pub coarse: Option<f64>,
     /// States closer than this (hartree) are degenerate.
     pub same: f64,
+    /// ω² below this (hartree²) is a zero mode and no state.
+    pub zero: f64,
 }
 
 /// States found: energies, X + Y and X − Y as columns, how many have no real energy, and the products made.
@@ -173,7 +175,7 @@ fn with_gaps(mut made: [Mat<f64>; 2], b: &Mat<f64>, gaps: &[f64]) -> [Mat<f64>; 
 /// are corrected with it, else with the orbital energy differences alone.
 pub fn lowest(gaps: &[f64], search: Search, model: Option<&Solved>, products: &mut Products) -> Result<Found, String> {
     used(&[Paper::Davidson1975, Paper::Olsen1988, Paper::Stratmann1998]);
-    let Search { method, spin, count, residual, coarse, same: apart } = search;
+    let Search { method, spin, count, residual, coarse, same: apart, zero } = search;
     let (m, tdhf) = (gaps.len(), method == Method::Tdhf);
     let followed = (count + guards(count)).min(m);
     let limit = vectors(method, count);
@@ -208,7 +210,7 @@ pub fn lowest(gaps: &[f64], search: Search, model: Option<&Solved>, products: &m
         }
         let size = space.v.ncols();
         let (e, yp, ym, unstable) = if tdhf {
-            solve(&space.m[0], &space.m[1], method, spin)?
+            solve(&space.m[0], &space.m[1], method, spin, zero)?
         } else {
             let (e, y) = eigh(&space.m[0]);
             (e, y.clone(), y, 0)

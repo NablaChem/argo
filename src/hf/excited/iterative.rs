@@ -21,7 +21,7 @@ use faer::linalg::matmul::matmul;
 use faer::{Accum, Mat, MatMut, MatRef, Par, Scale};
 
 use super::davidson::{self, Products, Search};
-use super::dense::EFFICIENCY_EIGENVECTORS;
+use super::dense::{EFFICIENCY_EIGENVECTORS, zero};
 use super::model;
 use super::moments::Moments;
 use super::solvent::{self, Around, Costs};
@@ -146,12 +146,14 @@ fn states(
     let moments = Moments::new(mol, basis, r);
     let model = model::Model::new(mol, basis, &space)?;
     let same = degenerate(r);
-    let mut out = Excited { method: wanted.method, states: Vec::new(), unstable: 0, same, model: r.model };
+    let mut out =
+        Excited { method: wanted.method, states: Vec::new(), unstable: 0, same, model: r.model, speed: wanted.speed };
     for &spin in wanted.spins.each() {
         let t = std::time::Instant::now();
         let residual = davidson::residual(ctx.accuracy());
         let coarse = coarse.then_some(COARSE_RESIDUAL);
-        let search = Search { method: wanted.method, spin, count: wanted.count, residual, coarse, same };
+        let zero = zero(r);
+        let search = Search { method: wanted.method, spin, count: wanted.count, residual, coarse, same, zero };
         let mut products = |b: &Mat<f64>, fine: bool| {
             let mut made = of(ctx, &space, spin, fine, b)?;
             if let Some(around) = &around {

@@ -140,8 +140,12 @@ impl ReactionField {
 
     /// The derivatives of all the solvent adds to the energy of the density `d` of all electrons, which stays as it is.
     pub fn gradient(&self, d: &Mat<f64>) -> Vec<[f64; 3]> {
-        let whole = Source { nuclei: 1.0, density: Some(d) };
-        let mut out = self.derivatives(&[whole], &[&[(0, 0, 0.5)]], Speed::Static).pop().expect("one form");
+        self.gradient_of_form(&[Source { nuclei: 1.0, density: Some(d) }], &[(0, 0, 0.5)])
+    }
+
+    /// The derivatives of an energy that the polarized solvent gives as this form in equilibrium, and of CDS.
+    pub fn gradient_of_form(&self, sources: &[Source], form: Form) -> Vec<[f64; 3]> {
+        let mut out = self.derivatives(sources, &[form], Speed::Static).pop().expect("one form");
         let cds = cds::gradient(&self.charges, &self.cavity.centers, &self.solvent, cds::POINTS);
         crate::par::add_into(out.as_flattened_mut(), cds.as_flattened());
         out

@@ -113,7 +113,8 @@ fn over_solutions(e: &[f64], plus: &Mat<f64>, r: &Mat<f64>, light: &Light) -> Ve
 
 /// All solutions of H±, or why there is no response.
 fn solutions(plus: &Mat<f64>, minus: &Mat<f64>, spin: Spin) -> Result<(Vec<f64>, Mat<f64>, Mat<f64>), String> {
-    let (e, xpy, xmy, _) = dense::solve(plus, minus, Method::Tdhf, spin).map_err(|_| UNSTABLE.to_string())?;
+    let (e, xpy, xmy, _) =
+        dense::solve(plus, minus, Method::Tdhf, spin, dense::ZERO).map_err(|_| UNSTABLE.to_string())?;
     Ok((e, xpy, xmy))
 }
 

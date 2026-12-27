@@ -82,14 +82,23 @@ pub(super) fn matrices(r: &ScfResult, ints: &Integrals, spin: Spin) -> (Mat<f64>
 
 /// ω² below this (hartree²) is a zero mode: a rotation of a solution of broken symmetry, or its mirror image on
 /// the other side of zero, and no excitation.
-const ZERO: f64 = 1e-7;
+pub(super) const ZERO: f64 = 1e-7;
+/// The same in a solvent in equilibrium, whose surface gives rotations a small curvature of either sign (a hole in one of
+/// two orbitals of the same energy, in small radicals in water: up to 2e-7).
+const ZERO_IN_SOLVENT: f64 = 1e-6;
 
-/// All solutions of A ± B: energies, X + Y and X − Y as columns, and how many have no real energy.
+/// ω² below this is a zero mode of the solution `r`.
+pub(super) fn zero(r: &ScfResult) -> f64 {
+    if r.solvent.is_some() { ZERO_IN_SOLVENT } else { ZERO }
+}
+
+/// All solutions of A ± B: energies, X + Y and X − Y as columns, and how many have no real energy. ω² below `zero` is none.
 pub fn solve(
     plus: &Mat<f64>,
     minus: &Mat<f64>,
     method: Method,
     spin: Spin,
+    zero: f64,
 ) -> Result<(Vec<f64>, Mat<f64>, Mat<f64>, usize), String> {
     let par = faer::get_global_parallelism();
     if method == Method::Cis {
@@ -106,11 +115,11 @@ pub fn solve(
     let mut s = Mat::<f64>::zeros(m, m);
     matmul(s.as_mut(), Accum::Replace, l.transpose(), &t, 1.0, par);
     let (w2, u) = eigh(&s);
-    let unstable = w2.iter().filter(|w| **w < -ZERO).count();
+    let unstable = w2.iter().filter(|w| **w < -zero).count();
     if unstable > 0 && spin != Spin::Triplet {
         return Err(NO_MINIMUM.into());
     }
-    let first = w2.iter().filter(|w| **w < ZERO).count();
+    let first = w2.iter().filter(|w| **w < zero).count();
     let e: Vec<f64> = w2[first..].iter().map(|w| w.sqrt()).collect();
     let u = u.subcols(first, m - first);
     let (mut xpy, mut xmy) = (Mat::<f64>::zeros(m, m - first), Mat::<f64>::zeros(m, m - first));
@@ -136,7 +145,8 @@ fn states(r: &ScfResult, ints: &Integrals, moments: &Moments, wanted: Wanted) ->
     let sizes = sizes(r);
     used(&[Paper::Casida1995]);
     let same = degenerate(r);
-    let mut out = Excited { method: wanted.method, states: Vec::new(), unstable: 0, same, model: r.model };
+    let mut out =
+        Excited { method: wanted.method, states: Vec::new(), unstable: 0, same, model: r.model, speed: wanted.speed };
     for &spin in wanted.spins.each() {
         // (One spin at most has a part of the solvent in its matrices, which is not needed any more when they are solved.)
         let around = if spin.coulomb() == 0.0 { None } else { Around::of(r, &wanted) };
@@ -144,7 +154,7 @@ fn states(r: &ScfResult, ints: &Integrals, moments: &Moments, wanted: Wanted) ->
         if let Some(around) = around {
             around.add_to_matrix(r, spin, &mut plus);
         }
-        let (e, xpy, xmy, unstable) = solve(&plus, &minus, wanted.method, spin)?;
+        let (e, xpy, xmy, unstable) = solve(&plus, &minus, wanted.method, spin, zero(r))?;
         out.unstable += unstable;
         let per_channel = |x: &Mat<f64>, k: usize| {
             let mut x = x.col_as_slice(k);

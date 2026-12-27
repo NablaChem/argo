@@ -70,6 +70,19 @@ need ε. The factors for n² are given up at the end, so the reaction field take
 says. The points of the surface split degenerate states by up to 8e-5 hartree, so in a solvent states within 1e-4
 belong together (`Excited::same`), as they do on grids.
 
+**The surface an excited state is optimized on is that of a solvent in equilibrium** (`hf/excited/{relaxed,gradient}.rs`): the
+orbitals respond to moving nuclei with ε, so the excitation has to have it too, or energy and gradient would be of two
+surfaces. The solvent's part of the energy, ground state included, is one form in three potentials, those of the ground
+state, of the difference of the densities and of the transition; it stands beside J in the response of the orbitals. A state
+with n² has no gradient here and is refused. After an optimization the spectrum is vertical again, so the same state has two
+energies, and is found in it by its overlap (`geometry.rs`).
+
+**A rotation of the orbitals that costs nothing gets a small curvature from the surface,** of either sign: ω² up to 2e-7 for
+a hole in one of two orbitals of the same energy (OH, CH, HF⁺ in water, 110 points). In a solvent |ω²| < 1e-6 is no state.
+In the response of the orbitals the hole follows the nuclei where the curvature is positive, as the solution does; where it
+is negative (the SCF cannot tell), it stays. Forces then depend on the orientation as those of any molecule do, by 1e-4 to
+1e-3 hartree/bohr for the cations at 110 points.
+
 **The solvation free energy is a property on request,** since it takes a second SCF. That one is planned without the
 solvent (`PlanCtx::subplan_in_gas_phase`), with the integrals of the first and from its density.
 

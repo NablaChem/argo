@@ -12,13 +12,16 @@
 //!
 //! The first finds the state asked for (`follow.rs`) and its densities (`relaxed.rs`), from the same products as the
 //! states: one pass over the exact integrals, products with kept fitted integrals, or any J/K build. The second
-//! contracts them with derivative integrals, as the ground state's gradients (`../grad.rs`) do.
+//! contracts them with derivative integrals, as the ground state's gradients (`../grad.rs`) do. In a solvent both have its
+//! part from the same lines whatever the integrals (`solvent.rs`), with the states of [`Speed::Static`]: energy, response
+//! and gradient have to belong to one surface.
 
 use faer::{Mat, Scale};
 
 use super::follow::{Chosen, Reference};
 use super::iterative::{Space, fitted, inner_jk, single};
 use super::relaxed::{Pair, Relaxed, plus_from, relax, response_spin};
+use super::solvent::{self, Around};
 use super::{Excited, Method, Spin, davidson, model};
 use crate::hf::df_derivs::Fitting;
 use crate::hf::grad::{
@@ -32,6 +35,8 @@ use crate::integrals::{SECONDS_PER_FLOP, SECONDS_PER_WORK2, SECONDS_PER_WORK3, o
 use crate::par::wall_time;
 use crate::planner::{Edge, Eri, EriLayout, Estimate, Kind, Model, PlanCtx, RunCtx, Shape, Value};
 use crate::prop::Property;
+use crate::solvent::Speed;
+use crate::solvent::field::FieldShape;
 
 /// The densities of a state, and which one it is.
 pub struct RelaxedState {
@@ -51,17 +56,19 @@ struct Sizes {
     empty: f64,
     channels: f64,
     model: Model,
+    field: Option<FieldShape>,
 }
 
 impl Sizes {
     fn of(scf: &Shape) -> Option<Sizes> {
-        let Shape::Scf { nbf, nmo, nocc, model, reference, .. } = scf else { return None };
+        let Shape::Scf { nbf, nmo, nocc, model, reference, field, .. } = scf else { return None };
         Some(Sizes {
             nbf: *nbf as f64,
             nocc: *nocc as f64,
             empty: (*nmo - *nocc) as f64,
             channels: if *reference == Orbitals::Restricted { 1.0 } else { 2.0 },
             model: *model,
+            field: *field,
         })
     }
 
@@ -119,6 +126,11 @@ impl Edge for RelaxedEdge {
         &[Kind::Followed, Kind::Molecule, Kind::Basis, Kind::Scf, Kind::Eri, Kind::ExcitedStates]
     }
 
+    fn inputs_in_solvent(&self) -> Option<&'static [Kind]> {
+        // (The solution has the solvent.)
+        Some(self.inputs())
+    }
+
     fn output(&self) -> Kind {
         Kind::RelaxedState
     }
@@ -146,6 +158,7 @@ impl Edge for RelaxedEdge {
             return None;
         }
         let bytes = 8.0 * z.matrices();
+        let around = solvent::of_relaxation(z.field.as_ref(), ITERATIONS, ctx.cores());
         if self.0 == Source::Direct {
             // A pass for the first matrices, one for each product, one for the last.
             let integrals = (1.0 - e.cached_fraction) * SECONDS_PER_WORK2 * w * w / 2.0;
@@ -158,8 +171,9 @@ impl Edge for RelaxedEdge {
             let serial = (2.0 + ITERATIONS) * integrals + digest;
             let buffers = 3.0 * z.channels * 2.0 * ctx.cores() as f64 * z.nbf * z.nbf * 8.0;
             let cost = Estimate {
-                time_s: z.algebra(ctx.cores()) + wall_time(serial, ctx.cores(), grad::EFFICIENCY),
-                memory_bytes: (bytes + buffers) as u64,
+                time_s: z.algebra(ctx.cores()) + wall_time(serial, ctx.cores(), grad::EFFICIENCY) + around.time_s,
+                // (The solvent's part is made when the buffers are gone.)
+                memory_bytes: bytes as u64 + (buffers as u64).max(around.bytes),
                 disk_bytes: 0,
             };
             return Some((cost, z.shape()));
@@ -182,7 +196,7 @@ impl Edge for RelaxedEdge {
         };
         let jk =
             ctx.subplan(Kind::Jk, &[(Kind::Eri, (*eri).clone()), (Kind::Density, density)], builds.round() as usize)?;
-        let mut time_s = z.algebra(ctx.cores());
+        let mut time_s = z.algebra(ctx.cores()) + around.time_s;
         let mut own_bytes = bytes;
         if self.0 == Source::Kept {
             let (n, no, nv) = (z.nbf, z.nocc, z.empty);
@@ -198,7 +212,8 @@ impl Edge for RelaxedEdge {
             own_bytes += 8.0 * ctx.cores() as f64 * (n * n + z.channels * (4.0 * n * no + 4.0 * nv * no));
             own_bytes += if e.disk_values > 0 { 2.0 * crate::integrals::eri_df::PIECE_BYTES as f64 } else { 0.0 };
         }
-        let own = Estimate { time_s, memory_bytes: jk.memory_bytes + own_bytes as u64, disk_bytes: 0 };
+        let own =
+            Estimate { time_s, memory_bytes: jk.memory_bytes.max(around.bytes) + own_bytes as u64, disk_bytes: 0 };
         Some((jk.then(own), z.shape()))
     }
 
@@ -210,6 +225,14 @@ impl Edge for RelaxedEdge {
         };
         let start = std::time::Instant::now();
         let (mol, basis) = (mol.molecule(), basis.basis());
+        if r.solvent.is_some() && found.speed != Speed::Static {
+            return Err(
+                "the gradient of an excited state is that in equilibrium with the solvent: its states have to be, too"
+                    .into(),
+            );
+        }
+        let around = Around::at_rest(r);
+        let around = around.as_ref();
         let chosen = followed.choose(basis, r, found)?;
         let space = Space::of(r);
         let energies: Vec<&[f64]> =
@@ -236,7 +259,7 @@ impl Edge for RelaxedEdge {
                     products += 1;
                     plus_from(&space, spin, b, &mut { build })
                 };
-                relax(&space, &energies, state, &solved, tol, &mut { build }, &mut plus)?
+                relax(&space, &energies, state, &solved, tol, around, &mut { build }, &mut plus)?
             }
             (Source::Kept, Value::Eri(Eri::Df(t))) => {
                 let low = single(ctx.accuracy());
@@ -250,7 +273,7 @@ impl Edge for RelaxedEdge {
                     Ok(plus)
                 };
                 let mut build = |pairs: &[Pair]| inner_all(ctx, eri, pairs);
-                relax(&space, &energies, state, &solved, tol, &mut build, &mut plus)?
+                relax(&space, &energies, state, &solved, tol, around, &mut build, &mut plus)?
             }
             (Source::Builds, _) => {
                 let ctx = std::cell::RefCell::new(&mut *ctx);
@@ -259,7 +282,7 @@ impl Edge for RelaxedEdge {
                     products += 1;
                     plus_from(&space, spin, b, &mut { build })
                 };
-                relax(&space, &energies, state, &solved, tol, &mut { build }, &mut plus)?
+                relax(&space, &energies, state, &solved, tol, around, &mut { build }, &mut plus)?
             }
             _ => unreachable!("not estimated"),
         };
@@ -307,6 +330,11 @@ impl Edge for StateGradient {
         }
     }
 
+    fn inputs_in_solvent(&self) -> Option<&'static [Kind]> {
+        // (The solution has the solvent.)
+        Some(self.inputs())
+    }
+
     fn output(&self) -> Kind {
         Kind::StateGradient
     }
@@ -315,7 +343,7 @@ impl Edge for StateGradient {
         let [
             Shape::Molecule { natm, .. },
             Shape::Basis { nbf, lmax, screened_pair_work: w, .. },
-            _,
+            Shape::Scf { field, .. },
             Shape::RelaxedState { nocc, channels, .. },
             ..,
         ] = inputs
@@ -324,13 +352,13 @@ impl Edge for StateGradient {
         };
         let (n, no, ch) = (*nbf as f64, *nocc as f64, *channels as f64);
         let one = one_electron_bytes(*natm, *nbf);
-        let (model, time_s, memory_bytes) = match (self.0, inputs.get(4)) {
+        let (model, cores, time_s, memory_bytes) = match (self.0, inputs.get(4)) {
             (Integrals::Exact, _) => {
                 let serial = FORMS * FIRST_FACTOR * SECONDS_PER_WORK2 * w * w / 2.0;
                 // The forms, row by row too.
                 let forms = (2.0 * (3.0 + 4.0 * ch) * n * n * 8.0) as u64;
                 let (cores, bytes) = cores_within(ctx, |c| one + forms + work_bytes(*lmax, 1, c));
-                (Model::Exact, wall_time(serial, cores, grad::EFFICIENCY), bytes)
+                (Model::Exact, cores, wall_time(serial, cores, grad::EFFICIENCY), bytes)
             }
             (Integrals::Fitted, Some(Shape::Basis { nbf: naux, work: aux_work, .. })) => {
                 let na = *naux as f64;
@@ -340,7 +368,12 @@ impl Edge for StateGradient {
                 let flops = ch * na * (14.0 * n * n * no + 10.0 * n * no * no) + 4.0 * na * na * blocks;
                 let arrays = (8.0 * (2.0 * na * blocks + 2.0 * na * na + 7.0 * n * n)) as u64;
                 let (cores, bytes) = cores_within(ctx, |c| arrays + one + (c * 20 * nbf * nbf * 8) as u64);
-                (Model::Fitted, wall_time(ints + SECONDS_PER_FLOP * flops, cores, grad::EFFICIENCY_FITTED), bytes)
+                (
+                    Model::Fitted,
+                    cores,
+                    wall_time(ints + SECONDS_PER_FLOP * flops, cores, grad::EFFICIENCY_FITTED),
+                    bytes,
+                )
             }
             (Integrals::Seminumerical { fused }, Some(Shape::Eri(e))) => {
                 if e.layout != EriLayout::DfGrid || !e.derivatives {
@@ -356,11 +389,14 @@ impl Edge for StateGradient {
                 let batch = snk_derivs::batch_bytes(*nbf, *natm, 1, 1);
                 let (cores, bytes) = cores_within(ctx, |c| fixed + c as u64 * (9 * n2).max(forms as u64 * n2 + batch));
                 let time = wall_time(j, cores, grad::EFFICIENCY_FITTED) + wall_time(k, cores, grad::EFFICIENCY_GRID);
-                (Model::Seminumerical, time, bytes)
+                (Model::Seminumerical, cores, time, bytes)
             }
             _ => return None,
         };
-        let cost = Estimate { time_s: SECONDS_SETUP[0] + time_s, memory_bytes, disk_bytes: 0 };
+        // (The solvent's part is made first, and its work space gone after that.)
+        let (around, bytes) = solvent::of_gradient(field.as_ref(), cores);
+        let time_s = SECONDS_SETUP[0] + time_s + around;
+        let cost = Estimate { time_s, memory_bytes: memory_bytes.max(bytes), disk_bytes: 0 };
         Some((cost, Shape::Gradient { natm: *natm, model }))
     }
 
@@ -370,7 +406,8 @@ impl Edge for StateGradient {
         let threshold = ctx.accuracy().integral_threshold();
         let relaxed = &state.relaxed;
         let mut extra = None;
-        let two = match (self.0, inputs.get(4)) {
+        let around = solvent::gradient(r, relaxed);
+        let mut two = match (self.0, inputs.get(4)) {
             (Integrals::Exact, _) => {
                 let forms = relaxed.forms();
                 derivs::eri_gradient_of_forms(basis, &forms.coulomb, &forms.exchange, natm, DERIV_SCREEN * threshold)
@@ -398,6 +435,7 @@ impl Edge for StateGradient {
             }
             _ => unreachable!("not estimated"),
         };
+        crate::par::add_into(&mut two, &around);
         let (d, w, _) = all_densities(r);
         let d = relaxed.channels.iter().fold(d, |d, c| d + &c.difference);
         let mut w = w + &relaxed.energy_weighted;

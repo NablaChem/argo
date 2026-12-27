@@ -12,6 +12,14 @@
 //! solvent follow, the static one for a state in equilibrium. Q is negative semidefinite and larger for a larger dielectric
 //! constant, so a solution that is a minimum of the energy in the solvent has a positive definite A + B at both.
 //!
+//! The energy of a state, E + ω, is a quadratic form in potentials as the solvent's part of E is: with P the difference of
+//! the densities and S that of the transition (`relaxed.rs`),
+//!
+//!   ½ V[D]ᵀ Q V[D] + V[D]ᵀ Q V[P] + ¼ c V[S]ᵀ Q V[S].
+//!
+//! For its gradient all three have the static constant, as the orbitals respond to the nuclei with it: the state is then on
+//! one energy surface, that of a solvent in equilibrium with the ground state that follows the excitation completely.
+//!
 //! Matrices get the product of rank of the points, products with trial vectors the matrix J_s of their densities. The
 //! model of A to start from and to correct with (`model.rs`) has none of this: it is a small part of A, and the searches
 //! take no more products (p-nitroaniline in water, whose lowest strong state is a transfer of charge: 56 to 60 for three
@@ -21,12 +29,14 @@ use faer::linalg::matmul::matmul;
 use faer::{Accum, Mat, Scale};
 
 use super::iterative::Space;
+use super::relaxed::{Pair, Relaxed};
 use super::{Method, Spin, Wanted};
 use crate::hf::ScfResult;
 use crate::hf::hess_solvent::MARGIN;
 use crate::papers::{Paper, used};
 use crate::solvent::Speed;
 use crate::solvent::field::{FieldShape, ReactionField};
+use crate::solvent::gradient::Source;
 
 /// Densities a response is made for at a time, so that memory does not grow with the vectors of an iteration.
 const TOGETHER: usize = 24;
@@ -58,6 +68,24 @@ impl<'a> Around<'a> {
             field.prepare_optical();
         }
         Some(Around { field, speed: wanted.speed })
+    }
+
+    /// For the densities a state responds with.
+    pub fn at_rest(r: &'a ScfResult) -> Option<Around<'a>> {
+        let field = &r.solvent.as_ref()?.field;
+        used(&[Paper::CammiMennucci1999]);
+        Some(Around { field, speed: Speed::Static })
+    }
+
+    /// J_s of the sum of the symmetric `pairs` of all channels, for each of these sets.
+    pub fn coulomb(&self, sets: &[&[Pair]]) -> Vec<Mat<f64>> {
+        // (U Vᵀ + V Uᵀ is twice the symmetric part of U Vᵀ.)
+        let of = |pairs: &&[Pair]| {
+            let sum = pairs.iter().map(|(u, v, _)| u * v.transpose()).reduce(|sum, d| sum + d);
+            sum.expect("a channel") * Scale(2.0)
+        };
+        let densities: Vec<Mat<f64>> = sets.iter().map(of).collect();
+        self.field.response(&densities.iter().collect::<Vec<_>>(), self.speed)
     }
 
     /// Adds 2c Xᵀ Q X to A + B over all excitations of the solution, in the order of [`Space`].
@@ -100,6 +128,23 @@ impl<'a> Around<'a> {
             }
         }
     }
+}
+
+/// The derivatives (x = 3·atom + direction) of what a solvent adds to the energy of the state with these densities, that of
+/// the ground state included; nothing without one.
+pub fn gradient(r: &ScfResult, relaxed: &Relaxed) -> Vec<f64> {
+    let Some(solvent) = &r.solvent else { return Vec::new() };
+    let forms = relaxed.potentials();
+    let sources: Vec<Source> =
+        forms.densities.iter().zip([1.0, 0.0, 0.0]).map(|(d, nuclei)| Source { nuclei, density: Some(d) }).collect();
+    let mut form = vec![(0, 0, 0.5), (0, 1, 1.0)];
+    form.extend((sources.len() > 2).then_some((2, 2, forms.transition)));
+    solvent.field.gradient_of_form(&sources, &form).concat()
+}
+
+/// Seconds and bytes of [`gradient`], for the most forms a state has.
+pub fn of_gradient(field: Option<&FieldShape>, cores: usize) -> (f64, u64) {
+    field.map_or((0.0, 0), |f| (1e-3 + f.derivatives(3, 3, cores), f.derivative_bytes(3, 3)))
 }
 
 /// What the solvent takes more, for the estimates.
@@ -169,5 +214,16 @@ pub fn of_products(
         time_s: setup + share * products / together * field.response(together.ceil() as usize, cores),
         first: with_margin(making),
         bytes: with_margin(kept + field.response_bytes(TOGETHER.min(most as usize))),
+    }
+}
+
+/// Of the densities a state responds with, which take `products` with A + B.
+pub fn of_relaxation(field: Option<&FieldShape>, products: f64, cores: usize) -> Costs {
+    let Some(field) = field else { return Costs::default() };
+    Costs {
+        // The first densities together, and the response alone.
+        time_s: field.response(2, cores) + (products + 1.0) * field.response(1, cores),
+        first: 0,
+        bytes: with_margin(field.response_bytes(2)),
     }
 }

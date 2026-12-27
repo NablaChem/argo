@@ -28,7 +28,7 @@
 //! | `hf.exc.df`       | fitted, the kept ones of the SCF | products with trial vectors | `iterative.rs` |
 //! | `hf.exc.jk`       | those of any J/K build | products with trial vectors | `iterative.rs` |
 //!
-//! In a solvent all of them add its answer to A + B, by the same lines (`solvent.rs`).
+//! In a solvent all of them add its answer to A + B, by the same lines (`solvent.rs`), and so do gradients.
 //!
 //! Their gradients are in `gradient.rs`. The response to light of a given frequency has the same equations with a right
 //! side, and the same five routes: `dynamic.rs`.
@@ -38,6 +38,8 @@ pub mod dense;
 pub mod dynamic;
 pub mod follow;
 pub mod gradient;
+#[cfg(test)]
+mod gradient_solvent_tests;
 pub mod iterative;
 pub mod magnetic_response;
 mod model;
@@ -204,6 +206,8 @@ pub struct Excited {
     /// States closer than this (hartree) count as degenerate (see [`degenerate`]).
     pub same: f64,
     pub model: Model,
+    /// How fast the solvent answered to the excitations, if there is one.
+    pub speed: Speed,
 }
 
 impl Excited {
