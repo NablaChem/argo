@@ -378,6 +378,26 @@ fn no_nmr_route_takes_more_memory_than_planned() {
     assert!(failures.is_empty(), "{} failures:\n{}", failures.len(), failures.join("\n"));
 }
 
+/// The same in a solvent, which these steps only know from the solution.
+#[test]
+#[cfg_attr(not(feature = "slow-tests"), ignore = "slow")]
+fn no_nmr_route_in_a_solvent_takes_more_memory_than_planned() {
+    let _alone = ALONE.lock().unwrap_or_else(|e| e.into_inner());
+    let mut failures = Vec::new();
+    let wet = |atoms: usize, method: &str| {
+        let mut r = alkane(atoms, "cc-pvdz", method, method == "uhf");
+        r.properties.extend(argo::input::PROPERTIES.iter().filter(|p| p.flavour == Some("shieldings")));
+        r.solvent = argo::solvent::named("water");
+        r
+    };
+    let cases = [("closed shell", wet(3, "rhf")), ("open shell", wet(2, "uhf"))];
+    let target = Kind::NmrShieldings;
+    for edge in argo::edges().iter().filter(|e| [Kind::MagneticResponse, target].contains(&e.output())) {
+        check(&[edge.id()], [target, edge.output()], &cases, &mut failures);
+    }
+    assert!(failures.is_empty(), "{} failures:\n{}", failures.len(), failures.join("\n"));
+}
+
 /// What a solvent needs before the first density.
 #[test]
 #[cfg_attr(not(feature = "slow-tests"), ignore = "slow")]

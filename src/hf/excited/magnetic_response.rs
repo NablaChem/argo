@@ -18,6 +18,9 @@
 //! the equations are Tᵀ (…) T, and the orbital energy differences become the commutators of the rotation with the Fock matrix
 //! of each spin, which the orbitals do not diagonalize.
 //!
+//! In a solvent (`inputs_in_solvent`) the equations are the same: a density without a Coulomb potential does not polarize
+//! it, so it is only in the orbitals, their energies or Fock matrices, and b.
+//!
 //! A product takes one exchange matrix per channel, of the antisymmetric density. The space is extended by the residuals
 //! divided by a model of A without Coulomb integrals (`model.rs`).
 
@@ -294,6 +297,10 @@ impl Edge for Dense {
         if self.fitting { INPUTS } else { &[Kind::MagneticField, Kind::Molecule, Kind::Basis, Kind::Scf] }
     }
 
+    fn inputs_in_solvent(&self) -> Option<&'static [Kind]> {
+        Some(self.inputs())
+    }
+
     fn output(&self) -> Kind {
         Kind::MagneticResponse
     }
@@ -345,6 +352,10 @@ impl Edge for Direct {
         INPUTS
     }
 
+    fn inputs_in_solvent(&self) -> Option<&'static [Kind]> {
+        Some(self.inputs())
+    }
+
     fn output(&self) -> Kind {
         Kind::MagneticResponse
     }
@@ -371,6 +382,10 @@ impl Edge for Builds {
 
     fn inputs(&self) -> &'static [Kind] {
         INPUTS
+    }
+
+    fn inputs_in_solvent(&self) -> Option<&'static [Kind]> {
+        Some(self.inputs())
     }
 
     fn output(&self) -> Kind {
@@ -401,6 +416,10 @@ impl Edge for Kept {
 
     fn inputs(&self) -> &'static [Kind] {
         INPUTS
+    }
+
+    fn inputs_in_solvent(&self) -> Option<&'static [Kind]> {
+        Some(self.inputs())
     }
 
     fn output(&self) -> Kind {

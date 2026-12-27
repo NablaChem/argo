@@ -38,6 +38,16 @@ pub(super) fn wet((model, state, atoms, solvent): (&str, &str, &str, &str), wave
     request
 }
 
+/// `atoms` with `f` of their positions.
+pub(super) fn mapped(atoms: &str, f: impl Fn([f64; 3]) -> [f64; 3]) -> String {
+    let line = |l: &str| {
+        let w: Vec<&str> = l.split_whitespace().collect();
+        let [x, y, z] = f([1, 2, 3].map(|k| w[k].parse().unwrap()));
+        format!("{} {x:.12} {y:.12} {z:.12}\n", w[0])
+    };
+    atoms.lines().map(line).collect()
+}
+
 pub(super) fn ids(kind: Kind) -> Vec<&'static str> {
     crate::edges().iter().filter(|e| e.output() == kind).map(|e| e.id()).collect()
 }

@@ -47,6 +47,8 @@ pub mod magnetic_response;
 mod model;
 mod moments;
 pub mod relaxed;
+#[cfg(test)]
+mod shielding_solvent_tests;
 pub mod solvent;
 #[cfg(test)]
 mod solvent_tests;

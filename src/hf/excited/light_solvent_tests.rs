@@ -59,15 +59,6 @@ fn apart(a: &[f64], b: &[f64]) -> f64 {
     a.iter().zip(b).map(|(a, b)| (a - b).abs()).fold(0.0, f64::max) / largest
 }
 
-fn mapped(atoms: &str, f: impl Fn([f64; 3]) -> [f64; 3]) -> String {
-    let line = |l: &str| {
-        let w: Vec<&str> = l.split_whitespace().collect();
-        let [x, y, z] = f([1, 2, 3].map(|k| w[k].parse().unwrap()));
-        format!("{} {x:.12} {y:.12} {z:.12}\n", w[0])
-    };
-    atoms.lines().map(line).collect()
-}
-
 /// The first-order equations in the solvent about another origin of the field have other elements, and the same rotation:
 /// the ground state in equilibrium and a response as fast as light go together. So does a molecule elsewhere, whose
 /// surface moves along.

@@ -79,10 +79,19 @@ at the molecule.
 antisymmetric matrix, which has no potential, so the solvent does not answer. But London orbitals change their products,
 and these are in the potential of the charges that nuclei and electrons have induced at rest: one more one-electron integral,
 made for all charges at once from the potentials at Hermite functions of one order more (`Coulomb::moments_of_charges`).
-With it the rotation does not depend on the origin, though the ground state has ε and the response n².
+With it the rotation does not depend on the origin, though the ground state has ε and the response n², and neither do NMR
+shieldings: their equations (`hf/excited/magnetic_response.rs`) have A − B alone, so nothing of the solvent but the orbitals
+and this integral.
 What it depends on is the orientation of the molecule, as the points on the surface do not turn: at 589 nm hydrogen peroxide
 in water turns light by up to 0.3 % more or less with the points of `screening` and 0.1 % with more, the cation of
 hydroxylamine, whose rotation is small there, by 5 % and 1 %.
+
+**NMR shifts in a solvent are counted from compounds in solvents of their own** (`data/nmr-references-in-solvents.txt`),
+fixed for each compound: a shift is a difference of two samples, and the reference is the same sample whatever the other one
+is in. The choice between this table and that of the gas phase is made with the input (`Request::given`), so what makes the
+shifts knows no solvents. Equivalent nuclei have shieldings that differ by up to 0.4 ppm (oxygen in nitrate, 110 points;
+0.1 in sulfate, 0.03 for other elements), more than different carbon atoms may. So signals are not grouped by a wider limit for all nuclei,
+but by one for those whose distances to all atoms agree.
 
 **The surface an excited state is optimized on is that of a solvent in equilibrium** (`hf/excited/{relaxed,gradient}.rs`): the
 orbitals respond to moving nuclei with ε, so the excitation has to have it too, or energy and gradient would be of two

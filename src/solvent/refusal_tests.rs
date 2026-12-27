@@ -2,7 +2,7 @@
 //! itself whether it takes the solvent into account.
 
 use crate::input::{Request, parse};
-use crate::planner::{Accuracy, Kind, Plan, Planner, Shape, Steering, Value};
+use crate::planner::{Accuracy, Edge, Estimate, Kind, Plan, PlanCtx, Planner, RunCtx, Shape, Steering, Value};
 
 /// A water molecule with everything any edge may want.
 fn request(method: &str, solvent: &str) -> Request {
@@ -19,49 +19,84 @@ fn request(method: &str, solvent: &str) -> Request {
 }
 
 fn plan(request: &Request, force: &[&str], target: Kind) -> Result<Plan, String> {
-    let edges = crate::edges();
+    plan_with(&crate::edges(), request, force, target)
+}
+
+fn plan_with(edges: &[Box<dyn Edge>], request: &Request, force: &[&str], target: Kind) -> Result<Plan, String> {
     let steering = Steering { force: force.iter().map(|s| s.to_string()).collect(), forbid: Vec::new() };
-    let planner = Planner::new(&edges, Accuracy::Chemical, 8 << 30, &steering).unwrap();
+    let planner = Planner::new(edges, Accuracy::Chemical, 8 << 30, &steering).unwrap();
     let given = request.given().unwrap();
     let mut shapes: Vec<_> = given.iter().map(|(k, v): &(Kind, Value)| (*k, v.shape())).collect();
     shapes.push((Kind::Followed, Shape::Followed));
     planner.solve(&shapes, &[target]).map_err(|e| e.to_string())
 }
 
-/// Whatever is planned with a solvent, no step of the plan makes an energy, a response or a derivative without having
-/// said that it knows of solvents. Forcing the ones that do not know gives an error.
+/// Every edge that makes an energy, a response or a derivative says itself that it knows of solvents, and is told of the
+/// one there is. (One that does not would refuse, by default: see below.)
 #[test]
-fn edges_that_do_not_know_solvents_refuse_them() {
-    let (gas, wet) = (request("uhf", ""), request("uhf", "water"));
-    let (closed_gas, closed_wet) = (request("rhf", ""), request("rhf", "water"));
-    let mut refusing = 0;
+fn every_edge_knows_of_solvents() {
     for edge in crate::edges() {
-        let refuses = edge.inputs_in_solvent().is_none();
+        let told = edge.inputs_in_solvent().unwrap_or_else(|| panic!("{} refuses solvents", edge.id()));
         let feels = edge.output().feels_solvent() || !edge.inner().is_empty();
-        assert!(feels || !refuses, "{}: a solvent does not matter to it", edge.id());
-        if !refuses {
-            // Knowing of solvents means to be told of the one there is.
-            let told = edge.inputs_in_solvent().unwrap();
-            let through_the_solution = told.contains(&Kind::Scf) || told.contains(&Kind::Solvent);
-            assert!(!feels || told != edge.inputs() || through_the_solution, "{}", edge.id());
-            if edge.output() == Kind::Scf {
-                assert!(told.contains(&Kind::ReactionField), "{}", edge.id());
-            }
-            continue;
-        }
-        refusing += 1;
-        for (gas, wet) in [(&gas, &wet), (&closed_gas, &closed_wet)] {
-            if plan(gas, &[edge.id()], edge.output()).is_err() {
-                continue; // no plan with it for this molecule
-            }
-            assert!(plan(wet, &[edge.id()], edge.output()).is_err(), "{} is used in solvent", edge.id());
+        let through_the_solution = told.contains(&Kind::Scf) || told.contains(&Kind::Solvent);
+        assert!(!feels || told != edge.inputs() || through_the_solution, "{}", edge.id());
+        if edge.output() == Kind::Scf {
+            assert!(told.contains(&Kind::ReactionField), "{}", edge.id());
         }
     }
-    println!("{refusing} edges refuse solvents");
 }
 
-/// An energy, its gradient, the orbitals, all that is made of the density alone, static polarizabilities, Raman spectra, excited
-/// states and their gradients, and the optical rotation are there in a solvent.
+/// An edge that says nothing about solvents.
+struct Unaware(Box<dyn Edge>);
+
+impl Edge for Unaware {
+    fn id(&self) -> &'static str {
+        self.0.id()
+    }
+    fn inputs(&self) -> &'static [Kind] {
+        self.0.inputs()
+    }
+    fn output(&self) -> Kind {
+        self.0.output()
+    }
+    fn inner(&self) -> &'static [Kind] {
+        self.0.inner()
+    }
+    fn estimate(&self, inputs: &[&Shape], ctx: &mut PlanCtx) -> Option<(Estimate, Shape)> {
+        self.0.estimate(inputs, ctx)
+    }
+    fn run(&self, inputs: &[&Value], ctx: &mut RunCtx) -> Result<Value, String> {
+        self.0.run(inputs, ctx)
+    }
+}
+
+/// Edges that make an energy, a response or a derivative without having said that they know of solvents are not used in
+/// one, forced or not, and the message names them and what to do.
+#[test]
+fn edges_that_do_not_know_solvents_refuse_them() {
+    for (kind, target) in [
+        (Kind::MagneticResponse, Kind::NmrShieldings),
+        (Kind::FieldResponse, Kind::Polarizability),
+        (Kind::Gradient, Kind::Gradient),
+        (Kind::Scf, Kind::Dipole),
+    ] {
+        let unaware = |e: Box<dyn Edge>| if e.output() == kind { Box::new(Unaware(e)) as Box<dyn Edge> } else { e };
+        let edges: Vec<Box<dyn Edge>> = crate::edges().into_iter().map(unaware).collect();
+        for method in ["rhf", "uhf"] {
+            let (gas, wet) = (request(method, ""), request(method, "water"));
+            let used = plan_with(&edges, &gas, &[], target).unwrap();
+            let e = plan_with(&edges, &wet, &[], target).err().unwrap_or_else(|| panic!("{kind:?} in a solvent"));
+            assert!(e.contains("not available in a solvent yet") && e.contains("environment.solvent"), "{kind:?}: {e}");
+            let makes = |id: &&&str| edges.iter().any(|x| x.id() == **id && x.output() == kind);
+            assert!(used.ids().iter().filter(makes).all(|id| e.contains(id)), "{kind:?}: {e}");
+            for edge in edges.iter().filter(|e| e.output() == kind) {
+                assert!(plan_with(&edges, &wet, &[edge.id()], target).is_err(), "{} is used in solvent", edge.id());
+            }
+        }
+    }
+}
+
+/// Everything argo can calculate is there in a solvent.
 #[test]
 fn properties_are_available_in_solvents() {
     use Kind::*;
@@ -92,6 +127,8 @@ fn properties_are_available_in_solvents() {
         MagneticField,
         DynamicResponse,
         OpticalRotation,
+        MagneticResponse,
+        NmrShieldings,
     ];
     for kind in kinds {
         plan(&wet, &[], kind).unwrap_or_else(|e| panic!("{kind:?}: {e}"));
@@ -112,18 +149,4 @@ fn plans_in_solvents_are_drawn() {
     let planner = Planner::new(&edges, Accuracy::Chemical, 8 << 30, &Steering::default()).unwrap();
     let (dot, plan) = crate::planner::graph::estimated(&planner, &shapes, &[Kind::SolvationFreeEnergy]);
     assert!(plan.is_ok() && dot.contains("inner sub-problem of solvent.free_energy"), "{dot}");
-}
-
-/// The message names what is missing, and what to do.
-#[test]
-fn a_solvent_that_is_not_supported_is_said_clearly() {
-    for target in request("rhf", "water").targets() {
-        let known = plan(&request("rhf", "water"), &[], target);
-        let gas = plan(&request("rhf", ""), &[], target).unwrap();
-        let Err(e) = known else { continue };
-        assert!(e.contains("not available in a solvent yet") && e.contains("environment.solvent"), "{target:?}: {e}");
-        let edges = crate::edges();
-        let refuse = |id: &&str| edges.iter().any(|x| x.id() == *id && x.inputs_in_solvent().is_none());
-        assert!(gas.ids().iter().filter(|id| refuse(id)).all(|id| e.contains(id)), "{target:?}: {e}");
-    }
 }

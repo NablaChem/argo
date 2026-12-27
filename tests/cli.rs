@@ -323,10 +323,15 @@ fn everything_documented_is_written_and_nothing_else() {
     let asked = format!("{dmso}properties.optical_rotation = {{ wavelengths_nm = [589.3] }}\n");
     let (ok, summary, _) = run("solvent-light", &input("hf", "sto-3g", &asked, (0, 1), WATER));
     assert!(ok && summary["properties"]["optical_rotation"]["sodium_d"].is_number(), "{summary}");
-    // What does not know of solvents yet fails and says so, never giving the result of the gas phase.
-    let asked = format!("{dmso}properties.nmr = true\n");
+    // NMR shifts are counted from references in solvents of their own, but for those that are given.
+    let asked = format!("{dmso}properties.nmr.shieldings = {{ reference_ppm = {{ H = 32 }} }}\n");
     let (ok, summary, _) = run("solvent-nmr", &input("hf", "sto-3g", &asked, (0, 1), WATER));
-    assert!(!ok && summary["errors"][0].as_str().unwrap().contains("not available in a solvent yet"), "{summary}");
+    assert!(ok, "{summary}");
+    let signals = summary["properties"]["nmr"]["shieldings"]["signals"].as_array().unwrap();
+    let of = |element: &str| signals.iter().find(|s| s["element"] == element).unwrap();
+    assert_eq!([&of("O")["reference"], &of("O")["reference_medium"]], ["water", "water"]);
+    assert_eq!([&of("H")["reference"], &of("H")["reference_medium"]], [&json!("given"), &json!(null)]);
+    paths("", &summary, &mut fields);
     // Elements that the model of the solvent has no parameters for are named.
     let hydride = "Li 0 0 0\nH 0 0 1.6\n";
     let (_, summary, _) = run("lithium", &input("hf", "sto-3g", "environment.solvent = \"DMSO\"\n", (0, 1), hydride));

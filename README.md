@@ -157,8 +157,7 @@ the pressure of 1 mol/L, the standard state of solutions (24.47 atm at 298.15 K)
 The solvent is also in static polarizabilities and hyperpolarizabilities, and so in Raman spectra: they
 are the derivatives of the energy in the solvent with respect to a uniform field that acts on the molecule alone, while
 the solvent follows its density at the static dielectric constant. The field that a cavity in the solvent would have
-instead of the one outside is not corrected for, in infrared intensities and Raman activities neither. NMR shifts
-are not available in solvents yet: argo then says so and stops.
+instead of the one outside is not corrected for, in infrared intensities and Raman activities neither.
 
 Excited states in a solvent are vertical ones: its molecules have no time to move. The orbitals and their energies are those
 of the ground state in equilibrium with the solvent, and only the solvent's own electrons follow the excitation: they answer
@@ -198,8 +197,8 @@ the field of light in a solution, such as Lorentz's (n² + 2)/3, which some tabl
 `nmr.shieldings = true` under `[properties]` gives the shielding tensors of all nuclei, for Hartree-Fock (RHF, UHF and
 ROHF) over London orbitals: they do not depend on where the molecule is. Shifts are differences from a reference compound,
 calculated in the same basis set. For its own basis sets argo has those of tetramethylsilane (H, C, Si), nitromethane (N),
-water (O), trichlorofluoromethane (F) and phosphoric acid (P), each as a single molecule in vacuum
-(`data/nmr-references.txt`). For other elements and basis sets it reports the shielding alone, unless you give a reference:
+water (O), trichlorofluoromethane (F) and phosphoric acid (P), each as a single molecule in vacuum, at its geometry from
+HF/def2-TZVP (`data/nmr-references.txt`). For other elements and basis sets it reports the shielding alone, unless you give a reference:
 
 ```toml
 [properties]
@@ -209,6 +208,14 @@ nmr.shieldings = { reference_ppm = { H = 32.0, C = 195.0 } }   # numbers of your
 The summary lists the signals: which atoms they come from, their shielding and shift, and their intensity, which is the
 number of nuclei. The three H of a methyl group count as one signal. Couplings, which split signals further, are not
 available yet.
+
+In a solvent (`environment.solvent`) the solvent acts through the orbitals: a magnetic field does not change the charge
+density, so the solvent does not answer to it. Shifts are then counted from reference compounds in solvents of their own,
+the same whatever solvent the molecule is in: tetramethylsilane and trichlorofluoromethane in chloroform, water and
+phosphoric acid in water, nitromethane in itself, at the same geometries (`data/nmr-references-in-solvents.txt`). The
+summary names compound and medium of every signal. Compare shifts in a solvent with those of the gas phase by their
+shieldings, as the references differ. A continuum has no hydrogen bonds, which move the signals of O, N and acidic H
+in water further.
 
 Unpaired electrons shift signals by hundreds of ppm and more, depending on the `temperature` (298.15 K by default). That
 part is included, and also written on its own. It needs the spin density at the nuclei, for which Hartree-Fock is rough:
