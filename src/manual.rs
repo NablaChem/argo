@@ -67,7 +67,7 @@ pub fn markdown() -> String {
         .collect();
     out += &format!(
         "\n### Solvents\n\nThose of the Minnesota Solvent Descriptor Database. Case, spaces and hyphens do not \
-         matter.\n\n{}.\n",
+         matter. Others are given by their parameters, `[environment.solvent]`.\n\n{}.\n",
         solvents.join(", ")
     );
     out += "\n## Result\n\n\
@@ -100,7 +100,9 @@ fn section(out: &mut String, name: &str, fields: &[About]) {
     *out += "\n| Field | Value | Default | Meaning |\n|---|---|---|---|\n";
     for f in fields {
         let (value, default) = match f.default {
-            _ if !f.fields.is_empty() && !f.list => ("a section".into(), required(f)),
+            _ if f.expects.starts_with("a table with ") && !f.fields.is_empty() && !f.list => {
+                ("a section".into(), required(f))
+            }
             Some(d) if d.starts_with(['"', '[']) || d.parse::<f64>().is_ok() => (f.expects.clone(), format!("`{d}`")),
             _ => (f.expects.clone(), required(f)),
         };

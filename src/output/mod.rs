@@ -31,6 +31,13 @@ pub const FIELDS: &[(&str, &str, &str)] = &[
     ("input.basis", "", "as asked for"),
     ("input.accuracy", "", "as asked for, or the default"),
     ("input.solvent", "", "its name; missing without one"),
+    ("input.solvent_parameters.epsilon", "", "its static dielectric constant"),
+    ("input.solvent_parameters.refractive_index", "", "of the solvent"),
+    ("input.solvent_parameters.acidity", "", "in hydrogen bonds, Abraham's Σα₂"),
+    ("input.solvent_parameters.basicity", "", "in hydrogen bonds, Abraham's Σβ₂"),
+    ("input.solvent_parameters.surface_tension", "cal/(mol·Å²)", "of the liquid"),
+    ("input.solvent_parameters.aromaticity", "", "share of aromatic carbon among its atoms other than hydrogen"),
+    ("input.solvent_parameters.halogenicity", "", "share of F, Cl and Br among them"),
     ("input.charge", "", "total charge"),
     ("input.multiplicity", "", "2S + 1"),
     ("input.assumed[]", "", "fields that were not given and whose default is a guess"),
@@ -363,6 +370,17 @@ impl Report {
         self.set("input.accuracy", r.accuracy_name());
         if let Some(s) = r.solvent {
             self.set("input.solvent", s.name);
+            for (name, x) in [
+                ("epsilon", s.epsilon),
+                ("refractive_index", s.n),
+                ("acidity", s.alpha),
+                ("basicity", s.beta),
+                ("surface_tension", s.gamma),
+                ("aromaticity", s.phi),
+                ("halogenicity", s.psi),
+            ] {
+                self.set(&format!("input.solvent_parameters.{name}"), x);
+            }
         }
         self.set("input.charge", r.molecule.charge);
         self.set("input.multiplicity", r.molecule.multiplicity);

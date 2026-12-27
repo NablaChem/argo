@@ -1,7 +1,7 @@
 //! The kinds of values in an input. A value that exists is valid.
 
-use super::field::{Field, NOT_YET, Reading, join, unknown};
-use super::syntax::{Conditions, PROPERTIES, Potential, Property, Rotation, Shieldings};
+use super::field::{About, Field, NOT_YET, Reading, join, unknown};
+use super::syntax::{Conditions, PROPERTIES, Potential, Property, Rotation, Shieldings, SolventParameters};
 use super::toml::{At, Node, Value};
 use super::{ANGSTROM_PER_BOHR, atomic_number, isotopes};
 use crate::planner::Kind;
@@ -76,6 +76,27 @@ pub struct Positive(pub f64);
 value!(Positive, "a positive number", |node, _| {
     let positive = |x| if x > 0.0 { Ok(Positive(x)) } else { Err(format!("must be positive, not {x}")) };
     finite(node).map(|x| x.and_then(positive))
+});
+
+/// A number that is `N` or more.
+#[derive(Clone, Copy, Debug)]
+pub struct AtLeast<const N: u32>(pub f64);
+
+fn at_least(node: &Node, least: u32) -> Option<Result<f64, String>> {
+    let checked = |x| if x >= f64::from(least) { Ok(x) } else { Err(format!("must be at least {least}, not {x}")) };
+    finite(node).map(|x| x.and_then(checked))
+}
+
+value!(AtLeast<0>, "a number from 0", |node, _| at_least(node, 0).map(|x| x.map(AtLeast)));
+value!(AtLeast<1>, "a number from 1", |node, _| at_least(node, 1).map(|x| x.map(AtLeast)));
+
+/// A part of a whole.
+#[derive(Clone, Copy, Debug)]
+pub struct Share(pub f64);
+
+value!(Share, "a number from 0 to 1", |node, _| {
+    let share = |x| if (0.0..=1.0).contains(&x) { Ok(Share(x)) } else { Err(format!("must be from 0 to 1, not {x}")) };
+    finite(node).map(|x| x.and_then(share))
 });
 
 /// Wavelengths from one to another in equal steps.
@@ -237,14 +258,64 @@ value!(Basis, "the name of a basis set or a file ending in .nw", |node, r| {
 #[derive(Clone, Copy, Debug)]
 pub struct Solvent(pub &'static crate::solvent::Solvent);
 
-value!(Solvent, "the name of a solvent, such as \"water\"", |node, _| {
+/// By its name, or a table of its parameters.
+impl Field<Nothing> for Solvent {
+    fn read(node: &Node, key: &str, known: &Nothing, r: &mut Reading) -> Option<Self> {
+        match &node.value {
+            Value::Text(text, _) => crate::solvent::named(text).map(Solvent).or_else(|| {
+                let names: Vec<&str> = crate::solvent::names().map(|n| n.0).collect();
+                let message = unknown("solvent", text.trim(), &names);
+                // (Too many to list.)
+                let short = message.split_once("; known:").map(|m| format!("{}; `argo docs` lists those known", m.0));
+                r.fail(node, key, short.unwrap_or(message))
+            }),
+            Value::Table(_) => {
+                let p = SolventParameters::read(node, key, known, r)?;
+                if p.aromaticity.0 + p.halogenicity.0 > 1.0 {
+                    return r.fail(
+                        node,
+                        key,
+                        "aromaticity and halogenicity are shares of the same atoms: at most 1 together",
+                    );
+                }
+                // (One for each input, kept as long as those of the database.)
+                Some(Solvent(Box::leak(Box::new(crate::solvent::Solvent {
+                    name: p.name.0.leak(),
+                    n: p.refractive_index.0,
+                    alpha: p.acidity.0,
+                    beta: p.basicity.0,
+                    gamma: p.surface_tension.0,
+                    epsilon: p.epsilon.0,
+                    phi: p.aromaticity.0,
+                    psi: p.halogenicity.0,
+                }))))
+            }
+            _ => r.wrong_type(node, key, &Self::expects()),
+        }
+    }
+
+    fn expects() -> String {
+        "the name of a solvent such as \"water\" or a table with its parameters".into()
+    }
+
+    fn fields() -> Vec<About> {
+        SolventParameters::fields()
+    }
+}
+
+/// What to call a solvent that argo does not know.
+#[derive(Clone, Debug)]
+pub struct SolventName(pub String);
+
+value!(SolventName, "a text", |node, _| {
     let Value::Text(text, _) = &node.value else { return None };
-    Some(crate::solvent::named(text).map(Solvent).ok_or_else(|| {
-        let names: Vec<&str> = crate::solvent::names().map(|n| n.0).collect();
-        // (Too many to list.)
-        let message = unknown("solvent", text.trim(), &names);
-        message.split_once("; known:").map_or(message.clone(), |m| format!("{}; `argo docs` lists those known", m.0))
-    }))
+    Some(match text.trim() {
+        "" => Err("must not be empty".into()),
+        name if crate::solvent::named(name).is_some() => {
+            Err(format!("argo knows a solvent of this name: solvent = \"{name}\", or another name for this one"))
+        }
+        name => Ok(SolventName(name.to_string())),
+    })
 });
 
 /// The atoms of a molecule: elements, isotopes where one is given, and positions (bohr).

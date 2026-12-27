@@ -317,3 +317,31 @@ fn an_excited_state_is_optimized_in_the_solvent() {
     println!("RESULT {} {}", energy(&wet), energy(&dry));
     assert!(wet.in_reaction_field() && (energy(&wet) - energy(&dry)).abs() > 1e-4);
 }
+
+/// A solvent given by its parameters is the one of the database with the same parameters; one that cannot be polarized
+/// has no electrostatic energy.
+#[test]
+fn solvents_given_by_their_parameters_are_those_known_by_name() {
+    let of = |solvent: &str, name: &str| {
+        let sections = format!(
+            "[environment]\nsolvent = {solvent}\n[properties]\nforces = true\n[excited_states]\nmethod = \"cis\"\ncount = 1\n"
+        );
+        run(name, &input("rhf", &sections, (0, 1), WATER)).unwrap_or_else(|e| panic!("{name}: {e}"))
+    };
+    let named = of("\"acetonitrile\"", "by-name");
+    let numbers = "refractive_index = 1.3442, acidity = 0.07, basicity = 0.32, surface_tension = 41.25";
+    let given = of(&format!("{{ name = \"mine\", epsilon = 35.688, {numbers} }}"), "by-parameters");
+    assert_eq!(given.summary["input"]["solvent"], "mine");
+    assert_eq!(given.summary["input"]["solvent_parameters"], named.summary["input"]["solvent_parameters"]);
+    for part in ["value", "solvent_electrostatic", "solvent_cds"] {
+        let e = |r: &Results| r.summary["properties"]["energy"][part].as_f64().unwrap();
+        assert!((e(&given) - e(&named)).abs() < 1e-10, "{part}: {} {}", e(&given), e(&named));
+    }
+    let state = |r: &Results| r.summary["excited_states"]["states"][0]["energy"].as_f64().unwrap();
+    assert!((state(&given) - state(&named)).abs() < 1e-7);
+    let vacuum = "{ epsilon = 1, refractive_index = 1, acidity = 0, basicity = 0, surface_tension = 0 }";
+    let empty = of(vacuum, "not-polarizable");
+    assert_eq!(empty.summary["input"]["solvent"], "custom");
+    let left = empty.summary["properties"]["energy"]["solvent_electrostatic"].as_f64().unwrap();
+    assert!(left.abs() < 1e-12, "{left}");
+}

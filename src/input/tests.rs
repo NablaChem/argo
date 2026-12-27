@@ -76,10 +76,13 @@ fn accuracy_and_method_by_name() {
 fn documented_defaults_are_the_real_ones() {
     let explicit = "accuracy = \"chemical\"\n[optimize]\ntarget = \"minimum\"\nconvergence = \"tight\"\n\
                     fixed_atoms = []\npositions = []\ndistances = []\nangles = []\ndihedrals = []\n\
-                    [excited_states]\nmethod = \"cis\"\ncount = 1\nspin = \"singlet\"\n";
-    let short = "[optimize]\n[excited_states]\nmethod = \"cis\"\ncount = 1";
+                    [excited_states]\nmethod = \"cis\"\ncount = 1\nspin = \"singlet\"\n\
+                    [environment.solvent]\nepsilon = 9\nrefractive_index = 1.4\nacidity = 0\nbasicity = 0\n\
+                    surface_tension = 30\nname = \"custom\"\naromaticity = 0\nhalogenicity = 0\n";
+    let short = "[environment.solvent]\nepsilon = 9\nrefractive_index = 1.4\nacidity = 0\nbasicity = 0\n\
+                 surface_tension = 30\n[optimize]\n[excited_states]\nmethod = \"cis\"\ncount = 1";
     let (a, b) = (parse(&with(explicit)).unwrap(), parse(&with(short)).unwrap());
-    assert_eq!((a.accuracy, a.geometry, a.excited), (b.accuracy, b.geometry, b.excited));
+    assert_eq!((a.accuracy, a.geometry, a.excited, a.solvent), (b.accuracy, b.geometry, b.excited, b.solvent));
     fn check(fields: &[field::About], text: &str) {
         for f in fields.iter().filter(|f| f.default.is_some_and(|d| d.starts_with(['"', '[']))) {
             let line = format!("{} = {}", f.name, f.default.unwrap());
@@ -536,7 +539,7 @@ fn solvents_are_named_in_the_environment() {
     for (line, message) in [
         ("solvent = \"watr\"", "environment.solvent: unknown solvent 'watr'; did you mean 'water'?"),
         ("solvent = \"wine\"", "environment.solvent: unknown solvent 'wine'; `argo docs` lists those known"),
-        ("solvent = 78.4", "environment.solvent: expected the name of a solvent"),
+        ("solvent = 78.4", "environment.solvent: expected the name of a solvent such as \"water\" or a table with"),
         ("solvents = \"water\"", "environment.solvents: unknown key 'solvents'; did you mean 'solvent'?"),
     ] {
         let e = problem(&with(&format!("[environment]\n{line}")));
@@ -557,4 +560,41 @@ fn solvents_are_named_in_the_environment() {
     for (name, _) in crate::solvent::names() {
         assert!(manual.contains(&format!("`{name}`")), "{name}");
     }
+}
+
+/// A solvent argo does not know, by its parameters in SMD.
+#[test]
+fn solvents_can_be_given_by_their_parameters() {
+    let of = |line: &str| parse(&with(&format!("[environment]\n{line}")));
+    let numbers = "epsilon = 35.7, refractive_index = 1.3442, acidity = 0.07, basicity = 0.32, surface_tension = 41.25";
+    let s = *of(&format!("solvent = {{ {numbers} }}")).unwrap().solvent.unwrap();
+    assert_eq!([s.epsilon, s.n, s.alpha, s.beta, s.gamma, s.phi, s.psi], [35.7, 1.3442, 0.07, 0.32, 41.25, 0.0, 0.0]);
+    assert_eq!(s.name, "custom");
+    let more = "name = \"my mixture\", aromaticity = 0.5, halogenicity = 0.25";
+    let request = of(&format!("solvent = {{ {numbers}, {more} }}")).unwrap();
+    let s = request.solvent.unwrap();
+    assert_eq!((s.name, s.phi, s.psi), ("my mixture", 0.5, 0.25));
+    assert!(request.summary().contains("\n  in my mixture"));
+    // As a section of its own.
+    let section = format!("[environment.solvent]\n{}", numbers.replace(", ", "\n"));
+    assert_eq!(parse(&with(&section)).unwrap().solvent.unwrap().epsilon, 35.7);
+    let without = |name: &str| numbers.split(", ").filter(|x| !x.starts_with(name)).collect::<Vec<_>>().join(", ");
+    for (table, message) in [
+        (without("basicity"), "environment.solvent.basicity: missing: expected a number from 0"),
+        (format!("{}, epsilon = 0.5", without("epsilon")), "solvent.epsilon: must be at least 1, not 0.5"),
+        (format!("{}, acidity = -1", without("acidity")), "solvent.acidity: must be at least 0, not -1"),
+        (format!("{numbers}, aromaticity = 1.5"), "solvent.aromaticity: must be from 0 to 1, not 1.5"),
+        (
+            format!("{numbers}, aromaticity = 0.6, halogenicity = 0.6"),
+            "environment.solvent: aromaticity and halogenicity",
+        ),
+        (format!("{numbers}, viscosity = 1"), "environment.solvent.viscosity: unknown key 'viscosity'"),
+        // SMD has coefficients of its own for water, and results name their solvent.
+        (format!("{numbers}, name = \"H2O\""), "solvent.name: argo knows a solvent of this name"),
+        (format!("{numbers}, name = \" \""), "solvent.name: must not be empty"),
+    ] {
+        let e = problem(&with(&format!("[environment]\nsolvent = {{ {table} }}")));
+        assert!(e.contains(message), "{table}: {e}");
+    }
+    assert!(markdown().contains("### `[environment.solvent]`"));
 }

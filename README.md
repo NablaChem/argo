@@ -150,6 +150,16 @@ solvent = "acetonitrile"
 solvation_free_energy = true   # a second calculation, in the gas phase
 ```
 
+Other solvents, such as mixtures, are given by their parameters in SMD in place of the name:
+
+```toml
+[environment]
+solvent = { name = "my mixture", epsilon = 35.7, refractive_index = 1.344, acidity = 0.07, basicity = 0.32, surface_tension = 41.3 }
+```
+
+`surface_tension` is in cal/(mol·Å²), as in the SMD papers. `aromaticity` and `halogenicity` are 0 unless given. Water has
+coefficients of its own in SMD, which only `"water"` uses: the same numbers in a table give another energy.
+
 The polarization answers with one of two dielectric constants: the static one where the solvent has the time to turn its
 molecules, the square of its refractive index where only its electrons can follow.
 

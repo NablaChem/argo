@@ -78,7 +78,20 @@ H   0.000000  -0.757200  -0.469200
 
 | Field | Value | Default | Meaning |
 |---|---|---|---|
-| `solvent` | the name of a solvent, such as `"water"` | none | The solvent, by one of the names below. It is a continuum around the molecule, as in the SMD model: the charge it is polarized to, and what it costs to make room in it, count in every energy and its derivatives. All properties are available. The solvent answers with its static dielectric constant to nuclei, electrons, moving atoms, uniform fields and states that are optimized, and with the square of its refractive index to light and vertical excitations. |
+| `solvent` | the name of a solvent such as `"water"` or a table with its parameters | none | The solvent, by one of the names below. It is a continuum around the molecule, as in the SMD model: the charge it is polarized to, and what it costs to make room in it, count in every energy and its derivatives. All properties are available. The solvent answers with its static dielectric constant to nuclei, electrons, moving atoms, uniform fields and states that are optimized, and with the square of its refractive index to light and vertical excitations. A solvent argo does not know, such as a mixture, is given by its parameters in place of the name. |
+
+### `[environment.solvent]`
+
+| Field | Value | Default | Meaning |
+|---|---|---|---|
+| `name` | a text | `"custom"` | What results call it. Not the name of a solvent argo knows. |
+| `epsilon` | a number from 1 | required | The static dielectric constant. |
+| `refractive_index` | a number from 1 | required | The refractive index. Its square is the dielectric constant for light and vertical excitations. |
+| `acidity` | a number from 0 | required | Acidity in hydrogen bonds, Abraham's Σα₂: 0 for a solvent that donates none. |
+| `basicity` | a number from 0 | required | Basicity in hydrogen bonds, Abraham's Σβ₂: 0 for a solvent that accepts none. |
+| `surface_tension` | a number from 0 | required | The surface tension of the liquid in cal/(mol·Å²): 1.4393 times that in mN/m. |
+| `aromaticity` | a number from 0 to 1 | `0` | The share of aromatic carbon among the atoms other than hydrogen. |
+| `halogenicity` | a number from 0 to 1 | `0` | The share of F, Cl and Br among the atoms other than hydrogen. |
 
 ### `[optimize]`
 
@@ -237,7 +250,7 @@ A file (`.nw`) has a line `Element L` per shell, such as `O S`, each followed by
 
 ### Solvents
 
-Those of the Minnesota Solvent Descriptor Database. Case, spaces and hyphens do not matter.
+Those of the Minnesota Solvent Descriptor Database. Case, spaces and hyphens do not matter. Others are given by their parameters, `[environment.solvent]`.
 
 `water` (or `h2o`), `e-1,2-dichloroethene`, `z-1,2-dichloroethene`, `cis-1,2-dimethylcyclohexane`, `e-2-pentene`, `acetic acid`, `acetone`, `acetonitrile` (or `acn`, `mecn`), `acetophenone`, `alpha-chlorotoluene`, `aniline`, `anisole`, `benzaldehyde`, `benzene`, `benzonitrile`, `benzyl alcohol`, `1-bromo-2-methylpropane`, `bromobenzene`, `bromoethane`, `bromoform`, `1-bromooctane`, `1-bromopentane`, `1-bromopropane`, `2-bromopropane`, `butanal`, `butanoic acid`, `1-butanol`, `2-butanol`, `butanone`, `butanonitrile`, `butyl ethanoate` (or `butyl acetate`), `butylamine`, `n-butylbenzene`, `sec-butylbenzene`, `tert-butylbenzene`, `carbon disulfide`, `carbon tetrachloride` (or `ccl4`), `chlorobenzene`, `2-chlorobutane`, `chloroform` (or `chcl3`, `trichloromethane`), `1-chlorohexane`, `1-chloropentane`, `1-chloropropane`, `o-chlorotoluene`, `m-cresol`, `o-cresol`, `cyclohexane`, `cyclohexanone`, `cyclopentane`, `cyclopentanol`, `cyclopentanone`, `cis-decalin`, `decalin`, `trans-decalin`, `n-decane` (or `decane`), `1-decanol`, `1,2-dibromoethane`, `dibromomethane`, `dibutylether`, `o-dichlorobenzene`, `1,2-dichloroethane` (or `dce`), `dichloromethane` (or `dcm`, `methylene chloride`), `diethyl ether` (or `ether`, `et2o`), `diethyl sulfide`, `diethylamine`, `diiodomethane`, `diisopropyl ether`, `dimethyl disulfide`, `2,4-dimethylpentane`, `2,4-dimethylpyridine`, `2,6-dimethylpyridine`, `dimethylsulfoxide` (or `dmso`), `1,4-dioxane` (or `dioxane`), `diphenylether`, `dipropylamine`, `n-dodecane` (or `dodecane`), `1,2-ethanediol` (or `ethylene glycol`), `ethanethiol`, `ethanol` (or `etoh`), `ethyl ethanoate` (or `ethyl acetate`), `ethyl methanoate`, `ethyl phenyl ether`, `ethylbenzene`, `fluorobenzene`, `1-fluorooctane`, `formamide`, `formic acid`, `n-heptane` (or `heptane`), `1-heptanol`, `2-heptanone`, `4-heptanone`, `n-hexadecane` (or `hexadecane`), `n-hexane` (or `hexane`), `hexanoic acid`, `1-hexanol`, `2-hexanone`, `1-hexene`, `1-hexyne`, `iodobenzene`, `1-iodobutane`, `iodoethane`, `1-iodohexadecane`, `iodomethane`, `1-iodopentane`, `1-iodopropane`, `isopropylbenzene`, `p-isopropyltoluene`, `mesitylene`, `methanol` (or `meoh`), `2-methoxyethanol`, `methyl benzoate`, `methyl butanoate`, `methyl ethanoate` (or `methyl acetate`), `methyl methanoate`, `methyl propanoate`, `2-methyl-1-propanol`, `4-methyl-2-pentanone`, `2-methyl-2-propanol` (or `tert-butanol`), `n-methylaniline`, `methylcyclohexane`, `n-methylformamide`, `2-methylpentane`, `2-methylpyridine`, `3-methylpyridine`, `4-methylpyridine`, `n,n-dimethylacetamide` (or `dma`), `n,n-dimethylformamide` (or `dmf`), `nitrobenzene`, `nitroethane`, `nitromethane`, `1-nitropropane`, `2-nitropropane`, `o-nitrotoluene`, `n-nonane` (or `nonane`), `1-nonanol`, `5-nonanone`, `n-octane` (or `octane`), `1-octanol`, `2-octanone`, `n-pentadecane` (or `pentadecane`), `pentanal`, `n-pentane` (or `pentane`), `pentanoic acid`, `1-pentanol`, `2-pentanone`, `3-pentanone`, `1-pentene`, `pentyl ethanoate`, `pentylamine`, `perfluorobenzene` (or `hexafluorobenzene`), `propanal`, `propanoic acid`, `1-propanol`, `2-propanol` (or `isopropanol`), `propanonitrile`, `2-propen-1-ol`, `propyl ethanoate`, `propylamine`, `pyridine`, `sulfolane` (or `tetrahydrothiophene-s,s-dioxide`), `tetrachloroethene`, `tetrahydrofuran` (or `thf`), `tetralin`, `thiophene`, `thiophenol`, `toluene`, `tributylphosphate`, `1,1,1-trichloroethane`, `1,1,2-trichloroethane`, `trichloroethene`, `triethylamine`, `2,2,2-trifluoroethanol`, `1,2,4-trimethylbenzene`, `2,2,4-trimethylpentane` (or `isooctane`), `n-undecane` (or `undecane`), `m-xylene`, `o-xylene`, `p-xylene`, `xylene`.
 
@@ -274,6 +287,13 @@ unzip -p water.npz events.jsonl | jq .message
 | `input.basis` |  | as asked for |
 | `input.accuracy` |  | as asked for, or the default |
 | `input.solvent` |  | its name; missing without one |
+| `input.solvent_parameters.epsilon` |  | its static dielectric constant |
+| `input.solvent_parameters.refractive_index` |  | of the solvent |
+| `input.solvent_parameters.acidity` |  | in hydrogen bonds, Abraham's Σα₂ |
+| `input.solvent_parameters.basicity` |  | in hydrogen bonds, Abraham's Σβ₂ |
+| `input.solvent_parameters.surface_tension` | cal/(mol·Å²) | of the liquid |
+| `input.solvent_parameters.aromaticity` |  | share of aromatic carbon among its atoms other than hydrogen |
+| `input.solvent_parameters.halogenicity` |  | share of F, Cl and Br among them |
 | `input.charge` |  | total charge |
 | `input.multiplicity` |  | 2S + 1 |
 | `input.assumed[]` |  | fields that were not given and whose default is a guess |

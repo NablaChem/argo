@@ -3,8 +3,8 @@
 
 use super::field::{About, Checked, Field, Later, Named, section};
 use super::values::{
-    Angle, Atom, Atoms, Basis, Count, Distance, Multiplicity, Nothing, Points, Position, Positive, Range,
-    ReferenceShieldings, Requested, Solvent, System, Torsion, Xyz,
+    Angle, AtLeast, Atom, Atoms, Basis, Count, Distance, Multiplicity, Nothing, Points, Position, Positive, Range,
+    ReferenceShieldings, Requested, Share, Solvent, SolventName, System, Torsion, Xyz,
 };
 use crate::hf::excited::{Method as Excitation, Spins};
 use crate::opt::Convergence;
@@ -76,7 +76,31 @@ section! {
         /// All properties are available. The solvent answers with its static dielectric constant to nuclei, electrons,
         /// moving atoms, uniform fields and states that are optimized, and with the square of its refractive index to light
         /// and vertical excitations.
+        ///
+        /// A solvent argo does not know, such as a mixture, is given by its parameters in place of the name.
         solvent: Option<Solvent> = None, "none";
+    }
+}
+
+section! {
+    /// A solvent by its parameters in the SMD model.
+    SolventParameters in Nothing {
+        /// What results call it. Not the name of a solvent argo knows.
+        name: SolventName = SolventName("custom".into()), "\"custom\"";
+        /// The static dielectric constant.
+        epsilon: AtLeast<1>;
+        /// The refractive index. Its square is the dielectric constant for light and vertical excitations.
+        refractive_index: AtLeast<1>;
+        /// Acidity in hydrogen bonds, Abraham's Σα₂: 0 for a solvent that donates none.
+        acidity: AtLeast<0>;
+        /// Basicity in hydrogen bonds, Abraham's Σβ₂: 0 for a solvent that accepts none.
+        basicity: AtLeast<0>;
+        /// The surface tension of the liquid in cal/(mol·Å²): 1.4393 times that in mN/m.
+        surface_tension: AtLeast<0>;
+        /// The share of aromatic carbon among the atoms other than hydrogen.
+        aromaticity: Share = Share(0.0), "0";
+        /// The share of F, Cl and Br among the atoms other than hydrogen.
+        halogenicity: Share = Share(0.0), "0";
     }
 }
 
