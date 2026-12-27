@@ -9,6 +9,9 @@
 //! step, or an avoided crossing, where the states mix), shorter steps are asked for; if they do not
 //! help, it goes on with the best match and says so.
 //!
+//! The points on the cavity of a solvent turn with the molecule, from how they stand at the first geometry: only then is there
+//! one smooth surface (`solvent/orientation.rs`).
+//!
 //! In a solvent the surface is that of a state in equilibrium with it: excitation energy, response of the orbitals and
 //! gradient all have the static dielectric constant (`Speed::Static`). The states at the end, a spectrum, are vertical, with
 //! the solvent's electrons alone to follow: energies there are others, and the state is found among them by its overlap.
@@ -25,6 +28,7 @@ use crate::output::events;
 use crate::planner::{Accuracy, Kind, Model, Plan, Planner, Shape, Value};
 use crate::prop::Property;
 use crate::solvent::Speed;
+use crate::solvent::orientation::{Frame, Orientation};
 
 #[cfg(test)]
 #[path = "geometry_tests.rs"]
@@ -39,6 +43,10 @@ const LOWER: usize = 3;
 const SPARE: usize = 2;
 /// Shorter steps asked for in a row where no state is clearly the old one.
 const SHORTER: usize = 3;
+/// Times the grids on the cavity are made to stand anew at the end, and the angle (radian) up to which they are the same:
+/// the energy changes by some 1e-3 hartree per radian at most.
+const TURNED: usize = 5;
+const SAME: f64 = 1e-6;
 
 /// A planner for the request, made again for every energy model.
 pub type Plans<'a, 'e> = &'a dyn Fn() -> Result<Planner<'e>, String>;
@@ -87,6 +95,10 @@ pub struct Scf<'a, 'e> {
     followed: Option<Follow>,
     /// SCF energies of the geometries computed for an excited state.
     ground: Vec<(Vec<f64>, f64)>,
+    /// In a solvent: how the grids on the cavity follow the atoms, and how often they were made to stand anew at a
+    /// geometry that had converged.
+    frame: Frame,
+    turned: usize,
 }
 
 /// The excited state an optimization is on.
@@ -217,6 +229,10 @@ fn with_states(given: &mut [(Kind, Value)], wanted: Wanted) {
     }
 }
 
+fn positions(x: &[f64]) -> Vec<[f64; 3]> {
+    x.chunks(3).map(|r| [r[0], r[1], r[2]]).collect()
+}
+
 fn shapes(given: &[(Kind, Value)]) -> Vec<(Kind, Shape)> {
     given.iter().map(|(k, v)| (*k, v.shape())).collect()
 }
@@ -278,17 +294,24 @@ impl<'a, 'e> Scf<'a, 'e> {
             visit,
             followed,
             ground: vec![],
+            frame: request.molecule.frame.clone(),
+            turned: 0,
         })
     }
 
     fn at(&self, x: &[f64]) -> Request {
         let mut r = self.request.clone();
-        r.molecule.coords_bohr = x.chunks(3).map(|r| [r[0], r[1], r[2]]).collect();
+        r.molecule.coords_bohr = positions(x);
+        r.molecule.frame = self.frame.clone();
         r
     }
 
     /// `targets` at `x`, from the earlier solutions if there are any; `on_the_way`, or at the final geometry.
     fn compute(&mut self, x: &[f64], targets: &[Kind], on_the_way: bool) -> Result<(Plan, Vec<(Kind, Value)>), String> {
+        if self.request.solvent.is_some() && self.frame == Frame::Own {
+            // One smooth surface: that of the first geometry.
+            self.frame = Frame::At(positions(x).into());
+        }
         let request = self.at(x);
         let make = || -> Result<Vec<(Kind, Value)>, String> {
             let mut given = request.given()?;
@@ -357,6 +380,25 @@ impl Surface for Scf<'_, '_> {
         if let Some(f) = &mut self.followed {
             f.stands_at(x);
         }
+    }
+
+    /// In a solvent the grids on the cavity follow the atoms from the geometry they started from. Where they cannot any more
+    /// (the molecule was or is linear, or is another one), and at the end, they stand as they would for a molecule that is
+    /// given with this geometry, so that its own energy has the minimum here.
+    fn renewed(&mut self, x: &[f64], converged: bool) -> bool {
+        if !matches!(self.frame, Frame::At(_)) {
+            return false;
+        }
+        let (z, at) = (self.request.molecule.charges(), positions(x));
+        let now = Orientation::of(&z, &at, &self.frame);
+        let differ = converged && !now.same(&Orientation::of(&z, &at, &Frame::Own), SAME);
+        if !now.worn && !(differ && self.turned < TURNED) {
+            return false;
+        }
+        self.turned += usize::from(converged);
+        self.frame = Frame::At(at.into());
+        events::decision("  the points on the cavity stand anew for this geometry: going on with them");
+        true
     }
 
     fn doubtful(&mut self) -> bool {
@@ -479,6 +521,10 @@ pub fn optimize(request: &Request, geometry: &Geometry, plans: Plans, visit: Vis
         // The solutions followed the first one: is there a lower one by now?
         surface.analysed = false;
         surface.stands_at(&x);
+        if let Frame::At(reference) = &mut surface.frame {
+            // (The same to rounding, unless it did not converge.)
+            *reference = positions(&x).into();
+        }
         let (plan, values) = surface.compute(&x, &targets, false)?;
         let energy = values.iter().find_map(|(_, v)| if let Value::Scf(r) = v { Some(r.energy) } else { None });
         // (Of an excited state it is the ground state that has to be the lowest solution.)
@@ -493,7 +539,7 @@ pub fn optimize(request: &Request, geometry: &Geometry, plans: Plans, visit: Vis
             outcome = Some(next);
             continue;
         }
-        let molecule = surface.at(&x).molecule;
+        let molecule = Molecule { frame: request.molecule.frame.clone(), ..surface.at(&x).molecule };
         let [broken, formed] = opt::changed_bonds(&charges, &start, &x);
         for (what, bonds) in [("broken", &broken), ("formed", &formed)].iter().filter(|b| !b.1.is_empty()) {
             let name = |i: usize| format!("{}{i}", molecule.symbols[i]);

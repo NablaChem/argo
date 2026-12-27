@@ -63,6 +63,12 @@ pub trait Surface {
     /// kept. (What was found at a geometry that is given up must not decide how later ones are understood.)
     fn stands_at(&mut self, _x: &[f64]) {}
 
+    /// Whether the surface becomes another one here, on a geometry the next steps are from, or one that is `converged`:
+    /// then `x` is evaluated again, and what is known of the old one no longer counts.
+    fn renewed(&mut self, _x: &[f64], _converged: bool) -> bool {
+        false
+    }
+
     /// Errors of the energies and of the gradient's elements: smaller differences mean nothing.
     fn noise(&self) -> Noise {
         Noise { energy: 1e-10, gradient: 1e-8 }

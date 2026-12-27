@@ -224,6 +224,20 @@ impl<'a> Run<'a> {
         self.linear.clear();
     }
 
+    /// Goes on from the current geometry on another surface, if the surface wants to.
+    fn renew(&mut self, converged: bool) -> Result<bool, String> {
+        let x = self.here().x.clone();
+        if !self.surface.renewed(&x, converged) {
+            return Ok(false);
+        }
+        // (Doubts about the state are for steps, and this is none.)
+        if let Some(new) = self.evaluate(x)? {
+            self.current = new;
+        }
+        self.forget();
+        Ok(true)
+    }
+
     /// The next remedy for a stall; `false` if there is none left.
     fn remedy(&mut self, why: &str) -> bool {
         let next = match self.remedy {
@@ -282,6 +296,10 @@ impl<'a> Run<'a> {
             // Along soft motions a tiny gradient still promises a visible step, which changes nothing.
             let tiny = max_abs(&left) < 0.1 * limits.max_gradient && gain.abs() < limits.energy;
             if off < 10.0 * MET && small && (near || tiny) {
+                if self.renew(true)? {
+                    best = (f64::INFINITY, f64::INFINITY, f64::INFINITY);
+                    continue;
+                }
                 if !self.options.check_minimum {
                     return Ok(None);
                 }
@@ -369,6 +387,9 @@ impl<'a> Run<'a> {
             if accepted {
                 self.current = new;
                 self.rejected = 0;
+                if self.renew(false)? {
+                    best = (f64::INFINITY, f64::INFINITY, f64::INFINITY);
+                }
             } else {
                 self.rejected += 1;
             }

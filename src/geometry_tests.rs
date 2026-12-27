@@ -156,6 +156,53 @@ fn a_molecule_is_optimized_in_a_solvent() {
     }
 }
 
+/// The points on the cavity turn with the molecule: it ends at the same minimum however it is turned, and that is one of a
+/// molecule that is given with this geometry, for which the points stand anew. So it is, too, for a molecule that was linear
+/// at the start or stays so, where points cannot follow the atoms from there.
+#[test]
+#[cfg_attr(not(feature = "slow-tests"), ignore = "slow")]
+fn an_optimization_in_a_solvent_does_not_depend_on_the_orientation() {
+    use crate::solvent::orientation_tests::{rotation, turned};
+    let cases = [
+        ("0 1", "O 0 0.72 -0.05\nO 0 -0.72 -0.05\nH 0.70 0.90 0.45\nH -0.60 -0.95 0.40"),
+        ("0 1", "O 0 0 0\nH 0 0 0.98\nH 0 0 -0.95"),
+        ("-1 1", "O 0 0 0\nH 0 0 1.10"),
+        ("0 1", "H 0 0 -1.0\nC 0 0 0\nN 0 0 1.25"),
+    ];
+    for (state, atoms) in cases {
+        let mut first = None;
+        for seed in 0..3 {
+            let mut request = water("rhf", "0 1", Accuracy::Screening);
+            request.molecule = crate::input::request_of("rhf/6-31g", state, atoms).molecule;
+            request.solvent = crate::solvent::named("water");
+            if seed > 0 {
+                request.molecule.coords_bohr = turned(&rotation(seed), &request.molecule.coords_bohr);
+            }
+            let edges = crate::edges();
+            let plans = || Planner::new(&edges, request.accuracy, 4 << 30, &request.steering);
+            let mut geometries = 0;
+            let geometry = request.geometry.clone().unwrap();
+            let found = optimize(&request, &geometry, &plans, &mut |_, _| geometries += 1).unwrap();
+            assert!(found.outcome.failure.is_none(), "{:?}", found.outcome.failure);
+            assert_eq!(found.outcome.minimum.unwrap().nature, opt::Nature::Minimum, "{atoms}");
+            // The molecule as it is written, given again.
+            let mut again = Request { molecule: found.molecule.clone(), ..request.clone() };
+            assert!(again.molecule.frame == Frame::Own);
+            again.geometry = None;
+            let energy = found.outcome.energy;
+            let given = Route::at(Accuracy::Screening).solve(&again, Kind::Gradient).unwrap().unwrap().value;
+            let (slope, given) = (slope(&found.values), slope(&[(Kind::Gradient, given)]));
+            println!(
+                "RESULT {state} {seed}: {energy:.9}, slope {slope:.1e}, given again {given:.1e}, {geometries} geometries"
+            );
+            assert!(slope.max(given) < 1e-4, "{atoms} {seed}: {slope} {given}");
+            let first = *first.get_or_insert(energy);
+            assert!((energy - first).abs() < 1e-7, "{atoms} {seed}: {energy} {first}");
+            assert!(geometries < 40, "{geometries}");
+        }
+    }
+}
+
 /// So it is by every route to a gradient, for every reference.
 #[test]
 #[cfg_attr(not(feature = "slow-tests"), ignore = "slow")]
