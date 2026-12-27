@@ -7,7 +7,7 @@ use crate::planner::{Accuracy, Kind, Value};
 use crate::reference::{Case, Report};
 
 /// The numbers of a property with the names the reference files give them.
-fn numbers(kind: Kind, value: &Property) -> Vec<(&'static str, Vec<f64>)> {
+pub(crate) fn numbers(kind: Kind, value: &Property) -> Vec<(&'static str, Vec<f64>)> {
     match (kind, value) {
         (Kind::Dipole, Property::Dipole { value: d, .. }) => vec![("dipole", d.to_vec())],
         (Kind::Quadrupole, Property::Quadrupole { value: q, .. }) => vec![("quadrupole", q.concat())],

@@ -38,7 +38,7 @@ mod raman;
 mod rotation;
 mod shieldings;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 mod thermochemistry;
 mod vibrations;
 

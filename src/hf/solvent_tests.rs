@@ -48,6 +48,41 @@ fn energies_match_pyscf() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
+/// Orbital energies and every property of the density, against PySCF.
+#[test]
+fn one_electron_properties_match_pyscf() {
+    let mut compared = 0;
+    for case in crate::reference::load("solvent") {
+        let request = case.request();
+        let mut check = |name: String, value: f64| {
+            let expected = case.value(&name, "pyscf");
+            let off = (value - expected).abs();
+            assert!(off < crate::reference::tolerance(&name, expected), "{} {name}: {value} {expected}", case.name);
+            compared += 1;
+        };
+        for kind in request.targets() {
+            match Route::at(Accuracy::Spectroscopic).solve(&request, kind).expect("a plan").unwrap().value {
+                Value::Scf(r) if case.values.contains_key("homo_alpha") => {
+                    let mut spins = vec![("alpha", &r.mo_energy, r.nalpha)];
+                    spins.extend(r.beta.as_ref().map(|b| ("beta", &b.0, r.nbeta)));
+                    for (spin, e, n) in spins {
+                        check(format!("homo_{spin}"), e[n - 1]);
+                        check(format!("lumo_{spin}"), e[n]);
+                    }
+                }
+                Value::Scf(_) => {}
+                Value::Property(p, _) => {
+                    for (name, v) in crate::prop::tests::numbers(kind, &p) {
+                        v.iter().enumerate().for_each(|(i, v)| check(format!("{name}_{i}"), *v));
+                    }
+                }
+                _ => unreachable!(),
+            }
+        }
+    }
+    assert!(compared > 100, "{compared}");
+}
+
 /// The largest element of the energy's gradient with respect to rotations, with the Fock matrix from four-index
 /// integrals.
 fn gradient(request: &Request, r: &ScfResult) -> f64 {

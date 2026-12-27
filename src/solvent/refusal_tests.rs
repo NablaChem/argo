@@ -60,6 +60,27 @@ fn edges_that_do_not_know_solvents_refuse_them() {
     println!("{refusing} edges refuse solvents");
 }
 
+/// An energy, the orbitals and all that is made of the density alone are there in a solvent, by every edge.
+#[test]
+fn one_electron_properties_are_available_in_solvents() {
+    use Kind::*;
+    let wet = request("uhf", "water");
+    let kinds = [
+        Scf,
+        Dipole,
+        Quadrupole,
+        MullikenCharges,
+        HirshfeldCharges,
+        MayerBondOrders,
+        WibergBondOrders,
+        ElectrostaticPotential,
+        FieldGradients,
+    ];
+    for kind in kinds {
+        plan(&wet, &[], kind).unwrap_or_else(|e| panic!("{kind:?}: {e}"));
+    }
+}
+
 /// The message names what is missing, and what to do.
 #[test]
 fn a_solvent_that_is_not_supported_is_said_clearly() {
