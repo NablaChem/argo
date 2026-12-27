@@ -120,9 +120,10 @@ impl Edge for Geometries {
         };
         let solvent = more.iter().copied().find(|v| matches!(v, Value::Solvent(_)));
         let aux = more.iter().find(|v| matches!(v, Value::Basis(_)));
-        let (mol, basis) = (mol.molecule(), basis.basis());
+        let (mut mol, basis) = (mol.molecule().clone(), basis.basis());
+        mol.keep_frame();
         let mut restart = Restart::default();
-        restart.learn(mol, basis, r);
+        restart.learn(&mol, basis, r);
         let accuracy = ctx.accuracy();
         let mut polarizability = |along: &[f64], step: f64| -> Result<[[f64; 3]; 3], String> {
             let mut m = mol.clone();

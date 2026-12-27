@@ -286,17 +286,15 @@ fn mirror_images_turn_light_the_other_way_in_a_solvent() {
     }
 }
 
-/// In any other plane, and for the molecule turned, the points on the surface change: what is left is the error of the
-/// surface's grid, here against the largest β.
+/// So it is in any other plane, and for the molecule turned, as the points on the surface turn with it: here against the
+/// largest β.
 #[test]
 #[cfg_attr(not(feature = "slow-tests"), ignore = "slow")]
-fn turned_molecules_and_mirror_images_agree_within_the_error_of_the_surface() {
+fn turned_molecules_and_mirror_images_agree() {
     let (c, s) = (0.6, 0.8);
     let turn = |[x, y, z]: [f64; 3]| [c * x - s * y, 0.8 * (s * x + c * y) - 0.6 * z, 0.6 * (s * x + c * y) + 0.8 * z];
     for (model, state, atoms, solvent) in CASES {
-        for (accuracy, tolerance) in
-            [(Accuracy::Screening, 0.03), (Accuracy::Chemical, 0.01), (Accuracy::Spectroscopic, 0.006)]
-        {
+        for accuracy in [Accuracy::Screening, Accuracy::Chemical, Accuracy::Spectroscopic] {
             let of = |atoms: &str| {
                 let request = wet((model, state, atoms, solvent), &[400.0, 120.0]);
                 betas(&rotation(&request, accuracy, &["hf.magnetic.exact"]).expect("a plan").0)
@@ -311,7 +309,7 @@ fn turned_molecules_and_mirror_images_agree_within_the_error_of_the_surface() {
             println!(
                 "RESULT {model} {state} {solvent} {accuracy:?}: turned {turned:.1e}, mirrored and turned {both:.1e}"
             );
-            assert!(turned.max(both) < tolerance, "{model} {solvent} {accuracy:?}: {turned} {both}");
+            assert!(turned.max(both) < 1e-6, "{model} {solvent} {accuracy:?}: {turned} {both}");
         }
     }
 }

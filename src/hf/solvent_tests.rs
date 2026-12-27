@@ -421,6 +421,7 @@ fn gradients_are_the_slopes_of_the_energy_on_every_route() {
                 // (An SCF for its energy alone has a smaller grid: the energy is that of the gradient.)
                 let at = |x: usize, h: f64| {
                     let mut r = request.clone();
+                    r.molecule.keep_frame();
                     r.molecule.coords_bohr[x / 3][x % 3] += h;
                     slopes(&r, accuracy, &[id]).map(|s| s.0).unwrap()
                 };

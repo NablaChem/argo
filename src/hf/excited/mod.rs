@@ -54,6 +54,8 @@ pub mod solvent;
 mod solvent_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod turning_tests;
 
 use faer::Mat;
 
@@ -234,7 +236,7 @@ impl Excited {
 /// is chance.
 const DEGENERATE: f64 = 1e-6;
 /// By how much what does not have the symmetry of the molecule may split degenerate states: grids, and the points of a
-/// solvent's surface (small molecules in water in any orientation: up to 8e-5 with the points of `screening`, 2e-5 with
+/// solvent's surface (small molecules in water, with the points standing in any way: up to 8e-5 with the points of `screening`, 2e-5 with
 /// more).
 const SPLIT: f64 = 1e-4;
 

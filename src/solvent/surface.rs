@@ -18,6 +18,7 @@ use faer::linalg::solvers::{Llt, PartialPivLu, Solve};
 use faer::{Mat, MatRef, Side};
 
 use super::cavity::Cavity;
+use super::orientation::Orientation;
 use super::{Solvent, Speed};
 use crate::integrals::lanes::{LANES, V, boys};
 use crate::papers::{Paper, used};
@@ -458,7 +459,7 @@ fn minimal_residuals(apply: &dyn Fn(MatRef<f64>) -> Mat<f64>, residual: f64, b: 
 }
 
 /// The derivatives (atoms × directions) of Σ_k a_kᵀ S b_k + z_kᵀ G w_k with fixed vectors, the columns of `a`, `b`, `z` and
-/// `w`: column k counts in sum number `of`[k] of `sums`. The matrices are made on the way.
+/// `w`: column k counts in sum number `of`[k] of `sums`. The grids on the spheres are at rest. The matrices are made on the way.
 pub fn derivatives(
     c: &Cavity,
     [a, b]: [&Mat<f64>; 2],
@@ -547,7 +548,8 @@ pub fn derivatives(
 }
 
 /// How S and G change with the positions of the atoms, next to the vectors of a [`Solved`] of one potential v
-/// (coordinates × points), and what stays of ½ vᵀ Q v's second derivatives when these vectors do not change.
+/// (coordinates × points), and what stays of ½ vᵀ Q v's second derivatives when these vectors do not change. As
+/// [`moved`] makes them the grids on the spheres are at rest; [`Moved::turn`] adds that they follow.
 pub struct Moved {
     /// S^x u, S^x t, G^x w and (G^x)ᵀ z.
     pub su: Mat<f64>,
@@ -556,6 +558,22 @@ pub struct Moved {
     pub gz: Mat<f64>,
     /// ½ uᵀ S^xy (u − (1 − f) t) + ½ (1 − f) c zᵀ G^xy w.
     pub fixed: Mat<f64>,
+}
+
+impl Moved {
+    /// The same with grids that turn with the molecule. S and G, and the vectors of `solved`, do not change when spheres
+    /// and grids turn together.
+    pub fn turn(&mut self, solved: &Solved, turned: &Orientation) {
+        // The first derivatives that `fixed` belongs to.
+        let scale = solved.rest * (1.0 - solved.rest) / (4.0 * PI);
+        let half = (&solved.u - &solved.t * faer::Scale(solved.rest)) * faer::Scale(0.5);
+        let first = &self.su * half + &self.gw * &solved.z * faer::Scale(scale);
+        let first: Vec<[f64; 3]> = first.col_as_slice(0).chunks(3).map(|g| [g[0], g[1], g[2]]).collect();
+        turned.turn_second(&first, &mut self.fixed);
+        for rows in [&mut self.su, &mut self.st, &mut self.gw, &mut self.gz] {
+            turned.turn_rows(rows);
+        }
+    }
 }
 
 /// The points in groups of lanes that all are on one sphere, the rest of the last group of a sphere filled up with points
@@ -784,7 +802,7 @@ mod tests {
 
     fn lumps() -> Cavity {
         let centers = [[0.0; 3], [2.1, 0.4, 0.1], [-1.3, 1.9, 0.7], [6.0, 0.0, 0.5]];
-        Cavity::new(&centers, &[2.87, 2.27, 2.5, 3.1], 110)
+        Cavity::new(&centers, &[2.87, 2.27, 2.5, 3.1], 110, &Orientation::fixed(&centers))
     }
 
     /// Potentials of charges `q` at `at`.
@@ -813,7 +831,7 @@ mod tests {
                 })
                 .sum();
             for (n, tolerance) in [(110, 3e-3), (302, 1e-3), (770, 4e-4)] {
-                let c = Cavity::new(&[[0.5, 0.0, -0.2]], &[r], n);
+                let c = Cavity::new(&[[0.5, 0.0, -0.2]], &[r], n, &Orientation::fixed(&[[0.5, 0.0, -0.2]]));
                 let direction = [0.48, 0.6, 0.64];
                 let at = std::array::from_fn(|k| c.centers[0][k] + off * direction[k]);
                 let e = energy(&c, &Surface::dense(&c, &solvent(epsilon)), &potential(&c, &[(1.0, at)]));

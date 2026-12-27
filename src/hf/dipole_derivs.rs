@@ -80,8 +80,12 @@ mod tests {
                 ("uhf", "0 2", "water"),
                 ("rohf", "0 2", "n-hexane"),
             ] {
-                let request =
-                    crate::input::request_of(&format!("{method}/6-31g"), state, "O 0 0 0.1\nH 0.2 0.9 -0.2\n");
+                // (Not a linear radical, whose hole can turn: https://github.com/NablaChem/argo/issues/54.)
+                let atoms = match state {
+                    "0 2" => "N 0 0 0.1\nH 0.2 0.9 -0.2\nH -0.8 -0.2 -0.4\n",
+                    _ => "O 0 0 0.1\nH 0.2 0.9 -0.2\n",
+                };
+                let request = crate::input::request_of(&format!("{method}/6-31g"), state, atoms);
                 let request = Request { solvent: crate::solvent::named(solvent), ..request };
                 let accuracy = if edge.id().contains("exact") { Accuracy::Spectroscopic } else { Accuracy::Chemical };
                 let force = [edge.id()];
@@ -96,6 +100,7 @@ mod tests {
                 };
                 let moment = |x: usize, step: f64| {
                     let mut request = request.clone();
+                    request.molecule.keep_frame();
                     request.molecule.coords_bohr[x / 3][x % 3] += step;
                     let route = Route { force: jk, ..Route::at(accuracy) };
                     match route.solve(&request, Kind::Dipole).unwrap().unwrap().value {

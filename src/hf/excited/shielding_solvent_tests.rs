@@ -293,7 +293,7 @@ fn turned(atoms: &str) -> String {
     mapped(atoms, turn)
 }
 
-/// The points on the surface do not have the symmetry of the molecule. Equivalent nuclei get slightly different
+/// The points on the surface have at most the symmetry of a cube, not that of every molecule. Equivalent nuclei get slightly different
 /// shieldings, and still one signal; others keep their own.
 #[test]
 fn equivalent_nuclei_make_one_signal_in_a_solvent() {

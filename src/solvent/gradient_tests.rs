@@ -4,6 +4,7 @@ use faer::Mat;
 
 use super::field::{How, ReactionField};
 use super::gradient::Source;
+use super::orientation::Frame;
 use super::{Speed, named};
 use crate::hf::routes::Route;
 use crate::input::{Request, request_of};
@@ -16,7 +17,9 @@ const ATOMS: &str = "O 0 0 0.1\nH 0 0.76 -0.47\nCl 0.1 -1.4 -0.8\n";
 
 fn wet(solvent: &str) -> Request {
     // (6-31G* with Cartesian d functions: every kind of transformation, contraction and three atoms.)
-    Request { solvent: named(solvent), ..request_of("hf/6-31g*:cart", "0 1", ATOMS) }
+    let mut request = Request { solvent: named(solvent), ..request_of("hf/6-31g*:cart", "0 1", ATOMS) };
+    request.molecule.keep_frame();
+    request
 }
 
 fn moved(request: &Request, x: usize, h: f64) -> Request {
@@ -136,12 +139,19 @@ fn every_route_has_the_same_gradient() {
 }
 
 /// Points appear and vanish as two atoms part: the energy has no jumps there, and its gradient neither; all along, the
-/// changes of the energy are what the gradient says.
+/// changes of the energy are what the gradient says. So it is with grids at rest and with grids that turn as the atoms part,
+/// where there is more to integrate.
 #[test]
 #[cfg_attr(not(feature = "slow-tests"), ignore = "slow")]
 fn the_energy_is_smooth_where_points_come_and_go() {
+    smooth(wet("water").molecule.frame, 5e-9);
+    smooth(Frame::Fixed, 2e-9);
+}
+
+fn smooth(frame: Frame, tolerance: f64) {
     let at = |r: f64| {
         let mut request = wet("water");
+        request.molecule.frame = frame.clone();
         request.molecule.coords_bohr[2] = [0.2, -r, -0.3 * r];
         let f = field(&request, EXACT);
         let d = densities(f.shape().nbf).into_iter().next().unwrap();
@@ -161,7 +171,7 @@ fn the_energy_is_smooth_where_points_come_and_go() {
     let changes = along.windows(2).filter(|w| w[0].0 != w[1].0).count();
     println!("{} to {} points, {changes} changes: {worst:?}", along[0].0, along.last().unwrap().0);
     assert!(changes > 10);
-    assert!(worst[0] < 2e-9 && worst[1] < 0.3 * worst[0] && worst[2] < 0.3 * worst[1], "{worst:?}");
+    assert!(worst[0] < tolerance && worst[1] < 0.3 * worst[0] && worst[2] < 0.3 * worst[1], "{worst:?}");
     // Where a point appears the gradient's steps change as little as elsewhere.
     let bend = |w: &[(usize, f64, f64)]| (w[0].2 - 3.0 * w[1].2 + 3.0 * w[2].2 - w[3].2).abs();
     let of = |same: bool| along.windows(4).filter(|w| (w[0].0 == w[3].0) == same).map(bend).fold(0.0, f64::max);

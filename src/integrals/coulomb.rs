@@ -21,7 +21,7 @@ use super::lanes::{LANES, Lanes, NMAX, Real, V, boys};
 use super::recur::{Recurrence, index, ncart, ncum, recurrence, sph_rows, tables};
 use super::{Basis, PairInfo};
 
-mod centers;
+pub mod centers;
 pub mod sites;
 
 /// Highest angular momentum of a basis function: [p|q] then needs R up to 4 times this, which the

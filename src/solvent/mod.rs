@@ -2,6 +2,7 @@
 //!
 //! - this file: the solvents (`data/solvents.txt`)
 //! - `cavity.rs`: the points on the surface of the cavity
+//! - `orientation.rs`: how these turn with the molecule
 //! - `surface.rs`: the charges that potentials induce there
 //! - `cds.rs`: cavity, dispersion and structure, and the radii of the atoms
 //! - `field.rs`: the reaction field, what everything else uses, and its routes
@@ -20,6 +21,9 @@ pub mod gradient;
 #[cfg(test)]
 mod gradient_tests;
 pub mod hessian;
+pub mod orientation;
+#[cfg(test)]
+pub(crate) mod orientation_tests;
 #[cfg(test)]
 mod refusal_tests;
 pub mod surface;

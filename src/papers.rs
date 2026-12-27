@@ -62,6 +62,7 @@ papers! {
     Cances1997 = "10.1063/1.474659", "polarizable continuum by integral equations (IEF-PCM)";
     LangeHerbert2010 = "10.1063/1.3511297", "cavity whose points come and go smoothly";
     YorkKarplus1999 = "10.1021/jp992097l", "Gaussian charges on a smooth cavity";
+    Kabsch1976 = "10.1107/s0567739476001873", "best superposition, by which the points of a cavity follow the atoms";
     SaadSchultz1986 = "10.1137/0907058", "GMRES";
     CammiMennucci1999 = "10.1063/1.478861", "linear response to a polarizable solvent";
 

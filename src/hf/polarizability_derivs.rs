@@ -462,6 +462,7 @@ mod tests {
     fn differences(request: &Request, route: Route, step: f64) -> Mat<f64> {
         let at = |x: usize, step: f64| {
             let mut request = request.clone();
+            request.molecule.keep_frame();
             request.molecule.coords_bohr[x / 3][x % 3] += step;
             match route.solve(&request, Kind::Polarizability).unwrap().unwrap().value {
                 Value::Property(Property::Polarizability(a), _) => a,

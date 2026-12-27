@@ -19,6 +19,7 @@ use faer::linalg::matmul::matmul;
 use faer::{Accum, Mat, Par};
 
 use super::cavity::Cavity;
+use super::orientation::Orientation;
 use super::surface::{Solved, Surface, radial};
 use super::{Solvent, Speed, cds, hessian};
 use crate::input::Molecule;
@@ -80,6 +81,8 @@ enum Integrals {
 pub struct ReactionField {
     pub solvent: Solvent,
     pub cavity: Cavity,
+    /// How the grids on its spheres stand, and follow the nuclei.
+    pub orientation: Orientation,
     pub surface: Surface,
     /// E_CDS (hartree).
     pub cds: f64,
@@ -124,7 +127,8 @@ impl ReactionField {
         if z.iter().any(|z| [35, 53].contains(z)) {
             used(&[Paper::Engelage2018]);
         }
-        let cavity = Cavity::new(at, &cds::cavity_radii(&z, solvent), how.per_sphere);
+        let orientation = Orientation::of(&z, at, &mol.frame);
+        let cavity = Cavity::new(at, &cds::cavity_radii(&z, solvent), how.per_sphere, &orientation);
         let surface = match how.residual {
             None => Surface::dense(&cavity, solvent),
             Some(residual) => Surface::iterative(&cavity, solvent, residual),
@@ -149,8 +153,9 @@ impl ReactionField {
         };
         ReactionField {
             solvent: *solvent,
-            cds: cds::energy(&z, at, solvent, cds::POINTS),
+            cds: cds::energy(&z, at, solvent, cds::POINTS, &orientation),
             cavity,
+            orientation,
             surface,
             nuclear,
             nuclear_charges,
@@ -492,7 +497,7 @@ impl FieldShape {
         let batches = nx as f64 / together as f64;
         let own = self.contraction(1, cores) + self.charges(1, cores);
         let electrons = MOVED * direct.contraction(1, cores)
-            + wall_time(atoms as f64 * self.pair_work * SECONDS_PER_MATRIX, cores, COMPUTES);
+            + wall_time((atoms + 3) as f64 * self.pair_work * SECONDS_PER_MATRIX, cores, COMPUTES);
         let surface =
             wall_time(self.squared() * SECONDS_PER_MOVED + 6.0 * (nx * nx) as f64 * points * 2e-11, cores, COMPUTES);
         let changed = batches * (self.charges(together, cores) + self.contraction(together, cores));
@@ -509,7 +514,7 @@ impl FieldShape {
         let hessians = 2.0 * cores as f64 * nx * nx;
         // Matrices over the functions for the coordinates of some atoms, and potentials at Hermite functions.
         let functions = if self.kept { self.function_pairs } else { 2.0 * self.pair_work };
-        let matrices = together * (2.0 * n2 + functions + 3.0 * self.pair_work) + 5.0 * n2;
+        let matrices = together * (2.0 * n2 + functions + 3.0 * self.pair_work) + 8.0 * n2;
         // (The largest parts of these are not needed at the same time: measured 0.44 to 0.54 of the sum.)
         (8.0 * 0.6 * (vectors + hessians + matrices)) as u64
     }

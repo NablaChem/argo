@@ -3,6 +3,7 @@
 //! energies are smooth functions of the geometry: the switching/Gaussian method of A. W. Lange and J. M. Herbert,
 //! J. Chem. Phys. 133, 244111 (2010), after D. M. York and M. Karplus, J. Phys. Chem. A 103, 11060 (1999).
 
+use super::orientation::Orientation;
 use crate::grid::lebedev;
 use crate::papers::{Paper, used};
 
@@ -66,8 +67,8 @@ fn distance(a: &[f64; 3], b: &[f64; 3]) -> f64 {
 }
 
 impl Cavity {
-    /// Of spheres with `per_sphere` points each.
-    pub fn new(centers: &[[f64; 3]], radii: &[f64], per_sphere: usize) -> Cavity {
+    /// Of spheres with `per_sphere` points each, whose grids stand like `turned`.
+    pub fn new(centers: &[[f64; 3]], radii: &[f64], per_sphere: usize, turned: &Orientation) -> Cavity {
         used(&[Paper::LangeHerbert2010, Paper::YorkKarplus1999, Paper::Lebedev1976]);
         let (_, exponent) = EXPONENTS.iter().find(|e| e.0 == per_sphere).expect("a rule with an exponent");
         let mut c = Cavity {
@@ -86,7 +87,8 @@ impl Cavity {
             let near: Vec<usize> = (0..centers.len())
                 .filter(|&b| b != a && distance(center, &centers[b]) < r + shells[b].0 + shells[b].1)
                 .collect();
-            for &(normal, weight) in lebedev::rule(per_sphere) {
+            for (normal, weight) in lebedev::rule(per_sphere) {
+                let normal = turned.direction(normal);
                 let point = std::array::from_fn(|k| center[k] + r * normal[k]);
                 let of = |&b: &usize| switch((distance(&point, &centers[b]) - shells[b].0) / shells[b].1)[0];
                 let outside: f64 = near.iter().map(of).product();
@@ -140,6 +142,11 @@ impl Cavity {
         out
     }
 
+    /// Every point from the centre of its sphere.
+    pub fn arms(&self) -> Vec<[f64; 3]> {
+        (0..self.len()).map(|i| self.normals[i].map(|x| x * self.radii[self.atoms[i]])).collect()
+    }
+
     /// The points on every sphere.
     pub fn ranges(&self) -> Vec<std::ops::Range<usize>> {
         let at = |a: usize| self.atoms.partition_point(|&b| b < a);
@@ -148,7 +155,8 @@ impl Cavity {
 
     /// The atoms whose spheres cover part of point `i`, each with its factor of [`Cavity::outside`] and the first two
     /// derivatives of the factor with respect to the distance of the point from the atom. (All of what depends on the
-    /// geometry but for the points themselves: exponents and whole areas do not.)
+    /// geometry but for the points themselves: exponents and whole areas do not.) Derivatives here and below are those
+    /// with the grids at rest: what they do as they turn is up to `Orientation`.
     pub fn covering(&self, i: usize) -> Vec<(usize, [f64; 3])> {
         let of = |b: usize| {
             let (start, width) = shell(self.radii[b], self.per_sphere);
@@ -225,12 +233,16 @@ mod tests {
     use super::*;
     use std::f64::consts::PI;
 
+    fn fixed(centers: &[[f64; 3]], radii: &[f64], n: usize) -> Cavity {
+        Cavity::new(centers, radii, n, &Orientation::fixed(centers))
+    }
+
     /// The charges of a sphere with the same charge everywhere have the energy they should, ½ q²/R: this defines the
     /// exponents of every rule.
     #[test]
     fn exponents_give_an_evenly_charged_sphere_its_energy() {
         for &(n, _) in EXPONENTS {
-            let c = Cavity::new(&[[0.1, 0.2, 0.3]], &[2.5], n);
+            let c = fixed(&[[0.1, 0.2, 0.3]], &[2.5], n);
             assert_eq!(c.len(), n);
             let q: Vec<f64> = (0..n).map(|i| c.area(i) / (4.0 * PI * 2.5 * 2.5)).collect();
             let s = crate::solvent::surface::coulomb(&c);
@@ -245,7 +257,7 @@ mod tests {
     fn switching_derivatives_are_those_of_the_shares() {
         let centers = |x: f64| [[0.0; 3], [2.1 + x, 0.3, 0.0], [0.2, -2.0, 1.0]];
         let radii = [2.3, 2.6, 3.4];
-        let c = Cavity::new(&centers(0.0), &radii, 194);
+        let c = fixed(&centers(0.0), &radii, 194);
         let mut some = 0;
         for i in 0..c.len() {
             let all = c.covering(i);
@@ -277,7 +289,7 @@ mod tests {
                 4.0 * PI * (a * a + b * b) - cap(a, b) - cap(b, a)
             };
             for (n, tolerance) in [(110, 2e-2), (302, 1e-2), (770, 5e-3)] {
-                let c = Cavity::new(
+                let c = fixed(
                     &[[0.0; 3], [0.31 * d, -0.44 * d, d * (1.0f64 - 0.31 * 0.31 - 0.44 * 0.44).sqrt()]],
                     &[a, b],
                     n,
@@ -294,8 +306,7 @@ mod tests {
         let centers: Vec<[f64; 3]> = (0..12).map(|i| [2.4 * i as f64, (i % 2) as f64 * 1.6, 0.0]).collect();
         let radii: Vec<f64> = (0..12).map(|i| 2.2 + 0.15 * (i % 4) as f64).collect();
         for n in [110, 302, 590] {
-            let (guess, is) =
-                (Cavity::count(&centers, &radii, n) as f64, Cavity::new(&centers, &radii, n).len() as f64);
+            let (guess, is) = (Cavity::count(&centers, &radii, n) as f64, fixed(&centers, &radii, n).len() as f64);
             assert!((guess / is - 1.0).abs() < 0.15, "{n}: {guess} {is}");
         }
     }

@@ -86,7 +86,7 @@ mod jk_df_direct;
 mod jk_direct;
 mod jk_s8;
 pub(crate) mod jk_snk;
-mod linalg;
+pub(crate) mod linalg;
 pub mod magnetic;
 #[cfg(test)]
 mod magnetic_solvent_tests;

@@ -13,7 +13,7 @@
 //!
 //! So nothing is kept but vectors over the points for every coordinate, and what the surface does takes one pass over the
 //! pairs of points (`surface::moved`) and the charges of one potential for each coordinate, whatever the route of the
-//! reaction field.
+//! reaction field. That the grids on the spheres turn with the nuclei is added to each of these parts (`orientation.rs`).
 
 use std::ops::Range;
 
@@ -23,6 +23,7 @@ use faer::{Accum, Mat, Scale};
 use super::cds;
 use super::field::ReactionField;
 use super::surface::{self, Solved, add_block, radial};
+use crate::integrals::coulomb::centers::MovedCenters;
 use crate::integrals::lanes::V;
 
 /// The share of the threshold for potentials that is used for the derivatives.
@@ -57,15 +58,19 @@ impl ReactionField {
         let threshold = SCREEN * self.threshold;
 
         // q·∂²V, and ∂V (coordinates × points), of the electrons.
-        let (mut potential, mixed) = self.coulomb.moved_centers(&d, q, &c.atoms, self.sites(), threshold, atoms);
+        let arms = c.arms();
+        let MovedCenters { mut potential, mixed, turned, twice } =
+            self.coulomb.moved_centers(&d, q, &c.atoms, &arms, self.sites(), threshold, atoms);
         let mut hessian =
             self.coulomb.center_second_derivatives(&d, charges.as_ref(), self.sites(), threshold, atoms) * Scale(-1.0);
         hessian -= &mixed + mixed.transpose();
         // Nothing changes when all moves together, points and functions.
+        let mut slopes = vec![[0.0; 3]; points];
         for s in 0..points {
             for axis in 0..3 {
                 let all: f64 = (0..atoms).map(|a| potential[(3 * a + axis, s)]).sum();
                 potential[(3 * c.atoms[s] + axis, s)] -= all;
+                slopes[s][axis] = -all;
             }
         }
         for own in 0..atoms {
@@ -73,10 +78,20 @@ impl ReactionField {
                 add_block(&mut hessian, own, own, |k, l| mixed[(3 * own + k, 3 * a + l)]);
             }
         }
-        let mut potential = potential * Scale(-1.0);
-        self.add_moved_nuclei(q, &mut potential, &mut hessian);
+        self.turn_electrons(q, &arms, &slopes, (turned, twice), &mut potential, &mut hessian);
+        drop(slopes);
+        // The nuclei: with resting grids first, too.
+        let (mut of_nuclei, mut second) = (Mat::zeros(nx, points), Mat::zeros(nx, nx));
+        self.add_moved_nuclei(q, &mut of_nuclei, &mut second);
+        let first = &of_nuclei * &charges;
+        let first: Vec<[f64; 3]> = first.col_as_slice(0).chunks(3).map(|g| [g[0], g[1], g[2]]).collect();
+        self.orientation.turn_second(&first, &mut second);
+        self.orientation.turn_rows(&mut of_nuclei);
+        hessian += second;
+        let potential = of_nuclei - potential;
 
-        let moved = surface::moved(c, &solved);
+        let mut moved = surface::moved(c, &solved);
+        moved.turn(&solved, &self.orientation);
         hessian += &moved.fixed;
         let rest = solved.rest;
         drop(solved);
@@ -103,11 +118,55 @@ impl ReactionField {
         }
         // (Symmetric up to the residual of iterations.)
         let hessian = (&hessian + hessian.transpose()) * Scale(0.5);
-        let cds = cds::hessian(&self.charges, &c.centers, &self.solvent, cds::POINTS);
+        let cds = cds::hessian(&self.charges, &c.centers, &self.solvent, cds::POINTS, &self.orientation);
         AtFixedDensity { hessian: hessian + cds, charges, moved: change }
     }
 
-    /// Adds how the potential of the nuclei at every point changes (coordinates × points), and Σ_s q_s ∂²V_n,s.
+    /// Adds to the changes of the electrons' potential V (coordinates × points), and to the second derivatives of −Σ_s q_s V_s,
+    /// that the grids turn as the nuclei move, from the slopes of V at the points and what
+    /// [`Coulomb::moved_centers`](crate::integrals::coulomb::Coulomb::moved_centers) says of points that turn.
+    fn turn_electrons(
+        &self,
+        q: &[f64],
+        arms: &[[f64; 3]],
+        slopes: &[[f64; 3]],
+        (turned, mut twice): (Mat<f64>, [[f64; 3]; 3]),
+        potential: &mut Mat<f64>,
+        hessian: &mut Mat<f64>,
+    ) {
+        let atoms = self.cavity.centers.len();
+        // The points turn, and their own atoms and those of the functions move.
+        let mut mixed = Mat::<f64>::zeros(3, 3 * atoms);
+        for (own, a) in (0..atoms).flat_map(|own| (0..atoms).map(move |a| (own, a))) {
+            for (j, k) in (0..3).flat_map(|j| (0..3).map(move |k| (j, k))) {
+                let one = turned[(3 * own + j, 3 * a + k)];
+                mixed[(j, 3 * a + k)] += one;
+                mixed[(j, 3 * own + k)] -= one;
+            }
+        }
+        let torques = Mat::from_fn(3, arms.len(), |j, s| {
+            let (k, l) = ((j + 1) % 3, (j + 2) % 3);
+            arms[s][k] * slopes[s][l] - arms[s][l] * slopes[s][k]
+        });
+        let mut torque = [0.0; 3];
+        for (s, (arm, slope)) in arms.iter().zip(slopes).enumerate() {
+            let along: f64 = (0..3).map(|k| arm[k] * slope[k]).sum();
+            for i in 0..3 {
+                torque[i] += q[s] * torques[(i, s)];
+                // (To second order the point moves by ½ θ × (θ × ρ), too.)
+                twice[i][i] -= q[s] * along;
+                for j in 0..3 {
+                    twice[i][j] += q[s] * 0.5 * (arm[i] * slope[j] + arm[j] * slope[i]);
+                }
+            }
+        }
+        let minus = twice.map(|row| row.map(|x| -x));
+        self.orientation.add_second(torque.map(|t| -t), &(mixed * Scale(-1.0)), &minus, hessian);
+        self.orientation.add_torques(&torques, potential);
+    }
+
+    /// Adds how the potential of the nuclei at every point changes (coordinates × points), and Σ_s q_s ∂²V_n,s, with
+    /// the grids on the spheres at rest.
     fn add_moved_nuclei(&self, q: &[f64], potential: &mut Mat<f64>, hessian: &mut Mat<f64>) {
         let c = &self.cavity;
         for s in 0..c.len() {
@@ -136,6 +195,17 @@ impl ReactionField {
         let threshold = SCREEN * self.threshold;
         let of_function = self.coulomb.atoms_of_functions();
         let all = self.coulomb.center_matrices(at.charges.as_ref(), self.sites(), threshold).pop().expect("one");
+        // The grids turn: (ρ_s × ∂_s)(μν|s), and −∂_s is that of both functions.
+        let turned = self.orientation.turns().then(|| {
+            let arms = c.arms();
+            let q = Mat::from_fn(c.len(), 3, |s, l| at.charges[(s, 0)] * arms[s][l]);
+            let of = self.coulomb.center_matrices(q.as_ref(), self.sites(), threshold);
+            [0, 1, 2].map(|j| {
+                let (k, l) = ((j + 1) % 3, (j + 2) % 3);
+                let one = &of[k][l] - &of[l][k];
+                &one + one.transpose()
+            })
+        });
         let ranges = c.ranges();
         for first in (0..ranges.len()).step_by(ATOMS) {
             let atoms = first..(first + ATOMS).min(ranges.len());
@@ -155,10 +225,11 @@ impl ReactionField {
             for ((x, changed), a) in changed.into_iter().enumerate().zip(atoms.clone().flat_map(|a| [a; 3])) {
                 let (all, against) = (&all[x % 3], &against[a - first][x % 3]);
                 let with = |i: usize, j: usize| if of_function[i] == a { all[(i, j)] } else { 0.0 } - against[(i, j)];
-                each(
-                    3 * first + x,
-                    Mat::from_fn(all.nrows(), all.ncols(), |i, j| -changed[(i, j)] - with(i, j) - with(j, i)),
-                );
+                let mut out = Mat::from_fn(all.nrows(), all.ncols(), |i, j| -changed[(i, j)] - with(i, j) - with(j, i));
+                for (j, turned) in turned.iter().flatten().enumerate() {
+                    out += turned * Scale(self.orientation.slope(j, 3 * first + x));
+                }
+                each(3 * first + x, out);
             }
         }
     }
@@ -178,7 +249,9 @@ mod tests {
     fn wet(solvent: &str) -> Request {
         // (6-31G* with Cartesian d functions: every kind of transformation, contraction and three atoms.)
         let atoms = "O 0 0 0.1\nH 0 0.76 -0.47\nCl 0.1 -1.4 -0.8\n";
-        Request { solvent: named(solvent), ..request_of("hf/6-31g*:cart", "0 1", atoms) }
+        let mut request = Request { solvent: named(solvent), ..request_of("hf/6-31g*:cart", "0 1", atoms) };
+        request.molecule.keep_frame();
+        request
     }
 
     fn field(request: &Request, how: How) -> ReactionField {

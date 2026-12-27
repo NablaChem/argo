@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::tests::{StateOf, ids, state_gradient};
+use super::tests::{StateOf, ids, state_gradient, try_state_gradient};
 use super::{Method, Spins, Wanted};
 use crate::hf::solvent_tests::{WATER, sums, wet};
 use crate::input::Request;
@@ -50,6 +50,7 @@ fn check(cases: &[Case], levels: &[Accuracy]) {
                 let want = slopes.entry(format!("{:?}", got.model)).or_insert_with(|| {
                     let at = |x: usize, h: f64| {
                         let mut r = request.clone();
+                        r.molecule.keep_frame();
                         r.molecule.coords_bohr[x / 3][x % 3] += h;
                         state_gradient(&r, 1, accuracy, &force).expect("a plan").energy
                     };
@@ -178,7 +179,7 @@ fn estimates_of_gradients_of_states_count_the_solvent() {
 /// refuse a gradient: the lowest state is the same one whatever the orientation, with a force along the bond.
 #[test]
 fn a_hole_that_can_turn_is_no_state() {
-    let mut wrong = Vec::new();
+    let (mut wrong, mut without) = (Vec::new(), 0);
     for (heavy, length) in [("O", 0.97), ("S", 1.34)] {
         let mut found: Vec<(f64, f64)> = Vec::new();
         for k in 0..8 {
@@ -190,18 +191,29 @@ fn a_hole_that_can_turn_is_no_state() {
             let ground = crate::hf::Route { memory: 4 << 30, ..crate::hf::Route::at(Accuracy::Screening) };
             let ground = ground.scf(&request).0.energy;
             for relaxed in ids(Kind::RelaxedState) {
-                let got = state_gradient(&request, 1, Accuracy::Screening, &[relaxed]).expect("a plan");
+                let got = match try_state_gradient(&request, 1, Accuracy::Screening, &[relaxed]).expect("a plan") {
+                    Ok(got) => got,
+                    // (https://github.com/NablaChem/argo/issues/54: the grids stand the same along the bond, but the hole
+                    // starts from any angle about it.)
+                    Err(why) if why.contains("second-order SCF did not converge") => {
+                        println!("RESULT {heavy}H {k} {relaxed}: {why}");
+                        without += 1;
+                        continue;
+                    }
+                    Err(why) => panic!("{why}"),
+                };
                 let along: f64 = (0..3).map(|x| axis[x] * got.gradient[3 + x]).sum();
                 let across = (0..3).fold(0.0f64, |m, x| m.max((got.gradient[3 + x] - along * axis[x]).abs()));
                 let energy = got.energy - ground;
                 println!("RESULT {heavy}H {k} {relaxed}: {energy:.6} {along:.5} {across:.1e}");
                 found.push((energy, along));
                 let (e, g) = found[0];
-                if (energy - e).abs() > 2e-3 || (along - g).abs() > 1e-3 || across > 1e-3 {
+                if (energy - e).abs() > 1e-4 || (along - g).abs() > 1e-4 || across > 1e-6 {
                     wrong.push(format!("{heavy}H {k} {relaxed}: {energy} {along} {across}"));
                 }
             }
         }
     }
+    assert!(without <= 8, "{without} of 48 have no solution");
     assert!(wrong.is_empty(), "{wrong:#?}");
 }

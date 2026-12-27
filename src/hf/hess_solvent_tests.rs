@@ -66,6 +66,7 @@ fn hessians_are_slopes(cases: &[(&str, &str, &str)], coordinates: &[usize], want
                     let slope = |&x: &usize| {
                         let at = |h: f64| {
                             let mut r = request.clone();
+                            r.molecule.keep_frame();
                             r.molecule.coords_bohr[x / 3][x % 3] += h;
                             slopes(&r, accuracy, &[gradient]).unwrap().1
                         };
@@ -202,9 +203,7 @@ fn estimates_of_hessians_count_the_solvent() {
     }
 }
 
-/// The surface does not turn with the molecule, so a rotation has a small curvature, which must not count as a vibration.
-/// The frequencies themselves depend on the orientation by some wavenumbers, by the second derivatives of the switching
-/// function (over eight orientations the bend of water is 1796 to 1801 cm⁻¹).
+/// The surface turns with the molecule, so rotations are no vibrations and the frequencies are the same in any orientation.
 #[test]
 #[cfg_attr(not(feature = "slow-tests"), ignore = "slow")]
 fn vibrations_do_not_depend_on_the_orientation() {
@@ -229,6 +228,6 @@ fn vibrations_do_not_depend_on_the_orientation() {
         let found = of(&turned);
         println!("RESULT {first:.2?} {found:.2?}");
         assert_eq!(found.len(), 3);
-        assert!(first.iter().zip(&found).all(|(a, b)| *a > 0.0 && (a - b).abs() < 12.0), "{first:?} {found:?}");
+        assert!(first.iter().zip(&found).all(|(a, b)| *a > 0.0 && (a - b).abs() < 1e-3), "{first:?} {found:?}");
     }
 }

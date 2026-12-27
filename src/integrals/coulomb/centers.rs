@@ -116,6 +116,18 @@ fn add_block(m: &mut Mat<f64>, a: usize, b: usize, sign: f64, x: impl Fn(usize, 
     }
 }
 
+fn across(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+}
+
+/// See [`Coulomb::moved_centers`].
+pub struct MovedCenters {
+    pub potential: Mat<f64>,
+    pub mixed: Mat<f64>,
+    pub turned: Mat<f64>,
+    pub twice: [[f64; 3]; 3],
+}
+
 impl Coulomb {
     /// For every column k of `q` Σ_s q_sk Σ_μν D_μν ∂(μν|φ_s), D being the density number `of`[k] of `d` (symmetric), as the
     /// `atoms` with the functions μ and ν move but the sites do not. What is left out of the potential matrices stays below
@@ -251,16 +263,19 @@ impl Coulomb {
 
     /// How the potential of the density `d` (symmetric) at every site changes as the `atoms` with the functions move:
     /// coordinates × sites. With it Σ_s q_s ∂_s ∂_A V over the sites s that move with an atom, which `with` names: the
-    /// directions of that atom are rows, those of the atoms of the functions columns.
+    /// directions of that atom are rows, those of the atoms of the functions columns. And where the sites are at the ends of
+    /// `arms` that turn: the same with ρ_s × ∂_s in place of ∂_s, and Σ_s q_s (ρ_s × ∂_s)(ρ_s × ∂_s)ᵀ V.
+    #[allow(clippy::too_many_arguments)]
     pub fn moved_centers(
         &self,
         d: &Mat<f64>,
         q: &[f64],
         with: &[usize],
+        arms: &[[f64; 3]],
         sites: Sites,
         threshold: f64,
         atoms: usize,
-    ) -> (Mat<f64>, Mat<f64>) {
+    ) -> MovedCenters {
         used(&[Paper::McMurchieDavidson1978]);
         // [class][group][function of ∂_x, ∂_y, ∂_z, itself][lane].
         let sizes = |c: &Class| (ncum(c.l + 2), ncum(c.l + 1));
@@ -326,9 +341,10 @@ impl Coulomb {
             .collect();
         let mut values = Mat::<f64>::zeros(3 * atoms, sites.len());
         let columns = crate::par::DisjointMat::new(&mut values);
-        let mixed = crate::par::accumulate(
+        // (All sums over the sites in one matrix, one below the other.)
+        let sums = crate::par::accumulate(
             sites.len(),
-            || Mat::<f64>::zeros(3 * atoms, 3 * atoms),
+            || Mat::<f64>::zeros(6 * atoms + 3, 3 * atoms),
             |mixed, s| {
                 // SAFETY: every site writes its own column.
                 let column = unsafe { columns.col(s) };
@@ -375,11 +391,22 @@ impl Coulomb {
                 }
                 for (atom, slope) in slopes.iter().enumerate() {
                     add_block(mixed, with[s], atom, -q[s], |m, k| slope[k][m]);
+                    add_block(mixed, atoms + with[s], atom, -q[s], |j, k| across(arms[s], slope[k])[j]);
                 }
+                // (All moving together changes nothing: ∂_s ∂_s V = −Σ_A ∂_s ∂_A V.)
+                let own: [[f64; 3]; 3] = std::array::from_fn(|k| {
+                    across(arms[s], std::array::from_fn(|m| slopes.iter().map(|slope| slope[k][m]).sum()))
+                });
+                add_block(mixed, 2 * atoms, 0, q[s], |i, j| across(arms[s], own.map(|row| row[i]))[j]);
             },
             |a, b| *a += b,
         );
-        (values, mixed)
+        MovedCenters {
+            potential: values,
+            mixed: sums.subrows(0, 3 * atoms).to_owned(),
+            turned: sums.subrows(3 * atoms, 3 * atoms).to_owned(),
+            twice: std::array::from_fn(|i| std::array::from_fn(|j| sums[(6 * atoms + i, j)])),
+        }
     }
 
     /// Σ_s q_s (∂_k μ ν|φ_s) for the charges in every column of `q`: only the function of the row moves, along x, y and z.
@@ -546,7 +573,8 @@ mod tests {
                 let sites = Sites { at: &at, zeta };
                 let q0 = q.subcols(0, 1);
                 let second = coulomb.center_second_derivatives(&d, q0, sites, 0.0, 3);
-                let (values, mixed) = coulomb.moved_centers(&d, q.col_as_slice(0), &with, sites, 0.0, 3);
+                let found = coulomb.moved_centers(&d, q.col_as_slice(0), &with, &at, sites, 0.0, 3);
+                let (values, mixed) = (found.potential, found.mixed);
                 let matrices = coulomb.center_matrices(q.as_ref(), sites, 0.0);
                 let atom = coulomb.atoms_of_functions();
                 for x in 0..9 {

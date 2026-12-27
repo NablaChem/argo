@@ -32,7 +32,10 @@ pub struct Case {
 
 impl Case {
     pub fn request(&self) -> crate::input::Request {
-        crate::input::parse(&self.input).unwrap_or_else(|e| panic!("{}: {e}", self.name))
+        let mut request = crate::input::parse(&self.input).unwrap_or_else(|e| panic!("{}: {e}", self.name));
+        // (The points of PySCF's cavities do not turn with the molecule.)
+        request.molecule.frame = crate::solvent::orientation::Frame::Fixed;
+        request
     }
 
     /// The value of `property` from `code`.

@@ -162,6 +162,7 @@ pub(super) fn atomic_density_up_to(
         multiplicity: 1,
         basis: basis_name.to_string(),
         reference: crate::input::Reference::Restricted,
+        frame: Default::default(),
     };
     let full = Basis::new(&atom, basis_name)?;
     let z = crate::input::atomic_number(symbol).unwrap() as f64;

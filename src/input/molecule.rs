@@ -1,6 +1,8 @@
 //! Molecule: atoms, positions (bohr), charge, multiplicity, basis set name and the kind of
 //! determinant the SCF solves for.
 
+use crate::solvent::orientation::Frame;
+
 /// The kind of Slater determinant the SCF solves for: part of the physical model, like the basis.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Reference {
@@ -47,6 +49,8 @@ pub struct Molecule {
     pub multiplicity: u32,
     pub basis: String,
     pub reference: Reference,
+    /// The geometry that says how grids on the surface of a cavity stand (`solvent/orientation.rs`).
+    pub frame: Frame,
 }
 
 impl Molecule {
@@ -67,7 +71,7 @@ impl Molecule {
         }
         let reference = Reference::of("hf", multiplicity).expect("hf has a reference for every multiplicity");
         let isotopes = vec![None; symbols.len()];
-        let m = Self { symbols, isotopes, coords_bohr, charge, multiplicity, basis, reference };
+        let m = Self { symbols, isotopes, coords_bohr, charge, multiplicity, basis, reference, frame: Frame::Own };
         let protons: i64 = m.charges().iter().map(|&z| z as i64).sum();
         let nelec = protons - charge as i64;
         if nelec < 0 {
@@ -89,6 +93,14 @@ impl Molecule {
     /// The same molecule with the isotopes given by mass number, which are known ones.
     pub fn with_isotopes(self, isotopes: Vec<Option<u32>>) -> Self {
         Self { isotopes, ..self }
+    }
+
+    /// From here on grids on a cavity follow the atoms from where they are now: for displacements whose energies and
+    /// properties are compared, as they are then on one smooth surface.
+    pub fn keep_frame(&mut self) {
+        if self.frame == Frame::Own {
+            self.frame = Frame::At(self.coords_bohr.clone().into());
+        }
     }
 
     /// The mass of every atom (dalton).

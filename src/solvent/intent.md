@@ -44,10 +44,50 @@ Fock matrix, given out one coordinate at a time. A Hessian route makes all this 
 solvent in every build of its response, or, if it solves with a matrix over pairs of orbitals, Xᵀ Q X in it, of the rank
 of the points (`hf/hess_solvent.rs`).
 
-**Frequencies depend on the orientation** by some cm⁻¹ (bend of water: 1796 to 1801), at every number of points up to
-590: the third derivatives of the switching function have jumps and its second ones are large, and the points do not turn
-with the molecule. That is the price of the model's surface, and the same in other codes that have it. Rotations have a
-curvature, too, but vibrations are made without them. For checks: differences of gradients need steps of 1e-3 bohr or less.
+**The points turn with the molecule** (`orientation.rs`), as its results must not depend on how it stands in space, while a
+grid of points about each atom is only as symmetric as a cube. With points that keep their directions in space the bend of
+water would vary over 1796 to 1801 cm⁻¹, at every number of points up to 590, as the second derivatives of the switching
+function are large, and a molecule would feel a torque. The grids of all spheres stand alike, and how they stand is a
+function of the nuclei alone, in two steps that are kept apart since no single rule can be both unique and smooth:
+
+- *How they stand at a reference geometry* has to be the same for every copy of the molecule, turned, moved or mirrored; it
+  need not be smooth. The axes are those of the second moments of the positions, all atoms counting alike, if all three are
+  clearly apart (3 % of the largest); else with nuclear charges as weights; else the one axis that is apart, and the atom
+  furthest from it. If all three moments agree, they are the axes of a cube that has four equal atoms at every other corner
+  (tetrahedra, which so keep their whole symmetry on the surface), or else the furthest atom and the next one. Ties are
+  broken by element, height and the distances to all atoms, and what is left are equivalent atoms, or nearly so. Linear
+  molecules have their axis, any azimuth about it being the same by symmetry; an atom has no direction, nor needs one. Order
+  and signs of the axes do not matter: the grids have the symmetry of a cube, inversion included, so mirror images have the
+  same energy to the last digit.
+- *How they follow the atoms from there* has to be smooth, or there are no derivatives, and must turn exactly as the
+  molecule does. It is the rotation that puts the reference on the atoms best (least squares, all atoms alike; Kabsch 1976,
+  Horn 1987), which has derivatives of any order as long as it is unique. For a linear reference it is the shortest rotation
+  of its axis. The axes of the moments themselves do not do for this: they swap, and spin at any rate, where two moments
+  meet, so every symmetric top would have wrong frequencies.
+
+**Every calculation is its own reference,** so geometries that are nearly symmetric are no worse than others: a small
+displacement never moves the grids by a large angle, whatever the first rule had to decide. (Ammonia, ammonium and
+water with atoms off by 1e-6 to 3e-2 bohr: frequencies within 4 cm⁻¹ of the symmetric ones.) Between
+two geometries the first rule may jump, and the energy with it by the error of the points; so what compares geometries,
+differences for derivatives and Raman spectra, has to keep the first one (`Molecule::keep_frame`), and an optimization does,
+too (`geometry.rs`). Far from the reference, where the best rotation is hardly unique (an atom has crossed over, or a linear
+molecule has bent by more than some 0.3 bohr), the geometry reached becomes the new one (`Orientation::worn`), and the
+optimizer forgets its last energies. So it does where an optimization has converged: the grids stand anew as for a molecule given
+with this geometry, and it goes on, a step or two, unless they stood so already. The end is thus a minimum of the energy that a
+calculation on the final geometry gives, and its frequencies are at a stationary point.
+
+**Derivatives include those of the rotation,** first and second, in the code all routes share. What depends on points and nuclei
+only is the same whether the grids turn or the molecule turns the other way, so its derivatives with grids at rest are enough:
+the torque they leave goes into the slopes of the rotation (`Orientation::turn`, `turn_second`). The electrons' potentials get
+the torque at the points explicitly, three more columns next to the atoms', and the same for the Fock matrix. So gradients have
+no torque, whatever the points: rotations have no curvature beyond what the forces give, to 1e-8 hartree with converged
+solutions. The cost of no route changes.
+
+What is left as a molecule turns is what the solvers leave (nine molecules and ions, 110 points):
+energies 1e-11 hartree, frequencies 1e-2 cm⁻¹, shieldings 1e-2 ppm. With a grid for exchange it is the change
+that grid makes without a solvent. The error of the points themselves is still there, the same for every orientation:
+another number of points gives a bend that differs by a few cm⁻¹. For checks: the third derivatives of the switching function have jumps, so
+differences of gradients need steps of 1e-3 bohr or less.
 
 **Responses to fields are those of the energy in the solvent** to a uniform field on the molecule alone, for which the
 solvent has all the time it needs (static dielectric constant). The solvent stands beside J in every product and
@@ -82,16 +122,14 @@ made for all charges at once from the potentials at Hermite functions of one ord
 With it the rotation does not depend on the origin, though the ground state has ε and the response n², and neither do NMR
 shieldings: their equations (`hf/excited/magnetic_response.rs`) have A − B alone, so nothing of the solvent but the orbitals
 and this integral.
-What it depends on is the orientation of the molecule, as the points on the surface do not turn: at 589 nm hydrogen peroxide
-in water turns light by up to 0.3 % more or less with the points of `screening` and 0.1 % with more, the cation of
-hydroxylamine, whose rotation is small there, by 5 % and 1 %.
 
 **NMR shifts in a solvent are counted from compounds in solvents of their own** (`data/nmr-references-in-solvents.txt`),
 fixed for each compound: a shift is a difference of two samples, and the reference is the same sample whatever the other one
 is in. The choice between this table and that of the gas phase is made with the input (`Request::given`), so what makes the
-shifts knows no solvents. Equivalent nuclei have shieldings that differ by up to 0.4 ppm (oxygen in nitrate, 110 points;
-0.1 in sulfate, 0.03 for other elements), more than different carbon atoms may. So signals are not grouped by a wider limit for all nuclei,
-but by one for those whose distances to all atoms agree.
+shifts knows no solvents. Equivalent nuclei have shieldings that differ where the molecule has a symmetry that the grids,
+those of a cube, do not have: by up to 0.4 ppm for oxygen in nitrate with 110 points, by nothing in tetrahedra. That is
+more than between different carbon atoms at times. So signals are not grouped by a wider limit for all nuclei, but by one for those
+whose distances to all atoms agree.
 
 **The surface an excited state is optimized on is that of a solvent in equilibrium** (`hf/excited/{relaxed,gradient}.rs`): the
 orbitals respond to moving nuclei with ε, so the excitation has to have it too, or energy and gradient would be of two
@@ -103,8 +141,7 @@ energies, and is found in it by its overlap (`geometry.rs`).
 **A rotation of the orbitals that costs nothing gets a small curvature from the surface,** of either sign: ω² up to 2e-7 for
 a hole in one of two orbitals of the same energy (OH, CH, HF⁺ in water, 110 points). In a solvent |ω²| < 1e-6 is no state.
 In the response of the orbitals the hole follows the nuclei where the curvature is positive, as the solution does; where it
-is negative (the SCF cannot tell), it stays. Forces then depend on the orientation as those of any molecule do, by 1e-4 to
-1e-3 hartree/bohr for the cations at 110 points.
+is negative (the SCF cannot tell), it stays. The grids do not turn with the hole, which may start anywhere about the axis.
 
 **The solvation free energy is a property on request,** since it takes a second SCF. That one is planned without the
 solvent (`PlanCtx::subplan_in_gas_phase`), with the integrals of the first and from its density.
@@ -123,7 +160,7 @@ The gradient takes some three potentials of the direct kind and the charges of o
 points: 0.7 s).
 
 **Points.** RMS deviation of the polarization energy of the ten reference cases from the converged one over five
-orientations of each molecule (kcal/mol):
+orientations of the grids about each molecule (kcal/mol):
 
 | points per sphere | 50 | 110 | 194 | 302 | 434 | 590 | 770 |
 |---|---|---|---|---|---|---|---|

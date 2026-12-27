@@ -6,7 +6,7 @@
 //! ∂(V_iᵀ Q V_j) = V_iᵀ ∂Q V_j + (Q V_j)·∂V_i + (Q V_i)·∂V_j.
 //!
 //! ∂Q is made of what [`Solved`](surface::Solved) keeps (`surface::derivatives`). ∂V has the motion of the points, which go with the atoms
-//! of their spheres, of the nuclei and of the basis functions. All of it is a sum over pairs of points, and over points
+//! of their spheres and turn as the grids there follow the molecule (`orientation.rs`), of the nuclei and of the basis functions. All of it is a sum over pairs of points, and over points
 //! and pairs of functions, made on the way: nothing of the size of points², or of a matrix for every coordinate, is kept,
 //! whatever the route of the reaction field.
 
@@ -79,6 +79,8 @@ impl ReactionField {
         let charges = solved.charges() * &x * Scale(2.0);
         drop(solved);
         self.add_nuclei(sources, &columns, &charges, &mut out);
+        // (All so far is about points and nuclei alone.)
+        out.iter_mut().for_each(|out| self.orientation.turn(out));
         if with.is_empty() {
             return out;
         }
@@ -88,11 +90,19 @@ impl ReactionField {
             .collect();
         let q = Mat::from_fn(points, columns.len(), |s, c| -charges[(s, columns[c].0)]);
         let threshold = SCREEN * self.threshold;
+        let arms = self.cavity.arms();
         let slopes = self.coulomb.at_sites::<3>(&densities, self.sites(), threshold);
         for (c, &(_, f, k)) in columns.iter().enumerate() {
+            let mut torque = [0.0; 3];
             for (s, slope) in slopes[k].iter().enumerate() {
-                (0..3).for_each(|axis| out[f][self.cavity.atoms[s]][axis] += q[(s, c)] * slope[axis]);
+                let (force, arm) = (slope.map(|x| q[(s, c)] * x), arms[s]);
+                for axis in 0..3 {
+                    out[f][self.cavity.atoms[s]][axis] += force[axis];
+                    let (k, l) = ((axis + 1) % 3, (axis + 2) % 3);
+                    torque[axis] += arm[k] * force[l] - arm[l] * force[k];
+                }
             }
+            self.orientation.add_torque(torque, &mut out[f]);
         }
         drop(slopes);
         let of: Vec<usize> = columns.iter().map(|c| c.2).collect();
@@ -146,7 +156,7 @@ impl ReactionField {
     /// The derivatives of an energy that the polarized solvent gives as this form in equilibrium, and of CDS.
     pub fn gradient_of_form(&self, sources: &[Source], form: Form) -> Vec<[f64; 3]> {
         let mut out = self.derivatives(sources, &[form], Speed::Static).pop().expect("one form");
-        let cds = cds::gradient(&self.charges, &self.cavity.centers, &self.solvent, cds::POINTS);
+        let cds = cds::gradient(&self.charges, &self.cavity.centers, &self.solvent, cds::POINTS, &self.orientation);
         crate::par::add_into(out.as_flattened_mut(), cds.as_flattened());
         out
     }

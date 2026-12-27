@@ -18,6 +18,7 @@ use faer::Mat;
 
 use super::Solvent;
 use super::cavity::Cavity;
+use super::orientation::Orientation;
 use super::surface::add_block;
 use crate::input::{ANGSTROM_PER_BOHR, atomic_number};
 use crate::papers::{Paper, used};
@@ -322,17 +323,17 @@ fn carbon_reach(z: u32) -> Option<(f64, f64)> {
     if z == 8 { Some((1.84, 0.3)) } else { reach(6, z) }
 }
 
-/// The surface the solvent can reach.
-pub fn accessible(z: &[u32], at: &[[f64; 3]], points: usize) -> Cavity {
+/// The surface the solvent can reach, its grids turned like `turned`.
+pub fn accessible(z: &[u32], at: &[[f64; 3]], points: usize, turned: &Orientation) -> Cavity {
     let radii: Vec<f64> = z.iter().map(|&z| (bondi(z as usize) + REACH) / ANGSTROM_PER_BOHR).collect();
-    Cavity::new(at, &radii, points)
+    Cavity::new(at, &radii, points, turned)
 }
 
 /// The energy (hartree) of atoms of nuclear charges `z` at `at` (bohr), with the areas of a sum over `points` points per
 /// atom.
-pub fn energy(z: &[u32], at: &[[f64; 3]], solvent: &Solvent, points: usize) -> f64 {
+pub fn energy(z: &[u32], at: &[[f64; 3]], solvent: &Solvent, points: usize, turned: &Orientation) -> f64 {
     used(&[Paper::Marenich2009]);
-    let areas = accessible(z, at, points).areas();
+    let areas = accessible(z, at, points, turned).areas();
     let sum: f64 = tensions(z, at, solvent).iter().zip(&areas).map(|(t, a)| t * a).sum();
     sum * UNIT
 }
@@ -409,9 +410,16 @@ fn tension_derivatives<T: Number>(z: &[u32], at: &[[T; 3]], solvent: &Solvent, a
 }
 
 /// The derivatives of [`energy`] (atoms × directions, hartree/bohr).
-pub fn gradient(z: &[u32], at: &[[f64; 3]], solvent: &Solvent, points: usize) -> Vec<[f64; 3]> {
+pub fn gradient(z: &[u32], at: &[[f64; 3]], solvent: &Solvent, points: usize, turned: &Orientation) -> Vec<[f64; 3]> {
     used(&[Paper::Marenich2009]);
-    let (surface, tensions) = (accessible(z, at, points), tensions(z, at, solvent));
+    let mut out = gradient_at_rest(z, at, solvent, &accessible(z, at, points, turned));
+    turned.turn(&mut out);
+    out
+}
+
+/// That with grids that do not turn, on `surface`.
+fn gradient_at_rest(z: &[u32], at: &[[f64; 3]], solvent: &Solvent, surface: &Cavity) -> Vec<[f64; 3]> {
+    let tensions = tensions(z, at, solvent);
     let mut out = tension_derivatives(z, at, solvent, &surface.areas());
     for i in 0..surface.len() {
         for (atom, d) in surface.outside_derivatives(i) {
@@ -425,9 +433,9 @@ pub fn gradient(z: &[u32], at: &[[f64; 3]], solvent: &Solvent, points: usize) ->
 
 /// The second derivatives of [`energy`] (coordinates × coordinates, hartree/bohr²): those of the areas, and for every
 /// coordinate how the tensions and their derivatives change with it.
-pub fn hessian(z: &[u32], at: &[[f64; 3]], solvent: &Solvent, points: usize) -> Mat<f64> {
+pub fn hessian(z: &[u32], at: &[[f64; 3]], solvent: &Solvent, points: usize, turned: &Orientation) -> Mat<f64> {
     used(&[Paper::Marenich2009]);
-    let (surface, tensions) = (accessible(z, at, points), tensions(z, at, solvent));
+    let (surface, tensions) = (accessible(z, at, points, turned), tensions(z, at, solvent));
     let nx = 3 * z.len();
     let mut out = Mat::<f64>::zeros(nx, nx);
     // Atoms × coordinates.
@@ -455,13 +463,16 @@ pub fn hessian(z: &[u32], at: &[[f64; 3]], solvent: &Solvent, points: usize) -> 
         };
         (0..nx).map(of).collect::<Vec<f64>>()
     });
-    Mat::from_fn(nx, nx, |x, y| UNIT * (out[(x, y)] + columns[y][x]))
+    let mut out = Mat::from_fn(nx, nx, |x, y| UNIT * (out[(x, y)] + columns[y][x]));
+    turned.turn_second(&gradient_at_rest(z, at, solvent, &surface), &mut out);
+    out
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::reference;
+    use crate::solvent::orientation::Frame;
 
     /// The energy and the area of every reference case, for the same points; and how far the points matter.
     #[test]
@@ -470,15 +481,18 @@ mod tests {
             let request = case.request();
             let (z, at) = (request.molecule.charges(), &request.molecule.coords_bohr);
             let solvent = request.solvent.unwrap();
-            let e = energy(&z, at, solvent, 590);
-            let area: f64 = accessible(&z, at, 590).areas().iter().sum::<f64>() * ANGSTROM_PER_BOHR.powi(2);
+            let turned = &Orientation::fixed(at);
+            let e = energy(&z, at, solvent, 590, turned);
+            let area: f64 = accessible(&z, at, 590, turned).areas().iter().sum::<f64>() * ANGSTROM_PER_BOHR.powi(2);
             for (property, value) in [("cds", e), ("accessible_area", area)] {
                 let expected = case.value(property, "pyscf");
                 let tolerance = reference::tolerance(property, expected);
                 assert!((value - expected).abs() < tolerance, "{}: {property} {value} {expected}", case.name);
             }
-            let by_points: Vec<String> =
-                [302, 434, 590, 770].iter().map(|&n| format!("{:.4}", KCAL * energy(&z, at, solvent, n))).collect();
+            let by_points: Vec<String> = [302, 434, 590, 770]
+                .iter()
+                .map(|&n| format!("{:.4}", KCAL * energy(&z, at, solvent, n, turned)))
+                .collect();
             println!("{:<50} {} kcal/mol", case.name, by_points.join(" "));
         }
     }
@@ -504,15 +518,17 @@ mod tests {
     fn the_hessian_is_the_derivative_of_the_gradient() {
         let solvents = ["water", "methanol", "dimethylsulfoxide"].map(|s| crate::solvent::named(s).unwrap());
         for (name, z, at) in cases() {
+            let frame = Frame::At(at.clone().into());
+            let turned = |at: &[[f64; 3]]| Orientation::of(&z, at, &frame);
             for solvent in solvents {
-                let found = hessian(&z, &at, solvent, 110);
+                let found = hessian(&z, &at, solvent, 110, &turned(&at));
                 assert!((&found - found.transpose()).norm_max() < 1e-14, "{name}");
                 assert!(found.norm_max() > 1e-5, "{name}");
                 for y in 0..3 * z.len() {
                     let g = |h: f64| {
                         let mut at = at.clone();
                         at[y / 3][y % 3] += h;
-                        gradient(&z, &at, solvent, 110).concat()
+                        gradient(&z, &at, solvent, 110, &turned(&at)).concat()
                     };
                     let h = 2e-4;
                     let [p, m, pp, mm] = [h, -h, 2.0 * h, -2.0 * h].map(g);
@@ -531,15 +547,17 @@ mod tests {
     fn the_gradient_is_the_derivative_of_the_energy() {
         let solvents = ["water", "methanol", "dimethylsulfoxide"].map(|s| crate::solvent::named(s).unwrap());
         for (name, z, at) in cases() {
+            let frame = Frame::At(at.clone().into());
+            let turned = |at: &[[f64; 3]]| Orientation::of(&z, at, &frame);
             for solvent in solvents {
-                let g = gradient(&z, &at, solvent, 110);
+                let g = gradient(&z, &at, solvent, 110, &turned(&at));
                 let largest = g.as_flattened().iter().fold(0.0f64, |m, x| m.max(x.abs()));
                 assert!(largest > 1e-5, "{name}");
                 for x in 0..3 * z.len() {
                     let e = |h: f64| {
                         let mut at = at.clone();
                         at[x / 3][x % 3] += h;
-                        energy(&z, &at, solvent, 110)
+                        energy(&z, &at, solvent, 110, &turned(&at))
                     };
                     let h = 1e-3;
                     let expected = (8.0 * (e(h) - e(-h)) - e(2.0 * h) + e(-2.0 * h)) / (12.0 * h);

@@ -414,6 +414,16 @@ pub(super) fn state_gradient(
     accuracy: Accuracy,
     force: &[&str],
 ) -> Option<StateOf> {
+    Some(try_state_gradient(request, number, accuracy, force)?.unwrap_or_else(|e| panic!("{force:?}: {e}")))
+}
+
+/// The same, or why it failed.
+pub(super) fn try_state_gradient(
+    request: &crate::input::Request,
+    number: usize,
+    accuracy: Accuracy,
+    force: &[&str],
+) -> Option<Result<StateOf, String>> {
     let edges = crate::edges();
     let steering = crate::planner::Steering { force: force.iter().map(|s| s.to_string()).collect(), forbid: vec![] };
     let planner = crate::planner::Planner::new(&edges, accuracy, 4 << 30, &steering).unwrap().with_cores(2);
@@ -426,13 +436,16 @@ pub(super) fn state_gradient(
     let shapes: Vec<_> = given.iter().map(|(k, v)| (*k, v.shape())).collect();
     let plan = planner.solve(&shapes, &[Kind::RelaxedState, Kind::StateGradient]).ok()?;
     let ids = plan.ids();
-    let mut values = planner.execute(&plan, given).unwrap_or_else(|e| panic!("{force:?}: {e}")).into_iter();
+    let mut values = match planner.execute(&plan, given) {
+        Ok(values) => values.into_iter(),
+        Err(why) => return Some(Err(why)),
+    };
     let (Some((_, Value::RelaxedState(_))), Some((_, Value::Gradient { energy, gradient, model }))) =
         (values.next(), values.next())
     else {
         panic!("not a gradient")
     };
-    Some(StateOf { energy, gradient: gradient.concat(), model, ids })
+    Some(Ok(StateOf { energy, gradient: gradient.concat(), model, ids }))
 }
 
 pub(super) struct StateOf {

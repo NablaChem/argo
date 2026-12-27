@@ -151,8 +151,8 @@ solvation_free_energy = true   # a second calculation, in the gas phase
 ```
 
 Forces, geometry optimization, vibrations and infrared intensities include the solvent too, as it follows the nuclei and
-the density at the static dielectric constant. The frequencies depend on the orientation of the molecule by some
-wavenumbers, as the points on the surface do not turn with it. The free energy of `thermochemistry` is by default that at
+the density at the static dielectric constant. The points on the surface turn with the molecule, so the solvent makes no
+result depend on how it stands in space. The free energy of `thermochemistry` is by default that at
 the pressure of 1 mol/L, the standard state of solutions (24.47 atm at 298.15 K); `pressure = 1` gives that of the gas.
 The solvent is also in static polarizabilities and hyperpolarizabilities, and so in Raman spectra: they
 are the derivatives of the energy in the solvent with respect to a uniform field that acts on the molecule alone, while
