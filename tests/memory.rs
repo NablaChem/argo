@@ -542,6 +542,32 @@ fn with_states(atoms: usize, basis: &str, method: &str, solvent: &str) -> Reques
     r
 }
 
+/// The gradient of an excited state in a solvent in equilibrium with it: its densities and their contraction, by every edge,
+/// and with every reaction field where that takes most of the memory.
+#[test]
+#[cfg_attr(not(feature = "slow-tests"), ignore = "slow")]
+fn no_state_gradient_in_a_solvent_takes_more_memory_than_planned() {
+    let _alone = ALONE.lock().unwrap_or_else(|e| e.into_inner());
+    let mut failures = Vec::new();
+    let at_rest = |mut r: Request| {
+        r.excited = r.excited.map(|w| argo::hf::excited::Wanted { count: 1, speed: argo::solvent::Speed::Static, ..w });
+        r
+    };
+    let cases = [
+        ("closed shell", at_rest(with_states(3, "cc-pvdz", "rhf", "water"))),
+        ("open shell", at_rest(with_states(2, "cc-pvdz", "uhf", "water"))),
+    ];
+    let points = [("many points", at_rest(with_states(6, "sto-3g", "rhf", "water")))];
+    let (edges, target) = (argo::edges(), Kind::StateGradient);
+    for edge in edges.iter().filter(|e| [Kind::RelaxedState, target].contains(&e.output())) {
+        check(&[edge.id()], [target, edge.output()], &cases, &mut failures);
+        for field in edges.iter().filter(|e| e.output() == Kind::ReactionField) {
+            check(&[edge.id(), field.id()], [target, edge.output()], &points, &mut failures);
+        }
+    }
+    assert!(failures.is_empty(), "{} failures:\n{}", failures.len(), failures.join("\n"));
+}
+
 /// Excited states by every route, without and with a solvent.
 #[test]
 #[cfg_attr(not(feature = "slow-tests"), ignore = "slow")]

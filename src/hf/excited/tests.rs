@@ -640,7 +640,7 @@ fn states_are_found_again_at_other_geometries() {
 }
 
 /// Measurements, not a test: the gradient of the lowest state (CIS) by every route against the estimates. ARGO_EXC_CASES:
-/// comma list of basis:file; ARGO_EXC_ROUTES: comma list of edge+edge; ARGO_EXC_CORES.
+/// comma list of basis:file; ARGO_EXC_ROUTES: comma list of edge+edge; ARGO_EXC_CORES; ARGO_EXC_SOLVENT.
 #[test]
 #[ignore]
 fn state_gradient_routes() {
@@ -660,7 +660,8 @@ fn state_gradient_routes() {
         let xyz: Vec<&str> = text.lines().filter(|l| l.split_whitespace().count() == 4).collect();
         let mut request = crate::input::request_of(&format!("hf/{basis}"), "0 1", &xyz.join("\n"));
         request.excited =
-            Some(Wanted { method: Method::Cis, count: 1, spins: super::Spins::Singlet, speed: Speed::Optical });
+            Some(Wanted { method: Method::Cis, count: 1, spins: super::Spins::Singlet, speed: Speed::Static });
+        request.solvent = crate::solvent::named(&var("ARGO_EXC_SOLVENT", ""));
         for route in std::env::var("ARGO_EXC_ROUTES").map_or(ALL.to_vec(), |r| r.leak().split(',').collect()) {
             let force: Vec<&str> = route.split('+').collect();
             let steering =
