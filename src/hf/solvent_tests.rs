@@ -77,7 +77,12 @@ fn compare_properties(wanted: impl Fn(Kind) -> bool) -> usize {
             if name.contains("polarizability") {
                 println!("RESULT {} {name}: {value:.7} {off:.1e}", case.name);
             }
-            assert!(off < crate::reference::tolerance(&name, expected), "{} {name}: {value} {expected}", case.name);
+            let allowed = match name.starts_with("hyperpolarizability") {
+                // (The references have second differences: errors of 1e-9 in dipoles over the square of a step of 1e-3.)
+                true => 2e-3,
+                false => crate::reference::tolerance(&name, expected),
+            };
+            assert!(off < allowed, "{} {name}: {value} {expected}", case.name);
             compared += 1;
         };
         for kind in request.targets().into_iter().filter(|k| wanted(*k)) {
