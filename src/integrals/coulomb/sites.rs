@@ -177,6 +177,38 @@ impl Coulomb {
         self.potentials_of_charges(q, sites, threshold, 0).iter().map(|v| self.matrix(v)).collect()
     }
 
+    /// Σ_s q_s (μ (r − O)_k ν|φ_s), k = x, y, z, for one set of charges `q` and O = `origin`. What is left out stays below about
+    /// `threshold`.
+    ///
+    /// (r − O)_k Λ_t = Λ_{t+1_k}/2p + (P − O)_k Λ_t + t_k Λ_{t−1_k} takes the potentials at Hermite functions of one order more
+    /// to those with the position, for every pair of primitives.
+    pub fn moments_of_charges(&self, q: &[f64], sites: Sites, threshold: f64, origin: [f64; 3]) -> [Mat<f64>; 3] {
+        let v = self.potentials_of_charges(MatRef::from_column_major_slice(q, q.len(), 1), sites, threshold, 1);
+        let (v, starts) = (&v[0], self.starts(1));
+        let t = tables();
+        std::array::from_fn(|k| {
+            let mut out = vec![[0.0; LANES]; self.size];
+            for (c, from) in self.classes.iter().zip(&starts) {
+                let (nh, more) = (c.functions(), ncum(c.l + 2));
+                for g in 0..c.p.len() {
+                    let v = &v[from + g * more..][..more];
+                    let to = &mut out[c.start + g * nh..][..nh];
+                    for (i, to) in to.iter_mut().enumerate() {
+                        let (up, count) = (&v[t.plus[i][k] as usize], t.comp[i][k]);
+                        for l in 0..LANES {
+                            to[l] = up[l] / (2.0 * c.p[g][l]) + (c.center[k][g][l] - origin[k]) * v[i][l];
+                        }
+                        if count > 0 {
+                            let down = &v[t.minus[i][k] as usize];
+                            (0..LANES).for_each(|l| to[l] += f64::from(count) * down[l]);
+                        }
+                    }
+                }
+            }
+            self.matrix(&out)
+        })
+    }
+
     /// Where the Hermite functions of every class start if there are those of `more` orders more, and after the last one.
     pub(super) fn starts(&self, more: usize) -> Vec<usize> {
         let mut starts = vec![0];

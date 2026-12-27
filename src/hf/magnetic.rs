@@ -13,6 +13,10 @@
 //!
 //!   b_ai = (F^k + K[C_o S^k_oo C_oᵀ])_ai − S^k_ai ε_i.
 //!
+//! In a solvent F has the potential φ of all charges on its surface, those the nuclei induce and those the electrons do, at
+//! the static dielectric constant. F^k then has Σ_s q_s (Ω^k_μν|φ_s), one more part of h^k, the same on every route. The
+//! change of P is antisymmetric: it has no potential, and the charges stay as they are.
+//!
 //! ROHF orbitals do not diagonalize the Fock matrices F of the spins, so there −S^k_ai ε_i is (F Y − Yᵀ F)_ai, with Y the
 //! change i Y of the orbitals that keeps them orthonormal and only takes from those of higher occupation.
 //!
@@ -36,6 +40,7 @@ use faer::{Accum, Mat, MatMut, MatRef, Par, Scale};
 use super::ScfResult;
 use super::df_derivs::Fitting;
 use super::grad::{EFFICIENCY, EFFICIENCY_FITTED, EFFICIENCY_GRID, cores_within, work_bytes};
+use super::hess_solvent::MARGIN;
 use super::jk_direct::{Symmetry, jk_direct_mixed};
 use super::jk_snk;
 use super::orbitals::{Channel, weight};
@@ -45,6 +50,7 @@ use crate::integrals::london::{self, LondonPair, LondonWork};
 use crate::integrals::{Basis, Direct, SECONDS_PER_FLOP, SECONDS_PER_WORK2, SECONDS_PER_WORK3};
 use crate::papers::{Paper, used};
 use crate::planner::{Edge, Eri, EriLayout, Estimate, Kind, Model, PlanCtx, RunCtx, Shape, Value};
+use crate::solvent::field::FieldShape;
 
 /// The first-order change of the equations of the orbitals in a uniform magnetic field, x, y, z.
 pub struct MagneticField {
@@ -133,7 +139,12 @@ fn finish(
     overlaps: Overlaps,
     mut two: Vec<[Mat<f64>; 3]>,
 ) -> MagneticField {
-    let h = london::hcore(mol, basis, origin);
+    let mut h = london::hcore(mol, basis, origin);
+    // (That of the gas phase: all of the solvent is here, its answer to the nuclei, too.)
+    if let Some(solvent) = &r.solvent {
+        let more = solvent.field.in_magnetic_field(basis, &r.density(), origin);
+        h.iter_mut().zip(&more).for_each(|(h, more)| *h += more);
+    }
     // Of ROHF: per direction F Y − Yᵀ F of both spins.
     let kept: Option<Vec<[Mat<f64>; 2]>> = (r.reference == Reference::RestrictedOpen)
         .then(|| overlaps.s.iter().map(|s| orthonormal_changes(r, s)).collect());
@@ -282,6 +293,7 @@ struct Sizes {
     nocc: usize,
     channels: usize,
     model: Model,
+    field: Option<FieldShape>,
 }
 
 impl Sizes {
@@ -289,7 +301,7 @@ impl Sizes {
         let (
             Shape::Molecule { natm, .. },
             Shape::Basis { nbf, lmax, screened_pair_work, .. },
-            Shape::Scf { nmo, nocc, model, reference, .. },
+            Shape::Scf { nmo, nocc, model, reference, field, .. },
         ) = (mol, basis, scf)
         else {
             return None;
@@ -306,6 +318,7 @@ impl Sizes {
             nocc: *nocc,
             channels: if *reference == Reference::Restricted { 1 } else { 2 },
             model: *model,
+            field: *field,
         })
     }
 
@@ -319,6 +332,15 @@ impl Sizes {
         let n = self.nbf as f64;
         SECONDS_PER_ONE_ELECTRON * self.pair_work * (self.natm as f64 + 1.0)
             + SECONDS_PER_FLOP * (self.channels * 3 * 12) as f64 * n * n * self.nocc as f64
+    }
+
+    /// The estimate of a route with what a solvent adds, which comes last, next to the results: `time_s` and `memory_bytes`
+    /// are without it.
+    fn estimate(&self, time_s: f64, memory_bytes: u64, cores: usize) -> Estimate {
+        let (more, bytes) = self.field.map_or((0.0, 0), |f| (f.magnetic(cores), f.magnetic_bytes()));
+        let results = (9 + 3 * self.channels as u64) * self.matrix_bytes();
+        let next_to = if bytes > 0 { results + (MARGIN * bytes as f64) as u64 } else { 0 };
+        Estimate { time_s: time_s + more, memory_bytes: memory_bytes.max(next_to), disk_bytes: 0 }
     }
 
     fn matrix_bytes(&self) -> u64 {
@@ -347,6 +369,11 @@ impl Edge for Exact {
         &[Kind::Molecule, Kind::Basis, Kind::Scf]
     }
 
+    fn inputs_in_solvent(&self) -> Option<&'static [Kind]> {
+        // (The solution has the solvent.)
+        Some(self.inputs())
+    }
+
     fn output(&self) -> Kind {
         Kind::MagneticField
     }
@@ -361,25 +388,34 @@ impl Edge for Exact {
             (c as u64 + 3) * per_core.max(8 * z.channels as u64 * z.matrix_bytes()) + work_bytes(z.lmax, 1, c)
         });
         let time_s = SECONDS_SETUP + crate::par::wall_time(serial, cores, EFFICIENCY);
-        Some((Estimate { time_s, memory_bytes, disk_bytes: 0 }, z.shape()))
+        Some((z.estimate(time_s, memory_bytes, cores), z.shape()))
     }
 
     fn run(&self, inputs: &[&Value], ctx: &mut RunCtx) -> Result<Value, String> {
         let [mol, basis, Value::Scf(r)] = inputs else { unreachable!() };
         let (mol, basis) = (mol.molecule(), basis.basis());
         let (origin, threshold) = (crate::prop::charge_centre(mol), SCREEN * ctx.accuracy().integral_threshold());
-        let overlaps = Overlaps::new(basis, origin, r);
-        let eri = Direct::new(basis);
-        let (j, m) = exact(basis, &eri, origin, &r.density(), &projectors(r), threshold);
-        let channels = r.channels();
-        let changes: Vec<Mat<f64>> =
-            channels.iter().enumerate().flat_map(|(c, &ch)| [0, 1, 2].map(|k| overlaps.density(ch, c, k))).collect();
-        let odd: Vec<(&Mat<f64>, Symmetry)> = changes.iter().map(|m| (m, Symmetry::Odd)).collect();
-        let mut ks = jk_direct_mixed(&eri, &odd, threshold).into_iter().map(|(_, k)| k);
-        let k_of: Vec<Vec<Mat<f64>>> = channels.iter().map(|_| ks.by_ref().take(3).collect()).collect();
-        let two = project(r, &j, &m, &k_of);
-        Ok(Value::MagneticField(Box::new(finish((mol, basis, r), origin, overlaps, two))))
+        Ok(Value::MagneticField(Box::new(exactly((mol, basis, r), origin, threshold))))
     }
+}
+
+/// The first-order equations from exact integrals, for a field about any `origin`.
+pub(super) fn exactly(
+    (mol, basis, r): (&Molecule, &Basis, &ScfResult),
+    origin: [f64; 3],
+    threshold: f64,
+) -> MagneticField {
+    let overlaps = Overlaps::new(basis, origin, r);
+    let eri = Direct::new(basis);
+    let (j, m) = exact(basis, &eri, origin, &r.density(), &projectors(r), threshold);
+    let channels = r.channels();
+    let changes: Vec<Mat<f64>> =
+        channels.iter().enumerate().flat_map(|(c, &ch)| [0, 1, 2].map(|k| overlaps.density(ch, c, k))).collect();
+    let odd: Vec<(&Mat<f64>, Symmetry)> = changes.iter().map(|m| (m, Symmetry::Odd)).collect();
+    let mut ks = jk_direct_mixed(&eri, &odd, threshold).into_iter().map(|(_, k)| k);
+    let k_of: Vec<Vec<Mat<f64>>> = channels.iter().map(|_| ks.by_ref().take(3).collect()).collect();
+    let two = project(r, &j, &m, &k_of);
+    finish((mol, basis, r), origin, overlaps, two)
 }
 
 /// Adds `each`(state, P, (P|Ω^k) as a matrix over functions) over all auxiliary functions P and k.
@@ -427,6 +463,11 @@ impl Edge for FittedField {
         &[Kind::Molecule, Kind::Basis, Kind::AuxBasis, Kind::Scf]
     }
 
+    fn inputs_in_solvent(&self) -> Option<&'static [Kind]> {
+        // (The solution has the solvent.)
+        Some(self.inputs())
+    }
+
     fn output(&self) -> Kind {
         Kind::MagneticField
     }
@@ -442,7 +483,7 @@ impl Edge for FittedField {
         let (cores, memory_bytes) =
             cores_within(ctx, |c| kept as u64 + (30 * c as u64 + 6) * z.matrix_bytes() + work_bytes(z.lmax, 1, c));
         let time_s = SECONDS_SETUP + crate::par::wall_time(serial, cores, EFFICIENCY_FITTED);
-        Some((Estimate { time_s, memory_bytes, disk_bytes: 0 }, z.shape()))
+        Some((z.estimate(time_s, memory_bytes, cores), z.shape()))
     }
 
     fn run(&self, inputs: &[&Value], ctx: &mut RunCtx) -> Result<Value, String> {
@@ -544,6 +585,11 @@ impl Edge for GridField {
         &[Kind::Molecule, Kind::Basis, Kind::Scf, Kind::Eri]
     }
 
+    fn inputs_in_solvent(&self) -> Option<&'static [Kind]> {
+        // (The solution has the solvent.)
+        Some(self.inputs())
+    }
+
     fn output(&self) -> Kind {
         Kind::MagneticField
     }
@@ -562,7 +608,7 @@ impl Edge for GridField {
         let time_s = SECONDS_SETUP
             + crate::par::wall_time(j, cores, EFFICIENCY_FITTED)
             + crate::par::wall_time(k, cores, EFFICIENCY_GRID);
-        Some((Estimate { time_s, memory_bytes, disk_bytes: 0 }, z.shape()))
+        Some((z.estimate(time_s, memory_bytes, cores), z.shape()))
     }
 
     fn run(&self, inputs: &[&Value], ctx: &mut RunCtx) -> Result<Value, String> {

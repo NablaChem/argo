@@ -88,6 +88,8 @@ mod jk_s8;
 pub(crate) mod jk_snk;
 mod linalg;
 pub mod magnetic;
+#[cfg(test)]
+mod magnetic_solvent_tests;
 mod mo_ints;
 mod orbitals;
 mod orthogonalize;

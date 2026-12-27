@@ -26,6 +26,7 @@ use crate::integrals::Basis;
 use crate::integrals::coulomb::sites::{FunctionPairs, Sites};
 use crate::integrals::coulomb::{Coulomb, SECONDS_PER_POINT};
 use crate::integrals::lanes::V;
+use crate::integrals::london;
 use crate::papers::{Paper, used};
 use crate::par::wall_time;
 use crate::planner::{Accuracy, Edge, Estimate, Kind, PlanCtx, RunCtx, Shape, Value};
@@ -255,6 +256,15 @@ impl ReactionField {
     /// J[D] of every density of `d`: what the solvent adds to its Coulomb matrix.
     pub fn response(&self, d: &[&Mat<f64>], speed: Speed) -> Vec<Mat<f64>> {
         self.matrices(&self.solve(&self.potentials(d), speed).charges())
+    }
+
+    /// What it adds to the derivatives of the Fock matrix with respect to a magnetic field about `origin`, over London
+    /// orbitals and at the density `d` of all electrons (`integrals/london.rs`): the products of functions change in the
+    /// potential of all charges in equilibrium, those of the nuclei and of the electrons. (The density changes by an
+    /// antisymmetric matrix, which has no potential, so the charges stay as they are.)
+    pub fn in_magnetic_field(&self, basis: &Basis, d: &Mat<f64>, origin: [f64; 3]) -> [Mat<f64>; 3] {
+        let q = self.solve(&self.potentials(&[d]), Speed::Static).charges() - &self.nuclear_charges;
+        london::of_charges(basis, &self.coulomb, q.col_as_slice(0), self.sites(), self.threshold, origin)
     }
 
     /// The potentials of all products of an orbital of `left` with one of `right` (coefficients in columns): points ×
@@ -502,6 +512,19 @@ impl FieldShape {
         let matrices = together * (2.0 * n2 + functions + 3.0 * self.pair_work) + 5.0 * n2;
         // (The largest parts of these are not needed at the same time: measured 0.44 to 0.54 of the sum.)
         (8.0 * 0.6 * (vectors + hessians + matrices)) as u64
+    }
+
+    /// Seconds of [`ReactionField::in_magnetic_field`].
+    pub fn magnetic(&self, cores: usize) -> f64 {
+        let direct = FieldShape { kept: false, ..*self };
+        self.contraction(1, cores) + self.charges(1, cores) + CENTER_SLOPES * direct.contraction(1, cores)
+    }
+
+    /// Bytes it needs beyond what the field keeps, with the matrices it gives.
+    pub fn magnetic_bytes(&self) -> u64 {
+        // Potentials at Hermite functions of one order more, and what is made of them; the matrices, twice.
+        let functions = 6.0 * (self.nbf as f64).powi(2) + 6.0 * self.pair_work;
+        self.response_bytes(1) + (8.0 * functions) as u64
     }
 
     /// Seconds of [`ReactionField::products`] of `left` with `right` orbitals.
@@ -788,6 +811,8 @@ mod tests {
                         let full = Mat::from_fn(basis.nbf, basis.nbf, |i, j| 0.1 * ((i + j) as f64).cos());
                         let gradient = time(&mut || drop(f.gradient(&full)));
                         println!("  gradient {gradient:.4} ({:.4})", s.gradient(cores));
+                        let magnetic = time(&mut || drop(f.in_magnetic_field(&basis, &full, [0.0; 3])));
+                        println!("  magnetic {magnetic:.4} ({:.4})", s.magnetic(cores));
                         // (As for the derivatives of polarizabilities.)
                         let sources = [crate::solvent::gradient::Source { nuclei: 1.0, density: Some(&full) }; 10];
                         let forms: Vec<_> =

@@ -18,6 +18,8 @@
 use faer::Mat;
 
 use super::basis::{Basis, Shell};
+use super::coulomb::Coulomb;
+use super::coulomb::sites::Sites;
 use super::eri::{Pair, Work, quartet};
 use super::moments;
 use super::one_deriv::{nuclear, scatter, shell_pairs};
@@ -124,6 +126,26 @@ pub fn hcore(mol: &Molecule, basis: &Basis, origin: [f64; 3]) -> [Mat<f64>; 3] {
     }
     // (`scatter` mirrors the lower half.)
     out.map(|m| antisymmetric(&m))
+}
+
+/// Σ_s q_s (Ω^k|φ_s): the derivatives of the matrix of the potential of charges `q` at `sites`. What is left out of the
+/// potential stays below about `threshold`.
+pub fn of_charges(
+    basis: &Basis,
+    coulomb: &Coulomb,
+    q: &[f64],
+    sites: Sites,
+    threshold: f64,
+    origin: [f64; 3],
+) -> [Mat<f64>; 3] {
+    used(&[Paper::London1937, Paper::Ditchfield1974]);
+    let at = centres(basis, origin);
+    // (½ (R_μ − R_ν) × (r − O) is no larger than this.)
+    let far = at.iter().map(|x| x.iter().map(|x| x * x).sum::<f64>()).fold(1.0, f64::max);
+    let r = coulomb.moments_of_charges(q, sites, threshold / far, origin);
+    std::array::from_fn(|k| {
+        Mat::from_fn(basis.nbf, basis.nbf, |i, j| half_cross(minus(at[i], at[j]), |x| r[x][(i, j)])[k])
+    })
 }
 
 /// The antisymmetric matrix with the lower half of `m`.

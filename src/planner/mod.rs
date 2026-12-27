@@ -643,10 +643,10 @@ impl Value {
             Value::Light(l) => Shape::Light(l.wavelengths.len()),
             Value::NmrStandards(_) => Shape::NmrStandards,
             Value::Followed(_) => Shape::Followed,
+            Value::MagneticField(f) => f.shape(),
             Value::Property(..)
             | Value::FieldResponse(_)
             | Value::RelaxedState(_)
-            | Value::MagneticField(_)
             | Value::MagneticResponse(_)
             | Value::DynamicResponse(_) => {
                 unreachable!("no plan starts from a property")
