@@ -88,7 +88,7 @@ impl Sizes {
     /// The matrices of a channel over functions and orbitals, with room for those being made, and the model with that
     /// for its solution.
     fn matrices(&self) -> f64 {
-        self.nbf * self.nbf * (10.0 + 24.0 * self.channels) + 5.0 * self.modelled().powi(2)
+        self.nbf * self.nbf * (10.0 + 24.0 * self.channels) + 6.0 * self.modelled().powi(2)
     }
 
     fn shape(&self) -> Shape {

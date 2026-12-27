@@ -323,7 +323,10 @@ pub struct FieldShape {
     pub kept: bool,
 }
 
-// Seconds on one core, from `field_timings` (gly1, gly2 and gly4, STO-3G to cc-pVTZ, 600 to 4100 points).
+// Seconds on one core, from `field_timings`: gly1, gly2 and gly4, STO-3G to cc-pVTZ, 600 to 4100 points; and water, butane,
+// octane, tetradecane and naphthalene, 230 to 5900 points, on one core and on six. For what takes more than 10 ms,
+// measured over estimated times are 0.96 on one core and 1.03 on six (geometric means), 95 % and 87 % of them within a
+// factor of 1.4. (The first use in a process and matrices of less than 600 points take longer.)
 
 /// Per pair of points for a product with S, G or Gᵀ made on the way, and more for every vector.
 const SECONDS_PER_INTERACTION: f64 = 4e-9;
@@ -352,7 +355,7 @@ const SECONDS_PER_MOVED: f64 = 4e-8;
 const MOVED: f64 = 11.0;
 const SECONDS_PER_MATRIX: f64 = 4e-7;
 /// Products with S, G or Gᵀ in the iterations for the charges of a potential.
-const PRODUCTS: f64 = 60.0;
+const PRODUCTS: f64 = 54.0;
 /// Share of every further core put to use by what computes, and by what mostly moves data.
 const COMPUTES: f64 = 0.8;
 const MOVES: f64 = 0.25;
@@ -453,9 +456,15 @@ impl FieldShape {
 
     /// Bytes [`ReactionField::response`] of `n` densities needs beyond what the field keeps, and the matrices it gives.
     pub fn response_bytes(&self, n: usize) -> u64 {
-        // Potentials, all of `Solved` and copies; densities and the matrices, also over pairs or Hermite functions.
+        // Densities and the matrices, also over pairs or Hermite functions.
         let functions = 2.0 * (self.nbf as f64).powi(2) + if self.kept { self.function_pairs } else { self.pair_work };
-        (8.0 * n as f64 * (12.0 * self.points as f64 + functions)) as u64
+        (8.0 * n as f64 * (self.vectors() * self.points as f64 + functions)) as u64
+    }
+
+    /// Numbers per point and potential that it takes to solve for charges: the potential, all of [`Solved`] and copies, and
+    /// all the vectors that the iterations keep.
+    fn vectors(&self) -> f64 {
+        if self.dense { 12.0 } else { 24.0 }
     }
 
     /// Seconds of [`ReactionField::derivatives`] of forms in the potentials of `sources`, with the static dielectric
@@ -555,9 +564,7 @@ impl FieldShape {
     pub fn interactions_bytes(&self, left: usize, right: usize) -> u64 {
         let (points, n) = (self.points as f64, (left * right) as f64);
         let q = if n > points { points * points } else { 0.0 };
-        // (All of `Solved` with copies, and what the iterations keep.)
-        let vectors = if self.dense { 12.0 } else { 24.0 };
-        let solve = vectors * points * n.min(TOGETHER as f64);
+        let solve = self.vectors() * points * n.min(TOGETHER as f64);
         // (Before these, integrals of some points where they are not kept, and as many as they are made on the cores.)
         let made = if self.kept { 0.0 } else { 2.0 * BLOCK as f64 * self.function_pairs };
         (8.0 * (2.0 * points * n + made.max(q + solve))) as u64
