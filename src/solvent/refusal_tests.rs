@@ -80,6 +80,10 @@ fn properties_are_available_in_solvents() {
         SolvationFreeEnergy,
         Polarizability,
         Hyperpolarizability,
+        Hessian,
+        Frequencies,
+        InfraredSpectrum,
+        Thermochemistry,
     ];
     for kind in kinds {
         plan(&wet, &[], kind).unwrap_or_else(|e| panic!("{kind:?}: {e}"));

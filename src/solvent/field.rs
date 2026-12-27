@@ -246,8 +246,6 @@ impl ReactionField {
     /// products, those of the first orbital of `right` with all of `left` first. With X these potentials, the
     /// interaction of products over the solvent is Xᵀ Q X, of a rank of at most the points.
     pub fn products(&self, left: &Mat<f64>, right: &Mat<f64>) -> Mat<f64> {
-        /// Points at a time when the integrals are not kept.
-        const BLOCK: usize = 64;
         let (nl, nr) = (left.ncols(), right.ncols());
         let mut out = Mat::<f64>::zeros(nl * nr, self.cavity.len());
         let mut fill = |pairs: &FunctionPairs, b: &Mat<f64>, first: usize| {
@@ -277,8 +275,11 @@ impl ReactionField {
     }
 }
 
+/// Points at a time for [`ReactionField::products`] when the integrals are not kept.
+const BLOCK: usize = 64;
+
 /// Potentials for which [`ReactionField::charges_of`] solves at a time.
-const TOGETHER: usize = 256;
+const TOGETHER: usize = 64;
 
 /// The size of a reaction field, and what it costs to use it.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -478,7 +479,8 @@ impl FieldShape {
         // Matrices over the functions for the coordinates of some atoms, and potentials at Hermite functions.
         let functions = if self.kept { self.function_pairs } else { 2.0 * self.pair_work };
         let matrices = together * (2.0 * n2 + functions + 3.0 * self.pair_work) + 5.0 * n2;
-        (8.0 * (vectors + hessians + matrices)) as u64
+        // (The largest parts of these are not needed at the same time: measured 0.44 to 0.54 of the sum.)
+        (8.0 * 0.6 * (vectors + hessians + matrices)) as u64
     }
 
     /// Seconds of [`ReactionField::products`] of `left` with `right` orbitals.
@@ -504,9 +506,12 @@ impl FieldShape {
     pub fn interactions_bytes(&self, left: usize, right: usize) -> u64 {
         let (points, n) = (self.points as f64, (left * right) as f64);
         let q = if n > points { points * points } else { 0.0 };
-        // (All of `Solved` with copies.)
-        let solve = 12.0 * points * n.min(TOGETHER as f64);
-        (8.0 * (2.0 * points * n + q + solve)) as u64
+        // (All of `Solved` with copies, and what the iterations keep.)
+        let vectors = if self.dense { 12.0 } else { 24.0 };
+        let solve = vectors * points * n.min(TOGETHER as f64);
+        // (Before these, integrals of some points where they are not kept, next to X as it is made.)
+        let made = if self.kept { 0.0 } else { BLOCK as f64 * self.function_pairs };
+        (8.0 * (2.0 * points * n + made.max(q + solve))) as u64
     }
 }
 

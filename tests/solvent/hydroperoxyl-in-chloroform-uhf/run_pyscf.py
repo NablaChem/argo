@@ -5,7 +5,8 @@ integral of the potential of nuclei and electrons over the cavity (302 points pe
 energy of nuclei, electrons and between them (hartree) in the polarized solvent, at its static (_static) and optical
 (_optical) dielectric constant; the solvent accessible area (A^2; 590 points per atom) and the CDS energy (hartree).
 Last the total energy of the SCF in the solvent, whose cavity has 590 points per atom, its gradient
-(gradient_<x>, x = 3 atom + direction, hartree/bohr) and properties of its density as in the module prop, as
+(gradient_<x>, x = 3 atom + direction, hartree/bohr), its Hessian (hessian_<x>_<y>; for ROHF finite differences of
+gradients, and in PySCF those of CDS always are) and properties of its density as in the module prop, as
 argo.toml asks for them; polarizabilities are finite differences of dipoles in a field on the molecule alone, which
 the solvent follows at its static dielectric constant.
 The solvent is argo's, from data/solvents.txt. PySCF's Python version of CDS is used, not the original library,
@@ -54,7 +55,7 @@ H S
 METHOD = 'uhf'
 # n, n (not used), alpha, beta, gamma, epsilon, phi, psi
 SOLVENT, DESCRIPTORS = 'chloroform', [1.4459, 1.4459, 0.15, 0.02, 38.39, 4.7113, 0.0, 0.75]
-WANTED = ['forces']
+WANTED = ['forces', 'hessian']
 
 basis = {symbol: gto.basis.parse(text) for symbol, text in BASIS.items()}
 mol = gto.M(atom=[('O', (0.0, 0.0, 0.0)), ('O', (2.475541223259759, 0.0, 0.0)), ('H', (-0.45353426991018486, 1.7574452959019664, 0.0))], unit="Bohr", basis=basis, charge=0, spin=1, cart=False, verbose=0)
@@ -234,11 +235,20 @@ show("cds", smd_experiment.get_cds(model))
 
 # The SCF in the solvent, with 590 points per atom, from the density in the gas phase.
 smd.get_cds_legacy = lambda self: (smd_experiment.get_cds(self), smd_experiment_gradient.get_cds(self))
-wet = smd.smd_for_scf(mf)
-wet.with_solvent.solvent_descriptors = DESCRIPTORS
-wet.with_solvent.solvent = model.solvent
-wet.kernel(mf.make_rdm1())
-assert wet.converged
+
+
+def in_solvent(mf, tolerance=1e-10):
+    wet = smd.smd_for_scf(mf)
+    wet.conv_tol_grad = tolerance
+    wet.with_solvent.solvent_descriptors = DESCRIPTORS
+    wet.with_solvent.solvent = model.solvent
+    wet.max_cycle = 500
+    wet.kernel(mf.make_rdm1())
+    assert wet.converged or np.abs(wet.get_grad(wet.mo_coeff, wet.mo_occ)).max() < 1e-8
+    return wet
+
+
+wet = in_solvent(mf)
 show("energy_in_solvent", wet.e_tot)
 density_properties(wet)
 if "orbital_energies" in WANTED:
@@ -248,6 +258,26 @@ if "orbital_energies" in WANTED:
 if "forces" in WANTED:
     for x, v in enumerate(wet.nuc_grad_method().kernel().ravel()):
         show(f"gradient_{x}", v)
+if "hessian" in WANTED:
+    n = R.size
+    if METHOD != "rohf":
+        h = wet.Hessian().kernel().transpose(0, 2, 1, 3).reshape(n, n)
+    else:
+        # Five-point central differences of the gradient, with a step so small that the switching function's third
+        # derivatives, which have jumps, do not matter.
+        STEP = 1e-3
+
+        def moved(x, k):
+            c = R.copy()
+            c[x // 3, x % 3] += k * STEP
+            at = in_solvent(solve(mol.set_geom_(c, unit="Bohr", inplace=False), False, mf.make_rdm1()), 3e-9)
+            return at.nuc_grad_method().kernel().ravel()
+
+        h = [(8 * (moved(x, 1) - moved(x, -1)) - moved(x, 2) + moved(x, -2)) / (12 * STEP) for x in range(n)]
+    h = 0.5 * (np.array(h) + np.array(h).T)
+    for x in range(n):
+        for y in range(x, n):
+            show(f"hessian_{x}_{y}", h[x, y])
 if "polarizability.static" in WANTED or "hyperpolarizability" in WANTED:
     # Of the dipole in a field on the molecule, to which the solvent at its static dielectric constant adapts:
     # five-point central differences.

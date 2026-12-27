@@ -88,7 +88,8 @@ fn slope(values: &[(Kind, Value)]) -> f64 {
 fn a_molecule_is_optimized_in_a_solvent() {
     let mut wet = water("rhf", "0 1", Accuracy::Chemical);
     wet.solvent = crate::solvent::named("water");
-    wet.properties.extend(crate::input::PROPERTIES.iter().filter(|p| p.name == "dipole"));
+    let wanted = ["dipole", "ir_frequencies"];
+    wet.properties.extend(crate::input::PROPERTIES.iter().filter(|p| wanted.contains(&p.name)));
     let gas = Request { solvent: None, ..wet.clone() };
     let bond = |x: &[f64], i: usize| (0..3).map(|k| (x[3 * i + k] - x[k]).powi(2)).sum::<f64>().sqrt();
     let run = |request: &Request| {
@@ -113,6 +114,12 @@ fn a_molecule_is_optimized_in_a_solvent() {
     let ((free, way), (dry, _)) = (run(&wet), run(&gas));
     assert_eq!(free.outcome.minimum.unwrap().nature, opt::Nature::Minimum);
     assert!(slope(&free.values) < 1e-4, "{}", slope(&free.values));
+    let vibrations = free.values.iter().find_map(|(_, v)| match v {
+        Value::Property(crate::prop::Property::Vibrations(v), _) => Some(v.wavenumbers.clone()),
+        _ => None,
+    });
+    let vibrations = vibrations.expect("vibrations");
+    assert!(vibrations.len() == 3 && vibrations.iter().all(|w| *w > 1000.0), "{vibrations:?}");
     // The energies on the way are those of the solvent (110 points apart by less than 1e-4 hartree from 590).
     for (m, e) in &way {
         assert!((energy(&at(m)) - e).abs() < 1e-4, "{e}");

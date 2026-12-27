@@ -4,7 +4,8 @@
 //!
 //! the last term from the orbitals' response the Hessian is made with. The Hessian's error is quadratic in the
 //! residual of that response, this one's linear: the solvers take one more step of the preconditioner for it, which
-//! needs no integrals, and are left with an error of about the residual (at most 1e-4 e at chemical accuracy).
+//! needs no integrals, and are left with an error of about the residual (at most 1e-4 e at chemical accuracy, 3e-4 e in
+//! water).
 
 use faer::Mat;
 
@@ -57,10 +58,12 @@ pub fn total(mol: &Molecule, basis: &Basis, d: &Mat<f64>, response: &Mat<f64>) -
 #[cfg(test)]
 mod tests {
     use crate::hf::routes::Route;
+    use crate::input::Request;
     use crate::planner::{Accuracy, Kind, Model, Value};
     use crate::prop::Property;
 
-    /// Every route to a Hessian, for every reference: the derivatives of the dipole are its differences.
+    /// Every route to a Hessian, for every reference, without and with a solvent: the derivatives of the dipole are its
+    /// differences.
     #[test]
     #[cfg_attr(not(feature = "slow-tests"), ignore = "slow")]
     fn every_hessian_has_the_derivatives_of_the_dipole() {
@@ -69,9 +72,17 @@ mod tests {
         for edge in crate::edges().iter().filter(|e| e.output() == Kind::Hessian) {
             let mut applies = false;
             // (A charge: the moment depends on its centre.)
-            for (method, state) in [("rhf", "-1 1"), ("uhf", "0 2"), ("rohf", "0 2")] {
+            for (method, state, solvent) in [
+                ("rhf", "-1 1", ""),
+                ("uhf", "0 2", ""),
+                ("rohf", "0 2", ""),
+                ("rhf", "-1 1", "water"),
+                ("uhf", "0 2", "water"),
+                ("rohf", "0 2", "n-hexane"),
+            ] {
                 let request =
                     crate::input::request_of(&format!("{method}/6-31g"), state, "O 0 0 0.1\nH 0.2 0.9 -0.2\n");
+                let request = Request { solvent: crate::solvent::named(solvent), ..request };
                 let accuracy = if edge.id().contains("exact") { Accuracy::Spectroscopic } else { Accuracy::Chemical };
                 let force = [edge.id()];
                 let route = Route { force: &force, memory: 4 << 30, fitting: true, ..Route::at(accuracy) };
@@ -98,16 +109,28 @@ mod tests {
                 };
                 let mut worst: f64 = 0.0;
                 for x in [1, 2, 3, 5] {
-                    let (a, b) = (moment(x, STEP), moment(x, -STEP));
+                    let slope = |h: f64| {
+                        let (a, b) = (moment(x, h), moment(x, -h));
+                        [0, 1, 2].map(|k| (a[k] - b[k]) / (2.0 * h))
+                    };
+                    let slope = match solvent {
+                        "" => slope(STEP),
+                        // (Wide steps, to higher order: the SCF is converged to 1e-6 only.)
+                        _ => {
+                            let (near, far) = (slope(4.0 * STEP), slope(8.0 * STEP));
+                            [0, 1, 2].map(|k| (4.0 * near[k] - far[k]) / 3.0)
+                        }
+                    };
                     for k in 0..3 {
-                        worst = worst.max(((a[k] - b[k]) / (2.0 * STEP) - dipole[(x, k)]).abs());
+                        worst = worst.max((slope[k] - dipole[(x, k)]).abs());
                     }
                 }
                 // The error is linear in the residual of the response. (A grid's points move with the atoms, which
                 // the response does not know of.)
                 let residual = 0.1 * accuracy.scf_gradient().sqrt();
-                let tolerance = if model == Model::Seminumerical { 3.0 * residual } else { residual };
-                let line = format!("{} {method}: {worst:.1e} (tolerance {tolerance:.0e})", edge.id());
+                let loose = model == Model::Seminumerical || !solvent.is_empty();
+                let tolerance = if loose { 3.0 * residual } else { residual };
+                let line = format!("{} {method} {solvent}: {worst:.1e} (tolerance {tolerance:.0e})", edge.id());
                 println!("RESULT {line}");
                 if worst > tolerance {
                     failures.push(line);

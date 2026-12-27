@@ -18,6 +18,7 @@ use faer::{Mat, Scale};
 use super::ScfResult;
 use crate::solvent::Speed;
 use crate::solvent::field::ReactionField;
+use crate::solvent::hessian::COORDINATES;
 
 /// Orbitals (columns) of an exchange channel and how many, the first ones, are occupied.
 pub type Channel<'a> = (&'a Mat<f64>, usize);
@@ -214,10 +215,19 @@ impl<'a> Orbitals<'a> {
     /// The same for densities of the channels, one spin each.
     pub(super) fn solvent_of(&self, densities: impl Iterator<Item = Vec<Mat<f64>>>) -> Vec<Mat<f64>> {
         let Some(field) = self.field else { return Vec::new() };
+        field.response(&self.totals(densities).iter().collect::<Vec<_>>(), Speed::Static)
+    }
+
+    /// Of all electrons, for densities of the channels, one spin each.
+    fn totals(&self, densities: impl Iterator<Item = Vec<Mat<f64>>>) -> Vec<Mat<f64>> {
         let n = self.sets[0].nrows();
         let total = |d: Vec<Mat<f64>>| d.iter().fold(Mat::zeros(n, n), |sum, d| sum + d * Scale(self.weight));
-        let totals: Vec<Mat<f64>> = densities.map(total).collect();
-        field.response(&totals.iter().collect::<Vec<_>>(), Speed::Static)
+        densities.map(total).collect()
+    }
+
+    /// The solvent around them.
+    pub(super) fn field(&self) -> Option<&'a ReactionField> {
+        self.field
     }
 
     /// Adds what the solvent makes of the densities (from [`Self::solvent`] or [`Self::solvent_of`]) to the potentials
@@ -233,6 +243,29 @@ impl<'a> Orbitals<'a> {
         for (v, j) in columns.iter_mut().zip(solvent) {
             v.iter_mut().enumerate().for_each(|(c, v)| *v += self.occupied_columns(c, &j));
         }
+    }
+
+    /// Adds to the columns of [`Self::response`] of every U what the solvent makes of the densities, for few of them at a
+    /// time, so that no more matrices over the functions are needed the more of them there are.
+    pub(super) fn add_solvent_response(&self, us: &[Vec<Mat<f64>>], columns: &mut [Vec<Mat<f64>>]) {
+        if self.field.is_some() {
+            for (us, columns) in us.chunks(COORDINATES).zip(columns.chunks_mut(COORDINATES)) {
+                self.add_solvent_columns(columns, self.solvent(us));
+            }
+        }
+    }
+
+    /// The solvent's part of the products w Σ_c 2 U_c · v_c[U'] of all U with each other: Vᵀ Q V of the potentials V of
+    /// their densities.
+    pub(super) fn solvent_forms(&self, us: &[Vec<Mat<f64>>]) -> Option<Mat<f64>> {
+        let field = self.field?;
+        let mut v = Mat::<f64>::zeros(field.cavity.len(), us.len());
+        for (i, us) in us.chunks(COORDINATES).enumerate() {
+            let totals = self.totals(us.iter().map(|u| self.densities(u).into_iter().flatten().collect()));
+            let some = field.potentials(&totals.iter().collect::<Vec<_>>());
+            v.subcols_mut(i * COORDINATES, us.len()).copy_from(some);
+        }
+        Some(v.transpose() * field.charges_of(&v))
     }
 
     /// The columns of the occupied orbitals of every channel of U (one U per set).

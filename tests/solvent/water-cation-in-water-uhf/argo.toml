@@ -1,0 +1,19 @@
+method = "uhf"
+basis = "6-31g*"
+accuracy = "spectroscopic"
+
+[environment]
+solvent = "water"
+
+[properties]
+forces = true
+hessian = true
+
+[molecule]
+charge = 1
+multiplicity = 2
+xyz = """
+O 0.00 0.02 0.00
+H 0.05 0.76 0.59
+H 0.00 -0.76 0.59
+"""

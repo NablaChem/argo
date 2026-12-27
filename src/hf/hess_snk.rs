@@ -22,7 +22,10 @@ use faer::{Accum, Mat, MatRef, Scale};
 use super::cphf::{Quality, hessian_response};
 use super::cphf_block::{self, Last};
 use super::dipole_derivs::{self, Response};
-use super::hess_cphf::{OPEN_FACTOR, OPEN_FACTOR_BLOCK, block_builds, channels, residual, response_builds, vectors};
+use super::hess_cphf::{
+    OPEN_FACTOR, OPEN_FACTOR_BLOCK, block_builds, channels, residual, response_builds, shape_of, vectors,
+};
+use super::hess_solvent;
 use super::jk_snk;
 use super::orbitals::Orbitals;
 use super::snk_second::Second;
@@ -145,6 +148,11 @@ impl Edge for HessSnk {
         &[Kind::Molecule, Kind::Basis, Kind::Scf, Kind::Eri]
     }
 
+    fn inputs_in_solvent(&self) -> Option<&'static [Kind]> {
+        // (The solution has the solvent.)
+        Some(self.inputs())
+    }
+
     fn output(&self) -> Kind {
         Kind::Hessian
     }
@@ -153,7 +161,7 @@ impl Edge for HessSnk {
         let [
             molecule @ Shape::Molecule { natm, .. },
             basis @ Shape::Basis { nbf, screened_pair_work: w, .. },
-            Shape::Scf { nmo, nocc, model: Model::Seminumerical, reference, .. },
+            Shape::Scf { nmo, nocc, model: Model::Seminumerical, reference, field, .. },
             eri @ Shape::Eri(e),
         ] = inputs
         else {
@@ -175,7 +183,9 @@ impl Edge for HessSnk {
             batch: self.batch_bytes(*nbf, *natm),
             block: self.block,
         };
-        let l = layout(z, eri.bytes(), ctx.memory_bytes())?;
+        let field = field.as_ref();
+        let around = hess_solvent::bytes(field, *natm, ctx.cores(), hess_solvent::MARGIN);
+        let l = layout(z, eri.bytes() + around.next_to, ctx.memory_bytes())?;
         let (n, na, no, atoms) = (*nbf as f64, e.aux as f64, *nocc as f64, *natm as f64);
         let (nx, passes) = (3.0 * atoms, natm.div_ceil(l.atoms) as f64);
         let [coarse, fine] = e.points.map(|p| jk_snk::exchange_time(p as f64, n, atoms, *w));
@@ -212,8 +222,9 @@ impl Edge for HessSnk {
             solved * ch as f64 * (iterations * columns * coarse + of_last * last) + (iterations + 1.0) * build + setup;
         let cost = Estimate {
             time_s: crate::par::wall_time(k + response, ctx.cores(), EFFICIENCY)
-                + crate::par::wall_time(j, ctx.cores(), super::grad::EFFICIENCY_FITTED),
-            memory_bytes: l.memory_bytes - eri.bytes(),
+                + crate::par::wall_time(j, ctx.cores(), super::grad::EFFICIENCY_FITTED)
+                + hess_solvent::time(field, *natm, iterations + 1.0, ctx.cores()),
+            memory_bytes: hess_solvent::total(l.memory_bytes, eri.bytes(), &around, field, ctx.memory_bytes())?,
             disk_bytes: 0,
         };
         Some((cost, Shape::Hessian { natm: *natm, model: Model::Seminumerical }))
@@ -235,8 +246,9 @@ impl Edge for HessSnk {
             batch: self.batch_bytes(basis.nbf, natm),
             block: self.block,
         };
+        let around = hess_solvent::bytes(shape_of(r).as_ref(), natm, ctx.cores(), 1.0);
         #[cfg_attr(not(test), allow(unused_mut))]
-        let mut l = layout(z, eri.shape().bytes(), ctx.memory_bytes())
+        let mut l = layout(z, eri.shape().bytes() + around.next_to, ctx.memory_bytes())
             .ok_or("planner bug: the seminumerical Hessian does not fit in memory")?;
         #[cfg(test)]
         if let atoms @ 1.. = super::hess_cphf::TEST_ATOMS_PER_PASS.load(std::sync::atomic::Ordering::Relaxed) {
@@ -248,6 +260,7 @@ impl Edge for HessSnk {
         let par = faer::get_global_parallelism();
         let start = std::time::Instant::now();
         let (d, w, _) = super::grad::all_densities(r);
+        let solvent = hess_solvent::at_fixed_density(&o, &d);
         let (s1, h1) = one_deriv::first(mol, basis);
         // F_c^(x) = h^x + J^x − K^x[D_c] on the occupied columns of every channel.
         let mut f1: Vec<Vec<Mat<f64>>> =
@@ -256,6 +269,7 @@ impl Edge for HessSnk {
         let screen = super::grad::DERIV_SCREEN * ctx.accuracy().integral_threshold();
         let c = jk_snk::fit_densities(t, &[&d]);
         let mut hess = Mat::<f64>::zeros(nx, nx);
+        solvent.into_iter().for_each(|s| s.add_to(&mut hess, &mut f1));
         let mut u = Mat::<f64>::zeros(t.df.naux, nx);
         for a0 in (0..natm).step_by(l.atoms) {
             let atoms = a0..(a0 + l.atoms).min(natm);
@@ -326,6 +340,7 @@ impl Edge for HessSnk {
                 let ks = columns(&t.k, grid, &co, &xs, threshold);
                 out.iter_mut().zip(ks).for_each(|(out, k)| out[ic] -= c.transpose() * k);
             }
+            o.add_solvent_response(us, &mut out);
             Ok(out)
         };
         // The molecule moved as a whole responds to nothing: the last atom's response is minus the others'.
@@ -345,6 +360,9 @@ impl Edge for HessSnk {
                 let xs: Vec<Mat<f64>> = us.iter().map(|u| c * &u[ic]).collect();
                 let co = c.subcols(0, no).to_owned();
                 out -= snk_points::exchange_forms(&t.k, last, &co, &xs, threshold) * Scale(o.weight);
+            }
+            if let Some(more) = o.solvent_forms(us) {
+                out += more;
             }
             Ok(out)
         };

@@ -1,0 +1,90 @@
+//! What a solvent adds to a Hessian, for every route: the second derivatives of its energy and the derivatives of its
+//! part of the Fock matrix at a fixed density (`solvent/hessian.rs`), which are ready before the route begins with its
+//! own, and its answer to the changes of the density in the coupled-perturbed equations. Solvers that iterate get it
+//! with every build ([`Orbitals::add_solvent_response`]). Those with a matrix over pairs of orbitals get
+//! Xᵀ Q X, of the rank of the surface's points at most, with X the potentials of the pairs' products and Q what turns
+//! potentials into charges.
+
+use faer::linalg::matmul::matmul;
+use faer::{Accum, Mat};
+
+use super::orbitals::Orbitals;
+use super::response::ResponseMatrices;
+use crate::solvent::field::FieldShape;
+use crate::solvent::hessian::COORDINATES;
+
+/// The solvent's part of a Hessian and of the derivatives of the Fock matrix (per coordinate the occupied columns of
+/// every channel) at the density `d` of all electrons, which is that of the orbitals.
+pub(super) struct AtFixedDensity {
+    hessian: Mat<f64>,
+    fock: Vec<Vec<Mat<f64>>>,
+}
+
+/// `None` without a solvent. Made before anything else, so that its work space is not needed next to the route's own.
+pub(super) fn at_fixed_density(o: &Orbitals, d: &Mat<f64>) -> Option<AtFixedDensity> {
+    let field = o.field()?;
+    let at = field.second_derivatives(d);
+    let mut fock = Vec::with_capacity(at.hessian.nrows());
+    field.fock_derivatives(&at, |_, f| fock.push((0..o.channels().len()).map(|c| o.occupied_columns(c, &f)).collect()));
+    Some(AtFixedDensity { hessian: at.hessian, fock })
+}
+
+impl AtFixedDensity {
+    /// Adds both to the Hessian and to the Fock matrix's derivatives without a solvent.
+    pub(super) fn add_to(self, hessian: &mut Mat<f64>, fock: &mut [Vec<Mat<f64>>]) {
+        *hessian += self.hessian;
+        for (f, more) in fock.iter_mut().flatten().zip(self.fock.into_iter().flatten()) {
+            *f += more;
+        }
+    }
+}
+
+/// Adds what the solvent makes of the response of closed shells to its matrices.
+pub(super) fn add_to_matrices(o: &Orbitals, m: &mut ResponseMatrices) {
+    let Some(field) = o.field() else { return };
+    let (c, nocc) = o.channels()[0];
+    // (Columns p·nocc + k.)
+    let x = field.products(&c.subcols(0, nocc).to_owned(), c);
+    let q = field.charges_of(&x);
+    let noo = nocc * nocc;
+    let nov = x.ncols() - noo;
+    let (oo, vo) = (x.subcols(0, noo), x.subcols(noo, nov));
+    let par = faer::get_global_parallelism();
+    matmul(m.a.as_mut(), Accum::Add, vo.transpose(), q.subcols(noo, nov), 4.0, par);
+    matmul(m.aoo.as_mut(), Accum::Add, oo.transpose(), q.subcols(noo, nov), 4.0, par);
+    matmul(m.boo.as_mut(), Accum::Add, x.transpose(), q.subcols(0, noo), -2.0, par);
+}
+
+/// What the points of a surface may be more than expected when the memory is planned.
+pub(super) const MARGIN: f64 = 1.2;
+
+/// Bytes next to which a route has to fit: what the solution keeps of the solvent, times `margin`, with what the
+/// response to the changes of some densities takes, and what it takes at the start, when there is nothing else.
+pub(super) struct Bytes {
+    pub next_to: u64,
+    pub first: u64,
+}
+
+pub(super) fn bytes(field: Option<&FieldShape>, natm: usize, cores: usize, margin: f64) -> Bytes {
+    let Some(f) = field else { return Bytes { next_to: 0, first: 0 } };
+    let together = COORDINATES.min(3 * natm);
+    // (With the densities and the matrices themselves.)
+    let response = f.response_bytes(together) + (2 * together * f.nbf * f.nbf * 8) as u64;
+    let times = |b: u64| (margin * b as f64) as u64;
+    Bytes { next_to: times(f.bytes() + response), first: times(f.bytes() + f.hessian_bytes(natm, cores)) }
+}
+
+/// The memory of a route whose own plan, made next to `kept` and [`Bytes::next_to`], takes `planned`, without `kept` and
+/// what the field keeps. `None` if the start does not fit.
+pub(super) fn total(planned: u64, kept: u64, b: &Bytes, field: Option<&FieldShape>, memory: u64) -> Option<u64> {
+    let Some(f) = field else { return Some(planned - kept) };
+    let peak = planned.max(kept + b.first);
+    (kept + b.first <= memory - memory / 10).then(|| peak - kept - f.bytes())
+}
+
+/// Seconds the solvent adds to a route that makes `builds` responses to all coordinates.
+pub(super) fn time(field: Option<&FieldShape>, natm: usize, builds: f64, cores: usize) -> f64 {
+    let Some(f) = field else { return 0.0 };
+    let passes = 3.0 * natm as f64 / COORDINATES as f64;
+    f.hessian(natm, cores) + builds * passes * f.response(COORDINATES, cores)
+}

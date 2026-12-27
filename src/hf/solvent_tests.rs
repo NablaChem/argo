@@ -14,7 +14,7 @@ use crate::planner::{
 };
 use crate::prop::Property;
 
-fn wet(method: &str, state: &str, atoms: &str, solvent: &str) -> Request {
+pub(super) fn wet(method: &str, state: &str, atoms: &str, solvent: &str) -> Request {
     Request { solvent: crate::solvent::named(solvent), ..request_of(method, state, atoms) }
 }
 
@@ -227,7 +227,7 @@ fn products_of_the_orbital_hessian_contain_the_solvent() {
     }
 }
 
-const WATER: &str = "O 0 0.02 0.1173\nH 0 0.7572 -0.4692\nH 0.1 -0.7572 -0.4692\n";
+pub(super) const WATER: &str = "O 0 0.02 0.1173\nH 0 0.7572 -0.4692\nH 0.1 -0.7572 -0.4692\n";
 
 /// Every way to make J and K, the solution and the reaction field gives the same energy for each reference, within its
 /// accuracy; where the integrals are exact the solution is stationary in the solvent.
@@ -363,7 +363,7 @@ fn the_solvation_free_energy_is_that_to_the_gas_phase() {
 }
 
 /// Energy and gradient (hartree/bohr) by a route, of the model it is for.
-fn slopes(request: &Request, accuracy: Accuracy, force: &[&str]) -> Option<(f64, Vec<f64>)> {
+pub(super) fn slopes(request: &Request, accuracy: Accuracy, force: &[&str]) -> Option<(f64, Vec<f64>)> {
     let route = Route { force, fitting: true, memory: 4 << 30, ..Route::at(accuracy) };
     let found = route.solve(request, Kind::Gradient)?.unwrap_or_else(|e| panic!("{force:?}: {e}"));
     assert!(found.ids.iter().any(|i| i.starts_with("solvent.")), "{force:?}: {:?}", found.ids);
@@ -378,7 +378,7 @@ fn gradient_routes() -> Vec<&'static str> {
     ids
 }
 
-fn sums(g: &[f64]) -> f64 {
+pub(super) fn sums(g: &[f64]) -> f64 {
     (0..3).map(|k| g.iter().skip(k).step_by(3).sum::<f64>().abs()).fold(0.0, f64::max)
 }
 

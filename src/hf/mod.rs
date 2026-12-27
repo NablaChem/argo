@@ -78,6 +78,9 @@ mod guess_core;
 mod guess_sad;
 mod hess_cphf;
 mod hess_snk;
+mod hess_solvent;
+#[cfg(test)]
+mod hess_solvent_tests;
 mod jk_df;
 mod jk_df_direct;
 mod jk_direct;

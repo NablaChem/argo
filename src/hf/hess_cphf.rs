@@ -20,9 +20,11 @@ use super::derivs::{eri_fock_derivatives, eri_hessian, eri_hessian_and_fock};
 use super::dipole_derivs::{self, Response};
 use super::jk_direct::jk_direct_many;
 use super::orbitals::Orbitals;
+use super::{ScfResult, hess_solvent};
 use crate::input::Reference;
 use crate::integrals::one_deriv;
 use crate::planner::{Accuracy, Edge, Eri, EriLayout, Estimate, Kind, Model, PlanCtx, RunCtx, Shape, Value};
+use crate::solvent::field::FieldShape;
 
 /// J/K builds of the response, expected: the occupied block, the start and the iterations to the
 /// residual the accuracy asks for (measured on closed shells of 3 to 32 atoms: 8 to 10
@@ -77,6 +79,11 @@ struct Layout {
     densities: usize,
     /// Memory at the peak.
     memory_bytes: u64,
+}
+
+/// The solvent the solution is in, if any.
+pub(super) fn shape_of(r: &ScfResult) -> Option<FieldShape> {
+    r.solvent.as_ref().map(|s| s.field.shape())
 }
 
 /// The channels of a reference: one for closed shells, one per spin for open shells. Each stores
@@ -147,6 +154,11 @@ impl Edge for HessExactCphf {
         &[Kind::Molecule, Kind::Basis, Kind::Scf, Kind::Eri]
     }
 
+    fn inputs_in_solvent(&self) -> Option<&'static [Kind]> {
+        // (The solution has the solvent.)
+        Some(self.inputs())
+    }
+
     fn output(&self) -> Kind {
         Kind::Hessian
     }
@@ -155,7 +167,7 @@ impl Edge for HessExactCphf {
         let [
             Shape::Molecule { natm, .. },
             Shape::Basis { nbf, lmax, screened_pair_work: w, screened_pair_functions: spf, .. },
-            Shape::Scf { nmo, nocc, model: Model::Exact, reference, .. },
+            Shape::Scf { nmo, nocc, model: Model::Exact, reference, field, .. },
             eri @ Shape::Eri(e),
         ] = inputs
         else {
@@ -167,6 +179,8 @@ impl Edge for HessExactCphf {
         // Open shells: more work (see [`OPEN_FACTOR`]).
         let open = *reference != Reference::Restricted;
         let work = super::grad::work_bytes(*lmax, 2, ctx.cores());
+        let field = field.as_ref();
+        let around = hess_solvent::bytes(field, *natm, ctx.cores(), hess_solvent::MARGIN);
         let l = layout(
             *natm,
             *nbf,
@@ -174,7 +188,7 @@ impl Edge for HessExactCphf {
             *nocc,
             channels(*reference),
             vectors(self.block),
-            eri.bytes() + work,
+            eri.bytes() + work + around.next_to,
             ctx.memory_bytes(),
             ctx.cores(),
         )?;
@@ -198,9 +212,11 @@ impl Edge for HessExactCphf {
         let dense = crate::integrals::SECONDS_PER_FLOP * (nx * nx * nmo * nocc * 2 + nx * 6 * nbf * nbf * nocc) as f64;
         let count = builds(ctx.accuracy(), self.block, open);
         let serial = ints + count * build + count / response_builds(ctx.accuracy()) * dense;
-        let memory_bytes = l.memory_bytes - eri.bytes();
+        let memory_bytes = hess_solvent::total(l.memory_bytes, eri.bytes(), &around, field, ctx.memory_bytes())?;
+        // (One density of all electrons for every coordinate, whatever the channels.)
+        let solvent = hess_solvent::time(field, *natm, if open { count / 2.0 } else { count }, ctx.cores());
         let cost = Estimate {
-            time_s: crate::par::wall_time(serial, ctx.cores(), super::grad::EFFICIENCY),
+            time_s: crate::par::wall_time(serial, ctx.cores(), super::grad::EFFICIENCY) + solvent,
             memory_bytes,
             disk_bytes: 0,
         };
@@ -212,7 +228,8 @@ impl Edge for HessExactCphf {
         let (mol, basis) = (mol.molecule(), basis.basis());
         let (natm, n, nmo) = (mol.natm(), basis.nbf, r.mo_coeff.ncols());
         let lmax = basis.shells.iter().map(|s| s.l).max().unwrap_or(0);
-        let kept = eri_value.shape().bytes() + super::grad::work_bytes(lmax, 2, ctx.cores());
+        let around = hess_solvent::bytes(shape_of(r).as_ref(), natm, ctx.cores(), 1.0);
+        let kept = eri_value.shape().bytes() + super::grad::work_bytes(lmax, 2, ctx.cores()) + around.next_to;
         let l = layout(
             natm,
             n,
@@ -231,7 +248,9 @@ impl Edge for HessExactCphf {
         let o = Orbitals::of(r);
         let (d, w, spins) = super::grad::all_densities(r);
         let spins = spins.as_ref().map(|[a, b]| [a, b]);
+        let solvent = hess_solvent::at_fixed_density(&o, &d);
         let (mut hess, s1, mut f1) = one_electron(mol, basis, &o, &d, &w);
+        solvent.into_iter().for_each(|s| s.add_to(&mut hess, &mut f1));
         ctx.progress(&format!("  one-electron derivatives {:.2} s", t.elapsed().as_secs_f64()));
         // F_c^(x) = h^x + G_c^x on the occupied columns of every channel.
         let t = std::time::Instant::now();
@@ -267,7 +286,10 @@ impl Edge for HessExactCphf {
             let refs: Vec<&Mat<f64>> = ds.iter().flatten().flatten().collect();
             let mut jk = jk_direct_many(eri, &refs, threshold).into_iter();
             let mut next = |d: &Option<Mat<f64>>| d.as_ref().map(|_| jk.next().expect("one J/K per density"));
-            Ok(ds.iter().map(|d| o.response(d.iter().map(&mut next).collect())).collect())
+            let mut v: Vec<_> = ds.iter().map(|d| o.response(d.iter().map(&mut next).collect())).collect();
+            drop(ds);
+            o.add_solvent_response(us, &mut v);
+            Ok(v)
         };
         let moments = dipole_derivs::occupied(mol, basis, &o);
         let Response { hessian: response, dipole, builds } = if self.block {
@@ -434,6 +456,11 @@ impl Edge for HessDfCphf {
         &[Kind::Molecule, Kind::Basis, Kind::AuxBasis, Kind::Scf, Kind::Eri]
     }
 
+    fn inputs_in_solvent(&self) -> Option<&'static [Kind]> {
+        // (The solution has the solvent.)
+        Some(self.inputs())
+    }
+
     fn output(&self) -> Kind {
         Kind::Hessian
     }
@@ -443,7 +470,7 @@ impl Edge for HessDfCphf {
             Shape::Molecule { natm, .. },
             Shape::Basis { nbf, screened_pair_work: w, .. },
             Shape::Basis { nbf: naux, work: aux_work, .. },
-            Shape::Scf { nmo, nocc, model: Model::Fitted, reference, .. },
+            Shape::Scf { nmo, nocc, model: Model::Fitted, reference, field, .. },
             eri @ Shape::Eri(e),
         ] = inputs
         else {
@@ -464,7 +491,9 @@ impl Edge for HessDfCphf {
             vectors: vectors(self.block),
         };
         let disk = ctx.disk_speed().map(|_| ctx.disk_bytes());
-        let l = fitted_layout(z, eri.bytes(), e.disk_values > 0, ctx.memory_bytes(), disk)?;
+        let field = field.as_ref();
+        let around = hess_solvent::bytes(field, *natm, ctx.cores(), hess_solvent::MARGIN);
+        let l = fitted_layout(z, eri.bytes() + around.next_to, e.disk_values > 0, ctx.memory_bytes(), disk)?;
         let (n, na, no, nm, m) = (*nbf as f64, *naux as f64, *nocc as f64, *nmo as f64, 3.0 * *natm as f64);
         let np = no * (no + 1.0) / 2.0;
         // Derivative integrals: second derivatives once, first derivatives once per batch and,
@@ -486,16 +515,17 @@ impl Edge for HessDfCphf {
             let read = e.disk_values as f64 * 8.0 * ctx.disk_speed()?.read_s_per_byte;
             build = build.max(rpasses * read);
         }
-        let mut serial =
-            ints + crate::integrals::SECONDS_PER_FLOP * skeleton + builds(ctx.accuracy(), self.block, open) * build;
+        let count = builds(ctx.accuracy(), self.block, open);
+        let mut serial = ints + crate::integrals::SECONDS_PER_FLOP * skeleton + count * build;
         if l.disk {
             let speed = ctx.disk_speed()?;
             let bytes = l.disk_bytes as f64;
             serial += bytes * speed.write_s_per_byte + bytes * (batches - 1.0) / 2.0 * speed.read_s_per_byte;
         }
+        let solvent = hess_solvent::time(field, *natm, if open { count / 2.0 } else { count }, ctx.cores());
         let cost = Estimate {
-            time_s: crate::par::wall_time(serial, ctx.cores(), 0.58),
-            memory_bytes: l.memory_bytes - eri.bytes(),
+            time_s: crate::par::wall_time(serial, ctx.cores(), 0.58) + solvent,
+            memory_bytes: hess_solvent::total(l.memory_bytes, eri.bytes(), &around, field, ctx.memory_bytes())?,
             disk_bytes: l.disk_bytes,
         };
         Some((cost, Shape::Hessian { natm: *natm, model: Model::Fitted }))
@@ -516,9 +546,11 @@ impl Edge for HessDfCphf {
             vectors: vectors(self.block),
         };
         let disk = Some(ctx.disk_bytes()).filter(|&d| d > 0);
+        let around = hess_solvent::bytes(shape_of(r).as_ref(), natm, ctx.cores(), 1.0);
         #[cfg_attr(not(test), allow(unused_mut))]
-        let mut l = fitted_layout(z, eri_value.shape().bytes(), t.disk.is_some(), ctx.memory_bytes(), disk)
-            .ok_or("planner bug: the fitted Hessian does not fit in memory")?;
+        let mut l =
+            fitted_layout(z, eri_value.shape().bytes() + around.next_to, t.disk.is_some(), ctx.memory_bytes(), disk)
+                .ok_or("planner bug: the fitted Hessian does not fit in memory")?;
         #[cfg(test)]
         if let atoms @ 1.. = TEST_ATOMS_PER_PASS.load(std::sync::atomic::Ordering::Relaxed) {
             l.atoms = atoms;
@@ -529,7 +561,9 @@ impl Edge for HessDfCphf {
         let t0 = std::time::Instant::now();
         let o = Orbitals::of(r);
         let (d, w, _) = super::grad::all_densities(r);
+        let solvent = hess_solvent::at_fixed_density(&o, &d);
         let (mut hess, s1, mut f1) = one_electron(mol, basis, &o, &d, &w);
+        solvent.into_iter().for_each(|s| s.add_to(&mut hess, &mut f1));
         let fit = super::df_derivs::Fitting::new(basis, aux, threshold);
         let cs = o.channels();
         let cmats: Vec<&Mat<f64>> = cs.iter().map(|x| x.0).collect();
@@ -604,7 +638,11 @@ impl Edge for HessDfCphf {
 
         let t0 = std::time::Instant::now();
         let batch = (l.densities / cs.len()).max(1);
-        let vresp = |us: &[Vec<Mat<f64>>], _| super::jk_df::response_df(t, &cs, None, us, false);
+        let vresp = |us: &[Vec<Mat<f64>>], _| {
+            let mut v = super::jk_df::response_df(t, &cs, None, us, false)?;
+            o.add_solvent_response(us, &mut v);
+            Ok(v)
+        };
         let moments = dipole_derivs::occupied(mol, basis, &o);
         let Response { hessian: response, dipole, builds } = if self.block {
             cphf_block::hessian_response(&o, &f1, &s1, &moments, residual(ctx), batch, Last::Kept, vresp)?

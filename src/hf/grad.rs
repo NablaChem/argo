@@ -8,7 +8,7 @@
 //! | `hf.hess.df`     | Molecule, Basis, AuxBasis, Scf | Hessian  |
 //! | `hf.grad.snk`    | Molecule, Basis, Scf, Eri | Gradient |
 //!
-//! The gradients take a solvent into account, which the solution carries ([`of_solvent`]).
+//! The gradients and Hessians take a solvent into account (`hess_solvent.rs`), which the solution carries ([`of_solvent`]).
 //!
 //! The exact edges apply to the exact energy only, the fitted ones to the fitted energy only,
 //! `hf.grad.snk` to that of `hf.jk.snk` only (the
@@ -22,7 +22,9 @@ use faer::Mat;
 use super::derivs::{densities, eri_gradient, eri_hessian_and_fock};
 use super::df_derivs::Fitting;
 use super::dipole_derivs;
+use super::hess_solvent::{self, AtFixedDensity};
 use super::linalg::dot;
+use super::orbitals::Orbitals;
 use super::{ScfResult, mo_ints, response};
 use crate::input::{Molecule, Reference};
 use crate::integrals::{Basis, one_deriv};
@@ -136,6 +138,11 @@ impl Edge for HessExact {
         &[Kind::Molecule, Kind::Basis, Kind::Scf]
     }
 
+    fn inputs_in_solvent(&self) -> Option<&'static [Kind]> {
+        // (The solution has the solvent.)
+        Some(self.inputs())
+    }
+
     fn output(&self) -> Kind {
         Kind::Hessian
     }
@@ -144,7 +151,7 @@ impl Edge for HessExact {
         let [
             Shape::Molecule { natm, .. },
             Shape::Basis { nbf, lmax, screened_pair_work: w, .. },
-            Shape::Scf { nmo, nocc, reference: Reference::Restricted, .. },
+            Shape::Scf { nmo, nocc, reference: Reference::Restricted, field, .. },
         ] = inputs
         else {
             return None;
@@ -161,9 +168,12 @@ impl Edge for HessExact {
         let derivatives = (ctx.cores() as u64 + 1) * one + work_bytes(*lmax, 2, ctx.cores());
         let mo = 8.0 * (n * (n + 1.0) * nm * no + (nm * no).powi(2) + nov * nov);
         let memory = derivatives.max(mo as u64 + 3 * one / 2);
+        let matrices = 8.0 * nov * (nov + 2.0 * no * no) + 8.0 * no.powi(4);
+        let (solvent, more) = of_solvent_dense(field.as_ref(), *natm, *nocc, *nmo, matrices as u64 + one, ctx.cores());
+        let memory = memory.max(more);
         let cost = Estimate {
             disk_bytes: 0,
-            time_s: SECONDS_SETUP[1] + crate::par::wall_time(serial, ctx.cores(), EFFICIENCY),
+            time_s: SECONDS_SETUP[1] + crate::par::wall_time(serial, ctx.cores(), EFFICIENCY) + solvent,
             memory_bytes: memory,
         };
         Some((cost, Shape::Hessian { natm: *natm, model: Model::Exact }))
@@ -176,6 +186,8 @@ impl Edge for HessExact {
         let threshold = DERIV_SCREEN * ctx.accuracy().integral_threshold();
         let t = std::time::Instant::now();
         let (d, w) = densities(&r.mo_coeff, &r.mo_energy, r.nocc);
+        let o = Orbitals::of(r);
+        let solvent = hess_solvent::at_fixed_density(&o, &d);
         let mut hess = one_electron_hessian(mol, basis, &d, &w);
         let (s1, h1) = one_deriv::first(mol, basis);
         ctx.progress(&format!("  one-electron derivatives {:.2} s", t.elapsed().as_secs_f64()));
@@ -184,14 +196,16 @@ impl Edge for HessExact {
         hess += h2;
         let h1ao: Vec<Mat<f64>> = h1.iter().zip(&g1).map(|(a, b)| a + b).collect();
         let h1mo = response::to_mo(&r.mo_coeff, r.nocc, &h1ao);
+        let h1mo = with_solvent(solvent, &mut hess, h1mo);
         ctx.progress(&format!("  derivative integrals {:.2} s", t.elapsed().as_secs_f64()));
         let t = std::time::Instant::now();
         let ints = mo_ints::exact(basis, &r.mo_coeff, r.nocc);
         ctx.progress(&format!("  MO integrals {:.2} s", t.elapsed().as_secs_f64()));
         let t = std::time::Instant::now();
-        let matrices = response::matrices_from_ints(&ints, &r.mo_energy, r.nocc);
+        let mut matrices = response::matrices_from_ints(&ints, &r.mo_energy, r.nocc);
         drop(ints);
-        let moments = dipole_derivs::occupied(mol, basis, &super::orbitals::Orbitals::of(r));
+        hess_solvent::add_to_matrices(&o, &mut matrices);
+        let moments = dipole_derivs::occupied(mol, basis, &o);
         let response = response::hessian_response(
             &r.mo_coeff,
             &r.mo_energy,
@@ -221,7 +235,6 @@ fn fitted_cost(inputs: &[&Shape], hessian: bool, ctx: &mut PlanCtx) -> Option<(E
     else {
         return None;
     };
-    // (Hessians refuse solvents.)
     let field = field.as_ref();
     if hessian && *reference != Reference::Restricted {
         return None;
@@ -243,7 +256,7 @@ fn fitted_cost(inputs: &[&Shape], hessian: bool, ctx: &mut PlanCtx) -> Option<(E
         na * 4.0 * n * n * no
     };
     let serial = ints + crate::integrals::SECONDS_PER_FLOP * flops;
-    let (cores, memory) = if hessian {
+    let (cores, memory, solvent) = if hessian {
         // B over (all, occupied) and (virtual, virtual), Z over (occupied, occupied); then the
         // larger of the skeleton's t^x and the response's orbital Hessian with its helpers.
         let skeleton = na * m * npair + 3.0 * na * na;
@@ -252,23 +265,24 @@ fn fitted_cost(inputs: &[&Shape], hessian: bool, ctx: &mut PlanCtx) -> Option<(E
         // (And the one-electron derivatives of all coordinates in the AO basis.)
         let memory =
             8.0 * (na * nm * no + na * no * no + na * nv * nv + skeleton.max(response) + 2.0 * m * n * n) + 4e7;
-        (ctx.cores(), memory as u64)
+        let matrices = 8.0 * ((nv * no).powi(2) + aoo + boo + 2.0 * m * n * n);
+        let (time, more) = of_solvent_dense(field, *natm, *nocc, *nmo, matrices as u64, ctx.cores());
+        (ctx.cores(), (memory as u64).max(more), time)
     } else {
         // Occupied-block MO integrals (B and Z), the metric and its factor, and per core the
         // integrals of an auxiliary shell as dense matrices (up to 9 functions) and its Γ.
         // The one-electron derivatives are kept meanwhile.
         let arrays = 8.0 * (2.0 * na * no * no + 2.0 * na * na);
-        cores_within(ctx, |c| {
+        let (cores, memory) = cores_within(ctx, |c| {
             let own = arrays as u64 + one_electron_bytes(*natm, *nbf) + (c * 18 * nbf * nbf * 8) as u64;
             own.max(solvent_bytes(field))
-        })
+        });
+        (cores, memory, solvent_time(field, cores))
     };
     Some((
         Estimate {
             disk_bytes: 0,
-            time_s: SECONDS_SETUP[hessian as usize]
-                + crate::par::wall_time(serial, cores, EFFICIENCY_FITTED)
-                + solvent_time(field, cores),
+            time_s: SECONDS_SETUP[hessian as usize] + crate::par::wall_time(serial, cores, EFFICIENCY_FITTED) + solvent,
             memory_bytes: memory,
         },
         *natm,
@@ -330,6 +344,11 @@ impl Edge for HessDf {
         &[Kind::Molecule, Kind::Basis, Kind::AuxBasis, Kind::Scf]
     }
 
+    fn inputs_in_solvent(&self) -> Option<&'static [Kind]> {
+        // (The solution has the solvent.)
+        Some(self.inputs())
+    }
+
     fn output(&self) -> Kind {
         Kind::Hessian
     }
@@ -347,6 +366,8 @@ impl Edge for HessDf {
         let (c, nocc) = (&r.mo_coeff, r.nocc);
         let t = std::time::Instant::now();
         let (d, w) = densities(c, &r.mo_energy, nocc);
+        let o = Orbitals::of(r);
+        let solvent = hess_solvent::at_fixed_density(&o, &d);
         let mut hess = one_electron_hessian(mol, basis, &d, &w);
         let (s1, h1) = one_deriv::first(mol, basis);
         ctx.progress(&format!("  one-electron derivatives {:.2} s", t.elapsed().as_secs_f64()));
@@ -361,14 +382,16 @@ impl Edge for HessDf {
         for (a, b) in h1mo.iter_mut().zip(&g2) {
             *a += b;
         }
+        let h1mo = with_solvent(solvent, &mut hess, h1mo);
         ctx.progress(&format!("  derivative integrals {:.2} s", t.elapsed().as_secs_f64()));
         let t = std::time::Instant::now();
         let (nmo, nvir, naux) = (f.nmo, f.nmo - nocc, aux.nbf);
         let bpo = faer::MatRef::from_column_major_slice(&f.bpo, naux, nmo * nocc);
         let bvv = faer::MatRef::from_column_major_slice(&f.bvv, naux, nvir * nvir);
-        let matrices = response::matrices_fitted(bpo, bvv, &r.mo_energy, nocc);
+        let mut matrices = response::matrices_fitted(bpo, bvv, &r.mo_energy, nocc);
         drop(f);
-        let moments = dipole_derivs::occupied(mol, basis, &super::orbitals::Orbitals::of(r));
+        hess_solvent::add_to_matrices(&o, &mut matrices);
+        let moments = dipole_derivs::occupied(mol, basis, &o);
         let modes = response::Modes::of(r);
         let response = response::hessian_response(c, &r.mo_energy, nocc, &h1mo, &s1, &moments, matrices, &modes)?;
         hess += response.hessian;
@@ -496,6 +519,29 @@ fn solvent_time(field: Option<&FieldShape>, cores: usize) -> f64 {
 
 fn solvent_bytes(field: Option<&FieldShape>) -> u64 {
     field.map_or(0, FieldShape::gradient_bytes)
+}
+
+/// Seconds and bytes of what a solvent adds to a Hessian whose response is solved with matrices over pairs of orbitals:
+/// the derivatives at fixed orbitals and, next to `kept`, the matrices' part.
+fn of_solvent_dense(
+    field: Option<&FieldShape>,
+    natm: usize,
+    nocc: usize,
+    nmo: usize,
+    kept: u64,
+    cores: usize,
+) -> (f64, u64) {
+    let Some(f) = field else { return (0.0, 0) };
+    let bytes = f.hessian_bytes(natm, cores).max(kept + f.interactions_bytes(nocc, nmo));
+    (f.hessian(natm, cores) + f.interactions(nocc, nmo, cores), bytes)
+}
+
+/// Adds the solvent at fixed orbitals to the Hessian and to the derivatives of the Fock matrix of closed shells.
+fn with_solvent(solvent: Option<AtFixedDensity>, hessian: &mut Mat<f64>, fock: Vec<Mat<f64>>) -> Vec<Mat<f64>> {
+    let Some(s) = solvent else { return fock };
+    let mut fock: Vec<_> = fock.into_iter().map(|f| vec![f]).collect();
+    s.add_to(hessian, &mut fock);
+    fock.into_iter().flatten().collect()
 }
 
 /// The energy gradient from its two-electron part `two` (x = 3·atom + direction) and the derivatives

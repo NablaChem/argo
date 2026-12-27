@@ -37,6 +37,18 @@ functions for the points' motion, and with the charges' potential in Hermite fun
 What it needs of the integrals is made on the way even where they are kept. The derivative of a point's area is never
 divided by the area: points that fade out give what they should, also with charges from iterations.
 
+**Second derivatives are first derivatives once more** (`hessian.rs`). The equations of the first ones are differentiated
+and solved for every coordinate, some at a time, with the same solver; nothing but vectors over the points is kept per
+coordinate. The pairs of points take one pass (`surface::moved`). With the derivatives of the charges come those of the
+Fock matrix, given out one coordinate at a time. A Hessian route makes all this first, then its own part, and has the
+solvent in every build of its response, or, if it solves with a matrix over pairs of orbitals, Xᵀ Q X in it, of the rank
+of the points (`hf/hess_solvent.rs`).
+
+**Frequencies depend on the orientation** by some cm⁻¹ (bend of water: 1796 to 1801), at every number of points up to
+590: the third derivatives of the switching function have jumps and its second ones are large, and the points do not turn
+with the molecule. That is the price of the model's surface, and the same in other codes that have it. Rotations have a
+curvature, too, but vibrations are made without them. For checks: differences of gradients need steps of 1e-3 bohr or less.
+
 **Responses to fields are those of the energy in the solvent** to a uniform field on the molecule alone, for which the
 solvent has all the time it needs (static dielectric constant). The solvent stands beside J in every product and
 potential, to first and second order, by the same lines on every route (`Orbitals::add_solvent`), for three densities at a
