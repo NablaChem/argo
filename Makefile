@@ -3,7 +3,7 @@
 # make docs: the manual, docs/index.md, from the program itself; run it after changes of the input or output.
 #   mkdocs.yml shows it with `mkdocs serve`.
 # make test: check the formatting, then the fast tests (correctness; seconds): run it all the time.
-# make test-full: every test, the slow ones included, on the release build (about 35 minutes).
+# make test-full: every test, the slow ones included, on the release build (about two hours).
 # make test-perf: is this code slower than before? Times it against the release build of another commit,
 #   run by run in turn on this machine (tests/perf.rs), and fails if a run got slower.
 #   BASE=<commit>          the other commit (default: HEAD with uncommitted changes, else HEAD~1)

@@ -1,7 +1,7 @@
 # Tests
 
 - `make test`: the fast tests, in seconds, on a build that is quick to make (profile `quick`).
-- `make test-full`: all tests, on the release build; about 35 minutes. Before a push that touches the numerics.
+- `make test-full`: all tests, on the release build; about two hours, most of them for the memory of every route. Before a push that touches the numerics.
 - `make test-perf`: whether argo got slower than another commit (see below).
 - `make test-geoopt`: geometry optimizations of whole sets of molecules, in hours; goes on where it was stopped.
 
