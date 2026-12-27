@@ -71,9 +71,7 @@ enum Integrals {
         pairs: FunctionPairs,
         b: Mat<f64>,
     },
-    Direct {
-        threshold: f64,
-    },
+    Direct,
 }
 
 /// The reaction field of a molecule in a solvent.
@@ -88,8 +86,12 @@ pub struct ReactionField {
     /// The charges they induce when at rest, Q V_n, and their energy ½ V_nᵀ Q V_n.
     pub nuclear_charges: Mat<f64>,
     pub nuclear_energy: f64,
-    coulomb: Coulomb,
+    /// Those of the nuclei.
+    pub(super) charges: Vec<u32>,
+    pub(super) coulomb: Coulomb,
     integrals: Integrals,
+    /// For integrals that are not kept.
+    pub(super) threshold: f64,
     shape: FieldShape,
 }
 
@@ -129,7 +131,7 @@ impl ReactionField {
             let b = coulomb.site_integrals(Sites { at: &cavity.points, zeta: Some(&cavity.zeta) });
             Integrals::Kept { pairs: coulomb.function_pairs(), b }
         } else {
-            Integrals::Direct { threshold: how.threshold }
+            Integrals::Direct
         };
         let shape = FieldShape {
             points: cavity.len(),
@@ -147,8 +149,10 @@ impl ReactionField {
             nuclear,
             nuclear_charges,
             nuclear_energy,
+            charges: z,
             coulomb,
             integrals,
+            threshold: how.threshold,
             shape,
         }
     }
@@ -168,7 +172,7 @@ impl ReactionField {
         self.matrices(&self.nuclear_charges).pop().expect("one set of charges") * faer::Scale(-1.0)
     }
 
-    fn sites(&self) -> Sites<'_> {
+    pub(super) fn sites(&self) -> Sites<'_> {
         Sites { at: &self.cavity.points, zeta: Some(&self.cavity.zeta) }
     }
 
@@ -183,12 +187,12 @@ impl ReactionField {
                 }
                 b.transpose() * packed
             }
-            Integrals::Direct { threshold } => {
+            Integrals::Direct => {
                 let symmetric: Vec<Mat<f64>> = d
                     .iter()
                     .map(|d| Mat::from_fn(d.nrows(), d.ncols(), |i, j| 0.5 * (d[(i, j)] + d[(j, i)])))
                     .collect();
-                let v = self.coulomb.at_sites::<1>(&symmetric.iter().collect::<Vec<_>>(), self.sites(), *threshold);
+                let v = self.coulomb.at_sites::<1>(&symmetric.iter().collect::<Vec<_>>(), self.sites(), self.threshold);
                 Mat::from_fn(self.cavity.len(), d.len(), |s, k| v[k][s][0])
             }
         }
@@ -201,7 +205,7 @@ impl ReactionField {
                 let sums = b * q;
                 (0..q.ncols()).map(|k| pairs.unpack(sums.col_as_slice(k))).collect()
             }
-            Integrals::Direct { threshold } => self.coulomb.of_charges(q.as_ref(), self.sites(), *threshold),
+            Integrals::Direct => self.coulomb.of_charges(q.as_ref(), self.sites(), self.threshold),
         }
     }
 
@@ -237,7 +241,7 @@ impl ReactionField {
         };
         match &self.integrals {
             Integrals::Kept { pairs, b } => fill(pairs, b, 0),
-            Integrals::Direct { .. } => {
+            Integrals::Direct => {
                 let pairs = self.coulomb.function_pairs();
                 for first in (0..self.cavity.len()).step_by(BLOCK) {
                     let range = first..(first + BLOCK).min(self.cavity.len());
@@ -278,6 +282,12 @@ const SECONDS_PER_ELEMENT: [f64; 2] = [3.9e-10, 1.25e-10];
 const SECONDS_PER_INTEGRAL: f64 = 1e-8;
 /// Per unit of pair work for a density in Hermite functions, or a matrix from them.
 const SECONDS_PER_PAIR: f64 = 1.2e-7;
+/// Per pair of points for the derivatives of their interactions, and more for every combination of vectors.
+const SECONDS_PER_SLOPE: [f64; 2] = [8e-9, 2e-9];
+/// Derivatives with respect to points and to centres, over potentials of densities and matrices of charges that are
+/// made on the way.
+const SITE_SLOPES: f64 = 1.5;
+const CENTER_SLOPES: f64 = 1.5;
 /// Products with S, G or Gᵀ in the iterations for the charges of a potential.
 const PRODUCTS: f64 = 60.0;
 /// Share of every further core put to use by what computes, and by what mostly moves data.
@@ -370,6 +380,37 @@ impl FieldShape {
     /// Seconds of [`ReactionField::response`] of `n` densities.
     pub fn response(&self, n: usize, cores: usize) -> f64 {
         2.0 * self.contraction(n, cores) + self.charges(n, cores)
+    }
+
+    /// Seconds of [`ReactionField::derivatives`] of `forms` in the potentials of `sources`, with the static dielectric
+    /// constant or, but for its factors, the optical one.
+    pub fn derivatives(&self, sources: usize, forms: usize, cores: usize) -> f64 {
+        let columns = (sources * forms) as f64;
+        let points = self.squared() * (SECONDS_PER_SLOPE[0] + columns * SECONDS_PER_SLOPE[1]);
+        let direct = FieldShape { kept: false, ..*self };
+        let functions = SITE_SLOPES * direct.contraction(sources, cores)
+            + CENTER_SLOPES * direct.contraction(sources * forms, cores);
+        self.contraction(sources, cores) + self.charges(sources, cores) + wall_time(points, cores, COMPUTES) + functions
+    }
+
+    /// Bytes [`ReactionField::derivatives`] needs beyond what the field keeps.
+    pub fn derivative_bytes(&self, sources: usize, forms: usize) -> u64 {
+        let columns = (sources * forms) as f64;
+        // Potentials and all of `Solved`, with copies, for every source and column; densities, and potentials at Hermite
+        // functions of one order more, twice.
+        let points = self.points as f64 * (12.0 * sources as f64 + 12.0 * columns);
+        let functions = sources as f64 * (self.nbf as f64).powi(2) + self.pair_work * (sources as f64 + 6.0 * columns);
+        (8.0 * (points + functions)) as u64
+    }
+
+    /// Seconds of [`ReactionField::gradient`].
+    pub fn gradient(&self, cores: usize) -> f64 {
+        1e-3 + self.derivatives(1, 1, cores)
+    }
+
+    /// Bytes [`ReactionField::gradient`] needs beyond what the field keeps.
+    pub fn gradient_bytes(&self) -> u64 {
+        self.derivative_bytes(1, 1)
     }
 
     /// Seconds of [`ReactionField::products`] of `left` with `right` orbitals.
@@ -629,6 +670,10 @@ mod tests {
                             let matrices = time(&mut || drop(f.matrices(&q)));
                             println!("  densities {k}: potentials {potentials:.4} matrices {matrices:.4} ({:.4}) charges {charges:.4} ({:.4})", s.contraction(k, cores), s.charges(k, cores));
                         }
+                        // (Without zeros, which screening would leave out.)
+                        let full = Mat::from_fn(basis.nbf, basis.nbf, |i, j| 0.1 * ((i + j) as f64).cos());
+                        let gradient = time(&mut || drop(f.gradient(&full)));
+                        println!("  gradient {gradient:.4} ({:.4})", s.gradient(cores));
                         if dense && basis.nbf < 700 {
                             let products = time(&mut || drop(f.products(&left, &right)));
                             println!("  products {products:.3} ({:.3})", s.products(left.ncols(), right.ncols(), cores));

@@ -21,6 +21,7 @@ use super::lanes::{LANES, Lanes, NMAX, Real, V, boys};
 use super::recur::{Recurrence, index, ncart, ncum, recurrence, sph_rows, tables};
 use super::{Basis, PairInfo};
 
+mod centers;
 pub mod sites;
 
 /// Highest angular momentum of a basis function: [p|q] then needs R up to 4 times this, which the
@@ -66,6 +67,9 @@ struct Expansion {
     l: [usize; 2],
     pure: [bool; 2],
     nctr: [usize; 2],
+    /// Where they are.
+    atoms: [usize; 2],
+    centers: [[f64; 3]; 2],
     prims: Vec<PrimPair>,
 }
 
@@ -75,6 +79,8 @@ struct PrimPair {
     slot: usize,
     /// √2 π^{5/4} / p · exp(−μ R²).
     k: f64,
+    /// Exponent of a.
+    alpha: f64,
     /// Per axis: E^{ij}_t at [(i (lb + 1) + j) (la + lb + 1) + t].
     e: [Vec<f64>; 3],
     /// Contraction pair (ca · ncb + cb) and coefficient.
@@ -154,6 +160,28 @@ impl Expansion {
         }
         sph_rows(l).iter().enumerate().flat_map(|(m, r)| r.iter().map(move |&(c, v)| (m, c, v))).collect()
     }
+
+    /// The elements of a symmetric matrix in Cartesian functions, [contraction pair][a][b], those of b with a added, and the
+    /// largest of its own elements.
+    fn cartesian(&self, d: &faer::Mat<f64>) -> (Vec<f64>, f64) {
+        let (na, nb) = (ncart(self.l[0]), ncart(self.l[1]));
+        let (fa, fb) = (self.info.nfa / self.nctr[0], self.info.nfb / self.nctr[1]);
+        let factor = if self.info.a == self.info.b { 1.0 } else { 2.0 };
+        let mut max = 0.0f64;
+        let (ra, rb) = (self.rows(0), self.rows(1));
+        let mut c = vec![0.0; self.nctr[0] * self.nctr[1] * na * nb];
+        for (cc, c) in c.chunks_exact_mut(na * nb).enumerate() {
+            let (a0, b0) = (self.info.start_a + cc / self.nctr[1] * fa, self.info.start_b + cc % self.nctr[1] * fb);
+            for &(ma, x, u) in &ra {
+                for &(mb, y, v) in &rb {
+                    let d = d[(a0 + ma, b0 + mb)];
+                    max = max.max(d.abs());
+                    c[x * nb + y] += factor * u * v * d;
+                }
+            }
+        }
+        (c, max)
+    }
 }
 
 impl Coulomb {
@@ -174,11 +202,20 @@ impl Coulomb {
                     class: sa.l + sb.l,
                     slot: 0,
                     k: p.k,
+                    alpha: p.ea,
                     e: std::array::from_fn(|k| expansion(sa.l, sb.l, p.pa[k], p.pa[k] + pair.ab[k], p.p)),
                     coefs: pair.coefs(x).to_vec(),
                 })
                 .collect();
-            Expansion { info, l: [sa.l, sb.l], pure: [sa.pure, sb.pure], nctr: [sa.nctr, sb.nctr], prims }
+            Expansion {
+                info,
+                l: [sa.l, sb.l],
+                pure: [sa.pure, sb.pure],
+                nctr: [sa.nctr, sb.nctr],
+                atoms: [sa.atom, sb.atom],
+                centers: [sa.center, sb.center],
+                prims,
+            }
         });
         for (i, e) in pairs.iter().enumerate() {
             let bounds = direct.pair(i).prim_bounds_kept();
@@ -265,22 +302,7 @@ impl Coulomb {
         let parts = crate::par::map(self.pairs.len(), |i| {
             let e = &self.pairs[i];
             let (na, nb) = (ncart(e.l[0]), ncart(e.l[1]));
-            let (fa, fb) = (e.info.nfa / e.nctr[0], e.info.nfb / e.nctr[1]);
-            let factor = if e.info.a == e.info.b { 1.0 } else { 2.0 };
-            let mut max = 0.0f64;
-            let (ra, rb) = (e.rows(0), e.rows(1));
-            // [contraction pair][cartesian a][cartesian b].
-            let mut c = vec![0.0; e.nctr[0] * e.nctr[1] * na * nb];
-            for (cc, c) in c.chunks_exact_mut(na * nb).enumerate() {
-                let (a0, b0) = (e.info.start_a + cc / e.nctr[1] * fa, e.info.start_b + cc % e.nctr[1] * fb);
-                for &(ma, x, u) in &ra {
-                    for &(mb, y, v) in &rb {
-                        let d = d[(a0 + ma, b0 + mb)];
-                        max = max.max(d.abs());
-                        c[x * nb + y] += factor * u * v * d;
-                    }
-                }
-            }
+            let (c, max) = e.cartesian(d);
             let mut out = Vec::new();
             let mut sum = vec![0.0; na * nb];
             for p in &e.prims {

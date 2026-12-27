@@ -29,6 +29,14 @@ stability analysis and second-order step has it from the same few lines (`hf/det
 as they are built, kept and refined stay those of the electrons alone. The solution carries the reaction field, and its
 shape the memory, so what is made of it needs no input of its own.
 
+**Derivatives are those of forms.** Energies, relaxed states and derivatives of responses are all sums of V_iᵀ Q V_j, so
+there is one routine for sums of them in any densities at fixed densities (`gradient.rs`), linear in every V. It takes one
+pass over the pairs of points, for S and G together, and two over points and function pairs: with the density in Hermite
+functions for the points' motion, and with the charges' potential in Hermite functions for that of the basis functions
+(`integrals/coulomb/centers.rs`). It keeps vectors over points and function pairs only, so it fits next to any gradient.
+What it needs of the integrals is made on the way even where they are kept. The derivative of a point's area is never
+divided by the area: points that fade out give what they should, also with charges from iterations.
+
 **The solvation free energy is a property on request,** since it takes a second SCF. That one is planned without the
 solvent (`PlanCtx::subplan_in_gas_phase`), with the integrals of the first and from its density.
 
@@ -41,6 +49,9 @@ by size and memory.
 | gly4, cc-pVDZ, 4102 points: make it | 1.9 s | 0 | 2.9 s | 0 |
 | charges of one potential | 0.03 s | 4.5 s | | |
 | one potential, or one matrix from charges | | | 0.07 s | 0.7 s |
+
+The gradient takes some three potentials of the direct kind and the charges of one potential (naphthalene, cc-pVDZ, 2348
+points: 0.7 s).
 
 **Points.** RMS deviation of the polarization energy of the ten reference cases from the converged one over five
 orientations of each molecule (kcal/mol):

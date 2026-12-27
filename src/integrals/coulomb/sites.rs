@@ -174,9 +174,31 @@ impl Coulomb {
 
     /// Σ_s q_s (μν|φ_s) for the charges in every column of `q`. What is left out stays below about `threshold`.
     pub fn of_charges(&self, q: MatRef<f64>, sites: Sites, threshold: f64) -> Vec<Mat<f64>> {
+        self.potentials_of_charges(q, sites, threshold, 0).iter().map(|v| self.matrix(v)).collect()
+    }
+
+    /// Where the Hermite functions of every class start if there are those of `more` orders more, and after the last one.
+    pub(super) fn starts(&self, more: usize) -> Vec<usize> {
+        let mut starts = vec![0];
+        for c in &self.classes {
+            starts.push(starts.last().unwrap() + c.p.len() * ncum(c.l + more + 1));
+        }
+        starts
+    }
+
+    /// The potential of the charges in every column of `q` at the Hermite functions of the primitive pairs, up to `more`
+    /// orders beyond those of the density: [class][group][function][lane].
+    pub(super) fn potentials_of_charges(
+        &self,
+        q: MatRef<f64>,
+        sites: Sites,
+        threshold: f64,
+        more: usize,
+    ) -> Vec<Vec<Lanes>> {
         used(&[Paper::McMurchieDavidson1978]);
         assert_eq!(q.nrows(), sites.len());
         let nq = q.ncols();
+        let starts = self.starts(more);
         // |(μν|φ)| ≤ √(μν|μν) √(φ|φ), and (φ|φ) = ζ √(2/π); a point has no such bound: then for all as if ζ² = 100.
         let own = |s: usize| (sites.zeta.map_or(10.0, |z| z[s]) * std::f64::consts::FRAC_2_PI.sqrt()).sqrt();
         let most = (0..nq).map(|k| (0..q.nrows()).map(|s| q[(s, k)].abs() * own(s)).sum::<f64>()).fold(0.0, f64::max);
@@ -190,7 +212,7 @@ impl Coulomb {
         let parts = crate::par::map(tasks.len(), |i| {
             let (ic, from, to) = tasks[i];
             let c = &self.classes[ic];
-            let (rec, nh) = (recurrence(c.l), c.functions());
+            let (rec, nh) = (recurrence(c.l + more), ncum(c.l + more + 1));
             let mut r = vec![V::<f64>::default(); rec.size];
             // [group][charges][Hermite function].
             let mut out = vec![V::<f64>::default(); (to - from) * nq * nh];
@@ -211,19 +233,18 @@ impl Coulomb {
             }
             out
         });
-        let mut v = vec![vec![[0.0; LANES]; self.size]; nq];
+        let mut v = vec![vec![[0.0; LANES]; starts[self.classes.len()]]; nq];
         for (&(ic, from, to), part) in tasks.iter().zip(&parts) {
-            let c = &self.classes[ic];
-            let nh = c.functions();
+            let nh = ncum(self.classes[ic].l + more + 1);
             for (g, part) in (from..to).zip(part.chunks_exact(nq * nh)) {
                 for (v, part) in v.iter_mut().zip(part.chunks_exact(nh)) {
-                    for (v, part) in v[c.start + g * nh..].iter_mut().zip(part) {
+                    for (v, part) in v[starts[ic] + g * nh..].iter_mut().zip(part) {
                         *v = part.0;
                     }
                 }
             }
         }
-        v.iter().map(|v| self.matrix(v)).collect()
+        v
     }
 
     /// The rows of [`Coulomb::site_integrals`].

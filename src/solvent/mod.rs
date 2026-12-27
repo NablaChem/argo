@@ -5,6 +5,7 @@
 //! - `surface.rs`: the charges that potentials induce there
 //! - `cds.rs`: cavity, dispersion and structure, and the radii of the atoms
 //! - `field.rs`: the reaction field, what everything else uses, and its routes
+//! - `gradient.rs`: derivatives with respect to the nuclei
 //! - `free_energy.rs`: the free energy of solvation
 //!
 //! Why it is like this: `intent.md`.
@@ -13,7 +14,10 @@ pub mod cavity;
 pub mod cds;
 pub mod field;
 mod free_energy;
+pub mod gradient;
 
+#[cfg(test)]
+mod gradient_tests;
 #[cfg(test)]
 mod refusal_tests;
 pub mod surface;

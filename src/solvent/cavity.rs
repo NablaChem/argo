@@ -158,6 +158,19 @@ impl Cavity {
         (0..self.centers.len()).filter(|&b| b != self.atoms[i]).map(of).filter(|(_, f)| f[0] < 1.0).collect()
     }
 
+    /// The derivatives of [`Cavity::outside`] at point `i`: of every atom that matters, the point's own first.
+    pub fn outside_derivatives(&self, i: usize) -> Vec<(usize, [f64; 3])> {
+        let mut out = vec![(self.atoms[i], [0.0; 3])];
+        for (b, [f, slope, _]) in self.covering(i) {
+            // (No factor is 0: the point would not be there.)
+            let along = self.outside[i] / f * slope / distance(&self.points[i], &self.centers[b]);
+            let d: [f64; 3] = std::array::from_fn(|k| along * (self.points[i][k] - self.centers[b][k]));
+            (0..3).for_each(|k| out[0].1[k] += d[k]);
+            out.push((b, d.map(|x| -x)));
+        }
+        out
+    }
+
     /// About how many points a cavity has, from few of them.
     pub fn count(centers: &[[f64; 3]], radii: &[f64], per_sphere: usize) -> usize {
         let few = EXPONENTS[0].0;

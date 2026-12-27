@@ -404,6 +404,89 @@ fn minimal_residuals(apply: &dyn Fn(MatRef<f64>) -> Mat<f64>, residual: f64, b: 
     x
 }
 
+/// The derivatives (atoms × directions) of Σ_k a_kᵀ S b_k + z_kᵀ G w_k with fixed vectors, the columns of `a`, `b`, `z` and
+/// `w`: sums over `group` columns at a time. The matrices are made on the way.
+pub fn derivatives(c: &Cavity, [a, b]: [&Mat<f64>; 2], [z, w]: [&Mat<f64>; 2], group: usize) -> Vec<Vec<[f64; 3]>> {
+    let (n, vectors, atoms) = (c.len(), a.ncols(), c.centers.len());
+    let groups = Groups::of(c);
+    /// a, b, z and w times the area, of a group of points.
+    type Values = [V<f64>; 4];
+    // [group of points][vector].
+    let lanes: Vec<Values> = (0..groups.zeta2.len() * vectors)
+        .map(|at| {
+            let (g, k) = (at / vectors, at % vectors);
+            let of = |x: &dyn Fn(usize) -> f64| V::from_fn(|l| if g * LANES + l < n { x(g * LANES + l) } else { 0.0 });
+            [of(&|j| a[(j, k)]), of(&|j| b[(j, k)]), of(&|j| z[(j, k)]), of(&|j| c.area(j) * w[(j, k)])]
+        })
+        .collect();
+    let zero = || vec![vec![[0.0; 3]; atoms]; vectors.div_ceil(group)];
+    crate::par::accumulate(
+        n.div_ceil(TASK),
+        zero,
+        |out, t| {
+            // Per vector: the force on the point along x, and what multiplies its own normal and the derivative of its area.
+            let mut sums = vec![([V::<f64>::default(); 3], [V::<f64>::default(); 2]); vectors];
+            for i in t * TASK..((t + 1) * TASK).min(n) {
+                sums.fill(Default::default());
+                let own: Vec<Values> = lanes[i / LANES * vectors..][..vectors]
+                    .iter()
+                    .map(|v| v.map(|v| V::splat(v.0[i % LANES])))
+                    .collect();
+                let normal = c.normals[i].map(V::splat);
+                let zi2 = c.zeta[i] * c.zeta[i];
+                for (g, others) in lanes.chunks_exact(vectors).enumerate() {
+                    let x: [V<f64>; 3] = std::array::from_fn(|k| V::splat(c.points[i][k]) - groups.x[k][g]);
+                    let along = |n: &[V<f64>; 3]| n[2].fma(x[2], n[1].fma(x[1], n[0] * x[0]));
+                    let zeta: V<f64> = V::from_fn(|l| {
+                        let zj2 = groups.zeta2[g].0[l];
+                        (zi2 * zj2 / (zi2 + zj2)).sqrt()
+                    });
+                    let [_, mut g1, mut g2] = radial::<3>(zeta, along(&x));
+                    if g == i / LANES {
+                        // What a point does to itself does not change as it moves.
+                        g1.0[i % LANES] = 0.0;
+                        g2.0[i % LANES] = 0.0;
+                    }
+                    let theirs: [V<f64>; 3] = std::array::from_fn(|k| groups.normal[k][g]);
+                    let (from_own, from_theirs) = (along(&normal), along(&theirs));
+                    for ((sum, [ai, bi, zi, wi]), [aj, bj, zj, wj]) in sums.iter_mut().zip(&own).zip(others) {
+                        // S_ij, −z_i g₁ n_j·x w_j A_j and z_j g₁ n_i·x w_i A_i.
+                        let s = ai.fma(*bj, *aj * *bi);
+                        let (out, back) = (*zi * *wj, *zj * *wi);
+                        let radial = g1.fma(s, g2 * (back * from_own - out * from_theirs));
+                        let (force, [turn, area]) = sum;
+                        for k in 0..3 {
+                            force[k] = radial.fma(x[k], force[k] - g1 * out * theirs[k]);
+                        }
+                        *turn = g1.fma(back, *turn);
+                        *area = (g1 * from_own).fma(*zj, *area);
+                    }
+                }
+                let outside = c.outside_derivatives(i);
+                for (k, (force, [turn, area])) in sums.iter().enumerate() {
+                    let sum = |v: &V<f64>| v.0.iter().sum::<f64>();
+                    let out = &mut out[k / group];
+                    for axis in 0..3 {
+                        out[c.atoms[i]][axis] += sum(&force[axis]) + sum(turn) * c.normals[i][axis];
+                    }
+                    // The areas are in G and in what a point does to itself in S.
+                    let of_s = -a[(i, k)] * b[(i, k)] * c.zeta[i] * (2.0 / PI).sqrt() / (c.outside[i] * c.outside[i]);
+                    let own = -c.zeta[i] / ((2.0 * PI).sqrt() * c.radii[c.atoms[i]]) * z[(i, k)];
+                    let of_g = c.whole[i] * w[(i, k)] * (sum(area) + own);
+                    for (atom, d) in &outside {
+                        (0..3).for_each(|axis| out[*atom][axis] += (of_s + of_g) * d[axis]);
+                    }
+                }
+            }
+        },
+        |a, b| {
+            for (a, b) in a.iter_mut().zip(&b) {
+                crate::par::add_into(a.as_flattened_mut(), b.as_flattened());
+            }
+        },
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
