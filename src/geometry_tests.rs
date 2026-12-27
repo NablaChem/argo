@@ -2,6 +2,7 @@
 //! algorithm the planner chooses, its energies and gradients must be good enough to converge.
 
 use super::*;
+use crate::hf::routes::Route;
 
 /// Water, or its cation, away from the minimum.
 fn water(method: &str, state: &str, accuracy: Accuracy) -> Request {
@@ -65,6 +66,104 @@ fn every_route_optimizes_a_small_molecule() {
                 Some((_, Ok(f))) => (f[0] - exact[0]).abs() < 3e-4 && (1..4).all(|k| (f[k] - exact[k]).abs() < 3e-3),
             };
             if !fine {
+                wrong.push(line);
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// The largest component of the gradient among `values`.
+fn slope(values: &[(Kind, Value)]) -> f64 {
+    let of = |v: &Value| match v {
+        Value::Gradient { gradient, .. } => Some(gradient.as_flattened().iter().fold(0.0f64, |m, x| m.max(x.abs()))),
+        _ => None,
+    };
+    values.iter().find_map(|(_, v)| of(v)).expect("a gradient")
+}
+
+/// In a solvent: every geometry on the way is in the same one, its SCF started from the earlier ones; the end is a
+/// stationary point of the energy in the solvent, and the properties there are in it too; coordinates can be held.
+#[test]
+fn a_molecule_is_optimized_in_a_solvent() {
+    let mut wet = water("rhf", "0 1", Accuracy::Chemical);
+    wet.solvent = crate::solvent::named("water");
+    wet.properties.extend(crate::input::PROPERTIES.iter().filter(|p| p.name == "dipole"));
+    let gas = Request { solvent: None, ..wet.clone() };
+    let bond = |x: &[f64], i: usize| (0..3).map(|k| (x[3 * i + k] - x[k]).powi(2)).sum::<f64>().sqrt();
+    let run = |request: &Request| {
+        let edges = crate::edges();
+        let plans = || Planner::new(&edges, request.accuracy, 4 << 30, &request.steering);
+        let mut way: Vec<(Molecule, f64)> = Vec::new();
+        let geometry = request.geometry.clone().unwrap();
+        let found = optimize(request, &geometry, &plans, &mut |m, p| way.push((m.clone(), p.energy))).unwrap();
+        assert!(found.outcome.failure.is_none(), "{:?}", found.outcome.failure);
+        (found, way)
+    };
+    let dipole = |values: &[(Kind, Value)]| {
+        let of = |v: &Value| match v {
+            Value::Property(p, _) => crate::prop::tests::numbers(Kind::Dipole, p).first().map(|p| p.1.clone()),
+            _ => None,
+        };
+        let d = values.iter().find_map(|(_, v)| of(v)).expect("a dipole moment");
+        d.iter().map(|x| x * x).sum::<f64>().sqrt()
+    };
+    let energy = |r: &Request| Route::at(Accuracy::Spectroscopic).scf(r).0.energy;
+    let at = |m: &Molecule| Request { molecule: m.clone(), ..wet.clone() };
+    let ((free, way), (dry, _)) = (run(&wet), run(&gas));
+    assert_eq!(free.outcome.minimum.unwrap().nature, opt::Nature::Minimum);
+    assert!(slope(&free.values) < 1e-4, "{}", slope(&free.values));
+    // The energies on the way are those of the solvent (110 points apart by less than 1e-4 hartree from 590).
+    for (m, e) in &way {
+        assert!((energy(&at(m)) - e).abs() < 1e-4, "{e}");
+    }
+    assert!(free.scf_iterations.last().unwrap() < &free.scf_iterations[0], "{:?}", free.scf_iterations);
+    let Some((_, Value::Scf(r))) = free.values.iter().find(|(k, _)| *k == Kind::Scf) else { panic!("an SCF") };
+    assert_eq!(r.solvent.as_ref().unwrap().field.solvent.name, "water");
+    // Water in water is more polar, its bonds are longer; and it gains more than the vertical free energy.
+    let (d, d0) = (dipole(&free.values), dipole(&dry.values));
+    let (b, b0) = (bond(&free.outcome.x, 1), bond(&dry.outcome.x, 1));
+    println!("RESULT dipole {d:.4} {d0:.4}, bond {b:.4} {b0:.4}, {} geometries", way.len());
+    assert!(d > d0 + 0.05 && b > b0 + 1e-3);
+    assert!(free.outcome.energy < energy(&at(&dry.molecule)) + 2e-5);
+
+    let held = Request {
+        geometry: Some(Geometry {
+            constraints: vec![opt::Constraint { what: opt::Internal::Distance(0, 1), target: Some(1.9) }],
+            ..wet.geometry.clone().unwrap()
+        }),
+        ..wet.clone()
+    };
+    let (held, _) = run(&held);
+    assert!((bond(&held.outcome.x, 1) - 1.9).abs() < 1e-5);
+    let Some((_, Value::Gradient { gradient: g, .. })) = held.values.iter().find(|(k, _)| *k == Kind::Gradient) else {
+        panic!("a gradient")
+    };
+    // What force is left is along the bond.
+    let x = &held.outcome.x;
+    let along: Vec<f64> = (0..3).map(|k| (x[3 + k] - x[k]) / 1.9).collect();
+    let force: f64 = (0..3).map(|k| g[1][k] * along[k]).sum();
+    assert!(force.abs() > 1e-3);
+    for k in 0..3 {
+        assert!(g[2][k].abs() < 1e-4 && (g[1][k] - force * along[k]).abs() < 1e-4, "{g:?}");
+    }
+}
+
+/// So it is by every route to a gradient, for every reference.
+#[test]
+#[cfg_attr(not(feature = "slow-tests"), ignore = "slow")]
+fn every_gradient_route_optimizes_in_a_solvent() {
+    let mut wrong = Vec::new();
+    for (method, state, solvent) in [("rhf", "0 1", "water"), ("uhf", "1 2", "n-hexane"), ("rohf", "1 2", "water")] {
+        let of = |accuracy| Request { solvent: crate::solvent::named(solvent), ..water(method, state, accuracy) };
+        // (Of the same accuracy, whose cavity has the same points.)
+        let exact = minimum(of(Accuracy::Chemical), &["hf.grad.exact"]).unwrap().unwrap();
+        for edge in crate::edges().iter().filter(|e| e.output() == Kind::Gradient) {
+            let found = minimum(of(Accuracy::Chemical), &[edge.id()]);
+            let line = format!("{} {method}: {found:?}", edge.id());
+            println!("RESULT {line}");
+            let fine = |f: &[f64; 4]| (f[0] - exact[0]).abs() < 3e-4 && (1..4).all(|k| (f[k] - exact[k]).abs() < 3e-3);
+            if !matches!(&found, Some(Ok(f)) if fine(f)) {
                 wrong.push(line);
             }
         }
