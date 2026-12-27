@@ -426,6 +426,14 @@ fn conditions_of_the_thermochemistry() {
     let r = of("{ temperature = 350 }");
     assert_eq!((r.conditions.temperature, r.conditions.pressure), (350.0, 1.0));
     assert!(names(&r).contains(&"thermochemistry"));
+    // In a solvent 1 mol/L at the temperature asked for, unless a pressure is given.
+    let wet = |line: &str| {
+        let text = format!("[environment]\nsolvent = \"water\"\n[properties]\nthermochemistry = {line}");
+        parse(&with(&text)).unwrap().conditions
+    };
+    assert!((wet("true").pressure - 24.465).abs() < 1e-3 && wet("true").temperature == 298.15);
+    assert!((wet("{ temperature = 350 }").pressure - 24.465 * 350.0 / 298.15).abs() < 1e-3);
+    assert_eq!(wet("{ pressure = 1 }").pressure, 1.0);
     for (line, message) in [
         ("{ temperature = -1 }", "properties.thermochemistry.temperature: must be positive"),
         ("{ symmetry_number = 2 }", "unknown key 'symmetry_number'; known: temperature, pressure"),

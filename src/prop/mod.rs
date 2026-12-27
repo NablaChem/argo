@@ -48,7 +48,7 @@ pub use infrared::Infrared;
 pub use raman::Raman;
 pub use rotation::{Light, OpticalRotation, SODIUM, VISIBLE};
 pub use shieldings::{Shieldings, Signal, Standards};
-pub use thermochemistry::{Conditions, Thermochemistry};
+pub use thermochemistry::{Conditions, Thermochemistry, pressure_of_one_molar};
 pub use vibrations::Vibrations;
 
 use crate::input::Molecule;

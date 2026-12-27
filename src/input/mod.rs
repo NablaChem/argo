@@ -23,6 +23,7 @@ use values::{Nothing, Requested, System};
 use crate::hf::excited::{Spins, Wanted};
 use crate::opt::{Constraint, Convergence, Internal};
 use crate::planner::{Accuracy, Kind, Steering, Value};
+use crate::prop::{Conditions, pressure_of_one_molar};
 
 /// Ångström per bohr (CODATA 2018).
 pub const ANGSTROM_PER_BOHR: f64 = 0.529177210903;
@@ -51,7 +52,7 @@ pub struct Request {
     /// The energy first.
     pub properties: Vec<&'static Property>,
     /// Of the thermochemistry.
-    pub conditions: crate::prop::Conditions,
+    pub conditions: Conditions,
     /// Of the electrostatic potential (bohr).
     pub points: Vec<[f64; 3]>,
     /// Of the optical rotation.
@@ -264,6 +265,13 @@ fn request(root: &toml::Node, input: syntax::Input, r: &mut Reading) -> Option<R
 
     let solvent = input.environment.0?.solvent.map(|s| s.0);
     let Requested { mut properties, conditions, points, light, standards } = input.properties.0?;
+    let conditions = {
+        let usual = Conditions::default();
+        let temperature = conditions.0.unwrap_or(usual.temperature);
+        // (The standard state of solutions is 1 mol/L.)
+        let standard = if solvent.is_some() { pressure_of_one_molar(temperature) } else { usual.pressure };
+        Conditions { temperature, pressure: conditions.1.unwrap_or(standard) }
+    };
     properties.retain(|p| p.name != PROPERTIES[0].name);
     properties.insert(0, &PROPERTIES[0]);
     let (method, geometry) = (input.method.0?.0, geometry.map_or(Some(None), |g| g.map(Some))?);

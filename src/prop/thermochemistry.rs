@@ -14,6 +14,8 @@ use crate::planner::{Edge, Estimate, Kind, PlanCtx, RunCtx, Shape, Value};
 const BOLTZMANN: f64 = 3.166_811_563_455_6e-6;
 /// Atomic unit of pressure, hartree/bohr³, in atm.
 const ATMOSPHERES: f64 = 2.942_101_569_7e13 / 101_325.0;
+/// 1 mol/L, in molecules per bohr³.
+const ONE_MOLAR: f64 = 6.022_140_76e26 * 1.481_847_114_721_6e-31;
 
 /// Atoms closer than this (bohr) to the image of an atom are at the same place: twice the last
 /// step of an atom that the loosest optimization allows. Codes that ask for exact symmetry count fewer rotations.
@@ -30,6 +32,11 @@ impl Default for Conditions {
     fn default() -> Self {
         Conditions { temperature: 298.15, pressure: 1.0 }
     }
+}
+
+/// The pressure (atm) of an ideal gas of 1 mol/L at a temperature (K): c R T.
+pub fn pressure_of_one_molar(temperature: f64) -> f64 {
+    ONE_MOLAR * BOLTZMANN * temperature * ATMOSPHERES
 }
 
 /// Energies include that of the electrons (hartree); entropy and heat capacity (constant volume) in hartree/K.

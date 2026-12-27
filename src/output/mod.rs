@@ -110,7 +110,7 @@ pub const FIELDS: &[(&str, &str, &str)] = &[
     ("properties.ir_frequencies.imaginary", "", "how many are imaginary: 0 at a minimum, 1 at a transition state"),
     ("properties.ir_frequencies.lowest", "cm⁻¹", "the lowest one, negative if imaginary; `null` for an atom"),
     ("properties.thermochemistry.temperature", "K", "as asked for, or the default"),
-    ("properties.thermochemistry.pressure", "atm", "as asked for, or the default"),
+    ("properties.thermochemistry.pressure", "atm", "as asked for, or the default: 1, in a solvent that of 1 mol/L"),
     (
         "properties.thermochemistry.symmetry_number",
         "",

@@ -381,7 +381,8 @@ impl<const N: usize> Field<System> for Atoms<N> {
 #[derive(Clone, Debug, Default)]
 pub struct Requested {
     pub properties: Vec<&'static Property>,
-    pub conditions: crate::prop::Conditions,
+    /// Temperature (K) and pressure (atm) of the thermochemistry, if given.
+    pub conditions: (Option<f64>, Option<f64>),
     /// Of the electrostatic potential (bohr).
     pub points: Vec<[f64; 3]>,
     /// Of the optical rotation.
@@ -425,7 +426,7 @@ impl<C> Field<C> for Requested {
                 }
                 Value::Table(_) if e.key == "thermochemistry" => {
                     if let Some(c) = <Conditions as Field<Nothing>>::read(&e.node, &key, &Nothing, r) {
-                        conditions = crate::prop::Conditions { temperature: c.temperature.0, pressure: c.pressure.0 };
+                        conditions = (Some(c.temperature.0), c.pressure.map(|p| p.0));
                         found.push(flavours[0]);
                     }
                 }

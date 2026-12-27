@@ -150,10 +150,14 @@ solvent = "acetonitrile"
 solvation_free_energy = true   # a second calculation, in the gas phase
 ```
 
-Forces and geometry optimization include the solvent too. So do static polarizabilities and hyperpolarizabilities: they
+Forces, geometry optimization, vibrations and infrared intensities include the solvent too, as it follows the nuclei and
+the density at the static dielectric constant. The frequencies depend on the orientation of the molecule by some
+wavenumbers, as the points on the surface do not turn with it. The free energy of `thermochemistry` is by default that at
+the pressure of 1 mol/L, the standard state of solutions (24.47 atm at 298.15 K); `pressure = 1` gives that of the gas.
+The solvent is also in static polarizabilities and hyperpolarizabilities: they
 are the derivatives of the energy in the solvent with respect to a uniform field that acts on the molecule alone, while
 the solvent follows its density at the static dielectric constant. The field that a cavity in the solvent would have
-instead of the one outside is not corrected for. Vibrations, Raman spectra, optical rotation and excited states are not
+instead of the one outside is not corrected for, in infrared intensities neither. Raman spectra, optical rotation and excited states are not
 available in solvents yet: argo then says so and stops.
 
 ## Optical rotation and circular dichroism

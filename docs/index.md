@@ -194,7 +194,7 @@ Each is requested with `name = true`. Where there are several flavours, `name = 
 | Field | Value | Default | Meaning |
 |---|---|---|---|
 | `temperature` | a positive number | `298.15` | The temperature (K). |
-| `pressure` | a positive number | `1` | The pressure (atm). |
+| `pressure` | a positive number | 1; in a solvent that of 1 mol/L, c R T (24.47 at 298.15 K) | The pressure (atm). |
 
 `electrostatic_potential` needs a table in place of `true`:
 
@@ -333,7 +333,7 @@ unzip -p water.npz events.jsonl | jq .message
 | `properties.ir_frequencies.imaginary` |  | how many are imaginary: 0 at a minimum, 1 at a transition state |
 | `properties.ir_frequencies.lowest` | cm⁻¹ | the lowest one, negative if imaginary; `null` for an atom |
 | `properties.thermochemistry.temperature` | K | as asked for, or the default |
-| `properties.thermochemistry.pressure` | atm | as asked for, or the default |
+| `properties.thermochemistry.pressure` | atm | as asked for, or the default: 1, in a solvent that of 1 mol/L |
 | `properties.thermochemistry.symmetry_number` |  | rotations that leave the molecule as it is (atoms within 0.02 bohr), from geometry and isotopes |
 | `properties.thermochemistry.unit` |  | unit of the energies |
 | `properties.thermochemistry.zero_point_energy` | hartree | of the vibrations |

@@ -153,12 +153,13 @@ section! {
 
 section! {
     /// Temperature and pressure of the thermochemistry. The number of rotations that leave the molecule as it is
-    /// follows from its geometry and isotopes.
+    /// follows from its geometry and isotopes. The free energy depends on the pressure by the entropy of the translation:
+    /// in a solvent, that of an ideal gas at 1 mol/L is the usual standard state of solutions.
     Conditions in Nothing {
         /// The temperature (K).
         temperature: Positive = Positive(298.15), "298.15";
         /// The pressure (atm).
-        pressure: Positive = Positive(1.0), "1";
+        pressure: Option<Positive> = None, "1; in a solvent that of 1 mol/L, c R T (24.47 at 298.15 K)";
     }
 }
 
