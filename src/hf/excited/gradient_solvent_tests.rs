@@ -179,6 +179,7 @@ fn estimates_of_gradients_of_states_count_the_solvent() {
 /// refuse a gradient: the lowest state is the same one whatever the orientation, with a force along the bond.
 #[test]
 fn a_hole_that_can_turn_is_no_state() {
+    let not_converged = format!("second-order SCF did not converge in {} steps", crate::hf::second_order::NEWTON_STEPS);
     let (mut wrong, mut without) = (Vec::new(), 0);
     for (heavy, length) in [("O", 0.97), ("S", 1.34)] {
         let mut found: Vec<(f64, f64)> = Vec::new();
@@ -194,8 +195,8 @@ fn a_hole_that_can_turn_is_no_state() {
                 let got = match try_state_gradient(&request, 1, Accuracy::Screening, &[relaxed]).expect("a plan") {
                     Ok(got) => got,
                     // (https://github.com/NablaChem/argo/issues/54: the grids stand the same along the bond, but the hole
-                    // starts from any angle about it.)
-                    Err(why) if why.contains("second-order SCF did not converge") => {
+                    // starts from any angle about it. No other error is let through, and no result is judged more mildly.)
+                    Err(why) if why == not_converged => {
                         println!("RESULT {heavy}H {k} {relaxed}: {why}");
                         without += 1;
                         continue;

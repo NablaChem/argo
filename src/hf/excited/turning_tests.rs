@@ -172,7 +172,10 @@ fn allowed(name: &str, accuracy: Accuracy) -> f64 {
         "gradient" => [1e-8, 1e-6, 1e-4],
         "hessian" => [1e-7, 1e-5, 1e-3],
         "dipole" => [1e-6, 1e-4, 1e-2],
-        "dipole derivatives" => [1e-5, 1e-3, 1e-2],
+        // (At chemical accuracy the iterative responses of Hessians stop with errors of up to 3e-4 in these, as their
+        // comparison with differences shows for hydroxide; what changes with a turn is up to 2.3e-4, for the radical on
+        // grids, 2.1e-4 without, and 1e-8 where the response is solved with a matrix.)
+        "dipole derivatives" => [1e-5, 3e-4, 1e-2],
         "frequencies" => [1e-3, 0.1, 0.1],
         "infrared" => [1e-3, 0.1, 0.5],
         "raman" => [1e-3, 0.1, 0.1],

@@ -775,7 +775,7 @@ fn build_all(
 const SINGLE_GRADIENT: f64 = 1e-4;
 
 /// Newton steps at most, and the first trust radius.
-const NEWTON_STEPS: usize = 64;
+pub(crate) const NEWTON_STEPS: usize = 64;
 const RADIUS: f64 = 0.5;
 
 /// Part of the gradient below which the share of the determined modes (see [`newton`]) is taken for
