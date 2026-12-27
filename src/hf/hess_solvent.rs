@@ -10,6 +10,7 @@ use faer::{Accum, Mat};
 
 use super::orbitals::Orbitals;
 use super::response::ResponseMatrices;
+use crate::solvent::Speed;
 use crate::solvent::field::FieldShape;
 use crate::solvent::hessian::COORDINATES;
 
@@ -45,7 +46,7 @@ pub(super) fn add_to_matrices(o: &Orbitals, m: &mut ResponseMatrices) {
     let (c, nocc) = o.channels()[0];
     // (Columns p·nocc + k.)
     let x = field.products(&c.subcols(0, nocc).to_owned(), c);
-    let q = field.charges_of(&x);
+    let q = field.charges_of(&x, Speed::Static);
     let noo = nocc * nocc;
     let nov = x.ncols() - noo;
     let (oo, vo) = (x.subcols(0, noo), x.subcols(noo, nov));

@@ -12,7 +12,7 @@
 //! which therefore stands for Q everywhere: then J from the charges is the derivative of the energy.
 
 use std::f64::consts::PI;
-use std::sync::OnceLock;
+use std::sync::{Arc, Mutex};
 
 use faer::linalg::solvers::{Llt, PartialPivLu, Solve};
 use faer::{Mat, MatRef, Side};
@@ -189,10 +189,13 @@ fn f(epsilon: f64) -> f64 {
     (epsilon - 1.0) / (epsilon + 1.0)
 }
 
+/// The factors of a matrix, once they are needed.
+type Factors = Mutex<Option<Arc<PartialPivLu<f64>>>>;
+
 /// What solves with S and 1 − f/2π G.
 enum Solver {
     /// Their factors.
-    Dense { s: Llt<f64>, one: [OnceLock<PartialPivLu<f64>>; 2] },
+    Dense { s: Llt<f64>, one: [Factors; 2] },
     /// Iterations, which make the matrices anew for every product, down to this residual relative to the right-hand side.
     Iterative { groups: Groups, atoms: Vec<(std::ops::Range<usize>, Llt<f64>)>, residual: f64 },
 }
@@ -250,6 +253,34 @@ impl Surface {
         Surface { epsilon: [Speed::Static, Speed::Optical].map(|s| solvent.dielectric(s)), solver }
     }
 
+    /// The factors of 1 − f/2π G, made on first use.
+    fn factors(&self, c: &Cavity, one: &[Factors; 2], speed: Speed) -> Arc<PartialPivLu<f64>> {
+        let couple = self.f(speed) / (2.0 * PI);
+        let make = || {
+            let mut g = normal(c);
+            for j in 0..c.len() {
+                g.col_as_slice_mut(j).iter_mut().for_each(|x| *x *= -couple);
+                g[(j, j)] += 1.0;
+            }
+            Arc::new(g.partial_piv_lu())
+        };
+        one[speed as usize].lock().expect("no panic while held").get_or_insert_with(make).clone()
+    }
+
+    /// Makes the factors of the equations of `speed`, which else the first potential does.
+    pub fn prepare(&self, c: &Cavity, speed: Speed) {
+        if let Solver::Dense { one, .. } = &self.solver {
+            self.factors(c, one, speed);
+        }
+    }
+
+    /// Gives up the factors of the equations of `speed`, which are made again when they are needed.
+    pub fn forget(&self, speed: Speed) {
+        if let Solver::Dense { one, .. } = &self.solver {
+            *one[speed as usize].lock().expect("no panic while held") = None;
+        }
+    }
+
     fn f(&self, speed: Speed) -> f64 {
         f(self.epsilon[speed as usize])
     }
@@ -264,20 +295,13 @@ impl Surface {
 
     /// (1 − f/2π G)⁻¹ x, or with `transposed` (1 − f/2π Gᵀ)⁻¹ x.
     fn over_normal(&self, c: &Cavity, x: &Mat<f64>, speed: Speed, transposed: bool) -> Mat<f64> {
-        let couple = self.f(speed) / (2.0 * PI);
         match &self.solver {
             Solver::Dense { one, .. } => {
-                let one = one[speed as usize].get_or_init(|| {
-                    let mut g = normal(c);
-                    for j in 0..c.len() {
-                        g.col_as_slice_mut(j).iter_mut().for_each(|x| *x *= -couple);
-                        g[(j, j)] += 1.0;
-                    }
-                    g.partial_piv_lu()
-                });
+                let one = self.factors(c, one, speed);
                 if transposed { one.solve_transpose(x) } else { one.solve(x) }
             }
             Solver::Iterative { groups, residual, .. } => {
+                let couple = self.f(speed) / (2.0 * PI);
                 let what = if transposed { What::Transposed } else { What::Normal };
                 let apply = |x: MatRef<f64>| x - product(c, groups, what, x) * faer::Scale(couple);
                 minimal_residuals(&apply, *residual, x)

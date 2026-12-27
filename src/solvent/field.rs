@@ -219,10 +219,20 @@ impl ReactionField {
         self.surface.solve(&self.cavity, v, speed)
     }
 
-    /// The charges Q v at the static dielectric constant for any number of potentials, the columns of `v`.
-    pub fn charges_of(&self, v: &Mat<f64>) -> Mat<f64> {
+    /// Makes what the first use of the optical dielectric constant adds to the memory.
+    pub fn prepare_optical(&self) {
+        self.surface.prepare(&self.cavity, Speed::Optical);
+    }
+
+    /// Gives up what the first use of the optical dielectric constant added to the memory.
+    pub fn forget_optical(&self) {
+        self.surface.forget(Speed::Optical);
+    }
+
+    /// The charges Q v for any number of potentials, the columns of `v`.
+    pub fn charges_of(&self, v: &Mat<f64>, speed: Speed) -> Mat<f64> {
         let points = v.nrows();
-        let some = |v: faer::MatRef<f64>| self.solve(&v.to_owned(), Speed::Static).charges().to_owned();
+        let some = |v: faer::MatRef<f64>| self.solve(&v.to_owned(), speed).charges();
         let all = |n: usize, of: &dyn Fn(usize, usize) -> Mat<f64>| {
             let mut q = Mat::<f64>::zeros(points, n);
             for first in (0..n).step_by(TOGETHER) {
@@ -360,9 +370,15 @@ impl FieldShape {
         (8.0 * (factors + integrals + 600.0 * self.points as f64 + 12.0 * (self.nbf as f64).powi(2))) as u64
     }
 
-    /// What the first [`ReactionField::solve`] with the optical dielectric constant adds to the memory for good.
+    /// What the first [`ReactionField::solve`] with the optical dielectric constant adds to the memory, until
+    /// [`ReactionField::forget_optical`].
     pub fn optical_bytes(&self) -> u64 {
         if self.dense { (2.0 * 8.0 * self.squared()) as u64 } else { 0 }
+    }
+
+    /// The memory it takes while that is made: the factors and the matrix.
+    pub fn optical_setup_bytes(&self) -> u64 {
+        self.optical_bytes() / 2 * 3
     }
 
     /// Making it.

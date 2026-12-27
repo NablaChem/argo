@@ -1,0 +1,19 @@
+method = "uhf"
+basis = "6-31g*"
+accuracy = "spectroscopic"
+
+[environment]
+solvent = "water"
+
+[excited_states]
+method = "tdhf"
+count = 5
+
+[molecule]
+charge = 1
+multiplicity = 2
+xyz = """
+O   0.000000   0.000000   0.110000
+H   0.000000   0.800000  -0.480000
+H   0.050000  -0.810000  -0.470000
+"""

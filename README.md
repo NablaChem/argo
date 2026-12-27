@@ -157,8 +157,16 @@ the pressure of 1 mol/L, the standard state of solutions (24.47 atm at 298.15 K)
 The solvent is also in static polarizabilities and hyperpolarizabilities, and so in Raman spectra: they
 are the derivatives of the energy in the solvent with respect to a uniform field that acts on the molecule alone, while
 the solvent follows its density at the static dielectric constant. The field that a cavity in the solvent would have
-instead of the one outside is not corrected for, in infrared intensities and Raman activities neither. Optical rotation and excited
-states are not available in solvents yet: argo then says so and stops.
+instead of the one outside is not corrected for, in infrared intensities and Raman activities neither. Optical rotation
+and optimizations of excited states are not available in solvents yet: argo then says so and stops.
+
+Excited states in a solvent are vertical ones: its molecules have no time to move. The orbitals and their energies are those
+of the ground state in equilibrium with the solvent, and only the solvent's own electrons follow the excitation: they answer
+to the density of the transition with the square of the refractive index as dielectric constant (linear response). That
+lowers strong transitions; triplets of closed shells get no such answer. What the change of the molecule's own charges in the
+excited state does to the solvent, as state-specific models have it, is not in the energies. As the slow part of the solvent
+stays as it is, a radical whose hole can turn among orbitals of the same energy gets a low state for that: OH in water at
+0.19 eV.
 
 ## Optical rotation and circular dichroism
 

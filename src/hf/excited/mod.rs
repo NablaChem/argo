@@ -28,6 +28,8 @@
 //! | `hf.exc.df`       | fitted, the kept ones of the SCF | products with trial vectors | `iterative.rs` |
 //! | `hf.exc.jk`       | those of any J/K build | products with trial vectors | `iterative.rs` |
 //!
+//! In a solvent all of them add its answer to A + B, by the same lines (`solvent.rs`).
+//!
 //! Their gradients are in `gradient.rs`. The response to light of a given frequency has the same equations with a right
 //! side, and the same five routes: `dynamic.rs`.
 
@@ -41,13 +43,18 @@ pub mod magnetic_response;
 mod model;
 mod moments;
 pub mod relaxed;
+pub mod solvent;
+#[cfg(test)]
+mod solvent_tests;
 #[cfg(test)]
 mod tests;
 
 use faer::Mat;
 
+use crate::hf::ScfResult;
 use crate::planner::{Model, RunCtx, Value};
 use crate::prop::Property;
+use crate::solvent::Speed;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Method {
@@ -102,6 +109,9 @@ pub struct Wanted {
     /// Of each spin.
     pub count: usize,
     pub spins: Spins,
+    /// Of a solvent's response to the excitation: [`Speed::Optical`] for vertical excitations, during which its molecules
+    /// stand still; [`Speed::Static`] for states it is in equilibrium with.
+    pub speed: Speed,
 }
 
 /// One excited state.
@@ -191,6 +201,8 @@ pub struct Excited {
     pub states: Vec<State>,
     /// Triplets left out because they have no real energy (see the module documentation).
     pub unstable: usize,
+    /// States closer than this (hartree) count as degenerate (see [`degenerate`]).
+    pub same: f64,
     pub model: Model,
 }
 
@@ -213,6 +225,15 @@ impl Excited {
 /// States closer than this (hartree) to the last one asked for are given too: which of a degenerate set comes first
 /// is chance.
 const DEGENERATE: f64 = 1e-6;
+/// By how much what does not have the symmetry of the molecule may split degenerate states: grids, and the points of a
+/// solvent's surface (small molecules in water in any orientation: up to 8e-5 with the points of `screening`, 2e-5 with
+/// more).
+const SPLIT: f64 = 1e-4;
+
+/// States of the solution `r` closer than this are degenerate.
+fn degenerate(r: &ScfResult) -> f64 {
+    if r.solvent.is_some() { SPLIT } else { DEGENERATE }
+}
 
 /// How many of the states of energies `e` (ascending) to give, when `count` are asked for and degenerate ones differ by
 /// less than `same`.

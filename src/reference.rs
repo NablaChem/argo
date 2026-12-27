@@ -235,6 +235,7 @@ mod tests {
         ("rotation", &["pyscf"]),
         ("nmr", &["pyscf"]),
         ("solvent", &["pyscf"]),
+        ("exc_solvent", &["pyscf"]),
     ];
 
     /// The case directories hold small text files only: an argo input, and per reference code a

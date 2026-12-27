@@ -60,8 +60,8 @@ fn edges_that_do_not_know_solvents_refuse_them() {
     println!("{refusing} edges refuse solvents");
 }
 
-/// An energy, its gradient, the orbitals, all that is made of the density alone, static polarizabilities and Raman spectra are there in
-/// a solvent.
+/// An energy, its gradient, the orbitals, all that is made of the density alone, static polarizabilities, Raman spectra and excited
+/// states are there in a solvent.
 #[test]
 fn properties_are_available_in_solvents() {
     use Kind::*;
@@ -86,6 +86,7 @@ fn properties_are_available_in_solvents() {
         Frequencies,
         InfraredSpectrum,
         Thermochemistry,
+        ExcitedStates,
     ];
     for kind in kinds {
         plan(&wet, &[], kind).unwrap_or_else(|e| panic!("{kind:?}: {e}"));

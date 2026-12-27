@@ -299,17 +299,21 @@ fn wrong_properties() {
 #[test]
 fn excited_states() {
     use crate::hf::excited::{Method, Spins, Wanted};
+    use crate::solvent::Speed;
     let of = |method: &str, lines: &str| {
         with(&format!("[excited_states]\n{lines}")).replace("method = \"hf\"", &format!("method = \"{method}\""))
     };
     let read = |method: &str, lines: &str| parse(&of(method, lines)).unwrap_or_else(|e| panic!("{e}"));
     let r = read("hf", "method = \"tdhf\"\ncount = 3");
-    assert_eq!(r.excited, Some(Wanted { method: Method::Tdhf, count: 3, spins: Spins::Singlet }));
+    assert_eq!(
+        r.excited,
+        Some(Wanted { method: Method::Tdhf, count: 3, spins: Spins::Singlet, speed: Speed::Optical })
+    );
     assert!(r.targets().contains(&crate::planner::Kind::ExcitedStates));
     let r = read("rhf", "method = \"cis\"\ncount = 2\nspin = \"both\"");
-    assert_eq!(r.excited, Some(Wanted { method: Method::Cis, count: 2, spins: Spins::Both }));
+    assert_eq!(r.excited, Some(Wanted { method: Method::Cis, count: 2, spins: Spins::Both, speed: Speed::Optical }));
     let r = read("uhf", "method = \"cis\"\ncount = 2");
-    assert_eq!(r.excited, Some(Wanted { method: Method::Cis, count: 2, spins: Spins::Mixed }));
+    assert_eq!(r.excited, Some(Wanted { method: Method::Cis, count: 2, spins: Spins::Mixed, speed: Speed::Optical }));
     for (method, lines, message) in [
         ("hf", "count = 3", "excited_states.method: missing"),
         ("hf", "method = \"cis\"", "excited_states.count: missing"),

@@ -61,6 +61,15 @@ Raman routes hand the solvent on to their polarizabilities, and the reaction fie
 former stay quadratic in the step, as polarizabilities bend with the surface's second derivatives, which are continuous;
 only the factor is larger, so the steps are shorter (0.002 bohr at spectroscopic accuracy instead of 0.01).
 
+**Excited states are vertical, and see the fast half of the solvent only** (`hf/excited/solvent.rs`). Orbitals and their
+energies are those of the ground state, in equilibrium; the change of the density that goes with an excitation is answered
+with n² (linear response): 2c Xᵀ Q X in A + B, nothing in A − B and in triplets of closed shells. Whole matrices get it as a
+product of the rank of the points, products with trial vectors as one more matrix over the functions, for all routes from
+the same lines. The speed is part of what is asked for (`Wanted::speed`), as states in equilibrium, for their gradients,
+need ε. The factors for n² are given up at the end, so the reaction field takes no more memory afterwards than its shape
+says. The points of the surface split degenerate states by up to 8e-5 hartree, so in a solvent states within 1e-4
+belong together (`Excited::same`), as they do on grids.
+
 **The solvation free energy is a property on request,** since it takes a second SCF. That one is planned without the
 solvent (`PlanCtx::subplan_in_gas_phase`), with the integrals of the first and from its density.
 

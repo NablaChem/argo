@@ -245,3 +245,16 @@ fn the_reference_and_the_shells_decide_what_is_cited() {
     let large = scf("rhf", "cc-pvtz", (0, 1));
     assert!(large.contains(&DupuisRysKing1976) && large.contains(&Dunning1989) && !large.contains(&Hehre1969));
 }
+
+/// Excited states cite the linear response of a solvent where there is one.
+#[test]
+fn excited_states_in_a_solvent_cite_its_response() {
+    let _alone = alone();
+    for route in ["hf.exc.dense", "hf.exc.direct"] {
+        let of = |force: &[&str]| {
+            cited("hf", "sto-3g", (0, 1), WATER, Accuracy::Chemical, force, Kind::ExcitedStates).expect("a plan").0
+        };
+        assert!(of(&[route, "solvent.dense.kept"]).contains(&CammiMennucci1999), "{route}");
+        assert!(!of(&[route]).contains(&CammiMennucci1999), "{route}");
+    }
+}

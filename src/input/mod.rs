@@ -172,7 +172,7 @@ fn wanted_states(
             return r.fail(node, "excited_states", message);
         }
     };
-    Some(Wanted { method: states.method, count: states.count.0, spins })
+    Some(Wanted { method: states.method, count: states.count.0, spins, speed: crate::solvent::Speed::Optical })
 }
 
 /// Everything about the fields of an input.

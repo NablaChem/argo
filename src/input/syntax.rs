@@ -44,7 +44,10 @@ section! {
         environment: Checked<Environment> = Checked(Some(Environment { solvent: None })), "";
         /// Moves the atoms first. The properties are then those of the final geometry.
         optimize: Option<Later<System, Optimize>> = None, "";
-        /// Electronically excited states, at the final geometry.
+        /// Electronically excited states, at the final geometry. In a solvent, whose molecules have no time to move: the
+        /// orbitals are those of the ground state in the solvent, and to the excitation it answers with its electrons
+        /// alone, by linear response with the square of its refractive index as dielectric constant. (Triplets of closed
+        /// shells get no such answer.)
         excited_states: Option<Checked<ExcitedStates>> = None, "none";
         /// What to compute besides the energy.
         properties: Checked<Requested> = Checked(Some(Requested::default())), "";

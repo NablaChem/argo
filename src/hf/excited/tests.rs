@@ -6,11 +6,17 @@ use crate::input::Reference;
 use crate::planner::{Accuracy, Kind, Value};
 use crate::prop::Property;
 use crate::reference::{Case, Report};
+use crate::solvent::Speed;
 
 fn excited(route: Route, case: &Case, method: Method) -> Option<Excited> {
+    excited_at(route, case, method, Speed::Optical)
+}
+
+/// The same in a solvent of this speed.
+fn excited_at(route: Route, case: &Case, method: Method, speed: Speed) -> Option<Excited> {
     let mut request = case.request();
     let wanted = request.excited.expect("a case of excited states");
-    request.excited = Some(Wanted { method, ..wanted });
+    request.excited = Some(Wanted { method, speed, ..wanted });
     match route.solve(&request, Kind::ExcitedStates)?.unwrap_or_else(|e| panic!("{}: {e}", case.name)).value {
         Value::Property(Property::Excited(e), _) => Some(e),
         _ => panic!("no excited states"),
@@ -26,9 +32,10 @@ fn averaged(states: &[&State], of: fn(&State) -> f64) -> Vec<f64> {
     states.iter().map(mean).collect()
 }
 
-fn compare(report: &mut Report, case: &Case, route: Route, suffix: &str) {
+/// Energies and strengths against those the references have with the `suffix`.
+pub(super) fn compare(report: &mut Report, case: &Case, route: Route, speed: Speed, suffix: &str) {
     for (method, name) in [(Method::Tdhf, "tdhf"), (Method::Cis, "cis")] {
-        let found = excited(route, case, method).expect("no plan");
+        let found = excited_at(route, case, method, speed).expect("no plan");
         let count = case.request().excited.expect("states").count;
         for &spin in case.request().excited.expect("states").spins.each() {
             let states: Vec<&State> = found.states.iter().filter(|s| s.spin == spin).collect();
@@ -71,9 +78,15 @@ fn states_match_pyscf_and_psi4() {
     let cases = cases();
     let mut report = Report::new("exc", &cases);
     for case in &cases {
-        compare(&mut report, case, Route { force: &["hf.exc.dense"], ..Route::at(Accuracy::Spectroscopic) }, "");
+        compare(
+            &mut report,
+            case,
+            Route { force: &["hf.exc.dense"], ..Route::at(Accuracy::Spectroscopic) },
+            Speed::Optical,
+            "",
+        );
         let fitted = Route { force: &["hf.exc.dense.df"], fitting: true, ..Route::at(Accuracy::Chemical) };
-        compare(&mut report, case, fitted, "_df");
+        compare(&mut report, case, fitted, Speed::Optical, "_df");
     }
     report.finish();
 }
@@ -89,7 +102,7 @@ fn unrestricted_closed_shells_have_the_restricted_states() {
             excited(route, case, method).expect("no plan").states.iter().map(|s| s.energy).collect();
         want.sort_by(f64::total_cmp);
         let mut request = case.request();
-        request.excited = Some(Wanted { method, count: 6, spins: super::Spins::Mixed });
+        request.excited = Some(Wanted { method, count: 6, spins: super::Spins::Mixed, speed: Speed::Optical });
         let unrestricted = Route { reference: Some(Reference::Unrestricted), ..route };
         let Value::Property(Property::Excited(got), _) =
             unrestricted.solve(&request, Kind::ExcitedStates).expect("no plan").unwrap().value
@@ -167,14 +180,17 @@ fn an_invalid_reference_is_an_error() {
 }
 
 /// The routes to `kind` of the planner.
-fn ids(kind: Kind) -> Vec<&'static str> {
+pub(super) fn ids(kind: Kind) -> Vec<&'static str> {
     crate::edges().iter().filter(|e| e.output() == kind).map(|e| e.id()).collect()
 }
 
 /// Every iterative route with every J/K build it can use, for `cases`, both methods and the spins the case can have,
 /// against the whole matrices of the same integrals. `None` if the route does not apply.
 fn check_routes(names: &[&str], accuracy: Accuracy, counts: &[usize]) {
-    let cases = cases();
+    check_routes_of(&cases(), names, accuracy, counts);
+}
+
+pub(super) fn check_routes_of(cases: &[Case], names: &[&str], accuracy: Accuracy, counts: &[usize]) {
     let (mut failures, mut applied) = (Vec::new(), std::collections::BTreeSet::new());
     let routes: Vec<&str> = ids(Kind::ExcitedStates).into_iter().filter(|r| !r.contains("dense")).collect();
     for case in cases.iter().filter(|c| names.contains(&c.name.as_str())) {
@@ -185,7 +201,7 @@ fn check_routes(names: &[&str], accuracy: Accuracy, counts: &[usize]) {
         };
         for (&spins, &count) in spins.iter().flat_map(|s| counts.iter().map(move |c| (s, c))) {
             for method in [Method::Tdhf, Method::Cis] {
-                request.excited = Some(Wanted { method, count, spins });
+                request.excited = Some(Wanted { method, count, spins, speed: Speed::Optical });
                 let solve = |route: Route| match route.solve(&request, Kind::ExcitedStates)?.unwrap().value {
                     Value::Property(Property::Excited(e), model) => Some((e, model)),
                     _ => panic!("no excited states"),
@@ -193,15 +209,21 @@ fn check_routes(names: &[&str], accuracy: Accuracy, counts: &[usize]) {
                 let whole = |id: &str, accuracy, fitting| {
                     solve(Route { force: &[id], fitting, ..Route::at(accuracy) }).expect("a dense route").0
                 };
-                let exact = whole("hf.exc.dense", Accuracy::Spectroscopic, false);
-                let fitted = whole("hf.exc.dense.df", Accuracy::Chemical, true);
+                // (The surface of a solvent has more points at the higher levels, so there the level has to be the same.)
+                let level = |other| if request.solvent.is_some() { accuracy } else { other };
+                let exact = whole("hf.exc.dense", level(Accuracy::Spectroscopic), false);
+                let fitted = (level(Accuracy::Chemical) != Accuracy::Spectroscopic)
+                    .then(|| whole("hf.exc.dense.df", level(Accuracy::Chemical), true));
                 for route in &routes {
                     for jk in ids(Kind::Jk) {
                         let force = [*route, jk];
                         let on = Route { force: &force, memory: 4 << 30, fitting: true, ..Route::at(accuracy) };
                         let Some((got, model)) = solve(on) else { continue };
                         applied.extend(force);
-                        let want = if model == crate::planner::Model::Exact { &exact } else { &fitted };
+                        let want = match model {
+                            crate::planner::Model::Exact => &exact,
+                            _ => fitted.as_ref().expect("no fitted route at spectroscopic accuracy"),
+                        };
                         // What the residual leaves, and the error of the grids.
                         let grid = !matches!(model, crate::planner::Model::Exact | crate::planner::Model::Fitted);
                         let tolerance = match (accuracy, grid) {
@@ -327,7 +349,7 @@ fn hidden(n: usize, blocks: usize) -> (Vec<f64>, [faer::Mat<f64>; 2]) {
 fn the_iterative_solver_finds_all_states() {
     use super::davidson::{Search, lowest};
     let run = |gaps: &[f64], parts: &[faer::Mat<f64>; 2], method, spin, count| {
-        let search = Search { method, spin, count, residual: 1e-7, coarse: None };
+        let search = Search { method, spin, count, residual: 1e-7, coarse: None, same: super::DEGENERATE };
         let mut products = |b: &faer::Mat<f64>, _: bool| {
             Ok(match method {
                 Method::Tdhf => [&parts[0] * b, &parts[1] * b],
@@ -426,7 +448,7 @@ fn check_gradients(names: &[&str], accuracies: &[Accuracy]) {
         for ((method, name), &(spins, spin)) in
             [(Method::Tdhf, "tdhf"), (Method::Cis, "cis")].into_iter().flat_map(|m| spins.iter().map(move |s| (m, s)))
         {
-            request.excited = Some(Wanted { method, count: 1, spins });
+            request.excited = Some(Wanted { method, count: 1, spins, speed: Speed::Optical });
             for &accuracy in accuracies {
                 for gradient in ids(Kind::StateGradient) {
                     for relaxed in ids(Kind::RelaxedState) {
@@ -629,7 +651,8 @@ fn state_gradient_routes() {
         let text = std::fs::read_to_string(file).unwrap();
         let xyz: Vec<&str> = text.lines().filter(|l| l.split_whitespace().count() == 4).collect();
         let mut request = crate::input::request_of(&format!("hf/{basis}"), "0 1", &xyz.join("\n"));
-        request.excited = Some(Wanted { method: Method::Cis, count: 1, spins: super::Spins::Singlet });
+        request.excited =
+            Some(Wanted { method: Method::Cis, count: 1, spins: super::Spins::Singlet, speed: Speed::Optical });
         for route in std::env::var("ARGO_EXC_ROUTES").map_or(ALL.to_vec(), |r| r.leak().split(',').collect()) {
             let force: Vec<&str> = route.split('+').collect();
             let steering =

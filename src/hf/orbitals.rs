@@ -265,7 +265,7 @@ impl<'a> Orbitals<'a> {
             let some = field.potentials(&totals.iter().collect::<Vec<_>>());
             v.subcols_mut(i * COORDINATES, us.len()).copy_from(some);
         }
-        Some(v.transpose() * field.charges_of(&v))
+        Some(v.transpose() * field.charges_of(&v, Speed::Static))
     }
 
     /// The columns of the occupied orbitals of every channel of U (one U per set).

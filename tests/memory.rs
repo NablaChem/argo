@@ -278,7 +278,7 @@ fn no_state_gradient_route_takes_more_memory_than_planned() {
         } else {
             argo::hf::excited::Spins::Mixed
         };
-        r.excited = Some(argo::hf::excited::Wanted { method, count: 1, spins });
+        r.excited = Some(argo::hf::excited::Wanted { method, count: 1, spins, speed: argo::solvent::Speed::Optical });
         r
     };
     let cases = [
@@ -386,7 +386,7 @@ fn no_route_in_a_solvent_takes_more_memory_than_planned() {
                 let some = faer::Mat::<f64>::from_fn(basis.nbf, 5, |i, j| f64::from(u8::from(i == j)));
                 let interactions = || {
                     let x = field.products(&some, &d);
-                    let q = field.charges_of(&x);
+                    let q = field.charges_of(&x, argo::solvent::Speed::Static);
                     (x, q)
                 };
                 let planned = field.shape().hessian_bytes(r.molecule.natm(), cores) as usize;

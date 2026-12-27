@@ -47,6 +47,7 @@ CODES = {
     "rotation": ["PySCF"],
     "nmr": ["PySCF"],
     "solvent": ["PySCF"],
+    "exc_solvent": ["PySCF"],
 }
 
 # Basis set of density fitting (argo's integrals::JKFIT).
@@ -73,6 +74,11 @@ DOC = {
     "velocity gauge and rotatory strengths in both (atomic units, about the centre of nuclear charge), averaged\n"
     "over degenerate states; the total energy gradient of the lowest state unless degenerate. PySCF's\n"
     "matrices are diagonalized in full, so no state is missed; also with density fitting (suffix _df).\n",
+    "exc_solvent": "Excited states of a Hartree-Fock ({method}) solution in a solvent (SMD, 590 points per atom) by TD-HF (tdhf) and\n"
+    "CIS (cis), singlets and triplets of closed shells apart, by linear response to the solvent at its optical dielectric\n"
+    "constant, n^2: energies and strengths as in the module exc. Then the same with density fitting and 302 points (suffix\n"
+    "_df), and with exact integrals at the static dielectric constant of the solvent (suffix _static). The solvent and what\n"
+    "makes PySCF run are those of the module solvent.\n",
     "rotation": "Optical rotation of a Hartree-Fock ({method}) solution by TD-HF with London orbitals and damping: the\n"
     "tensor G, d<r_a> = G_ab dB_b/dt of the electrons about the centre of nuclear charge (atomic units), and beta, a\n"
     "third of its trace, real and imaginary parts at each wavelength; also with density fitting (suffix _df). PySCF\n"
@@ -182,6 +188,67 @@ def show(name, value):
     print(name, repr(float(value)))
 
 
+'''
+
+# All excited states of a solution from the full matrices, and what the lowest are like.
+STATES = '''def averaged(e, x):
+    # Of a degenerate set only the sum is defined.
+    return [np.mean([y for f, y in zip(e, x) if abs(f - g) < 1e-5]) for g in e]
+
+
+def amplitudes(td, tda):
+    # All states from the full matrices: the operator applied to unit vectors.
+    vind, hdiag = td.gen_vind()
+    m = np.asarray(vind(np.eye(hdiag.size))).reshape(hdiag.size, -1).T
+    if tda:
+        w, x = np.linalg.eigh((m + m.T) / 2)
+        return w, x, 0 * x
+    n = hdiag.size // 2
+    a, b = m[:n, :n], m[:n, n:]
+    l = np.linalg.cholesky(a - b)
+    w2, t = np.linalg.eigh(l.T @ (a + b) @ l)
+    # X + Y = L t / sqrt(w), X - Y = (A + B)(X + Y) / w.
+    keep = w2 > 0
+    if not keep.all():
+        print("# unstable:", (~keep).sum())
+    w, t = np.sqrt(w2[keep]), t[:, keep]
+    plus = l @ t / np.sqrt(w)
+    minus = (a + b) @ plus / w
+    return w, (plus + minus) / 2, (plus - minus) / 2
+
+
+def states(mf, name, suffix, tda, triplet):
+    td = tdscf.TDA(mf) if tda else tdscf.TDHF(mf)
+    if triplet is not None:
+        td.singlet = not triplet
+    w, x, y = amplitudes(td, tda)
+    if METHOD == "uhf":
+        c, (na, nb) = mf.mo_coeff, mf.nelec
+        spins = [(c[0][:, :na], c[0][:, na:]), (c[1][:, :nb], c[1][:, nb:])]
+        factor = 1.0
+    else:
+        no = mol.nelectron // 2
+        spins, factor = [(mf.mo_coeff[:, :no], mf.mo_coeff[:, no:])], np.sqrt(2)
+    with mol.with_common_orig(ORIGIN):
+        r = mol.intor("int1e_r")
+        rxn = mol.intor("int1e_cg_irxp")
+    # <i|nabla|a> = -<nabla i|a>; int1e_cg_irxp is <i|r x nabla|a>.
+    nabla = -mol.intor("int1e_ipovlp")
+    def moment(ints, v):
+        return factor * np.concatenate([np.einsum("mi,kmn,na->kia", o, ints, u).reshape(3, -1) for o, u in spins], 1) @ v
+    d, v, l = moment(r, x + y), moment(nabla, x - y), moment(rxn, x - y)
+    k = slice(0, COUNT + 4)
+    e = w[k]
+    rows = {{"energy": e}}
+    if not triplet:
+        rows["f_length"] = 2 / 3 * e * (d**2).sum(0)[k]
+        rows["f_velocity"] = 2 / 3 / e * (v**2).sum(0)[k]
+        rows["r_length"] = (d * l).sum(0)[k] / 2
+        rows["r_velocity"] = (v * l).sum(0)[k] / 2 / e
+    for what, values in rows.items():
+        values = averaged(e, values)
+        for i in range(COUNT):
+            show(f"{{name}}_{{what}}{{suffix}}_{{i}}", values[i])
 '''
 
 # Density and dipole moment of a solution, about ORIGIN.
@@ -491,65 +558,7 @@ ORIGIN = Z @ R / Z.sum()
     print(name, f"{{float(value):.13g}}", flush=True)
 
 
-def averaged(e, x):
-    # Of a degenerate set only the sum is defined.
-    return [np.mean([y for f, y in zip(e, x) if abs(f - g) < 1e-5]) for g in e]
-
-
-def amplitudes(td, tda):
-    # All states from the full matrices: the operator applied to unit vectors.
-    vind, hdiag = td.gen_vind()
-    m = np.asarray(vind(np.eye(hdiag.size))).reshape(hdiag.size, -1).T
-    if tda:
-        w, x = np.linalg.eigh((m + m.T) / 2)
-        return w, x, 0 * x
-    n = hdiag.size // 2
-    a, b = m[:n, :n], m[:n, n:]
-    l = np.linalg.cholesky(a - b)
-    w2, t = np.linalg.eigh(l.T @ (a + b) @ l)
-    # X + Y = L t / sqrt(w), X - Y = (A + B)(X + Y) / w.
-    keep = w2 > 0
-    if not keep.all():
-        print("# unstable:", (~keep).sum())
-    w, t = np.sqrt(w2[keep]), t[:, keep]
-    plus = l @ t / np.sqrt(w)
-    minus = (a + b) @ plus / w
-    return w, (plus + minus) / 2, (plus - minus) / 2
-
-
-def states(mf, name, suffix, tda, triplet):
-    td = tdscf.TDA(mf) if tda else tdscf.TDHF(mf)
-    if triplet is not None:
-        td.singlet = not triplet
-    w, x, y = amplitudes(td, tda)
-    if METHOD == "uhf":
-        c, (na, nb) = mf.mo_coeff, mf.nelec
-        spins = [(c[0][:, :na], c[0][:, na:]), (c[1][:, :nb], c[1][:, nb:])]
-        factor = 1.0
-    else:
-        no = mol.nelectron // 2
-        spins, factor = [(mf.mo_coeff[:, :no], mf.mo_coeff[:, no:])], np.sqrt(2)
-    with mol.with_common_orig(ORIGIN):
-        r = mol.intor("int1e_r")
-        rxn = mol.intor("int1e_cg_irxp")
-    # <i|nabla|a> = -<nabla i|a>; int1e_cg_irxp is <i|r x nabla|a>.
-    nabla = -mol.intor("int1e_ipovlp")
-    def moment(ints, v):
-        return factor * np.concatenate([np.einsum("mi,kmn,na->kia", o, ints, u).reshape(3, -1) for o, u in spins], 1) @ v
-    d, v, l = moment(r, x + y), moment(nabla, x - y), moment(rxn, x - y)
-    k = slice(0, COUNT + 4)
-    e = w[k]
-    rows = {{"energy": e}}
-    if not triplet:
-        rows["f_length"] = 2 / 3 * e * (d**2).sum(0)[k]
-        rows["f_velocity"] = 2 / 3 / e * (v**2).sum(0)[k]
-        rows["r_length"] = (d * l).sum(0)[k] / 2
-        rows["r_velocity"] = (v * l).sum(0)[k] / 2 / e
-    for what, values in rows.items():
-        values = averaged(e, values)
-        for i in range(COUNT):
-            show(f"{{name}}_{{what}}{{suffix}}_{{i}}", values[i])
-    if e[1] - e[0] > 1e-4 and suffix:
+''' + STATES + '''    if e[1] - e[0] > 1e-4 and suffix:
         # PySCF has no gradients of fitted excited states: five-point differences of their total energy.
         def lowest(x, step):
             c = mol.atom_coords()
@@ -924,6 +933,69 @@ if "polarizability.static" in WANTED or "hyperpolarizability" in WANTED:
             second.append(0.5 * (along(e[i] + e[j])[1] - second[i] - second[j]))
         show_all("hyperpolarizability", np.array(second))
 ''',
+    "exc_solvent": '''import numpy as np
+import pyscf
+from pyscf import gto, scf, tdscf
+from pyscf.solvent import smd, smd_experiment
+
+BASIS = {pyscf_basis}
+AUX = {aux_basis}
+METHOD = {method!r}
+COUNT = {count}
+# n, n (not used), alpha, beta, gamma, epsilon, phi, psi
+SOLVENT, DESCRIPTORS = {solvent!r}, {descriptors!r}
+
+basis = {{symbol: gto.basis.parse(text) for symbol, text in BASIS.items()}}
+aux = {{symbol: gto.basis.parse(text) for symbol, text in AUX.items()}}
+mol = gto.M(atom={atom!r}, unit="Bohr", basis=basis, charge={charge}, spin={spin}, cart={cart}, verbose=0)
+Z, R = mol.atom_charges(), mol.atom_coords()
+ORIGIN = Z @ R / Z.sum()
+
+
+''' + SOLVE + '''def show(name, value):
+    print(name, f"{{float(value):.13g}}", flush=True)
+
+
+''' + STATES + '''
+
+smd.SMD._solvent = property(lambda self: self.solvent)
+smd.get_cds_legacy = lambda self: (smd_experiment.get_cds(self), None)
+
+
+def in_solvent(mf, points):
+    wet = smd.smd_for_scf(mf)
+    wet.conv_tol_grad = 1e-10
+    wet.with_solvent.lebedev_order = {{590: 41, 302: 29}}[points]
+    wet.with_solvent.solvent_descriptors = DESCRIPTORS
+    wet.with_solvent.solvent = "water" if SOLVENT == "water" else "toluene"  # (any other than water)
+    wet.max_cycle = 500
+    wet.kernel(mf.make_rdm1())
+    assert wet.converged or np.abs(wet.get_grad(wet.mo_coeff, wet.mo_occ, wet.get_fock())).max() < 1e-8
+    return wet
+
+
+def all_states(mf, suffix):
+    for tda in (False, True):
+        method = "cis" if tda else "tdhf"
+        if METHOD == "uhf":
+            states(mf, method, suffix, tda, None)
+        else:
+            states(mf, method + "_singlet", suffix, tda, False)
+            states(mf, method + "_triplet", suffix, tda, True)
+
+
+print(f"# PySCF {{pyscf.__version__}}")
+wet = in_solvent(solve(mol, False), 590)
+show("energy_in_solvent", wet.e_tot)
+all_states(wet, "")
+fitted = in_solvent(solve(mol, True), 302)
+all_states(fitted, "_df")
+# With a solvent that follows the excitation in full, at its static dielectric constant.
+kind = type(wet)
+wet.TDHF = lambda *_: kind.TDHF(wet, equilibrium_solvation=True)
+wet.TDA = lambda *_: kind.TDA(wet, equilibrium_solvation=True)
+all_states(wet, "_static")
+''',
 }
 
 PSI4 = {
@@ -1200,7 +1272,7 @@ def write_inputs(module, case_dir):
         text = head + body.format(
             atom=atoms,
             pyscf_basis=pyscf_basis(shells),
-            aux_basis=pyscf_basis(read_basis(AUX_BASIS, symbols)) if module in ("scf", "prop", "exc", "rotation", "nmr") else None,
+            aux_basis=pyscf_basis(read_basis(AUX_BASIS, symbols)) if module in ("scf", "prop", "exc", "exc_solvent", "rotation", "nmr") else None,
             psi4_basis=psi4_basis(shells, not cart),
             cart=cart,
             pure=not cart,

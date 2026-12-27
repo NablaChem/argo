@@ -16,7 +16,7 @@
 
 use faer::{Mat, Scale};
 
-use super::{DEGENERATE, Excited, Spin, State};
+use super::{Excited, SPLIT, Spin, State};
 use crate::hf::ScfResult;
 use crate::hf::linalg::{dot, eigh};
 use crate::integrals::Basis;
@@ -24,8 +24,6 @@ use crate::planner::Model;
 
 /// The least overlap that leaves no doubt.
 const CERTAIN: f64 = std::f64::consts::FRAC_1_SQRT_2;
-/// Grids do not have the symmetry of the molecule and split degenerate states by up to about this (hartree).
-const SPLIT: f64 = 1e-4;
 /// Amplitudes of pairs of functions that differ by less than this share are the same: the first pair counts.
 const SAME: f64 = 1e-2;
 
@@ -102,7 +100,7 @@ impl Followed {
     /// The state among those of `found`, on the solution `r`.
     pub fn choose(&self, basis: &Basis, r: &ScfResult, found: &Excited) -> Result<Chosen, String> {
         let states = &found.states;
-        let same = if found.model == Model::Seminumerical { SPLIT } else { DEGENERATE };
+        let same = if found.model == Model::Seminumerical { found.same.max(SPLIT) } else { found.same };
         // The states of one spin that are neighbours within `same` belong together.
         let mut sets: Vec<Vec<usize>> = Vec::new();
         for (i, s) in states.iter().enumerate() {

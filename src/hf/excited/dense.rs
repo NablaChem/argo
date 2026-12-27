@@ -8,7 +8,8 @@ use faer::linalg::matmul::matmul;
 use faer::{Accum, Mat, MatRef, Side};
 
 use super::moments::Moments;
-use super::{DEGENERATE, Excited, Method, Spin, Wanted, with_degenerate};
+use super::solvent::{self, Around, Costs};
+use super::{Excited, Method, Spin, Wanted, degenerate, with_degenerate};
 use crate::hf::ScfResult;
 use crate::hf::linalg::eigh;
 use crate::hf::{jk_df, mo_ints};
@@ -134,9 +135,15 @@ pub const NO_MINIMUM: &str = "TD-HF is not valid here: the Hartree-Fock solution
 fn states(r: &ScfResult, ints: &Integrals, moments: &Moments, wanted: Wanted) -> Result<Excited, String> {
     let sizes = sizes(r);
     used(&[Paper::Casida1995]);
-    let mut out = Excited { method: wanted.method, states: Vec::new(), unstable: 0, model: r.model };
+    let same = degenerate(r);
+    let mut out = Excited { method: wanted.method, states: Vec::new(), unstable: 0, same, model: r.model };
     for &spin in wanted.spins.each() {
-        let (plus, minus) = matrices(r, ints, spin);
+        // (One spin at most has a part of the solvent in its matrices, which is not needed any more when they are solved.)
+        let around = if spin.coulomb() == 0.0 { None } else { Around::of(r, &wanted) };
+        let (mut plus, minus) = matrices(r, ints, spin);
+        if let Some(around) = around {
+            around.add_to_matrix(r, spin, &mut plus);
+        }
         let (e, xpy, xmy, unstable) = solve(&plus, &minus, wanted.method, spin)?;
         out.unstable += unstable;
         let per_channel = |x: &Mat<f64>, k: usize| {
@@ -151,7 +158,7 @@ fn states(r: &ScfResult, ints: &Integrals, moments: &Moments, wanted: Wanted) ->
                 .collect::<Vec<_>>()
         };
         let state = |k: usize| moments.state(spin, e[k], per_channel(&xpy, k), per_channel(&xmy, k));
-        out.states.extend((0..with_degenerate(&e, wanted.count, DEGENERATE)).map(state));
+        out.states.extend((0..with_degenerate(&e, wanted.count, same)).map(state));
     }
     out.states.sort_by(|a, b| a.energy.total_cmp(&b.energy));
     Ok(out)
@@ -168,7 +175,7 @@ pub(super) fn estimate(fitting: bool, inputs: &[&Shape], ctx: &mut PlanCtx) -> O
         task,
         _,
         Shape::Basis { screened_pair_work: w, .. },
-        Shape::Scf { nbf, nmo, nocc, reference, model, .. },
+        Shape::Scf { nbf, nmo, nocc, reference, model, field, .. },
         eri @ ..,
     ] = inputs
     else {
@@ -202,11 +209,22 @@ pub(super) fn estimate(fitting: bool, inputs: &[&Shape], ctx: &mut PlanCtx) -> O
     let flop = |x: f64| crate::integrals::SECONDS_PER_FLOP * x;
     // (ai|bj) and (ab|ij) next to what makes them, then to A ± B and the matrices of the solution.
     let held = m * m + channels * (nv * no).powi(2);
+    let solution = 7.0;
+    let around = match (task, field) {
+        (Shape::StatesWanted(w), Some(field)) => {
+            solvent::of_matrix(w, field, (*nmo - *nocc, *nocc, channels as usize), ctx.cores())
+        }
+        _ => Costs::default(),
+    };
     let cost = Estimate {
         time_s: 1e-4
+            + around.time_s
             + crate::par::wall_time(ints + flop(flops), ctx.cores(), 0.6)
             + crate::par::wall_time(flop(solve), ctx.cores(), EFFICIENCY_EIGENVECTORS),
-        memory_bytes: 8 * (made + held).max(held + 7.0 * m * m) as u64,
+        // (The solvent's part comes when there is A ± B, before the solution.)
+        memory_bytes: (8 * (made + held).max(held + solution * m * m) as u64)
+            .max(8 * held as u64 + around.first)
+            .max(8 * (held + 2.0 * m * m) as u64 + around.bytes),
         disk_bytes: 0,
     };
     let shape = match task {
@@ -227,6 +245,10 @@ impl Edge for Dense {
         const EXACT: &[Kind] = &[Kind::StatesWanted, Kind::Molecule, Kind::Basis, Kind::Scf];
         const FITTED: &[Kind] = &[Kind::StatesWanted, Kind::Molecule, Kind::Basis, Kind::Scf, Kind::Eri];
         if self.fitting { FITTED } else { EXACT }
+    }
+
+    fn inputs_in_solvent(&self) -> Option<&'static [Kind]> {
+        Some(self.inputs())
     }
 
     fn output(&self) -> Kind {

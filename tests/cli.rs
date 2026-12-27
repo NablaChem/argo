@@ -314,6 +314,11 @@ fn everything_documented_is_written_and_nothing_else() {
     assert!((free("value") - (number("energy", "value") - free("gas_phase_energy"))).abs() < 1e-9, "{summary}");
     assert!((free("value") - (free("electrostatic") + free("cds"))).abs() < 1e-9 && free("value") < 0.0, "{summary}");
     paths("", &summary, &mut fields);
+    // Excited states of both spins.
+    let asked = format!("{dmso}[excited_states]\nmethod = \"tdhf\"\ncount = 2\nspin = \"both\"\n");
+    let (ok, summary, _) = run("solvent-states", &input("hf", "sto-3g", &asked, (0, 1), WATER));
+    assert!(ok && summary["excited_states"]["states"].as_array().unwrap().len() == 4, "{summary}");
+    paths("", &summary, &mut fields);
     // What does not know of solvents yet fails and says so, never giving the result of the gas phase.
     let asked = format!("{dmso}properties.nmr = true\n");
     let (ok, summary, _) = run("solvent-nmr", &input("hf", "sto-3g", &asked, (0, 1), WATER));

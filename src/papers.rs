@@ -63,6 +63,7 @@ papers! {
     LangeHerbert2010 = "10.1063/1.3511297", "cavity whose points come and go smoothly";
     YorkKarplus1999 = "10.1021/jp992097l", "Gaussian charges on a smooth cavity";
     SaadSchultz1986 = "10.1137/0907058", "GMRES";
+    CammiMennucci1999 = "10.1063/1.478861", "linear response to a polarizable solvent";
 
     // Magnetic fields and optical activity.
     London1937 = "10.1051/jphysrad:01937008010039700", "orbitals with the phase of a magnetic field";

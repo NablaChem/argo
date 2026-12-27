@@ -16,7 +16,7 @@ use faer::{Accum, Mat, MatRef};
 
 use super::dense::solve;
 use super::model::{Solved, away};
-use super::{DEGENERATE, Method, Spin, with_degenerate};
+use super::{Method, SPLIT, Spin, with_degenerate};
 use crate::hf::linalg::eigh;
 use crate::papers::{Paper, used};
 use crate::planner::Accuracy;
@@ -35,6 +35,8 @@ pub struct Search {
     pub residual: f64,
     /// Search with the coarse grid, and go to the fine one at this residual: about the difference between them.
     pub coarse: Option<f64>,
+    /// States closer than this (hartree) are degenerate.
+    pub same: f64,
 }
 
 /// States found: energies, X + Y and X − Y as columns, how many have no real energy, and the products made.
@@ -63,8 +65,6 @@ pub fn guards(count: usize) -> usize {
     2 + count / 4
 }
 const GUARD_RESIDUAL: f64 = 3e-2;
-/// By how much grids, which do not have the symmetry of the molecule, may split degenerate states: the fine one.
-const SPLIT: f64 = 1e-4;
 /// Distance of a state from the others for the bound of its error.
 const SEPARATION: f64 = 0.05;
 /// The least part of a solution that comes from the probe for it to be the probe's.
@@ -173,7 +173,7 @@ fn with_gaps(mut made: [Mat<f64>; 2], b: &Mat<f64>, gaps: &[f64]) -> [Mat<f64>; 
 /// are corrected with it, else with the orbital energy differences alone.
 pub fn lowest(gaps: &[f64], search: Search, model: Option<&Solved>, products: &mut Products) -> Result<Found, String> {
     used(&[Paper::Davidson1975, Paper::Olsen1988, Paper::Stratmann1998]);
-    let Search { method, spin, count, residual, coarse } = search;
+    let Search { method, spin, count, residual, coarse, same: apart } = search;
     let (m, tdhf) = (gaps.len(), method == Method::Tdhf);
     let followed = (count + guards(count)).min(m);
     let limit = vectors(method, count);
@@ -240,8 +240,8 @@ pub fn lowest(gaps: &[f64], search: Search, model: Option<&Solved>, products: &m
         // (On the coarse grid by as much as the grids differ.)
         let same = match coarse {
             Some(difference) if on_coarse => difference,
-            Some(_) => SPLIT,
-            None => DEGENERATE,
+            Some(_) => apart.max(SPLIT),
+            None => apart,
         };
         let given = with_degenerate(&e[..roots], count, same);
         let last = e[count.min(roots) - 1] + same;

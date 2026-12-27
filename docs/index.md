@@ -50,7 +50,7 @@ H   0.000000  -0.757200  -0.469200
 | `molecule` | a section | required | The molecule. |
 | `environment` | a section | none | What surrounds the molecule. |
 | `optimize` | a section | none | Moves the atoms first. The properties are then those of the final geometry. |
-| `excited_states` | a section | none | Electronically excited states, at the final geometry. |
+| `excited_states` | a section | none | Electronically excited states, at the final geometry. In a solvent, whose molecules have no time to move: the orbitals are those of the ground state in the solvent, and to the excitation it answers with its electrons alone, by linear response with the square of its refractive index as dielectric constant. (Triplets of closed shells get no such answer.) |
 | `properties` | a table 'name = true' | none | What to compute besides the energy. |
 
 `method`:
