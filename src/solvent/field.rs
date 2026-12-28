@@ -691,7 +691,11 @@ mod tests {
     /// orbitals have the potentials of their densities; and the charges cancel those of the molecule.
     #[test]
     fn all_routes_give_the_same_field() {
-        let ids: Vec<_> = crate::edges().iter().filter(|e| e.output() == Kind::ReactionField).map(|e| e.id()).collect();
+        let ids: Vec<_> = crate::edges(crate::input::Theory::HartreeFock)
+            .iter()
+            .filter(|e| e.output() == Kind::ReactionField)
+            .map(|e| e.id())
+            .collect();
         assert!(ids.len() >= 4);
         for (state, solvent) in [("0 1", "water"), ("1 2", "toluene")] {
             let mut request =

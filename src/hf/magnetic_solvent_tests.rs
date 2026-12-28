@@ -49,7 +49,7 @@ pub(super) fn mapped(atoms: &str, f: impl Fn([f64; 3]) -> [f64; 3]) -> String {
 }
 
 pub(super) fn ids(kind: Kind) -> Vec<&'static str> {
-    crate::edges().iter().filter(|e| e.output() == kind).map(|e| e.id()).collect()
+    crate::edges(crate::input::Theory::HartreeFock).iter().filter(|e| e.output() == kind).map(|e| e.id()).collect()
 }
 
 /// `target` with the edges `force`, from the nodes `known`; `None` if there is no such plan.
@@ -60,7 +60,7 @@ pub(super) fn make(
     known: Vec<(Kind, Value)>,
     target: Kind,
 ) -> Option<Value> {
-    let edges = crate::edges();
+    let edges = crate::edges(crate::input::Theory::HartreeFock);
     let steering = Steering { force: force.iter().map(|s| s.to_string()).collect(), ..Default::default() };
     let planner = Planner::new(&edges, accuracy, 4 << 30, &steering).unwrap();
     let mut given = request.given().unwrap();

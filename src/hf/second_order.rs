@@ -1200,7 +1200,7 @@ pub(super) mod tests {
         let radical = "C 0 0 0\nH 1.08 0 0\nH -0.54 0.935 0\nH -0.54 -0.935 0\n";
         let open = |method: &str| crate::input::request_of(&format!("{method}/cc-pvdz"), "0 2", radical);
         let all = &[Kept::Whole, Kept::Blocks, Kept::Nothing][..];
-        let edges = crate::edges();
+        let edges = crate::edges(crate::input::Theory::HartreeFock);
         for (request, force, expected) in [
             (&closed, &["hf.scf", "hf.jk.df"][..], all),
             (&closed, &["hf.scf.df_refined"], all),

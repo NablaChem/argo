@@ -358,7 +358,7 @@ impl Edge for StateGradient {
                 // The forms, row by row too.
                 let forms = (2.0 * (3.0 + 4.0 * ch) * n * n * 8.0) as u64;
                 let (cores, bytes) = cores_within(ctx, |c| one + forms + work_bytes(*lmax, 1, c));
-                (Model::Exact, cores, wall_time(serial, cores, grad::EFFICIENCY), bytes)
+                (Model::HF_EXACT, cores, wall_time(serial, cores, grad::EFFICIENCY), bytes)
             }
             (Integrals::Fitted, Some(Shape::Basis { nbf: naux, work: aux_work, .. })) => {
                 let na = *naux as f64;
@@ -369,7 +369,7 @@ impl Edge for StateGradient {
                 let arrays = (8.0 * (2.0 * na * blocks + 2.0 * na * na + 7.0 * n * n)) as u64;
                 let (cores, bytes) = cores_within(ctx, |c| arrays + one + (c * 20 * nbf * nbf * 8) as u64);
                 (
-                    Model::Fitted,
+                    Model::HF_FITTED,
                     cores,
                     wall_time(ints + SECONDS_PER_FLOP * flops, cores, grad::EFFICIENCY_FITTED),
                     bytes,
@@ -389,7 +389,7 @@ impl Edge for StateGradient {
                 let batch = snk_derivs::batch_bytes(*nbf, *natm, 1, 1);
                 let (cores, bytes) = cores_within(ctx, |c| fixed + c as u64 * (9 * n2).max(forms as u64 * n2 + batch));
                 let time = wall_time(j, cores, grad::EFFICIENCY_FITTED) + wall_time(k, cores, grad::EFFICIENCY_GRID);
-                (Model::Seminumerical, cores, time, bytes)
+                (Model::HF_SEMINUMERICAL, cores, time, bytes)
             }
             _ => return None,
         };

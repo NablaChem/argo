@@ -82,7 +82,7 @@ fn unknown_basis_is_an_error() {
 fn integrals_match_the_reference_codes() {
     let cases = crate::reference::load("integrals");
     let mut report = crate::reference::Report::new("integrals", &cases);
-    let edges = crate::edges();
+    let edges = crate::edges(crate::input::Theory::HartreeFock);
     let planner = Planner::new(&edges, Accuracy::Chemical, u64::MAX, &Steering::default()).unwrap();
     for case in &cases {
         let request = case.request();

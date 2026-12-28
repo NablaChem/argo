@@ -2,7 +2,7 @@
 
 use std::collections::BTreeSet;
 
-use crate::input::{Reference, Request};
+use crate::input::{Reference, Request, Theory};
 use crate::planner::{Accuracy, Kind, Planner, Steering, Value};
 
 /// How a request is solved. `Route { force: &["hf.jk.df"], ..Route::at(accuracy) }`
@@ -28,7 +28,12 @@ pub struct Solution {
 
 /// The routes to `kinds`, from the planner's list of edges.
 pub fn routes_to(kinds: &[Kind]) -> Vec<&'static str> {
-    crate::edges().iter().filter(|e| kinds.contains(&e.output())).map(|e| e.id()).collect()
+    routes_of(Theory::HartreeFock, kinds)
+}
+
+/// The same with this theory.
+pub fn routes_of(theory: Theory, kinds: &[Kind]) -> Vec<&'static str> {
+    crate::edges(theory).iter().filter(|e| kinds.contains(&e.output())).map(|e| e.id()).collect()
 }
 
 /// What is wrong with a test meant to run each of `routes` (forced, so that no change of the estimates can take
@@ -94,7 +99,7 @@ impl Route<'_> {
         targets: &[Kind],
         known: Vec<(Kind, Value)>,
     ) -> Option<Result<(Vec<&'static str>, Vec<(Kind, Value)>), String>> {
-        let edges = crate::edges();
+        let edges = crate::edges(request.theory());
         let names = |ids: &[&str]| ids.iter().map(|s| s.to_string()).collect();
         let steering = Steering { force: names(self.force), forbid: names(self.forbid) };
         let planner = Planner::new(&edges, self.accuracy, self.memory, &steering).unwrap();

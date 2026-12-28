@@ -312,7 +312,11 @@ mod tests {
     /// when all moves together.
     #[test]
     fn every_route_has_the_same_second_derivatives() {
-        let ids: Vec<_> = crate::edges().iter().filter(|e| e.output() == Kind::ReactionField).map(|e| e.id()).collect();
+        let ids: Vec<_> = crate::edges(crate::input::Theory::HartreeFock)
+            .iter()
+            .filter(|e| e.output() == Kind::ReactionField)
+            .map(|e| e.id())
+            .collect();
         let request = wet("water");
         for (accuracy, allowed) in
             [(Accuracy::Spectroscopic, 1e-8), (Accuracy::Chemical, 1e-6), (Accuracy::Screening, 1e-4)]

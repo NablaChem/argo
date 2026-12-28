@@ -137,7 +137,7 @@ fn states_out_of_equilibrium_have_no_gradient() {
 /// The estimate of every edge counts the solvent, in time and memory.
 #[test]
 fn estimates_of_gradients_of_states_count_the_solvent() {
-    let edges = crate::edges();
+    let edges = crate::edges(crate::input::Theory::HartreeFock);
     let text =
         include_str!("../../../tests/perf/acenes/naphthalene-cc-pvtz-energy/argo.toml").replace("cc-pvtz", "6-31g");
     let excited = Some(Wanted { method: Method::Cis, count: 1, spins: Spins::Singlet, speed: Speed::Static });

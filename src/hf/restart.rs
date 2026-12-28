@@ -23,6 +23,7 @@ use super::linalg::eigh;
 use super::orbitals::weight;
 use crate::input::Molecule;
 use crate::integrals::{Basis, overlap};
+use crate::xc::Functional;
 
 /// Geometries used at most.
 const DEPTH: usize = 8;
@@ -35,20 +36,24 @@ pub struct Guess {
     pub densities: Vec<Mat<f64>>,
     /// Occupied orbitals of the first channel.
     pub nocc: usize,
+    /// The functional of the solution it comes from (none: Hartree-Fock).
+    pub functional: Option<&'static Functional>,
     /// The solution it comes from was found to be a minimum: the stability is not analysed again.
     pub analysed: bool,
 }
 
-struct Known {
+pub(super) struct Known {
     x: Vec<f64>,
     /// Per channel: the occupied orbitals C and Cᵀ S.
     channels: Vec<(Mat<f64>, Mat<f64>)>,
 }
 
-/// Solutions at earlier geometries of one molecule.
+/// Solutions at earlier geometries of one molecule, all of one method.
 #[derive(Default)]
 pub struct Restart {
-    known: VecDeque<Known>,
+    /// Their functional (none: Hartree-Fock).
+    functional: Option<&'static Functional>,
+    pub(super) known: VecDeque<Known>,
 }
 
 fn flat(mol: &Molecule) -> Vec<f64> {
@@ -68,8 +73,12 @@ impl Restart {
         self.known.clear();
     }
 
-    /// Remembers the solution `r` at the geometry of `mol`.
+    /// Remembers the solution `r` at the geometry of `mol`, and forgets those of another method.
     pub fn learn(&mut self, mol: &Molecule, basis: &Basis, r: &ScfResult) {
+        if r.model.functional != self.functional {
+            self.clear();
+            self.functional = r.model.functional;
+        }
         let s = overlap(basis);
         let channels = r.channels().into_iter().map(|(c, n)| {
             let c = c.subcols(0, n).to_owned();
@@ -113,7 +122,7 @@ impl Restart {
             Some(&half * half.transpose() * Scale(weight(channels)))
         });
         let densities = densities.collect::<Option<Vec<_>>>()?;
-        Some(Guess { densities, nocc: origin.channels[0].0.ncols(), analysed })
+        Some(Guess { densities, nocc: origin.channels[0].0.ncols(), functional: self.functional, analysed })
     }
 }
 

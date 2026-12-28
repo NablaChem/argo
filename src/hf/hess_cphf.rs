@@ -167,7 +167,7 @@ impl Edge for HessExactCphf {
         let [
             Shape::Molecule { natm, .. },
             Shape::Basis { nbf, lmax, screened_pair_work: w, screened_pair_functions: spf, .. },
-            Shape::Scf { nmo, nocc, model: Model::Exact, reference, field, .. },
+            Shape::Scf { nmo, nocc, model: Model::HF_EXACT, reference, field, .. },
             eri @ Shape::Eri(e),
         ] = inputs
         else {
@@ -220,7 +220,7 @@ impl Edge for HessExactCphf {
             memory_bytes,
             disk_bytes: 0,
         };
-        Some((cost, Shape::Hessian { natm: *natm, model: Model::Exact }))
+        Some((cost, Shape::Hessian { natm: *natm, model: Model::HF_EXACT }))
     }
 
     fn run(&self, inputs: &[&Value], ctx: &mut RunCtx) -> Result<Value, String> {
@@ -305,7 +305,7 @@ impl Edge for HessExactCphf {
             channels * batch
         ));
         let dipole = dipole_derivs::total(mol, basis, &d, &dipole);
-        Ok(Value::Hessian { energy: r.energy, hessian: hess, dipole, model: Model::Exact })
+        Ok(Value::Hessian { energy: r.energy, hessian: hess, dipole, model: Model::HF_EXACT })
     }
 }
 
@@ -470,7 +470,7 @@ impl Edge for HessDfCphf {
             Shape::Molecule { natm, .. },
             Shape::Basis { nbf, screened_pair_work: w, .. },
             Shape::Basis { nbf: naux, work: aux_work, .. },
-            Shape::Scf { nmo, nocc, model: Model::Fitted, reference, field, .. },
+            Shape::Scf { nmo, nocc, model: Model::HF_FITTED, reference, field, .. },
             eri @ Shape::Eri(e),
         ] = inputs
         else {
@@ -528,7 +528,7 @@ impl Edge for HessDfCphf {
             memory_bytes: hess_solvent::total(l.memory_bytes, eri.bytes(), &around, field, ctx.memory_bytes())?,
             disk_bytes: l.disk_bytes,
         };
-        Some((cost, Shape::Hessian { natm: *natm, model: Model::Fitted }))
+        Some((cost, Shape::Hessian { natm: *natm, model: Model::HF_FITTED }))
     }
 
     fn run(&self, inputs: &[&Value], ctx: &mut RunCtx) -> Result<Value, String> {
@@ -655,6 +655,6 @@ impl Edge for HessDfCphf {
             t0.elapsed().as_secs_f64()
         ));
         let dipole = dipole_derivs::total(mol, basis, &d, &dipole);
-        Ok(Value::Hessian { energy: r.energy, hessian: hess, dipole, model: Model::Fitted })
+        Ok(Value::Hessian { energy: r.energy, hessian: hess, dipole, model: Model::HF_FITTED })
     }
 }

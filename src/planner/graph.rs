@@ -4,7 +4,7 @@
 //! the algorithm and from the algorithm to its output. A composite algorithm's inner sub-problem
 //! (e.g. J/K once per SCF iteration) is a dashed arrow from the inner kind to the composite.
 //!
-//! - [`network`]: everything argo supports, from the edge declarations alone.
+//! - [`network`]: everything argo supports, a network for each theory, from the edge declarations alone.
 //! - [`estimated`]: for one request, every algorithm the planner estimated (with its cost, or why
 //!   it was rejected) and the chosen plan in bold.
 
@@ -38,31 +38,40 @@ fn either(e: &Box<dyn Edge>) -> Vec<Kind> {
     inputs
 }
 
-/// Every edge and kind argo supports. Kinds no edge produces are inputs (built from the input
-/// file) and drawn darker.
-pub fn network(edges: &[Box<dyn Edge>]) -> String {
+/// Every edge and kind of these networks (title and edges), each in a box of its own: no plan has edges of two. Kinds
+/// no edge produces are inputs (built from the input file) and drawn darker.
+pub fn network(networks: &[(&str, Vec<Box<dyn Edge>>)]) -> String {
     let mut out = String::new();
     header(&mut out, "argo: all supported algorithms (boxes) and kinds of information (ellipses)");
-    let mut kinds = BTreeSet::new();
-    let produced: BTreeSet<String> = edges.iter().map(|e| kind(e.output())).collect();
-    for e in edges {
-        kinds.insert(kind(e.output()));
-        kinds.extend(either(e).iter().map(|k| kind(*k)));
-        kinds.extend(e.inner().iter().map(|k| kind(*k)));
-    }
-    for k in &kinds {
-        let style = if produced.contains(k) { KIND_STYLE } else { INPUT_STYLE };
-        writeln!(out, r#"  "{k}" [{style}];"#).unwrap();
-    }
-    for e in edges {
-        writeln!(out, r#"  "{}" [{EDGE_STYLE}];"#, e.id()).unwrap();
-        for k in either(e) {
-            writeln!(out, r#"  "{}" -> "{}";"#, kind(k), e.id()).unwrap();
+    for (i, (title, edges)) in networks.iter().enumerate() {
+        // (Names within the first network are plain.)
+        let prefix = if i == 0 { String::new() } else { format!("{title}/") };
+        writeln!(out, "  subgraph \"cluster_{title}\" {{").unwrap();
+        writeln!(out, r##"    label="{title}"; color="#888888";"##).unwrap();
+        let mut kinds = BTreeSet::new();
+        let produced: BTreeSet<String> = edges.iter().map(|e| kind(e.output())).collect();
+        for e in edges {
+            kinds.insert(kind(e.output()));
+            kinds.extend(either(e).iter().map(|k| kind(*k)));
+            kinds.extend(e.inner().iter().map(|k| kind(*k)));
         }
-        writeln!(out, r#"  "{}" -> "{}";"#, e.id(), kind(e.output())).unwrap();
-        for k in e.inner() {
-            writeln!(out, r#"  "{}" -> "{}" [style=dashed, label="inner"];"#, kind(*k), e.id()).unwrap();
+        for k in &kinds {
+            let style = if produced.contains(k) { KIND_STYLE } else { INPUT_STYLE };
+            writeln!(out, r#"    "{prefix}{k}" [label="{k}", {style}];"#).unwrap();
         }
+        for e in edges {
+            let id = e.id();
+            writeln!(out, r#"    "{prefix}{id}" [label="{id}", {EDGE_STYLE}];"#).unwrap();
+            for k in either(e) {
+                writeln!(out, r#"    "{prefix}{}" -> "{prefix}{id}";"#, kind(k)).unwrap();
+            }
+            writeln!(out, r#"    "{prefix}{id}" -> "{prefix}{}";"#, kind(e.output())).unwrap();
+            for k in e.inner() {
+                let k = kind(*k);
+                writeln!(out, r#"    "{prefix}{k}" -> "{prefix}{id}" [style=dashed, label="inner"];"#).unwrap();
+            }
+        }
+        out.push_str("  }\n");
     }
     out.push_str("}\n");
     out

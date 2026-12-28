@@ -402,7 +402,7 @@ mod tests {
     #[test]
     #[cfg_attr(not(feature = "slow-tests"), ignore = "slow")]
     fn every_route_gives_the_shieldings() {
-        let edges = crate::edges();
+        let edges = crate::edges(crate::input::Theory::HartreeFock);
         let of_kind = |kind: Kind| edges.iter().filter(move |e| e.output() == kind).map(|e| e.id());
         let mut failures = Vec::new();
         let mut applied = std::collections::BTreeSet::new();
@@ -420,9 +420,9 @@ mod tests {
                             applied.extend(force);
                             // ppm (the error of the fit, and that of the grids).
                             let tolerance = match (model, accuracy) {
-                                (Model::Exact, Accuracy::Spectroscopic) => 1e-3,
-                                (Model::Exact, Accuracy::Chemical) => 1e-2,
-                                (Model::Exact, _) => 1e-1,
+                                (Model::HF_EXACT, Accuracy::Spectroscopic) => 1e-3,
+                                (Model::HF_EXACT, Accuracy::Chemical) => 1e-2,
+                                (Model::HF_EXACT, _) => 1e-1,
                                 (_, Accuracy::Chemical) => 2e-1,
                                 _ => 1.0,
                             };
@@ -593,7 +593,7 @@ mod tests {
         use crate::planner::{Planner, Steering};
         let var = |name: &str, default: &str| std::env::var(name).unwrap_or(default.into());
         let cores = var("ARGO_CORES", "8").parse().unwrap();
-        let edges = crate::edges();
+        let edges = crate::edges(crate::input::Theory::HartreeFock);
         for n in var("ARGO_CHAINS", "2,4,8").split(',').map(|n| n.parse::<usize>().unwrap()) {
             let mut atoms = String::from("H 0 -0.51 -1.03\n");
             for i in 0..n {

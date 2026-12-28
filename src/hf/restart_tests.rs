@@ -19,7 +19,10 @@ fn water(method: &str, state: &str, t: f64) -> Request {
 #[cfg_attr(not(feature = "slow-tests"), ignore = "slow")]
 fn restarted_scfs_give_the_same_energy_in_fewer_iterations_on_every_route() {
     let mut failures = Vec::new();
-    for edge in crate::edges().iter().filter(|e| [Kind::Scf, Kind::Jk, Kind::Eri].contains(&e.output())) {
+    for edge in crate::edges(crate::input::Theory::HartreeFock)
+        .iter()
+        .filter(|e| [Kind::Scf, Kind::Jk, Kind::Eri].contains(&e.output()))
+    {
         let force = [edge.id()];
         let mut applies = false;
         for (method, state) in [("rhf", "0 1"), ("uhf", "1 2"), ("rohf", "1 2")] {
@@ -69,4 +72,27 @@ fn restarted_scfs_give_the_same_energy_in_fewer_iterations_on_every_route() {
         }
     }
     assert!(failures.is_empty(), "{} failures:\n{}", failures.len(), failures.join("\n"));
+}
+
+/// Solutions of another functional are no neighbours: they are forgotten, and what comes from one of them has its
+/// stability analysed.
+#[test]
+fn methods_are_not_mixed() {
+    use super::scf::{Analysis, First};
+    let r = water("rhf", "0 1", 0.0);
+    let basis = Basis::new(&r.molecule, &r.basis).unwrap();
+    let (mut solution, _) = Route::at(Accuracy::Chemical).scf(&r);
+    let pbe: &'static crate::xc::Functional =
+        Box::leak(Box::new(crate::xc::Functional::new(&crate::xc::Mix::Shorthand("pbe".into())).unwrap()));
+    let mut restart = Restart::default();
+    let known = |restart: &Restart| restart.guess(&r.molecule, &basis, true).unwrap();
+    restart.learn(&r.molecule, &basis, &solution);
+    restart.learn(&r.molecule, &basis, &solution);
+    assert_eq!((restart.known.len(), known(&restart).functional), (2, None));
+    solution.model.functional = Some(pbe);
+    restart.learn(&r.molecule, &basis, &solution);
+    let guess = known(&restart);
+    assert_eq!((restart.known.len(), guess.functional), (1, Some(pbe)));
+    assert!(matches!(First::Restart(&guess).analysis(Some(pbe)), Analysis::Skip));
+    assert!(matches!(First::Restart(&guess).analysis(None), Analysis::Run));
 }

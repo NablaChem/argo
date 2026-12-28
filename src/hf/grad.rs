@@ -109,7 +109,7 @@ impl Edge for GradExact {
                 + solvent_time(field.as_ref(), cores),
             memory_bytes,
         };
-        Some((cost, Shape::Gradient { natm: *natm, model: Model::Exact }))
+        Some((cost, Shape::Gradient { natm: *natm, model: Model::HF_EXACT }))
     }
 
     fn run(&self, inputs: &[&Value], ctx: &mut RunCtx) -> Result<Value, String> {
@@ -123,7 +123,7 @@ impl Edge for GradExact {
         let mut two = eri_gradient(basis, &d, spins, natm, DERIV_SCREEN * ctx.accuracy().integral_threshold());
         crate::par::add_into(&mut two, &solvent);
         let gradient = with_one_electron(mol, &d, &w, &s1, &h1, &two);
-        Ok(Value::Gradient { energy: r.energy, gradient, model: Model::Exact })
+        Ok(Value::Gradient { energy: r.energy, gradient, model: Model::HF_EXACT })
     }
 }
 
@@ -176,7 +176,7 @@ impl Edge for HessExact {
             time_s: SECONDS_SETUP[1] + crate::par::wall_time(serial, ctx.cores(), EFFICIENCY) + solvent,
             memory_bytes: memory,
         };
-        Some((cost, Shape::Hessian { natm: *natm, model: Model::Exact }))
+        Some((cost, Shape::Hessian { natm: *natm, model: Model::HF_EXACT }))
     }
 
     fn run(&self, inputs: &[&Value], ctx: &mut RunCtx) -> Result<Value, String> {
@@ -219,7 +219,7 @@ impl Edge for HessExact {
         hess += response.hessian;
         let dipole = dipole_derivs::total(mol, basis, &d, &response.dipole);
         ctx.progress(&format!("  response {:.2} s", t.elapsed().as_secs_f64()));
-        Ok(Value::Hessian { energy: r.energy, hessian: hess, dipole, model: Model::Exact })
+        Ok(Value::Hessian { energy: r.energy, hessian: hess, dipole, model: Model::HF_EXACT })
     }
 }
 
@@ -311,7 +311,7 @@ impl Edge for GradDf {
 
     fn estimate(&self, inputs: &[&Shape], ctx: &mut PlanCtx) -> Option<(Estimate, Shape)> {
         let (cost, natm) = fitted_cost(inputs, false, ctx)?;
-        Some((cost, Shape::Gradient { natm, model: Model::Fitted }))
+        Some((cost, Shape::Gradient { natm, model: Model::HF_FITTED }))
     }
 
     fn run(&self, inputs: &[&Value], ctx: &mut RunCtx) -> Result<Value, String> {
@@ -329,7 +329,7 @@ impl Edge for GradDf {
         let mut two = fit.gradient(&fs, &cmats, &d, natm, DERIV_SCREEN * threshold);
         crate::par::add_into(&mut two, &solvent);
         let gradient = with_one_electron(mol, &d, &w, &s1, &h1, &two);
-        Ok(Value::Gradient { energy: r.energy, gradient, model: Model::Fitted })
+        Ok(Value::Gradient { energy: r.energy, gradient, model: Model::HF_FITTED })
     }
 }
 
@@ -355,7 +355,7 @@ impl Edge for HessDf {
 
     fn estimate(&self, inputs: &[&Shape], ctx: &mut PlanCtx) -> Option<(Estimate, Shape)> {
         let (cost, natm) = fitted_cost(inputs, true, ctx)?;
-        Some((cost, Shape::Hessian { natm, model: Model::Fitted }))
+        Some((cost, Shape::Hessian { natm, model: Model::HF_FITTED }))
     }
 
     fn run(&self, inputs: &[&Value], ctx: &mut RunCtx) -> Result<Value, String> {
@@ -397,7 +397,7 @@ impl Edge for HessDf {
         hess += response.hessian;
         let dipole = dipole_derivs::total(mol, basis, &d, &response.dipole);
         ctx.progress(&format!("  response {:.2} s", t.elapsed().as_secs_f64()));
-        Ok(Value::Hessian { energy: r.energy, hessian: hess, dipole, model: Model::Fitted })
+        Ok(Value::Hessian { energy: r.energy, hessian: hess, dipole, model: Model::HF_FITTED })
     }
 }
 
@@ -440,7 +440,7 @@ impl Edge for GradSnk {
         let [
             Shape::Molecule { natm, .. },
             Shape::Basis { nbf, screened_pair_work: w, .. },
-            Shape::Scf { model: Model::Seminumerical, reference, field, .. },
+            Shape::Scf { model: Model::HF_SEMINUMERICAL, reference, field, .. },
             Shape::Eri(e),
         ] = inputs
         else {
@@ -473,7 +473,7 @@ impl Edge for GradSnk {
                 + solvent_time(field.as_ref(), cores),
             memory_bytes,
         };
-        Some((cost, Shape::Gradient { natm: *natm, model: Model::Seminumerical }))
+        Some((cost, Shape::Gradient { natm: *natm, model: Model::HF_SEMINUMERICAL }))
     }
 
     fn run(&self, inputs: &[&Value], ctx: &mut RunCtx) -> Result<Value, String> {
@@ -499,7 +499,7 @@ impl Edge for GradSnk {
         crate::par::add_into(&mut two, &solvent);
         ctx.progress(&format!("  exchange derivatives {:.2} s", start.elapsed().as_secs_f64()));
         let gradient = with_one_electron(mol, &d, &(w + k.energy_weighted), &s1, &h1, &two);
-        Ok(Value::Gradient { energy: r.energy, gradient, model: Model::Seminumerical })
+        Ok(Value::Gradient { energy: r.energy, gradient, model: Model::HF_SEMINUMERICAL })
     }
 }
 

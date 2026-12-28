@@ -23,7 +23,11 @@ fn hessian(request: &Request, accuracy: Accuracy, force: &[&str]) -> Option<(Mat
 
 /// Every edge that makes a Hessian of the ground state.
 fn hessian_routes() -> Vec<&'static str> {
-    let ids: Vec<_> = crate::edges().iter().filter(|e| e.output() == Kind::Hessian).map(|e| e.id()).collect();
+    let ids: Vec<_> = crate::edges(crate::input::Theory::HartreeFock)
+        .iter()
+        .filter(|e| e.output() == Kind::Hessian)
+        .map(|e| e.id())
+        .collect();
     assert!(ids.len() >= 9);
     ids
 }
@@ -56,13 +60,14 @@ fn hessians_are_slopes(cases: &[(&str, &str, &str)], coordinates: &[usize], want
                 let Some((h, _, model)) = hessian(&request, accuracy, &[id]) else { continue };
                 used += 1;
                 let gradient = match model {
-                    Model::Exact => "hf.grad.exact",
-                    Model::Fitted => "hf.grad.df",
-                    Model::Seminumerical => "hf.grad.snk",
+                    Model::HF_EXACT => "hf.grad.exact",
+                    Model::HF_FITTED => "hf.grad.df",
+                    Model::HF_SEMINUMERICAL => "hf.grad.snk",
+                    _ => unreachable!("Hartree-Fock"),
                 };
                 if !known.iter().any(|(of, _)| *of == (model, accuracy)) {
                     // (Small steps: the third derivatives of the switching function have jumps.)
-                    let step = if model == Model::Seminumerical { 3e-3 } else { 1e-3 };
+                    let step = if model == Model::HF_SEMINUMERICAL { 3e-3 } else { 1e-3 };
                     let slope = |&x: &usize| {
                         let at = |h: f64| {
                             let mut r = request.clone();
@@ -85,7 +90,7 @@ fn hessians_are_slopes(cases: &[(&str, &str, &str)], coordinates: &[usize], want
                 );
                 println!("RESULT {line}");
                 // (On a grid as without a solvent: 4e-5, and sums of 2e-5.)
-                let allowed = if model == Model::Seminumerical { [5e-5, 5e-5] } else { [1e-5, 1e-6] };
+                let allowed = if model == Model::HF_SEMINUMERICAL { [5e-5, 5e-5] } else { [1e-5, 1e-6] };
                 if worst > allowed[0] || skew > 1e-7 || together(&h) > allowed[1] {
                     wrong.push(line);
                 }
@@ -115,7 +120,11 @@ fn hessians_are_slopes_in_a_solvent_on_every_route() {
 #[test]
 #[cfg_attr(not(feature = "slow-tests"), ignore = "slow")]
 fn hessians_agree_for_every_reaction_field() {
-    let fields: Vec<_> = crate::edges().iter().filter(|e| e.output() == Kind::ReactionField).map(|e| e.id()).collect();
+    let fields: Vec<_> = crate::edges(crate::input::Theory::HartreeFock)
+        .iter()
+        .filter(|e| e.output() == Kind::ReactionField)
+        .map(|e| e.id())
+        .collect();
     let mut used = std::collections::BTreeSet::new();
     for (method, state, solvent) in [CASES[0], CASES[2]] {
         let request = wet(method, state, WATER, solvent);
@@ -177,7 +186,7 @@ fn estimates_of_hessians_count_the_solvent() {
     let text = include_str!("../../tests/perf/acenes/naphthalene-cc-pvtz-energy/argo.toml").replace("cc-pvtz", "6-31g");
     let gas = Request { solvent: None, ..crate::input::parse(&text).unwrap() };
     let water = Request { solvent: crate::solvent::named("water"), ..gas.clone() };
-    let edges = crate::edges();
+    let edges = crate::edges(crate::input::Theory::HartreeFock);
     for id in hessian_routes() {
         let step = |request: &Request, memory: u64| {
             let steering = Steering { force: vec![id.into()], ..Default::default() };

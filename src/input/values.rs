@@ -5,6 +5,7 @@ use super::syntax::{Conditions, PROPERTIES, Potential, Property, Rotation, Shiel
 use super::toml::{At, Node, Value};
 use super::{ANGSTROM_PER_BOHR, atomic_number, isotopes};
 use crate::planner::Kind;
+use crate::xc::Mix;
 
 /// What a section can know that is read first: nothing.
 #[derive(Clone, Debug)]
@@ -253,6 +254,44 @@ value!(Basis, "the name of a basis set or a file ending in .nw", |node, r| {
     let name = format!("{name}{cartesian}");
     Some(check_name(&name).map(|_| Basis(name)))
 });
+
+/// An exchange-correlation functional, as given and what it means.
+#[derive(Clone, Debug)]
+pub struct Functional {
+    pub given: Mix,
+    pub is: &'static crate::xc::Functional,
+}
+
+/// By a shorthand, or a table of libxc's names with weights.
+impl<C> Field<C> for Functional {
+    fn read(node: &Node, key: &str, _: &C, r: &mut Reading) -> Option<Self> {
+        let given = match &node.value {
+            Value::Text(text, _) => Mix::Shorthand(text.trim().to_string()),
+            Value::Table(t) => {
+                let mut weights = Vec::new();
+                for e in &t.entries {
+                    let weight = match finite(&e.node) {
+                        Some(Ok(weight)) => weight,
+                        Some(Err(message)) => return r.fail(&e.node, &join(key, &e.key), message),
+                        None => return r.wrong_type(&e.node, &join(key, &e.key), "a number, its weight"),
+                    };
+                    weights.push((e.key.clone(), weight));
+                }
+                Mix::Weights(weights)
+            }
+            _ => return r.wrong_type(node, key, &<Self as Field<C>>::expects()),
+        };
+        match crate::xc::Functional::new(&given) {
+            // (One for each input, kept to the end: every energy names the one it is of.)
+            Ok(is) => Some(Functional { given, is: Box::leak(Box::new(is)) }),
+            Err(message) => r.fail(node, key, message),
+        }
+    }
+
+    fn expects() -> String {
+        "the name of a functional such as \"pbe\" or a table of libxc's names with weights".into()
+    }
+}
 
 /// A solvent.
 #[derive(Clone, Copy, Debug)]

@@ -21,11 +21,11 @@ fn seminumerical_scale(kind: Kind) -> f64 {
 fn compare(case: &Case, report: &mut Report, used: &mut BTreeSet<&'static str>) {
     let request = case.request();
     let targets = request.targets();
-    let edges = crate::edges();
+    let edges = crate::edges(crate::input::Theory::HartreeFock);
     for (model, accuracy, force, suffix) in [
-        (Model::Exact, Accuracy::Spectroscopic, &[][..], ""),
-        (Model::Fitted, Accuracy::Chemical, &["hf.jk.df"][..], "_df"),
-        (Model::Seminumerical, Accuracy::Chemical, &["hf.jk.snk"][..], ""),
+        (Model::HF_EXACT, Accuracy::Spectroscopic, &[][..], ""),
+        (Model::HF_FITTED, Accuracy::Chemical, &["hf.jk.df"][..], "_df"),
+        (Model::HF_SEMINUMERICAL, Accuracy::Chemical, &["hf.jk.snk"][..], ""),
     ] {
         // The SCF, planned with the derivatives: a seminumerical one needs the grid of its derivatives.
         let route = Route { force, ..Route::at(accuracy) };
@@ -36,14 +36,14 @@ fn compare(case: &Case, report: &mut Report, used: &mut BTreeSet<&'static str>) 
         let scf = values.iter().position(|(k, _)| *k == Kind::Scf).expect("an SCF solution");
         let Value::Scf(scf) = values.remove(scf).1 else { unreachable!() };
         assert_eq!(scf.model, model, "{}", case.name);
-        if model != Model::Seminumerical {
+        if model != Model::HF_SEMINUMERICAL {
             compare_scf(case, report, &scf, suffix);
         }
         let mut compare_derivative = |id: &'static str, kind: Kind, value: Value| {
             assert_eq!(value.model(), Some(model), "{}: {id}", case.name);
             used.insert(id);
             report.by(Some(id));
-            let scale = if model == Model::Seminumerical { seminumerical_scale(kind) } else { 1.0 };
+            let scale = if model == Model::HF_SEMINUMERICAL { seminumerical_scale(kind) } else { 1.0 };
             compare_derivatives(case, report, value, suffix, scale);
             report.by(None);
         };

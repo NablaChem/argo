@@ -10,6 +10,7 @@
 //! - `integrals` — edges that produce overlap, core Hamiltonian and two-electron integrals
 //! - `grid`      — molecular integration grids
 //! - `hf`        — Hartree-Fock edges
+//! - `ks`        — Kohn-Sham edges, in place of those of `hf`
 //! - `prop`      — edges from a solution and its derivatives to properties
 //! - `machine`   — resources of the machine we run on
 //! - `papers`    — the papers behind the algorithms and basis sets, and which of them a run used
@@ -26,6 +27,7 @@ pub mod grid;
 pub mod hf;
 pub mod input;
 pub mod integrals;
+pub mod ks;
 pub mod machine;
 pub mod manual;
 pub mod opt;
@@ -40,12 +42,17 @@ pub mod scratch;
 pub mod solvent;
 pub mod xc;
 
+use input::Theory;
 use planner::Edge;
 
-/// Every edge known to the program. The planner decides which are used.
-pub fn edges() -> Vec<Box<dyn Edge>> {
+/// Every edge that calculations with this theory can use, the planner decides which: those that do not depend on it, and
+/// its own.
+pub fn edges(theory: Theory) -> Vec<Box<dyn Edge>> {
     let mut all = integrals::edges();
-    all.extend(hf::edges());
+    all.extend(match theory {
+        Theory::HartreeFock => hf::edges(),
+        Theory::KohnSham => ks::edges(),
+    });
     all.extend(solvent::edges());
     all.extend(prop::edges());
     all

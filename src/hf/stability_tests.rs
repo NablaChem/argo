@@ -52,7 +52,9 @@ fn request(case: (&str, &str, &str, f64), axis: [f64; 3]) -> crate::input::Reque
 #[cfg_attr(not(feature = "slow-tests"), ignore = "slow")]
 fn zero_modes_are_found_on_every_route() {
     let mut failures = Vec::new();
-    for edge in crate::edges().iter().filter(|e| [Kind::Jk, Kind::Scf].contains(&e.output())) {
+    for edge in
+        crate::edges(crate::input::Theory::HartreeFock).iter().filter(|e| [Kind::Jk, Kind::Scf].contains(&e.output()))
+    {
         let mut applies = false;
         for case in CASES {
             for accuracy in [Accuracy::Spectroscopic, Accuracy::Chemical] {
@@ -94,7 +96,9 @@ fn solutions_do_not_depend_on_the_orientation_on_any_route() {
     let lowest = -108.41929;
     let mut failures = Vec::new();
     let mut used = BTreeSet::new();
-    for edge in crate::edges().iter().filter(|e| [Kind::Jk, Kind::Scf].contains(&e.output())) {
+    for edge in
+        crate::edges(crate::input::Theory::HartreeFock).iter().filter(|e| [Kind::Jk, Kind::Scf].contains(&e.output()))
+    {
         for accuracy in [Accuracy::Spectroscopic, Accuracy::Chemical] {
             for axis in axes {
                 // (Some routes are for closed shells only.)
@@ -138,7 +142,9 @@ fn second_order_steps_converge_along_zero_modes_on_every_route() {
     let minima = -108.4025;
     let mut failures = Vec::new();
     let mut used = BTreeSet::new();
-    for edge in crate::edges().iter().filter(|e| [Kind::Jk, Kind::Scf].contains(&e.output())) {
+    for edge in
+        crate::edges(crate::input::Theory::HartreeFock).iter().filter(|e| [Kind::Jk, Kind::Scf].contains(&e.output()))
+    {
         for accuracy in [Accuracy::Spectroscopic, Accuracy::Chemical] {
             for axis in [[0.0, 0.0, 1.0], [0.6, 0.0, 0.8]] {
                 for stall in [3, 6, 10] {
@@ -178,7 +184,9 @@ fn minima_behind_a_low_barrier_are_left_on_every_route() {
     let enuc = request.molecule.nuclear_repulsion();
     let mut failures = Vec::new();
     let mut used = BTreeSet::new();
-    for edge in crate::edges().iter().filter(|e| [Kind::Jk, Kind::Scf].contains(&e.output())) {
+    for edge in
+        crate::edges(crate::input::Theory::HartreeFock).iter().filter(|e| [Kind::Jk, Kind::Scf].contains(&e.output()))
+    {
         for accuracy in [Accuracy::Spectroscopic, Accuracy::Chemical] {
             let route = Route { force: &[edge.id()], memory: 4 << 30, fitting: true, ..Route::at(accuracy) };
             let (out, _) = super::second_order::tests::with_stall(enuc, 3, || route.solve(&request, Kind::Scf));
@@ -211,7 +219,9 @@ fn flat_valleys_take_few_second_order_steps_on_every_route() {
     let enuc = request.molecule.nuclear_repulsion();
     let mut failures = Vec::new();
     let mut used = BTreeSet::new();
-    for edge in crate::edges().iter().filter(|e| [Kind::Jk, Kind::Scf].contains(&e.output())) {
+    for edge in
+        crate::edges(crate::input::Theory::HartreeFock).iter().filter(|e| [Kind::Jk, Kind::Scf].contains(&e.output()))
+    {
         for accuracy in [Accuracy::Spectroscopic, Accuracy::Chemical] {
             let route = Route { force: &[edge.id()], memory: 4 << 30, fitting: true, ..Route::at(accuracy) };
             let t = std::time::Instant::now();
@@ -251,7 +261,9 @@ fn diis_converges_with_nearly_dependent_functions_on_every_route() {
     let enuc = request.molecule.nuclear_repulsion();
     let mut failures = Vec::new();
     let mut used = BTreeSet::new();
-    for edge in crate::edges().iter().filter(|e| [Kind::Jk, Kind::Scf].contains(&e.output())) {
+    for edge in
+        crate::edges(crate::input::Theory::HartreeFock).iter().filter(|e| [Kind::Jk, Kind::Scf].contains(&e.output()))
+    {
         // Where the errors are largest. (The slowest routes take minutes at each level.)
         for accuracy in [Accuracy::Screening] {
             let route = Route { force: &[edge.id()], memory: 16 << 30, fitting: true, ..Route::at(accuracy) };
@@ -285,7 +297,7 @@ fn diis_converges_with_nearly_dependent_functions_on_every_route() {
 fn hessians_with_a_zero_mode_agree_on_every_route() {
     let mut found: Vec<(String, faer::Mat<f64>)> = Vec::new();
     let mut failures = Vec::new();
-    for edge in crate::edges().iter().filter(|e| e.output() == Kind::Hessian) {
+    for edge in crate::edges(crate::input::Theory::HartreeFock).iter().filter(|e| e.output() == Kind::Hessian) {
         for accuracy in [Accuracy::Spectroscopic, Accuracy::Chemical] {
             match run(CASES[0], accuracy, &[edge.id()], Kind::Hessian) {
                 None => {}
@@ -318,7 +330,7 @@ fn estimates_count_the_analysis_of_closed_shells_on_every_route() {
     let text =
         include_str!("../../tests/perf/acenes/naphthalene-cc-pvtz-energy/argo.toml").replace("cc-pvtz", "cc-pvdz");
     let request = crate::input::parse(&text).unwrap();
-    let edges = crate::edges();
+    let edges = crate::edges(crate::input::Theory::HartreeFock);
     let mut given = request.given().unwrap();
     if !given.iter().any(|(k, _)| *k == Kind::AuxBasis) {
         let aux = crate::integrals::Basis::new(&request.molecule, crate::integrals::JKFIT).unwrap();

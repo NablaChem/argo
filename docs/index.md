@@ -44,7 +44,8 @@ H   0.000000  -0.757200  -0.469200
 
 | Field | Value | Default | Meaning |
 |---|---|---|---|
-| `method` | `"hf"` or `"rhf"` or `"uhf"` or `"rohf"` | required | The model of the electrons. |
+| `method` | `"hf"` or `"rhf"` or `"uhf"` or `"rohf"` or `"ks"` or `"dft"` or `"rks"` or `"uks"` or `"roks"` | required | The model of the electrons. |
+| `functional` | the name of a functional such as `"pbe"` or a table of libxc's names with weights | none | The exchange-correlation functional: for the Kohn-Sham methods, which need one, and for no other. A shorthand, which means what it does in PySCF: `"svwn"` (exchange of the uniform electron gas, with the correlation VWN5), `"pbe"` or `"pbe0"`. Or a table of functionals by their names in libxc, each with its weight: `{ gga_x_pbe = 0.75, gga_c_pbe = 1.0, hf = 0.25 }`, where `hf` is exact exchange. |
 | `basis` | the name of a basis set or a file ending in .nw | required | The basis set. Append `:cart` for Cartesian functions. Files are found from the input. |
 | `accuracy` | `"screening"` or `"chemical"` or `"spectroscopic"` | `"chemical"` | How accurate the results have to be. Every threshold follows from it. |
 | `molecule` | a section | required | The molecule. |
@@ -59,6 +60,11 @@ H   0.000000  -0.757200  -0.469200
 - `"rhf"`: restricted Hartree-Fock, open-shell (ROHF) where the multiplicity asks for it
 - `"uhf"`: unrestricted Hartree-Fock, also for closed shells
 - `"rohf"`: the same as `rhf`
+- `"ks"`: Kohn-Sham, with the `functional` given: restricted for closed shells, unrestricted for open ones
+- `"dft"`: the same as `ks`
+- `"rks"`: restricted Kohn-Sham, open-shell (ROKS) where the multiplicity asks for it
+- `"uks"`: unrestricted Kohn-Sham, also for closed shells
+- `"roks"`: the same as `rks`
 
 `accuracy`:
 
@@ -284,6 +290,10 @@ unzip -p water.npz events.jsonl | jq .message
 | `version` |  | version of argo |
 | `wall_s` | s | time taken so far |
 | `input.method` |  | as asked for |
+| `input.functional` |  | as asked for: a shorthand, or a table of weights; with Kohn-Sham methods |
+| `input.functional_components.*` |  | what it means: the weight of each functional by its name in libxc |
+| `input.exact_exchange` |  | share of exact exchange in it |
+| `input.libxc` |  | release of libxc whose definitions these are |
 | `input.basis` |  | as asked for |
 | `input.accuracy` |  | as asked for, or the default |
 | `input.solvent` |  | its name; missing without one |
@@ -303,7 +313,7 @@ unzip -p water.npz events.jsonl | jq .message
 | `system.atoms` |  | number of atoms |
 | `system.electrons` |  | number of electrons |
 | `system.basis_functions` |  | size of the basis set |
-| `scf.reference` |  | `rhf`, `uhf` or `rohf`: what was solved |
+| `scf.reference` |  | `rhf`, `uhf` or `rohf`, or `rks`, `uks` or `roks`: what was solved |
 | `scf.energy_model` |  | `exact` integrals, `fitted` or `seminumerical` ones |
 | `scf.iterations` |  | iterations of the last SCF |
 | `scf.alpha_electrons` |  | electrons of the majority spin |

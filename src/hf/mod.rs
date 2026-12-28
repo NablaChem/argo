@@ -370,7 +370,7 @@ impl ScfResult {
             s2,
             soft: false,
             commutator: 0.0,
-            model: Model::Exact,
+            model: Model::HF_EXACT,
         }
     }
 }
@@ -481,7 +481,7 @@ impl Edge for Scf {
         let dense = |c: usize| scf_iterations as f64 * dense_time(*nbf, c) + solvent(c);
         let (cores, _) = crate::par::best_cores(ctx.cores(), |c| dense(c) + likely * ways(c)[0].1);
         ctx.use_cores(cores);
-        let model = eri.layout.model();
+        let model = Model { functional: None, repulsion: eri.layout.repulsion() };
         let variant = |(kept, time, bytes): (Kept, f64, u64)| {
             let own = Estimate {
                 disk_bytes: 0,
@@ -530,11 +530,11 @@ impl Edge for Scf {
         };
         let mol = mol.molecule();
         let first = scf::First::of(d0);
-        let analysis = first.analysis();
+        let analysis = first.analysis(None);
         let around = Surroundings::new(h.mat(), field);
         let mut r = scf::iterate(ctx, mol, s.mat(), &around, x, &first, conv, ints, analysis, jk)?;
         let Shape::Eri(shape) = eri.shape() else { unreachable!() };
-        r.model = shape.layout.model();
+        r.model.repulsion = shape.layout.repulsion();
         Ok(Value::Scf(Box::new(r)))
     }
 }

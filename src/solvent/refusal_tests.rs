@@ -19,7 +19,7 @@ fn request(method: &str, solvent: &str) -> Request {
 }
 
 fn plan(request: &Request, force: &[&str], target: Kind) -> Result<Plan, String> {
-    plan_with(&crate::edges(), request, force, target)
+    plan_with(&crate::edges(crate::input::Theory::HartreeFock), request, force, target)
 }
 
 fn plan_with(edges: &[Box<dyn Edge>], request: &Request, force: &[&str], target: Kind) -> Result<Plan, String> {
@@ -35,7 +35,7 @@ fn plan_with(edges: &[Box<dyn Edge>], request: &Request, force: &[&str], target:
 /// one there is. (One that does not would refuse, by default: see below.)
 #[test]
 fn every_edge_knows_of_solvents() {
-    for edge in crate::edges() {
+    for edge in crate::edges(crate::input::Theory::HartreeFock) {
         let told = edge.inputs_in_solvent().unwrap_or_else(|| panic!("{} refuses solvents", edge.id()));
         let feels = edge.output().feels_solvent() || !edge.inner().is_empty();
         let through_the_solution = told.contains(&Kind::Scf) || told.contains(&Kind::Solvent);
@@ -81,7 +81,8 @@ fn edges_that_do_not_know_solvents_refuse_them() {
         (Kind::Scf, Kind::Dipole),
     ] {
         let unaware = |e: Box<dyn Edge>| if e.output() == kind { Box::new(Unaware(e)) as Box<dyn Edge> } else { e };
-        let edges: Vec<Box<dyn Edge>> = crate::edges().into_iter().map(unaware).collect();
+        let edges: Vec<Box<dyn Edge>> =
+            crate::edges(crate::input::Theory::HartreeFock).into_iter().map(unaware).collect();
         for method in ["rhf", "uhf"] {
             let (gas, wet) = (request(method, ""), request(method, "water"));
             let used = plan_with(&edges, &gas, &[], target).unwrap();
@@ -145,7 +146,7 @@ fn properties_are_available_in_solvents() {
 fn plans_in_solvents_are_drawn() {
     let wet = request("rhf", "water");
     let shapes: Vec<_> = wet.given().unwrap().iter().map(|(k, v)| (*k, v.shape())).collect();
-    let edges = crate::edges();
+    let edges = crate::edges(crate::input::Theory::HartreeFock);
     let planner = Planner::new(&edges, Accuracy::Chemical, 8 << 30, &Steering::default()).unwrap();
     let (dot, plan) = crate::planner::graph::estimated(&planner, &shapes, &[Kind::SolvationFreeEnergy]);
     assert!(plan.is_ok() && dot.contains("inner sub-problem of solvent.free_energy"), "{dot}");
@@ -156,7 +157,7 @@ fn plans_in_solvents_are_drawn() {
 #[test]
 fn what_is_made_of_a_hessian_does_not_know_the_solvent() {
     let steering = Steering::default();
-    let edges = crate::edges();
+    let edges = crate::edges(crate::input::Theory::HartreeFock);
     let planner = Planner::new(&edges, Accuracy::Chemical, 8 << 30, &steering).unwrap();
     let (gas, wet) = (request("rhf", ""), request("rhf", "water"));
     let solve = |given: Vec<(Kind, Value)>, targets: &[Kind]| {

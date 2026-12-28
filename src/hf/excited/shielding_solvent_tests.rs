@@ -166,9 +166,9 @@ fn check_routes(cases: &[Case], levels: &[(Accuracy, usize)]) {
                         let Some((s, model)) = shieldings(&request, accuracy, &force, Vec::new()) else { continue };
                         used.insert(response);
                         let tolerance = match (model, accuracy) {
-                            (Model::Exact, Accuracy::Spectroscopic) => 1e-3,
-                            (Model::Exact, Accuracy::Chemical) => 1e-2,
-                            (Model::Exact, _) => 1e-1,
+                            (Model::HF_EXACT, Accuracy::Spectroscopic) => 1e-3,
+                            (Model::HF_EXACT, Accuracy::Chemical) => 1e-2,
+                            (Model::HF_EXACT, _) => 1e-1,
                             (_, Accuracy::Chemical) => 2e-1,
                             _ => 1.0,
                         };

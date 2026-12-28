@@ -345,9 +345,9 @@ fn check_routes(cases: &[Case], levels: &[Accuracy], jks: &[&'static str]) {
                     applied.extend(force);
                     // (As in the gas phase, `prop/rotation.rs`.)
                     let tolerance = match (model, accuracy) {
-                        (Model::Exact, Accuracy::Spectroscopic) => 1e-5,
-                        (Model::Exact, Accuracy::Chemical) => 1e-4,
-                        (Model::Exact, _) => 1e-3,
+                        (Model::HF_EXACT, Accuracy::Spectroscopic) => 1e-5,
+                        (Model::HF_EXACT, Accuracy::Chemical) => 1e-4,
+                        (Model::HF_EXACT, _) => 1e-3,
                         (_, Accuracy::Chemical) => 1e-2,
                         _ => 2e-2,
                     };
@@ -419,7 +419,7 @@ fn a_turning_hole_does_not_disturb_the_response_in_a_solvent() {
 /// The estimate of every edge to the field and to the response counts the solvent.
 #[test]
 fn estimates_of_light_and_magnetic_fields_count_the_solvent() {
-    let edges = crate::edges();
+    let edges = crate::edges(crate::input::Theory::HartreeFock);
     let text =
         include_str!("../../../tests/perf/acenes/naphthalene-cc-pvtz-energy/argo.toml").replace("cc-pvtz", "6-31g");
     let mut dry = Request { solvent: None, ..crate::input::parse(&text).unwrap() };

@@ -182,7 +182,7 @@ impl Planner<'_> {
             };
             // The plan pairs energy models by the shapes the edges promise: a value of another model
             // must not reach a later step.
-            if value.model() != step.shape.model() {
+            if (value.model(), value.repulsion()) != (step.shape.model(), step.shape.repulsion()) {
                 let (got, planned) = (value.model(), step.shape.model());
                 return Err(format!("{}: a result of model {got:?}, planned {planned:?}", step.id));
             }

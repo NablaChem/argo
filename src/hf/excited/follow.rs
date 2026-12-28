@@ -100,7 +100,7 @@ impl Followed {
     /// The state among those of `found`, on the solution `r`.
     pub fn choose(&self, basis: &Basis, r: &ScfResult, found: &Excited) -> Result<Chosen, String> {
         let states = &found.states;
-        let same = if found.model == Model::Seminumerical { found.same.max(SPLIT) } else { found.same };
+        let same = if found.model == Model::HF_SEMINUMERICAL { found.same.max(SPLIT) } else { found.same };
         // The states of one spin that are neighbours within `same` belong together.
         let mut sets: Vec<Vec<usize>> = Vec::new();
         for (i, s) in states.iter().enumerate() {

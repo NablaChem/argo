@@ -11,6 +11,7 @@ use serde_json::{Value as Json, json};
 
 use super::{Accuracy, Edge, Estimate, Kind, Model, Shape, Steering};
 use crate::machine::DiskSpeed;
+use crate::xc::Functional;
 
 /// One edge of a plan.
 #[derive(Clone, Debug)]
@@ -144,6 +145,9 @@ pub struct Planner<'a> {
     pub(super) disk_offered: AtomicBool,
     /// Whether there is a solvent around the molecule: then only edges that take it into account are used.
     pub(super) solvated: AtomicBool,
+    /// The exchange-correlation functional among the given values: then only its energy is made, never that of
+    /// Hartree-Fock or of another one.
+    functional: Mutex<Option<&'static Functional>>,
     /// Cores offered to every edge.
     pub(super) cores: usize,
     /// Thread pools by size, made when first needed.
@@ -317,13 +321,13 @@ pub(super) fn outer_producers(k: Kind) -> Vec<&'static str> {
 }
 
 /// Inputs and output of an edge belong to one energy model (see [`super::Model`]): an edge never
-/// mixes models, nor turns one into another.
+/// mixes models, nor turns one into another. (Two-electron integrals serve every method, with the repulsion they give.)
 pub(super) fn consistent(inputs: &[&Shape], output: &Shape) -> bool {
-    let mut models = inputs.iter().filter_map(|s| s.model()).chain(output.model());
-    match models.next() {
-        Some(m) => models.all(|x| x == m),
-        None => true,
+    fn alike<T: PartialEq>(mut of: impl Iterator<Item = T>) -> bool {
+        of.next().is_none_or(|first| of.all(|x| x == first))
     }
+    let all = || inputs.iter().copied().chain([output]);
+    alike(all().filter_map(Shape::model)) && alike(all().filter_map(Shape::repulsion))
 }
 
 impl<'a> Planner<'a> {
@@ -365,6 +369,7 @@ impl<'a> Planner<'a> {
             disk_bytes: 0,
             disk_offered: AtomicBool::new(false),
             solvated: AtomicBool::new(false),
+            functional: Mutex::new(None),
             cores: 1,
             pools: Mutex::new(Vec::new()),
             model: None,
@@ -473,6 +478,8 @@ impl<'a> Planner<'a> {
     pub fn solve(&self, given: &[(Kind, Shape)], targets: &[Kind]) -> Result<Plan, NoPlan> {
         self.disk_offered.store(false, Ordering::Relaxed);
         self.solvated.store(given.iter().any(|(k, _)| *k == Kind::Solvent), Ordering::Relaxed);
+        let functional = given.iter().find_map(|(_, s)| if let Shape::Functional(f) = s { Some(*f) } else { None });
+        *self.functional.lock().unwrap() = functional;
         let mut plan = self.best(given, targets);
         let wanting = plan.as_ref().is_none_or(|p| !self.missing(p).is_empty());
         if self.disk_bytes > 0 && wanting && crate::machine::disk_unusable().is_none() {
@@ -487,7 +494,7 @@ impl<'a> Planner<'a> {
             }
         }
         let plan = plan.ok_or_else(|| {
-            if let Some(why) = self.no_solvent(given, targets) {
+            if let Some(why) = self.no_functional(given, targets).or_else(|| self.no_solvent(given, targets)) {
                 return why;
             }
             let kinds: Vec<Kind> = given.iter().map(|g| g.0).collect();
@@ -506,6 +513,56 @@ impl<'a> Planner<'a> {
             return Err(NoPlan::unused(&missing));
         }
         Ok(plan)
+    }
+
+    /// What to say if `targets` are asked for with a functional and need something that no algorithm makes.
+    fn no_functional(&self, given: &[(Kind, Shape)], targets: &[Kind]) -> Option<NoPlan> {
+        let functional = (*self.functional.lock().unwrap())?;
+        // What every way to a kind lacks: itself if there is no way at all.
+        // (`above`: what is being made of it, which it cannot itself be made of.)
+        fn lacks(
+            edges: &[Box<dyn Edge>],
+            given: &[(Kind, Shape)],
+            kind: Kind,
+            above: &mut Vec<Kind>,
+            out: &mut Vec<Kind>,
+        ) {
+            if given.iter().any(|g| g.0 == kind) || out.contains(&kind) {
+                return;
+            }
+            let mut ways = edges.iter().filter(|e| e.output() == kind).peekable();
+            if ways.peek().is_none() || above.contains(&kind) {
+                out.push(kind);
+                return;
+            }
+            above.push(kind);
+            let missing = |e: &Box<dyn Edge>| {
+                let mut out = Vec::new();
+                e.inputs().iter().for_each(|&k| lacks(edges, given, k, above, &mut out));
+                out
+            };
+            if let Some(least) = ways.map(missing).min_by_key(Vec::len) {
+                out.extend(least);
+            }
+            above.pop();
+        }
+        let mut missing = Vec::new();
+        for &t in targets {
+            let mut of = Vec::new();
+            lacks(self.edges, given, t, &mut Vec::new(), &mut of);
+            of.into_iter().for_each(|k| {
+                if !missing.contains(&k) {
+                    missing.push(k)
+                }
+            });
+        }
+        (!missing.is_empty()).then(|| {
+            let missing: Vec<String> = missing.iter().map(|k| format!("{k:?}")).collect();
+            NoPlan(format!(
+                "not available with density functionals yet in this version of argo: no algorithm makes {} of {functional}",
+                missing.join(", ")
+            ))
+        })
     }
 
     /// What to say if there is a plan for `targets` in the gas phase, but none with the solvent among `given`.
@@ -538,6 +595,7 @@ impl<'a> Planner<'a> {
             disk_bytes: self.disk_bytes,
             disk_offered: AtomicBool::new(self.disk_offered.load(Ordering::Relaxed)),
             solvated: AtomicBool::new(self.solvated.load(Ordering::Relaxed)),
+            functional: Mutex::new(*self.functional.lock().unwrap()),
             cores: self.cores,
             pools: Mutex::new(Vec::new()),
             model: self.model,
@@ -603,9 +661,11 @@ impl<'a> Planner<'a> {
     }
 
     pub(super) fn allows(&self, shape: &Shape) -> bool {
-        let Some(model) = shape.model() else { return true };
-        self.model.is_none_or(|m| m == model)
-            && CONTEXT.with(|c| c.borrow().iter().all(|x| x.model.is_none_or(|m| m == model)))
+        let repulsion = shape.repulsion();
+        let allowed = |m: Model| repulsion.is_none_or(|r| r == m.repulsion) && shape.model().is_none_or(|s| s == m);
+        shape.model().is_none_or(|s| s.functional == *self.functional.lock().unwrap())
+            && self.model.is_none_or(allowed)
+            && CONTEXT.with(|c| c.borrow().iter().all(|x| x.model.is_none_or(allowed)))
     }
 
     /// The forced edges `plan` does not use.

@@ -28,6 +28,9 @@ The names of all fields and arrays are in `argo docs`. The code cannot write a n
   step of an optimization, and at the end. A killed run leaves its last step.
 - **`status` is the first thing to look at:** `running`, `converged` or `failed`. A run that stops, even by a bug,
   writes `failed` and the `errors`.
+- **What a functional means** is written out: its parts by the names of libxc with their weights, the share of exact
+  exchange, and the release of libxc whose definitions these are. Names alone have meant different things in different
+  codes and versions.
 - **Events:** what argo decided on the way and why (plans, energy model, a changed solver, another starting point) and
   all warnings, with times. They are text of varying shape, so the archive holds them as `events.jsonl`, one JSON object
   per line: `unzip -p water.npz events.jsonl | jq`. The summary repeats only warnings and recommendations.

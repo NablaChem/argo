@@ -18,6 +18,7 @@
 use std::path::Path;
 use std::process::ExitCode;
 
+use argo::input::Theory;
 use argo::manual::{self, USAGE};
 use argo::output::{Report, events};
 use argo::{edges, input, machine, planner};
@@ -97,7 +98,8 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         ["plan"] => {
-            print!("{}", planner::graph::network(&edges()));
+            let networks = Theory::ALL.map(|t| (t.name(), edges(t)));
+            print!("{}", planner::graph::network(&networks));
             ExitCode::SUCCESS
         }
         ["plan", path] => report(plan(path, limits)),
@@ -126,7 +128,7 @@ fn planner_for<'a>(
 /// graph (it shows why) and fails.
 fn plan(path: &str, limits: Limits) -> Result<(), String> {
     let request = read(path).map_err(|p| p.join("\nerror: "))?;
-    let edges = edges();
+    let edges = edges(request.theory());
     let planner = planner_for(&edges, &request, limits)?;
     let (shapes, targets) = argo::geometry::first(&request)?;
     let (dot, plan) = planner::graph::estimated(&planner, &shapes, &targets);
@@ -137,7 +139,7 @@ fn plan(path: &str, limits: Limits) -> Result<(), String> {
 /// Plan the request and print what it is expected to take, in total and step by step.
 fn estimate(path: &str, limits: Limits) -> Result<(), String> {
     let request = read(path).map_err(|p| p.join("\nerror: "))?;
-    let edges = edges();
+    let edges = edges(request.theory());
     let planner = planner_for(&edges, &request, limits)?;
     let (shapes, targets) = argo::geometry::first(&request)?;
     let plan = planner.solve(&shapes, &targets).map_err(|e| e.to_string())?;
@@ -183,7 +185,7 @@ fn print_steps(plan: &planner::Plan) {
 /// Everything that is wrong with the input; if nothing is, what argo understood.
 fn check(path: &str, limits: Limits) -> ExitCode {
     let planned = |request: &input::Request| {
-        let edges = edges();
+        let edges = edges(request.theory());
         if request.geometry.is_some() {
             return argo::geometry::check(request, &|| planner_for(&edges, request, limits));
         }
@@ -251,7 +253,7 @@ fn run(path: &str, report: &mut Report, limits: Limits) -> Result<(), Vec<String
         }
     }
     report.save().map_err(one)?;
-    let edges = edges();
+    let edges = edges(request.theory());
     if let Some(geometry) = &request.geometry {
         return optimize(&request, geometry, &edges, report, limits).map_err(one);
     }

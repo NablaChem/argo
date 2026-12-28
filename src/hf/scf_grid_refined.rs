@@ -5,7 +5,7 @@
 //! those of the small change from it are missing: J exactly, without four-index integrals
 //! (`integrals/coulomb.rs`), and K on a grid (`jk_snk.rs`), whose error is proportional to the change
 //! and so vanishes in the commutator the SCF converges. The solution is that of the exact integrals
-//! (`Model::Exact`), and all derivatives of exact integrals hold for it.
+//! (`Model::HF_EXACT`), and all derivatives of exact integrals hold for it.
 //!
 //! - `hf.scf.df_refined.grid` finds the density with fitted integrals, as `hf.scf.df_refined`, whose
 //!   exact builds after the first it replaces: fastest for large basis sets on medium-sized closed
@@ -282,8 +282,8 @@ impl Edge for GridRefined {
             return None;
         };
         let Shape::Density { nocc, scf_iterations, .. } = **density else { return None };
-        let model = crate::planner::Model::Exact;
-        if eri.layout.model() != model {
+        let model = crate::planner::Model::HF_EXACT;
+        if eri.layout.repulsion() != model.repulsion {
             return None;
         }
         // Open shells: both spins, about half as many iterations again, and always a stability
@@ -333,7 +333,7 @@ impl Edge for GridRefined {
             ctx.set_tolerance(0.0);
             ctx.warn(&format!("all builds from four-index integrals: {e}"));
             let conv = ctx.scf_gradient();
-            let analysis = given.first.analysis();
+            let analysis = given.first.analysis(None);
             given.iterate(ctx, conv, Integrals::Exact, analysis, |ctx, d| four_index(ctx, eri, d.clone()))
         })?;
         Ok(Value::Scf(Box::new(r)))
@@ -396,7 +396,7 @@ fn on_grids(
         let whole = if refinement == 0 { rough } else { conv };
         let ints = Integrals::Seminumerical { change: coarse_change(conv), fine: false, whole, start };
         let analysis = match refinement {
-            0 => given.first.analysis(),
+            0 => given.first.analysis(None),
             _ if soft => Analysis::Soft(r.energy),
             _ => Analysis::Skip,
         };
@@ -433,9 +433,12 @@ mod tests {
         let (mut wrong, mut used) = (Vec::new(), std::collections::BTreeSet::new());
         for (title, model, state, atoms) in CASES {
             let request = crate::input::request_of(model, state, atoms);
-            for edge in crate::edges().iter().filter(|e| e.output() == Kind::Scf || e.output() == Kind::Jk) {
+            for edge in crate::edges(crate::input::Theory::HartreeFock)
+                .iter()
+                .filter(|e| e.output() == Kind::Scf || e.output() == Kind::Jk)
+            {
                 let steering = Steering { force: vec![edge.id().into()], ..Steering::default() };
-                let edges = crate::edges();
+                let edges = crate::edges(crate::input::Theory::HartreeFock);
                 let planner = Planner::new(&edges, Accuracy::Spectroscopic, 4_000_000_000, &steering).unwrap();
                 let given = request.given().unwrap();
                 let basis = given.iter().find(|(k, _)| *k == Kind::Basis).unwrap().1.basis().clone();
@@ -447,7 +450,7 @@ mod tests {
                 let out = planner.execute(&plan, given).unwrap();
                 let get = |k: Kind| &out.iter().find(|(kind, _)| *kind == k).unwrap().1;
                 let Value::Scf(r) = get(Kind::Scf) else { panic!() };
-                if r.model != Model::Exact {
+                if r.model != Model::HF_EXACT {
                     continue;
                 }
                 used.insert(edge.id());
@@ -481,7 +484,7 @@ mod tests {
             let request = with_basis(&text, name);
             let mol = &request.molecule;
             let basis = crate::integrals::Basis::new(mol, name).unwrap();
-            let edges = crate::edges();
+            let edges = crate::edges(crate::input::Theory::HartreeFock);
             let steering = Steering { force: vec!["hf.jk.df".into()], ..Steering::default() };
             let planner = Planner::new(&edges, Accuracy::Screening, 40_000_000_000, &steering).unwrap().with_cores(6);
             let given = request.given().unwrap();
@@ -589,7 +592,7 @@ mod tests {
 
     /// The target by a route, whatever the planner would choose; `None` if there is no such plan.
     fn run(request: &crate::input::Request, route: &str, target: Kind) -> Option<Value> {
-        let edges = crate::edges();
+        let edges = crate::edges(crate::input::Theory::HartreeFock);
         let other = edges.iter().filter(|e| e.output() == Kind::Scf && e.id() != "hf.scf" && e.id() != route);
         let forbid: Vec<_> = other.map(|e| e.id()).collect();
         let accuracy = Accuracy::Spectroscopic;
@@ -604,7 +607,7 @@ mod tests {
         let request = with_basis(&text, basis);
         let given = request.given().unwrap();
         let shapes: Vec<_> = given.iter().map(|(k, v)| (*k, v.shape())).collect();
-        let edges = crate::edges();
+        let edges = crate::edges(crate::input::Theory::HartreeFock);
         let scf = |force: Vec<String>| {
             let steering = Steering { force, ..Steering::default() };
             let planner =
@@ -624,7 +627,7 @@ mod tests {
         let butane = "C 0 0 0\nC 1.53 0 0\nC 2.04 1.44 0\nC 3.57 1.44 0\n\
                      H -0.36 -1.03 0\nH -0.36 0.51 0.89\nH -0.36 0.51 -0.89\nH 1.89 -0.51 0.89\nH 1.89 -0.51 -0.89\n\
                      H 1.68 1.95 0.89\nH 1.68 1.95 -0.89\nH 3.93 2.47 0\nH 3.93 0.93 0.89\nH 3.93 0.93 -0.89\n";
-        let edges = crate::edges();
+        let edges = crate::edges(crate::input::Theory::HartreeFock);
         for (route, atoms) in [("hf.scf.grid_refined", butane), ("hf.scf.df_refined.grid", CASES[1].3)] {
             let given = crate::input::request_of("hf/cc-pvdz", "0 1", atoms).given().unwrap();
             let shapes: Vec<_> = given.iter().map(|(k, v)| (*k, v.shape())).collect();

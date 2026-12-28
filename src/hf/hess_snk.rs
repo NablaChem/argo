@@ -161,7 +161,7 @@ impl Edge for HessSnk {
         let [
             molecule @ Shape::Molecule { natm, .. },
             basis @ Shape::Basis { nbf, screened_pair_work: w, .. },
-            Shape::Scf { nmo, nocc, model: Model::Seminumerical, reference, field, .. },
+            Shape::Scf { nmo, nocc, model: Model::HF_SEMINUMERICAL, reference, field, .. },
             eri @ Shape::Eri(e),
         ] = inputs
         else {
@@ -227,7 +227,7 @@ impl Edge for HessSnk {
             memory_bytes: hess_solvent::total(l.memory_bytes, eri.bytes(), &around, field, ctx.memory_bytes())?,
             disk_bytes: 0,
         };
-        Some((cost, Shape::Hessian { natm: *natm, model: Model::Seminumerical }))
+        Some((cost, Shape::Hessian { natm: *natm, model: Model::HF_SEMINUMERICAL }))
     }
 
     fn run(&self, inputs: &[&Value], ctx: &mut RunCtx) -> Result<Value, String> {
@@ -391,7 +391,7 @@ impl Edge for HessSnk {
             l.coordinates
         ));
         let dipole = dipole_derivs::total(mol, basis, &d, &dipole);
-        Ok(Value::Hessian { energy: r.energy, hessian: hess, dipole, model: Model::Seminumerical })
+        Ok(Value::Hessian { energy: r.energy, hessian: hess, dipole, model: Model::HF_SEMINUMERICAL })
     }
 }
 

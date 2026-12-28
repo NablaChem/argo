@@ -90,7 +90,7 @@ mod tests {
     #[test]
     #[cfg_attr(not(feature = "slow-tests"), ignore = "slow")]
     fn every_route_gives_the_polarizabilities() {
-        let edges = crate::edges();
+        let edges = crate::edges(crate::input::Theory::HartreeFock);
         let of = |kind: Kind| edges.iter().filter(move |e| e.output() == kind).map(|e| e.id());
         let mut failures = Vec::new();
         let mut applied = std::collections::BTreeSet::new();
@@ -110,10 +110,10 @@ mod tests {
                         let solution = solution.unwrap();
                         let Value::Property(_, model) = &solution.value else { panic!() };
                         // (The error of the fit, and that of the grids.)
-                        let tolerance = match (model, target) {
-                            (crate::planner::Model::Exact, Kind::Polarizability) => 1e-4,
+                        let tolerance = match (*model, target) {
+                            (crate::planner::Model::HF_EXACT, Kind::Polarizability) => 1e-4,
                             (_, Kind::Polarizability) => 2e-2,
-                            (crate::planner::Model::Exact, _) => 2e-3,
+                            (crate::planner::Model::HF_EXACT, _) => 2e-3,
                             _ => 1e-1,
                         };
                         let pairs = numbers(solution.value).into_iter().zip(&exact);

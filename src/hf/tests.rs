@@ -188,7 +188,7 @@ fn kept_integrals_give_the_same_jk_as_recomputed_ones() {
 fn atomic_density_guess_is_chosen_and_converges_faster_than_the_core_guess() {
     let [water, uhf, rohf] = every_reference(&water());
     atomic_density_guess_converges_faster(&water);
-    let edges = crate::edges();
+    let edges = crate::edges(crate::input::Theory::HartreeFock);
     for cation in [uhf, rohf] {
         let request = crate::input::parse(&cation).unwrap();
         let shapes: Vec<_> = request.given().unwrap().iter().map(|(k, v)| (*k, v.shape())).collect();
@@ -218,7 +218,7 @@ fn atomic_density_guess_converges_faster(water: &str) {
 #[test]
 fn inner_estimates_name_the_outer_producer_of_their_inputs() {
     let request = crate::input::parse(&water()).unwrap();
-    let edges = crate::edges();
+    let edges = crate::edges(crate::input::Theory::HartreeFock);
     let planner = Planner::new(&edges, Accuracy::Chemical, u64::MAX, &Steering::default()).unwrap();
     let given = request.given().unwrap();
     let shapes: Vec<_> = given.iter().map(|(k, v)| (*k, v.shape())).collect();
@@ -238,7 +238,7 @@ fn inner_estimates_name_the_outer_producer_of_their_inputs() {
 #[test]
 fn plan_graph_shows_how_often_the_scf_repeats_its_inner_step() {
     let request = crate::input::parse(&water()).unwrap();
-    let edges = crate::edges();
+    let edges = crate::edges(crate::input::Theory::HartreeFock);
     let planner = Planner::new(&edges, Accuracy::Chemical, u64::MAX, &Steering::default()).unwrap();
     let given = request.given().unwrap();
     let shapes: Vec<_> = given.iter().map(|(k, v)| (*k, v.shape())).collect();
@@ -292,7 +292,7 @@ fn fitted_integrals_are_used_for_chemical_but_not_for_spectroscopic_accuracy() {
 /// reference; it is never used for spectroscopic accuracy nor for derivatives.
 #[test]
 fn seminumerical_exchange_gives_energies_of_chemical_accuracy_only() {
-    let edges = crate::edges();
+    let edges = crate::edges(crate::input::Theory::HartreeFock);
     let steering = Steering { force: vec!["hf.jk.snk".into()], ..Steering::default() };
     for water in every_reference(&water().replace("cc-pvtz", "cc-pvdz")) {
         let request = crate::input::parse(&water).unwrap();
@@ -306,7 +306,7 @@ fn seminumerical_exchange_gives_energies_of_chemical_accuracy_only() {
         };
         let (exact, _) = energy(Accuracy::Spectroscopic, &Steering::default());
         let (e, model) = energy(Accuracy::Chemical, &steering);
-        assert_eq!(model, crate::planner::Model::Seminumerical);
+        assert_eq!(model, crate::planner::Model::HF_SEMINUMERICAL);
         assert!((e - exact).abs() < 6e-5, "{water}: {}", e - exact);
         assert!(
             Planner::new(&edges, Accuracy::Spectroscopic, u64::MAX, &steering)
@@ -499,7 +499,7 @@ fn fitted_jk_computed_again_equals_jk_from_the_tensor() {
 #[test]
 fn guess_densities_have_the_planned_rank() {
     use crate::planner::{Accuracy, Kind, Planner, Shape, Steering};
-    let edges = crate::edges();
+    let edges = crate::edges(crate::input::Theory::HartreeFock);
     let cases = [
         ("water", "def2-svp", "0 1", "O 0 0 0.1173\nH 0 0.7572 -0.4692\nH 0 -0.7572 -0.4692"),
         ("HCl", "cc-pvdz", "0 1", "Cl 0 0 0\nH 0 0 1.275"),
@@ -580,7 +580,7 @@ fn every_jk_build_takes_antisymmetric_matrices() {
     let Value::Antisymmetric(a) = given() else { unreachable!() };
     let d = a.matrix();
     let want = Mat::from_fn(n, n, |m, v| (0..n * n).map(|x| g(m, x / n, v, x % n) * d[(x / n, x % n)]).sum::<f64>());
-    let edges = crate::edges();
+    let edges = crate::edges(crate::input::Theory::HartreeFock);
     let mut seen = 0;
     for edge in edges.iter().filter(|e| e.output() == Kind::Jk && e.id() != "hf.jk.df") {
         // The integrals this build takes.

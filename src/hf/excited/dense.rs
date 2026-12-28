@@ -191,7 +191,7 @@ pub(super) fn estimate(fitting: bool, inputs: &[&Shape], ctx: &mut PlanCtx) -> O
     else {
         return None;
     };
-    if *model != if fitting { Model::Fitted } else { Model::Exact } {
+    if *model != if fitting { Model::HF_FITTED } else { Model::HF_EXACT } {
         return None;
     }
     let channels = if *reference == Reference::Restricted { 1.0 } else { 2.0 };

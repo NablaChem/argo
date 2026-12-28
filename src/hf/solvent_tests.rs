@@ -23,7 +23,11 @@ pub(super) fn wet(method: &str, state: &str, atoms: &str, solvent: &str) -> Requ
 /// Every edge that makes J and K, an SCF solution or a reaction field.
 fn routes() -> Vec<&'static str> {
     let kinds = [Kind::Jk, Kind::Scf, Kind::ReactionField];
-    crate::edges().iter().filter(|e| kinds.contains(&e.output())).map(|e| e.id()).collect()
+    crate::edges(crate::input::Theory::HartreeFock)
+        .iter()
+        .filter(|e| kinds.contains(&e.output()))
+        .map(|e| e.id())
+        .collect()
 }
 
 fn solve(request: &Request, accuracy: Accuracy, id: &str) -> Option<ScfResult> {
@@ -207,7 +211,7 @@ impl Edge for Products {
 /// products from kept fitted integrals.
 #[test]
 fn products_of_the_orbital_hessian_contain_the_solvent() {
-    let mut edges = crate::edges();
+    let mut edges = crate::edges(crate::input::Theory::HartreeFock);
     edges.push(Box::new(Products));
     for (method, state) in [("rhf/6-31g", "0 1"), ("uhf/6-31g", "1 2"), ("rohf/6-31g", "1 2")] {
         let request = wet(method, state, WATER, "water");
@@ -246,10 +250,10 @@ fn all_routes_agree_and_end_at_stationary_solutions() {
                 let Some(r) = solve(&request, accuracy, id) else { continue };
                 used += 1;
                 // Fitting and grids change the energy, but hardly that of the solvent.
-                let allowed = if r.model == Model::Exact { allowed } else { 1.5e-4 };
+                let allowed = if r.model == Model::HF_EXACT { allowed } else { 1.5e-4 };
                 let off = r.energy - first.energy;
                 let solvent = |r: &ScfResult| r.solvent.as_ref().unwrap().electrostatic;
-                let slope = if r.model == Model::Exact { gradient(&request, &r) } else { 0.0 };
+                let slope = if r.model == Model::HF_EXACT { gradient(&request, &r) } else { 0.0 };
                 println!(
                     "RESULT {method} {accuracy:?} {id}: {off:+.1e}, solvent {:+.1e}, gradient {slope:.1e}",
                     solvent(&r) - solvent(&first)
@@ -308,7 +312,7 @@ fn estimates_count_the_solvent_on_every_route() {
     let text = include_str!("../../tests/perf/acenes/naphthalene-cc-pvtz-energy/argo.toml").replace("cc-pvtz", "6-31g");
     let gas = Request { solvent: None, ..crate::input::parse(&text).unwrap() };
     let water = Request { solvent: crate::solvent::named("water"), ..gas.clone() };
-    let edges = crate::edges();
+    let edges = crate::edges(crate::input::Theory::HartreeFock);
     for edge in edges.iter().filter(|e| e.output() == Kind::Scf) {
         let step = |request: &Request| {
             let force = vec![edge.id().into(), "solvent.dense.kept".into()];
@@ -383,7 +387,11 @@ pub(super) fn slopes(request: &Request, accuracy: Accuracy, force: &[&str]) -> O
 
 /// Every edge that makes a gradient of the ground state.
 fn gradient_routes() -> Vec<&'static str> {
-    let ids: Vec<_> = crate::edges().iter().filter(|e| e.output() == Kind::Gradient).map(|e| e.id()).collect();
+    let ids: Vec<_> = crate::edges(crate::input::Theory::HartreeFock)
+        .iter()
+        .filter(|e| e.output() == Kind::Gradient)
+        .map(|e| e.id())
+        .collect();
     assert!(ids.len() >= 4);
     ids
 }
@@ -463,7 +471,8 @@ fn gradients_agree_for_every_reaction_field() {
         [(Accuracy::Spectroscopic, 1e-8), (Accuracy::Chemical, 1e-6), (Accuracy::Screening, 1e-4)]
     {
         let mut first: Option<Vec<f64>> = None;
-        for edge in crate::edges().iter().filter(|e| e.output() == Kind::ReactionField) {
+        for edge in crate::edges(crate::input::Theory::HartreeFock).iter().filter(|e| e.output() == Kind::ReactionField)
+        {
             let (_, g) = slopes(&request, accuracy, &["hf.grad.exact", edge.id()]).expect("a plan");
             let first = first.get_or_insert_with(|| g.clone());
             let off = first.iter().zip(&g).fold(0.0f64, |m, (a, b)| m.max((a - b).abs()));
@@ -479,7 +488,7 @@ fn estimates_of_gradients_count_the_solvent() {
     let text = include_str!("../../tests/perf/acenes/naphthalene-cc-pvtz-energy/argo.toml").replace("cc-pvtz", "6-31g");
     let gas = Request { solvent: None, ..crate::input::parse(&text).unwrap() };
     let water = Request { solvent: crate::solvent::named("water"), ..gas.clone() };
-    let edges = crate::edges();
+    let edges = crate::edges(crate::input::Theory::HartreeFock);
     for id in gradient_routes() {
         let step = |request: &Request| {
             let steering = Steering { force: vec![id.into()], ..Default::default() };
@@ -502,7 +511,11 @@ fn estimates_of_gradients_count_the_solvent() {
 
 /// Every edge that makes the response to a field.
 fn field_routes() -> Vec<&'static str> {
-    let ids: Vec<_> = crate::edges().iter().filter(|e| e.output() == Kind::FieldResponse).map(|e| e.id()).collect();
+    let ids: Vec<_> = crate::edges(crate::input::Theory::HartreeFock)
+        .iter()
+        .filter(|e| e.output() == Kind::FieldResponse)
+        .map(|e| e.id())
+        .collect();
     assert!(ids.len() >= 3);
     ids
 }
@@ -577,7 +590,7 @@ impl<'a> InField<'a> {
     }
 
     fn solve(&self, field: [f64; 3], targets: &[Kind]) -> Option<Vec<Value>> {
-        let mut edges = crate::edges();
+        let mut edges = crate::edges(crate::input::Theory::HartreeFock);
         if targets.contains(&Kind::PolarizabilityDerivatives) {
             edges.push(Box::new(ToSecondOrder));
         }
@@ -718,7 +731,11 @@ fn polarizabilities_are_slopes_in_a_solvent() {
 #[test]
 #[cfg_attr(not(feature = "slow-tests"), ignore = "slow")]
 fn polarizabilities_are_slopes_in_a_solvent_on_every_route() {
-    let jks: Vec<_> = crate::edges().iter().filter(|e| e.output() == Kind::Jk).map(|e| e.id()).collect();
+    let jks: Vec<_> = crate::edges(crate::input::Theory::HartreeFock)
+        .iter()
+        .filter(|e| e.output() == Kind::Jk)
+        .map(|e| e.id())
+        .collect();
     polarizabilities_are_slopes(&IN_FIELDS, &jks);
 }
 
@@ -802,7 +819,11 @@ fn precise_polarizabilities_agree_for_every_reaction_field() {
 
 fn agree_for_every_reaction_field(accuracy: Accuracy, allowed: [f64; 2]) {
     let request = wet("uhf/6-31g", "1 2", WATER, "water");
-    let fields: Vec<_> = crate::edges().iter().filter(|e| e.output() == Kind::ReactionField).map(|e| e.id()).collect();
+    let fields: Vec<_> = crate::edges(crate::input::Theory::HartreeFock)
+        .iter()
+        .filter(|e| e.output() == Kind::ReactionField)
+        .map(|e| e.id())
+        .collect();
     let mut first: Option<(Vec<f64>, Vec<f64>)> = None;
     let mut used = 0;
     for id in field_routes() {
@@ -832,7 +853,7 @@ fn estimates_of_responses_to_fields_count_the_solvent() {
     let text = include_str!("../../tests/perf/acenes/naphthalene-cc-pvtz-energy/argo.toml").replace("cc-pvtz", "6-31g");
     let gas = Request { solvent: None, ..crate::input::parse(&text).unwrap() };
     let water = Request { solvent: crate::solvent::named("water"), ..gas.clone() };
-    let edges = crate::edges();
+    let edges = crate::edges(crate::input::Theory::HartreeFock);
     for id in field_routes() {
         let mut before = 0.0;
         for (target, builds) in [(Kind::Polarizability, 4.0..10.0), (Kind::Hyperpolarizability, 7.0..13.0)] {

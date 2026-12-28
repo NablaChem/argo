@@ -17,7 +17,7 @@ use std::path::Path;
 pub use field::{About, Problem, Problems};
 use field::{Checked, Field, Reading, name_of};
 pub(crate) use field::{NOT_YET, unknown};
-pub use molecule::{Molecule, Reference, atomic_number};
+pub use molecule::{Molecule, Reference, Theory, atomic_number};
 pub use syntax::{EXAMPLE, PARAMETERS, PLANNED, PROPERTIES, Property};
 use values::{Nothing, Requested, System};
 
@@ -48,6 +48,10 @@ impl Geometry {
 #[derive(Clone, Debug)]
 pub struct Request {
     pub method: String,
+    /// Of Kohn-Sham, as given.
+    pub functional_given: Option<crate::xc::Mix>,
+    /// What it means. (None: Hartree-Fock.)
+    pub functional: Option<&'static crate::xc::Functional>,
     pub basis: String,
     pub accuracy: Accuracy,
     /// The energy first.
@@ -72,6 +76,11 @@ pub struct Request {
 }
 
 impl Request {
+    /// The network of the planner that serves it.
+    pub fn theory(&self) -> Theory {
+        if self.functional.is_some() { Theory::KohnSham } else { Theory::HartreeFock }
+    }
+
     /// The given nodes of the plan: the molecule, its basis functions and, where the fitting set
     /// covers every element, the auxiliary basis for density fitting.
     pub fn given(&self) -> Result<Vec<(Kind, Value)>, String> {
@@ -92,9 +101,14 @@ impl Request {
             given.push((Kind::Light, Value::Light(self.light.clone())));
         }
         if self.targets().contains(&Kind::NmrShieldings) {
-            let standards = self.standards.with_table(&self.basis, self.solvent.is_some());
+            // (The table is from Hartree-Fock.)
+            let standards = match self.theory() {
+                Theory::HartreeFock => self.standards.with_table(&self.basis, self.solvent.is_some()),
+                Theory::KohnSham => self.standards.clone(),
+            };
             given.push((Kind::NmrStandards, Value::NmrStandards(standards)));
         }
+        given.extend(self.functional.map(|f| (Kind::Functional, Value::Functional(f))));
         given.extend(self.solvent.map(|s| (Kind::Solvent, Value::Solvent(*s))));
         given.extend(self.excited.map(|w| (Kind::StatesWanted, Value::StatesWanted(w))));
         Ok(given)
@@ -119,7 +133,7 @@ impl Request {
         let given = |field: &str| if self.assumed.contains(&field) { " (assumed)" } else { "" };
         let mut out = format!(
             "  {} with basis {}, accuracy {}\n  {} atoms, {} electrons, charge {}{}, multiplicity {}{}",
-            m.reference.name(),
+            m.reference.name(self.theory()),
             self.basis,
             self.accuracy_name(),
             m.natm(),
@@ -129,6 +143,12 @@ impl Request {
             m.multiplicity,
             given("molecule.multiplicity"),
         );
+        if let Some(f) = self.functional {
+            out += &format!("\n  functional {f}");
+            if let Some(part) = f.missing() {
+                out += &format!(", without {part}");
+            }
+        }
         if let Some(s) = self.solvent {
             out += &format!("\n  in {}", s.name);
         }
@@ -276,6 +296,19 @@ fn request(root: &toml::Node, input: syntax::Input, r: &mut Reading) -> Option<R
     };
     properties.retain(|p| p.name != PROPERTIES[0].name);
     properties.insert(0, &PROPERTIES[0]);
+    let functional = match (Theory::of(input.method.0?.0), input.functional) {
+        (Theory::KohnSham, None) => {
+            let toml::Value::Table(t) = &root.value else { unreachable!("the root is a table") };
+            let message = "missing: the Kohn-Sham methods need a functional, such as functional = \"pbe\"";
+            return r.fail(t.get("method").expect("it was read"), "functional", message);
+        }
+        (Theory::HartreeFock, Some(_)) => {
+            let toml::Value::Table(t) = &root.value else { unreachable!("the root is a table") };
+            let message = "Hartree-Fock has none: leave it out, or use method \"ks\"";
+            return r.fail(t.get("functional").expect("it was read"), "functional", message);
+        }
+        (_, functional) => functional,
+    };
     let (method, geometry) = (input.method.0?.0, geometry.map_or(Some(None), |g| g.map(Some))?);
     let molecule = molecule.with_method(method).expect("the method is known");
     let asked = |kind| properties.iter().find(|p| p.target == Some(kind)).map(|p| p.name);
@@ -319,6 +352,8 @@ fn request(root: &toml::Node, input: syntax::Input, r: &mut Reading) -> Option<R
     }
     Some(Request {
         method: method.into(),
+        functional_given: functional.as_ref().map(|f| f.given.clone()),
+        functional: functional.map(|f| f.is),
         basis: basis?.0,
         accuracy: input.accuracy.0?,
         properties,

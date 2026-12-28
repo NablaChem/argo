@@ -25,7 +25,7 @@ use crate::hf::{RESTARTED_ITERATIONS, Restart, ScfResult};
 use crate::input::{Geometry, Molecule, Request};
 use crate::opt::{self, Convergence, Noise, Options, Outcome, Point, Surface};
 use crate::output::events;
-use crate::planner::{Accuracy, Kind, Model, Plan, Planner, Shape, Value};
+use crate::planner::{Accuracy, Kind, Model, Plan, Planner, Repulsion, Shape, Value};
 use crate::prop::Property;
 use crate::solvent::Speed;
 use crate::solvent::orientation::{Frame, Orientation};
@@ -251,7 +251,8 @@ fn model(request: &Request, plans: Plans) -> Result<Model, String> {
     let mut later = first.clone();
     later.push((Kind::Density, density));
     let (mut best, mut why, mut unused) = (None, String::new(), None);
-    for model in [Model::Exact, Model::Fitted, Model::Seminumerical] {
+    for repulsion in [Repulsion::Exact, Repulsion::Fitted, Repulsion::Seminumerical] {
+        let model = Model { functional: request.functional, repulsion };
         // (Not every plan has a use for every forced edge: a gradient of a state only those on the way.)
         let planner = plans()?.with_model(model).with_forced_where_possible();
         let walk = walk(state.is_some());
@@ -407,8 +408,8 @@ impl Surface for Scf<'_, '_> {
 
     fn noise(&self) -> Noise {
         let conv = self.planner.accuracy().scf_gradient();
-        match self.model {
-            Model::Seminumerical => match self.planner.accuracy() {
+        match self.model.repulsion {
+            Repulsion::Seminumerical => match self.planner.accuracy() {
                 Accuracy::Screening => Noise { energy: 1e-4, gradient: 1e-4 },
                 _ => Noise { energy: 2e-5, gradient: 2e-5 },
             },

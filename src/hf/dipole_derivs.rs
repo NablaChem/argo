@@ -69,7 +69,7 @@ mod tests {
     fn every_hessian_has_the_derivatives_of_the_dipole() {
         const STEP: f64 = 5e-3;
         let mut failures = Vec::new();
-        for edge in crate::edges().iter().filter(|e| e.output() == Kind::Hessian) {
+        for edge in crate::edges(crate::input::Theory::HartreeFock).iter().filter(|e| e.output() == Kind::Hessian) {
             let mut applies = false;
             // (A charge: the moment depends on its centre.)
             for (method, state, solvent) in [
@@ -94,9 +94,10 @@ mod tests {
                 applies = true;
                 let Value::Hessian { dipole, model, .. } = solution.unwrap().value else { panic!() };
                 let jk: &[&str] = match model {
-                    Model::Exact => &[],
-                    Model::Fitted => &["hf.jk.df"],
-                    Model::Seminumerical => &["hf.jk.snk"],
+                    Model::HF_EXACT => &[],
+                    Model::HF_FITTED => &["hf.jk.df"],
+                    Model::HF_SEMINUMERICAL => &["hf.jk.snk"],
+                    _ => unreachable!("Hartree-Fock"),
                 };
                 let moment = |x: usize, step: f64| {
                     let mut request = request.clone();
@@ -133,7 +134,7 @@ mod tests {
                 // The error is linear in the residual of the response. (A grid's points move with the atoms, which
                 // the response does not know of.)
                 let residual = 0.1 * accuracy.scf_gradient().sqrt();
-                let loose = model == Model::Seminumerical || !solvent.is_empty();
+                let loose = model == Model::HF_SEMINUMERICAL || !solvent.is_empty();
                 let tolerance = if loose { 3.0 * residual } else { residual };
                 let line = format!("{} {method} {solvent}: {worst:.1e} (tolerance {tolerance:.0e})", edge.id());
                 println!("RESULT {line}");

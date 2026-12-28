@@ -265,7 +265,7 @@ mod tests {
     #[test]
     #[cfg_attr(not(feature = "slow-tests"), ignore = "slow")]
     fn block_routes_give_the_hessians_of_the_others() {
-        let edges = crate::edges();
+        let edges = crate::edges(crate::input::Theory::HartreeFock);
         let blocks = edges.iter().filter_map(|e| e.id().strip_prefix("hf.hess.")?.strip_suffix(".block"));
         let blocks: Vec<&str> = blocks.collect();
         assert_eq!(blocks, ["exact", "df", "snk"]);

@@ -14,6 +14,7 @@ use crate::geometry::Optimized;
 use crate::input::{ANGSTROM_PER_BOHR, Geometry, Molecule, Request, atomic_number};
 use crate::papers;
 use crate::planner::{Kind, Value};
+use crate::xc::Mix;
 use npz::Data;
 
 /// The log of events in the archive.
@@ -28,6 +29,10 @@ pub const FIELDS: &[(&str, &str, &str)] = &[
     ("version", "", "version of argo"),
     ("wall_s", "s", "time taken so far"),
     ("input.method", "", "as asked for"),
+    ("input.functional", "", "as asked for: a shorthand, or a table of weights; with Kohn-Sham methods"),
+    ("input.functional_components.*", "", "what it means: the weight of each functional by its name in libxc"),
+    ("input.exact_exchange", "", "share of exact exchange in it"),
+    ("input.libxc", "", "release of libxc whose definitions these are"),
     ("input.basis", "", "as asked for"),
     ("input.accuracy", "", "as asked for, or the default"),
     ("input.solvent", "", "its name; missing without one"),
@@ -47,7 +52,7 @@ pub const FIELDS: &[(&str, &str, &str)] = &[
     ("system.atoms", "", "number of atoms"),
     ("system.electrons", "", "number of electrons"),
     ("system.basis_functions", "", "size of the basis set"),
-    ("scf.reference", "", "`rhf`, `uhf` or `rohf`: what was solved"),
+    ("scf.reference", "", "`rhf`, `uhf` or `rohf`, or `rks`, `uks` or `roks`: what was solved"),
     ("scf.energy_model", "", "`exact` integrals, `fitted` or `seminumerical` ones"),
     ("scf.iterations", "", "iterations of the last SCF"),
     ("scf.alpha_electrons", "", "electrons of the majority spin"),
@@ -348,7 +353,8 @@ impl Report {
 
     /// Sets the field at `path` (`scf.iterations`).
     pub fn set(&mut self, path: &str, value: impl Into<Json>) {
-        let known = |f: &str| f == path || f.strip_prefix(path).is_some_and(|rest| rest.starts_with("[]"));
+        let known =
+            |f: &str| f == path || f.strip_prefix(path).is_some_and(|rest| rest.starts_with("[]") || rest == ".*");
         assert!(FIELDS.iter().any(|f| known(f.0)), "{path} is not declared");
         let mut at = &mut self.summary;
         for key in path.split('.') {
@@ -366,6 +372,20 @@ impl Report {
     /// The model, the molecule and the limits (memory, disk, cores).
     pub fn request(&mut self, r: &Request, basis_functions: usize, limits: (u64, u64, usize)) {
         self.set("input.method", r.method.as_str());
+        if let (Some(given), Some(f)) = (&r.functional_given, r.functional) {
+            let table =
+                |parts: Vec<(&str, f64)>| Json::Object(parts.iter().map(|p| (p.0.into(), p.1.into())).collect());
+            self.set(
+                "input.functional",
+                match given {
+                    Mix::Shorthand(name) => name.as_str().into(),
+                    Mix::Weights(parts) => table(parts.iter().map(|p| (p.0.as_str(), p.1)).collect()),
+                },
+            );
+            self.set("input.functional_components", table(f.components.iter().map(|c| (c.0.name, c.1)).collect()));
+            self.set("input.exact_exchange", f.exact_exchange);
+            self.set("input.libxc", crate::xc::RELEASE);
+        }
         self.set("input.basis", r.basis.as_str());
         self.set("input.accuracy", r.accuracy_name());
         if let Some(s) = r.solvent {
@@ -406,8 +426,8 @@ impl Report {
             let value = values.iter().find(|(k, _)| Some(*k) == p.target).map(|(_, v)| v);
             match (p.name, value) {
                 ("energy", Some(Value::Scf(s))) => {
-                    self.set("scf.reference", s.reference.name());
-                    self.set("scf.energy_model", format!("{:?}", s.model).to_lowercase());
+                    self.set("scf.reference", s.reference.name(r.theory()));
+                    self.set("scf.energy_model", format!("{:?}", s.model.repulsion).to_lowercase());
                     self.set("scf.iterations", s.iterations);
                     self.set("scf.alpha_electrons", r.molecule.nalpha());
                     self.set("scf.beta_electrons", r.molecule.nbeta());

@@ -18,6 +18,7 @@ use super::second_order::{self, Curvature, Integrals};
 use super::{ScfResult, jk_snk};
 use crate::input::{Molecule, Reference};
 use crate::planner::{RunCtx, Value};
+use crate::xc::Functional;
 
 pub(super) const MAX_ITER: usize = 128;
 /// Stability analyses of converged solutions at most (each unstable one is left and the SCF goes
@@ -256,10 +257,11 @@ impl<'a> First<'a> {
         }
     }
 
-    /// The analysis of the first solution: none if it comes from one that was analysed.
-    pub fn analysis(&self) -> Analysis {
+    /// The analysis of the first solution of this functional (none: Hartree-Fock): none if it comes from one that was
+    /// analysed. (A minimum of another functional's energy may be a saddle point of this one's.)
+    pub fn analysis(&self, functional: Option<&Functional>) -> Analysis {
         match self {
-            First::Restart(g) if g.analysed => Analysis::Skip,
+            First::Restart(g) if g.analysed && g.functional == functional => Analysis::Skip,
             _ => Analysis::Run,
         }
     }

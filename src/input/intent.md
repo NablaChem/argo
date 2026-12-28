@@ -33,6 +33,11 @@ H   0.000000  -0.757200  -0.469200
   cores) belong to the command line, as they are no part of the question.
 - **An input answers four questions:** which model (`method`, `basis`, `accuracy`), which molecule (`[molecule]`), at
   which geometry (`[optimize]`, else the one given), and what to compute (`[properties]`). Order does not matter.
+- **Kohn-Sham and Hartree-Fock are methods,** and the functional is a question of its own: `method = "ks"` with
+  `functional = "pbe"`. A functional alone, or Kohn-Sham without one, is an error, so that nobody gets the energy of a
+  method they did not ask for. A shorthand means what it does in PySCF. Any other functional is a table of the names of
+  libxc with weights (`{ gga_x_pbe = 0.75, gga_c_pbe = 1.0, hf = 0.25 }`), and nothing is added to it: exchange alone is
+  allowed, and argo says that there is no correlation.
 - **Every property has a name** that the planner knows. There are no user-defined operators or perturbations.
 - **Variants are flavours:** `atomic_charges.hirshfeld = true`. `atomic_charges = true` takes a default that is fixed
   and documented; it depends neither on the molecule nor on the accuracy. In TOML the dot is a nested table.

@@ -44,7 +44,7 @@ fn compute_within(
         atoms += &format!("{sym} {:.12} {:.12} {:.12}\n", r[0], r[1], r[2]);
     }
     let request = crate::input::request_of(head.0, head.1, &atoms);
-    let edges = crate::edges();
+    let edges = crate::edges(crate::input::Theory::HartreeFock);
     let steering = Steering { force: force.iter().map(|s| s.to_string()).collect(), ..Steering::default() };
     let planner = Planner::new(&edges, accuracy, memory, &steering).unwrap().with_disk(disk);
     let given = request.given().unwrap();
@@ -76,7 +76,7 @@ fn five_point(f: impl Fn(f64) -> Vec<f64>, h: f64) -> Vec<f64> {
 /// The routes to `output` that apply to `head` with these J and K: taken from the planner's edges, so a new
 /// one is tested without being named.
 fn routes(head: Head, accuracy: Accuracy, jk: &[&str], output: Kind) -> Vec<&'static str> {
-    let edges = crate::edges();
+    let edges = crate::edges(crate::input::Theory::HartreeFock);
     let xyz: String = ATOMS.iter().map(|(s, r)| format!("{s} {} {} {}\n", r[0], r[1], r[2])).collect();
     let given = crate::input::request_of(head.0, head.1, &xyz).given().unwrap();
     let shapes: Vec<_> = given.iter().map(|(k, v)| (*k, v.shape())).collect();
@@ -219,7 +219,7 @@ fn fitted_hessian_in_little_memory_equals_the_direct_one() {
 #[test]
 fn open_shell_hessians_take_at_most_twice_the_memory() {
     use crate::input::Reference;
-    let edges = crate::edges();
+    let edges = crate::edges(crate::input::Theory::HartreeFock);
     let waters: String = (0..6)
         .map(|i| 6.0 * i as f64)
         .map(|z| format!("O 0 0 {}\nH 0 0.7572 {}\nH 0 -0.7572 {}\n", z + 0.1173, z - 0.4692, z - 0.4692))
@@ -354,7 +354,7 @@ fn seminumerical_hessians_match_finite_differences() {
 /// Open shells the same, with their (iterative) Hessians.
 #[test]
 fn derivatives_use_the_model_of_their_energy() {
-    let edges = crate::edges();
+    let edges = crate::edges(crate::input::Theory::HartreeFock);
     let has = |p: &[String], id: &str| p.iter().any(|x| x == id);
     for (head, exact_id, fitted_id) in [
         (RHF, "hf.hess.exact", "hf.hess.df"),
@@ -396,7 +396,7 @@ fn derivative_routes() {
             "hf.grad.exact,hf.grad.df,hf.grad.snk,hf.grad.snk.fused"
         },
     );
-    let edges = crate::edges();
+    let edges = crate::edges(crate::input::Theory::HartreeFock);
     for case in var("ARGO_DERIV_CASES", "").split(',') {
         let (basis, file) = case.split_once(':').unwrap();
         let text = std::fs::read_to_string(file).unwrap();
@@ -440,7 +440,7 @@ fn derivative_routes() {
 /// reference; and every derivative edge has a plan of its own model.
 #[test]
 fn no_plan_mixes_energy_models() {
-    let edges = crate::edges();
+    let edges = crate::edges(crate::input::Theory::HartreeFock);
     for head in [RHF].into_iter().chain(OPEN) {
         let xyz = "O 0 0 0.1173\nH 0 0.7572 -0.4692\nH 0 -0.7572 -0.4692\n";
         let given = crate::input::request_of(head.0, head.1, xyz).given().unwrap();

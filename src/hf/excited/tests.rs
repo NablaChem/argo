@@ -186,7 +186,7 @@ pub(super) const APPROXIMATE_GRADIENTS: &[&str] =
 
 /// The routes to `kind` of the planner.
 pub(super) fn ids(kind: Kind) -> Vec<&'static str> {
-    crate::edges().iter().filter(|e| e.output() == kind).map(|e| e.id()).collect()
+    crate::edges(crate::input::Theory::HartreeFock).iter().filter(|e| e.output() == kind).map(|e| e.id()).collect()
 }
 
 /// Every iterative route with every J/K build it can use, for `cases`, both methods and the spins the case can have,
@@ -226,11 +226,11 @@ pub(super) fn check_routes_of(cases: &[Case], names: &[&str], accuracy: Accuracy
                         let Some((got, model)) = solve(on) else { continue };
                         applied.extend(force);
                         let want = match model {
-                            crate::planner::Model::Exact => &exact,
+                            crate::planner::Model::HF_EXACT => &exact,
                             _ => fitted.as_ref().expect("no fitted route at spectroscopic accuracy"),
                         };
                         // What the residual leaves, and the error of the grids.
-                        let grid = !matches!(model, crate::planner::Model::Exact | crate::planner::Model::Fitted);
+                        let grid = !matches!(model, crate::planner::Model::HF_EXACT | crate::planner::Model::HF_FITTED);
                         let tolerance = match (accuracy, grid) {
                             (Accuracy::Spectroscopic, _) => [1e-8, 1e-5],
                             // (Linear in the orbital gradient that the SCF leaves.)
@@ -428,7 +428,7 @@ pub(super) fn try_state_gradient(
     accuracy: Accuracy,
     force: &[&str],
 ) -> Option<Result<StateOf, String>> {
-    let edges = crate::edges();
+    let edges = crate::edges(crate::input::Theory::HartreeFock);
     let steering = crate::planner::Steering { force: force.iter().map(|s| s.to_string()).collect(), forbid: vec![] };
     let planner = crate::planner::Planner::new(&edges, accuracy, 4 << 30, &steering).unwrap().with_cores(2);
     let mut given = request.given().unwrap();
@@ -482,8 +482,8 @@ fn check_gradients(names: &[&str], accuracies: &[Accuracy]) {
                             let Some(got) = state_gradient(&request, 1, accuracy, &force) else { continue };
                             assert!(force.iter().all(|f| got.ids.contains(f)));
                             applied.extend(force);
-                            let exact = got.model == crate::planner::Model::Exact;
-                            let grid = got.model == crate::planner::Model::Seminumerical;
+                            let exact = got.model == crate::planner::Model::HF_EXACT;
+                            let grid = got.model == crate::planner::Model::HF_SEMINUMERICAL;
                             let suffix = if exact { "" } else { "_df" };
                             let want = |i: usize| {
                                 case.values.get(&format!("{name}{spin}_gradient{suffix}_{i}"))?.values().next().copied()
@@ -578,7 +578,7 @@ fn solved(text: &str) -> (crate::integrals::Basis, crate::hf::ScfResult, Excited
     let request = crate::input::parse(text).unwrap_or_else(|e| panic!("{e}"));
     let route = Route::at(Accuracy::Spectroscopic);
     let (r, _) = route.scf(&request);
-    let edges = crate::edges();
+    let edges = crate::edges(crate::input::Theory::HartreeFock);
     let planner = crate::planner::Planner::new(&edges, Accuracy::Spectroscopic, 4 << 30, &Default::default()).unwrap();
     let given = request.given().unwrap();
     let basis = given.iter().find(|g| g.0 == Kind::Basis).unwrap().1.basis().clone();
@@ -668,7 +668,7 @@ fn state_gradient_routes() {
         "hf.exc.grad.snk.fused+hf.exc.relaxed.jk",
     ];
     let var = |name: &str, default: &str| std::env::var(name).unwrap_or(default.into());
-    let edges = crate::edges();
+    let edges = crate::edges(crate::input::Theory::HartreeFock);
     for case in var("ARGO_EXC_CASES", "").split(',') {
         let (basis, file) = case.split_once(':').unwrap();
         let text = std::fs::read_to_string(file).unwrap();

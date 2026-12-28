@@ -20,7 +20,7 @@ fn water(method: &str, state: &str, accuracy: Accuracy) -> Request {
 /// Energy, bond lengths and angle (bohr, radian) at the minimum; `None` if there is no plan with `force`.
 fn minimum(mut request: Request, force: &[&str]) -> Option<Result<[f64; 4], String>> {
     request.steering.force = force.iter().map(|s| s.to_string()).collect();
-    let edges = crate::edges();
+    let edges = crate::edges(crate::input::Theory::HartreeFock);
     let plans = || Planner::new(&edges, request.accuracy, 4 << 30, &request.steering);
     model(&request, &plans).ok()?;
     let geometry = request.geometry.clone().unwrap();
@@ -53,7 +53,7 @@ fn every_route_optimizes_a_small_molecule() {
     let mut wrong = Vec::new();
     for (method, state) in [("rhf", "0 1"), ("uhf", "1 2"), ("rohf", "1 2")] {
         let exact = minimum(water(method, state, Accuracy::Spectroscopic), &["hf.grad.exact"]).unwrap().unwrap();
-        for edge in crate::edges().iter().filter(|e| kinds.contains(&e.output())) {
+        for edge in crate::edges(crate::input::Theory::HartreeFock).iter().filter(|e| kinds.contains(&e.output())) {
             // The first accuracy at which the route is offered.
             let found = [Accuracy::Chemical, Accuracy::Screening, Accuracy::Spectroscopic]
                 .into_iter()
@@ -93,7 +93,7 @@ fn a_molecule_is_optimized_in_a_solvent() {
     let gas = Request { solvent: None, ..wet.clone() };
     let bond = |x: &[f64], i: usize| (0..3).map(|k| (x[3 * i + k] - x[k]).powi(2)).sum::<f64>().sqrt();
     let run = |request: &Request| {
-        let edges = crate::edges();
+        let edges = crate::edges(crate::input::Theory::HartreeFock);
         let plans = || Planner::new(&edges, request.accuracy, 4 << 30, &request.steering);
         let mut way: Vec<(Molecule, f64)> = Vec::new();
         let geometry = request.geometry.clone().unwrap();
@@ -178,7 +178,7 @@ fn an_optimization_in_a_solvent_does_not_depend_on_the_orientation() {
             if seed > 0 {
                 request.molecule.coords_bohr = turned(&rotation(seed), &request.molecule.coords_bohr);
             }
-            let edges = crate::edges();
+            let edges = crate::edges(crate::input::Theory::HartreeFock);
             let plans = || Planner::new(&edges, request.accuracy, 4 << 30, &request.steering);
             let mut geometries = 0;
             let geometry = request.geometry.clone().unwrap();
@@ -212,7 +212,7 @@ fn every_gradient_route_optimizes_in_a_solvent() {
         let of = |accuracy| Request { solvent: crate::solvent::named(solvent), ..water(method, state, accuracy) };
         // (Of the same accuracy, whose cavity has the same points.)
         let exact = minimum(of(Accuracy::Chemical), &["hf.grad.exact"]).unwrap().unwrap();
-        for edge in crate::edges().iter().filter(|e| e.output() == Kind::Gradient) {
+        for edge in crate::edges(crate::input::Theory::HartreeFock).iter().filter(|e| e.output() == Kind::Gradient) {
             let found = minimum(of(Accuracy::Chemical), &[edge.id()]);
             let line = format!("{} {method}: {found:?}", edge.id());
             println!("RESULT {line}");
@@ -236,7 +236,7 @@ fn of_state(head: &str, state: usize, states: &str, atoms: &str) -> Request {
 fn optimized(request: &Request, force: &[&str]) -> Option<Result<Optimized, String>> {
     let mut request = request.clone();
     request.steering.force = force.iter().map(|s| s.to_string()).collect();
-    let edges = crate::edges();
+    let edges = crate::edges(crate::input::Theory::HartreeFock);
     let plans = || Ok(Planner::new(&edges, request.accuracy, 4 << 30, &request.steering)?.with_cores(2));
     model(&request, &plans).ok()?;
     let geometry = request.geometry.clone().unwrap();
@@ -431,7 +431,7 @@ fn optimize_states(solvent: &str, levels: &[Accuracy]) {
         exact.accuracy = if solvent.is_empty() { Accuracy::Spectroscopic } else { levels[0] };
         let exact = optimized(&within(exact, solvent), &["hf.exc.grad.exact"]).unwrap().unwrap().outcome.energy;
         let kinds = [Kind::StateGradient, Kind::RelaxedState, Kind::ExcitedStates];
-        for edge in crate::edges().iter().filter(|e| kinds.contains(&e.output())) {
+        for edge in crate::edges(crate::input::Theory::HartreeFock).iter().filter(|e| kinds.contains(&e.output())) {
             let mut applied = false;
             for &accuracy in levels {
                 let mut request = within(of_state(head, state, states, atoms), solvent);

@@ -14,27 +14,57 @@ pub enum Reference {
     RestrictedOpen,
 }
 
+/// What the energy is made of besides the kinetic energy, the nuclei and J.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Theory {
+    /// Exact exchange.
+    HartreeFock,
+    /// A functional of the density.
+    KohnSham,
+}
+
+impl Theory {
+    pub const ALL: [Theory; 2] = [Theory::HartreeFock, Theory::KohnSham];
+
+    /// The theory of a method (see [`Reference::of`]).
+    pub fn of(method: &str) -> Theory {
+        if method.ends_with("ks") || method == "dft" { Theory::KohnSham } else { Theory::HartreeFock }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Theory::HartreeFock => "hf",
+            Theory::KohnSham => "ks",
+        }
+    }
+}
+
 impl Reference {
     /// The reference a method asks for: `hf` is restricted for closed shells and unrestricted for
     /// open ones (PySCF's `scf.HF`); `rhf` and `rohf` are restricted, open-shell where the
-    /// multiplicity asks for it; `uhf` is unrestricted even for closed shells.
+    /// multiplicity asks for it; `uhf` is unrestricted even for closed shells. `ks` (or `dft`), `rks`, `roks` and `uks`
+    /// are the same with a functional.
     pub fn of(method: &str, multiplicity: u32) -> Option<Reference> {
         let closed = multiplicity == 1;
         match method {
-            "hf" if closed => Some(Reference::Restricted),
-            "hf" => Some(Reference::Unrestricted),
-            "rhf" | "rohf" if closed => Some(Reference::Restricted),
-            "rhf" | "rohf" => Some(Reference::RestrictedOpen),
-            "uhf" => Some(Reference::Unrestricted),
+            "hf" | "ks" | "dft" if closed => Some(Reference::Restricted),
+            "hf" | "ks" | "dft" => Some(Reference::Unrestricted),
+            "rhf" | "rohf" | "rks" | "roks" if closed => Some(Reference::Restricted),
+            "rhf" | "rohf" | "rks" | "roks" => Some(Reference::RestrictedOpen),
+            "uhf" | "uks" => Some(Reference::Unrestricted),
             _ => None,
         }
     }
 
-    pub fn name(&self) -> &'static str {
-        match self {
-            Reference::Restricted => "rhf",
-            Reference::Unrestricted => "uhf",
-            Reference::RestrictedOpen => "rohf",
+    /// Its name in this theory.
+    pub fn name(&self, theory: Theory) -> &'static str {
+        match (theory, self) {
+            (Theory::HartreeFock, Reference::Restricted) => "rhf",
+            (Theory::HartreeFock, Reference::Unrestricted) => "uhf",
+            (Theory::HartreeFock, Reference::RestrictedOpen) => "rohf",
+            (Theory::KohnSham, Reference::Restricted) => "rks",
+            (Theory::KohnSham, Reference::Unrestricted) => "uks",
+            (Theory::KohnSham, Reference::RestrictedOpen) => "roks",
         }
     }
 }

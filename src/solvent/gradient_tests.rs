@@ -102,7 +102,11 @@ fn forms_in_potentials_have_the_derivatives_of_differences() {
 /// energy, CDS included; the forces add up to zero.
 #[test]
 fn every_route_has_the_same_gradient() {
-    let ids: Vec<_> = crate::edges().iter().filter(|e| e.output() == Kind::ReactionField).map(|e| e.id()).collect();
+    let ids: Vec<_> = crate::edges(crate::input::Theory::HartreeFock)
+        .iter()
+        .filter(|e| e.output() == Kind::ReactionField)
+        .map(|e| e.id())
+        .collect();
     for solvent in ["water", "n-hexane"] {
         let request = wet(solvent);
         let d = densities(Basis::new(&request.molecule, &request.basis).unwrap().nbf).into_iter().next().unwrap();

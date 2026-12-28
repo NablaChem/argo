@@ -17,10 +17,11 @@ use faer::Mat;
 use serde_json::{Value as Json, json};
 
 use crate::hf::ScfResult;
-use crate::input::{Molecule, Reference};
+use crate::input::{Molecule, Reference, Theory};
 use crate::integrals::Basis;
 use crate::prop::{Conditions, Property};
 use crate::solvent::Solvent;
+use crate::xc::Functional;
 
 pub use execute::RunCtx;
 pub use solve::{NoPlan, Outcome, Plan, PlanCtx, Planner, Step, Trace};
@@ -43,6 +44,8 @@ pub enum Kind {
     Gradient,
     /// Second derivatives of the energy with respect to the nuclear coordinates.
     Hessian,
+    /// Which exchange-correlation functional the energy has (given, for Kohn-Sham).
+    Functional,
     // What is made of these: see `src/prop/mod.rs`.
     Dipole,
     Quadrupole,
@@ -120,6 +123,7 @@ impl Kind {
             | Kind::Orthogonalizer
             | Kind::Density
             | Kind::Jk
+            | Kind::Functional
             | Kind::Dipole
             | Kind::Quadrupole
             | Kind::MullikenCharges
@@ -149,12 +153,43 @@ impl Kind {
     }
 }
 
-/// Which energy an SCF solution, and every derivative of it, belongs to. Derivatives must
-/// differentiate the energy they are reported with (geometry optimizations and frequencies need
-/// one consistent surface), so an edge may only produce the model of its inputs: a fitted SCF
-/// only has fitted derivatives, an exact one only exact derivatives. The planner enforces this.
+/// Which energy an SCF solution, and every derivative of it, belongs to: of which method, and with which repulsion of
+/// the electrons. Derivatives must differentiate the energy they are reported with (geometry optimizations and
+/// frequencies need one consistent surface), so an edge may only produce the model of its inputs: a fitted SCF
+/// only has fitted derivatives, an exact one only exact derivatives, those of a functional only derivatives of the same
+/// functional. The planner enforces this.
+#[derive(Clone, Copy, PartialEq)]
+pub struct Model {
+    /// Of Kohn-Sham; none: Hartree-Fock.
+    pub functional: Option<&'static Functional>,
+    pub repulsion: Repulsion,
+}
+
+impl Model {
+    pub const HF_EXACT: Model = Model { functional: None, repulsion: Repulsion::Exact };
+    pub const HF_FITTED: Model = Model { functional: None, repulsion: Repulsion::Fitted };
+    pub const HF_SEMINUMERICAL: Model = Model { functional: None, repulsion: Repulsion::Seminumerical };
+
+    pub fn theory(&self) -> Theory {
+        if self.functional.is_some() { Theory::KohnSham } else { Theory::HartreeFock }
+    }
+
+    /// The share of exact exchange: all of it in Hartree-Fock. At 0 nothing needs K.
+    pub fn exact_exchange(&self) -> f64 {
+        self.functional.map_or(1.0, |f| f.exact_exchange)
+    }
+}
+
+impl std::fmt::Debug for Model {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(f, "{:?}", self.repulsion)?;
+        self.functional.map_or(Ok(()), |x| write!(f, " {x}"))
+    }
+}
+
+/// How the repulsion of the electrons, J and K, is computed.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Model {
+pub enum Repulsion {
     /// Exact two-electron integrals (up to screening at the accuracy level's threshold).
     Exact,
     /// Density-fitted J and K with the Coulomb metric (auxiliary basis `JKFIT`).
@@ -181,12 +216,12 @@ pub enum EriLayout {
 }
 
 impl EriLayout {
-    /// The energy model of J and K from such integrals.
-    pub fn model(self) -> Model {
+    /// What J and K from such integrals are.
+    pub fn repulsion(self) -> Repulsion {
         match self {
-            EriLayout::S8Packed | EriLayout::Direct => Model::Exact,
-            EriLayout::Df | EriLayout::DfDirect => Model::Fitted,
-            EriLayout::DfGrid => Model::Seminumerical,
+            EriLayout::S8Packed | EriLayout::Direct => Repulsion::Exact,
+            EriLayout::Df | EriLayout::DfDirect => Repulsion::Fitted,
+            EriLayout::DfGrid => Repulsion::Seminumerical,
         }
     }
 }
@@ -313,6 +348,7 @@ pub enum Shape {
         model: Model,
     },
     Conditions,
+    Functional(&'static Functional),
     Solvent(Solvent),
     ReactionField(crate::solvent::field::FieldShape),
     /// So many.
@@ -374,7 +410,7 @@ impl Shape {
             Shape::Hessian { natm, .. } => mat(3 * natm, 3 * natm),
             Shape::Property { numbers, .. } => (*numbers * 8) as u64,
             Shape::Conditions => 16,
-            Shape::Solvent(_) => 0,
+            Shape::Functional(_) | Shape::Solvent(_) => 0,
             Shape::ReactionField(f) => f.bytes(),
             Shape::StatesWanted(_) | Shape::Followed => 0,
             // Its matrices over functions, and factors of them; the orbitals over orthogonalized functions.
@@ -408,11 +444,9 @@ impl Shape {
         }
     }
 
-    /// The energy model of information that belongs to one (two-electron integrals, SCF solutions and
-    /// derivatives).
+    /// The energy model of information that belongs to one (SCF solutions and what is made of them).
     pub fn model(&self) -> Option<Model> {
         match self {
-            Shape::Eri(e) => Some(e.layout.model()),
             Shape::Scf { model, .. }
             | Shape::Gradient { model, .. }
             | Shape::Hessian { model, .. }
@@ -423,6 +457,14 @@ impl Shape {
             | Shape::DynamicResponse { model, .. }
             | Shape::Property { model, .. } => Some(*model),
             _ => None,
+        }
+    }
+
+    /// The repulsion of its energy model, or that two-electron integrals give: these serve every method.
+    pub fn repulsion(&self) -> Option<Repulsion> {
+        match self {
+            Shape::Eri(e) => Some(e.layout.repulsion()),
+            _ => self.model().map(|m| m.repulsion),
         }
     }
 }
@@ -479,6 +521,7 @@ pub enum Value {
     },
     Property(Property, Model),
     Conditions(Conditions),
+    Functional(&'static Functional),
     Solvent(Solvent),
     ReactionField(std::sync::Arc<crate::solvent::field::ReactionField>),
     /// In bohr.
@@ -523,13 +566,9 @@ impl Value {
         }
     }
 
-    /// Shape of a value that is given rather than planned.
     /// The energy model of a computed value that belongs to one (see [`Shape::model`]).
     pub fn model(&self) -> Option<Model> {
         match self {
-            Value::Eri(Eri::S8Packed(_) | Eri::Direct(_)) => Some(Model::Exact),
-            Value::Eri(Eri::Df(_) | Eri::DfDirect(_)) => Some(Model::Fitted),
-            Value::Eri(Eri::DfGrid(_)) => Some(Model::Seminumerical),
             Value::Scf(r) => Some(r.model),
             Value::Gradient { model, .. } | Value::Hessian { model, .. } | Value::Property(_, model) => Some(*model),
             Value::FieldResponse(r) => Some(r.model),
@@ -541,6 +580,17 @@ impl Value {
         }
     }
 
+    /// See [`Shape::repulsion`].
+    pub fn repulsion(&self) -> Option<Repulsion> {
+        match self {
+            Value::Eri(Eri::S8Packed(_) | Eri::Direct(_)) => Some(Repulsion::Exact),
+            Value::Eri(Eri::Df(_) | Eri::DfDirect(_)) => Some(Repulsion::Fitted),
+            Value::Eri(Eri::DfGrid(_)) => Some(Repulsion::Seminumerical),
+            _ => self.model().map(|m| m.repulsion),
+        }
+    }
+
+    /// Shape of a value that is given rather than planned.
     pub fn shape(&self) -> Shape {
         match self {
             Value::Molecule(m) => Shape::Molecule {
@@ -638,6 +688,7 @@ impl Value {
             Value::Gradient { gradient, model, .. } => Shape::Gradient { natm: gradient.len(), model: *model },
             Value::Hessian { hessian, model, .. } => Shape::Hessian { natm: hessian.nrows() / 3, model: *model },
             Value::Conditions(_) => Shape::Conditions,
+            Value::Functional(f) => Shape::Functional(f),
             Value::Solvent(s) => Shape::Solvent(*s),
             Value::ReactionField(f) => Shape::ReactionField(f.shape()),
             Value::StatesWanted(w) => Shape::StatesWanted(*w),
@@ -662,7 +713,7 @@ impl Value {
             Value::Scf(r) => {
                 let mut j = json!({
                     "kind": "scf",
-                    "reference": r.reference.name(),
+                    "reference": r.reference.name(r.model.theory()),
                     "energy": r.energy,
                     "one_electron_energy": r.e_one,
                     "two_electron_energy": r.e_two,
@@ -670,8 +721,11 @@ impl Value {
                     "iterations": r.iterations,
                     "nocc": r.nocc,
                     "mo_energies": r.mo_energy,
-                    "model": format!("{:?}", r.model).to_lowercase(),
+                    "model": format!("{:?}", r.model.repulsion).to_lowercase(),
                 });
+                if let Some(f) = r.model.functional {
+                    j["functional"] = f.to_string().into();
+                }
                 if let Some(s) = &r.solvent {
                     j["solvent_electrostatic_energy"] = s.electrostatic.into();
                     j["solvent_cds_energy"] = s.field.cds.into();
@@ -689,14 +743,14 @@ impl Value {
             Value::Gradient { energy, gradient, model } => json!({
                 "kind": "forces",
                 "energy": energy,
-                "model": format!("{model:?}").to_lowercase(),
+                "model": format!("{:?}", model.repulsion).to_lowercase(),
                 "gradient": gradient,
                 "forces": gradient.iter().map(|g| g.map(|x| -x)).collect::<Vec<_>>(),
             }),
             Value::Hessian { energy, hessian, dipole, model } => json!({
                 "kind": "hessian",
                 "energy": energy,
-                "model": format!("{model:?}").to_lowercase(),
+                "model": format!("{:?}", model.repulsion).to_lowercase(),
                 "hessian": (0..hessian.nrows()).map(|i| (0..hessian.ncols()).map(|j| hessian[(i, j)]).collect::<Vec<_>>()).collect::<Vec<_>>(),
                 "dipole_derivatives": (0..dipole.nrows()).map(|i| [0, 1, 2].map(|k| dipole[(i, k)])).collect::<Vec<_>>(),
             }),
@@ -717,6 +771,7 @@ impl Value {
             Value::Hessian { .. } => "Hessian",
             Value::Property(..) => "Property",
             Value::Conditions(_) => "Conditions",
+            Value::Functional(_) => "Functional",
             Value::Solvent(_) => "Solvent",
             Value::ReactionField(_) => "ReactionField",
             Value::StatesWanted(_) => "StatesWanted",

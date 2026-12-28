@@ -123,7 +123,7 @@ pub(super) fn variants(
     }
     // The refinement's builds must be exact: on fitted integrals they would give the fitted
     // energy under the exact model's name.
-    if eri.layout.model() != crate::planner::Model::Exact {
+    if eri.layout.repulsion() != crate::planner::Repulsion::Exact {
         return None;
     }
     let nocc = nelec / 2;
@@ -161,7 +161,7 @@ pub(super) fn variants(
         cost.memory_bytes = cost.memory_bytes.max(tensor + matrices + build + sizes.vectors_bytes() + bytes);
         cost.time_s += corrections.time_s;
         cost.memory_bytes += corrections.memory_bytes;
-        let (model, reference) = (crate::planner::Model::Exact, crate::input::Reference::Restricted);
+        let (model, reference) = (crate::planner::Model::HF_EXACT, crate::input::Reference::Restricted);
         (cost, Shape::Scf { nbf: *nbf, nmo: *nmo, nocc, model, reference, kept, field: field.copied() })
     };
     Some(ways(cores).into_iter().map(variant).collect())
@@ -192,7 +192,7 @@ pub(super) fn refine(inputs: &[&Value], ctx: &mut RunCtx, grid: Option<&CoulombG
     let mut soft = false;
     for build in 0..MAX_ITER {
         let analysis = match build {
-            0 => guess.analysis(),
+            0 => guess.analysis(None),
             _ if soft => Analysis::Run,
             _ => Analysis::Skip,
         };

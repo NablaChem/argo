@@ -3,8 +3,8 @@
 
 use super::field::{About, Checked, Field, Later, Named, section};
 use super::values::{
-    Angle, AtLeast, Atom, Atoms, Basis, Count, Distance, Multiplicity, Nothing, Points, Position, Positive, Range,
-    ReferenceShieldings, Requested, Share, Solvent, SolventName, System, Torsion, Xyz,
+    Angle, AtLeast, Atom, Atoms, Basis, Count, Distance, Functional, Multiplicity, Nothing, Points, Position, Positive,
+    Range, ReferenceShieldings, Requested, Share, Solvent, SolventName, System, Torsion, Xyz,
 };
 use crate::hf::excited::{Method as Excitation, Spins};
 use crate::opt::Convergence;
@@ -34,6 +34,11 @@ section! {
     Input in Nothing {
         /// The model of the electrons.
         method: Checked<Method>;
+        /// The exchange-correlation functional: for the Kohn-Sham methods, which need one, and for no other. A shorthand,
+        /// which means what it does in PySCF: `"svwn"` (exchange of the uniform electron gas, with the correlation VWN5),
+        /// `"pbe"` or `"pbe0"`. Or a table of functionals by their names in libxc, each with its weight:
+        /// `{ gga_x_pbe = 0.75, gga_c_pbe = 1.0, hf = 0.25 }`, where `hf` is exact exchange.
+        functional: Option<Functional> = None, "none";
         /// The basis set. Append `:cart` for Cartesian functions. Files are found from the input.
         basis: Checked<Basis>;
         /// How accurate the results have to be. Every threshold follows from it.
@@ -243,6 +248,15 @@ impl Named for Method {
         ("rhf", Some(Method("rhf")), "restricted Hartree-Fock, open-shell (ROHF) where the multiplicity asks for it"),
         ("uhf", Some(Method("uhf")), "unrestricted Hartree-Fock, also for closed shells"),
         ("rohf", Some(Method("rohf")), "the same as `rhf`"),
+        (
+            "ks",
+            Some(Method("ks")),
+            "Kohn-Sham, with the `functional` given: restricted for closed shells, unrestricted for open ones",
+        ),
+        ("dft", Some(Method("dft")), "the same as `ks`"),
+        ("rks", Some(Method("rks")), "restricted Kohn-Sham, open-shell (ROKS) where the multiplicity asks for it"),
+        ("uks", Some(Method("uks")), "unrestricted Kohn-Sham, also for closed shells"),
+        ("roks", Some(Method("roks")), "the same as `rks`"),
     ];
 }
 

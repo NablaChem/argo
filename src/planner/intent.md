@@ -43,6 +43,12 @@ the results of its own model, so no plan pairs the derivatives of one energy wit
 The executor checks that every value has the model that was planned. Derivatives of the seminumerical
 energy also need the SCF on a finer grid (`EriShape::derivatives`): a variant of `ints.eri.df.grid`, which
 their edges ask for, and which then costs the SCF of that plan more.
+**Networks of a theory.** The edges of Kohn-Sham (`ks`) are others than those of Hartree-Fock (`hf`), and the input
+decides which of the two networks there is (`crate::edges`); integrals, solvent and what follows from a density are in
+both. The functional is an input (`Kind::Functional`) and part of the energy model, next to the repulsion. The planner
+refuses every value of another functional than the one given, or of any where none is: no list of edges can answer a
+request with the energy of another method.
+
 Calculations at several geometries that make one surface fix the model (`Planner::with_model`); the
 algorithms are still chosen anew at every geometry.
 

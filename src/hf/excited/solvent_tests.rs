@@ -198,7 +198,7 @@ fn an_unstable_triplet_is_left_out_in_a_solvent() {
 /// triplets of closed shells.
 #[test]
 fn estimates_of_excited_states_count_the_solvent() {
-    let edges = crate::edges();
+    let edges = crate::edges(crate::input::Theory::HartreeFock);
     let text =
         include_str!("../../../tests/perf/acenes/naphthalene-cc-pvtz-energy/argo.toml").replace("cc-pvtz", "6-31g");
     let dry = Request { solvent: None, ..crate::input::parse(&text).unwrap() };
@@ -249,7 +249,7 @@ fn timings() {
     let atoms = "C 0 1.21 0.69\nC 0 1.21 -0.69\nC 0 0 -1.41\nC 0 -1.21 -0.69\nC 0 -1.21 0.69\nC 0 0 1.39\nN 0 0 2.84\n\
                  O 0 1.08 3.42\nO 0 -1.08 3.42\nN 0 0 -2.78\nH 0 0.86 -3.28\nH 0 -0.86 -3.28\nH 0 2.13 1.25\n\
                  H 0 2.14 -1.25\nH 0 -2.14 -1.25\nH 0 -2.13 1.25";
-    let edges = crate::edges();
+    let edges = crate::edges(crate::input::Theory::HartreeFock);
     for basis in ["6-31g", "6-31g*"] {
         for (cores, field) in [(1, "solvent.dense.kept"), (6, "solvent.dense.kept"), (6, "solvent.iterative.direct")] {
             for id in ids(Kind::ExcitedStates) {

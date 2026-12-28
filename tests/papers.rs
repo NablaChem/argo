@@ -135,7 +135,7 @@ fn cited(
     );
     let request = argo::input::parse(&text).unwrap_or_else(|_| panic!("invalid:\n{text}"));
     papers::clear();
-    let edges = argo::edges();
+    let edges = argo::edges(argo::input::Theory::HartreeFock);
     let steering = Steering { force: force.iter().map(|s| s.to_string()).collect(), forbid: Vec::new() };
     let planner = Planner::new(&edges, accuracy, 8 << 30, &steering).unwrap().with_cores(2).with_quiet();
     let mut given = request.given().unwrap();
@@ -167,7 +167,7 @@ fn cited(
 fn every_route_cites_its_papers() {
     let _alone = alone();
     let mut failures = Vec::new();
-    for edge in argo::edges() {
+    for edge in argo::edges(argo::input::Theory::HartreeFock) {
         let id = edge.id();
         let Some((_, expected)) = EXPECTED.iter().find(|e| e.0 == id) else {
             failures.push(format!("{id}: list its papers here (none, if it needs none)"));

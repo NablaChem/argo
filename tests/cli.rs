@@ -5,6 +5,7 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use argo::input::Theory;
 use argo::output::{ARRAYS, EVENTS, FIELDS, npz};
 use serde_json::{Value as Json, json};
 
@@ -106,8 +107,10 @@ fn plan_without_input_prints_the_whole_network() {
     assert!(out.status.success());
     let dot = String::from_utf8(out.stdout).unwrap();
     assert!(dot.starts_with("digraph argo {"));
-    for e in argo::edges() {
-        assert!(dot.contains(&format!("\"{}\" [", e.id())), "{} missing", e.id());
+    for (theory, prefix) in [(Theory::HartreeFock, ""), (Theory::KohnSham, "ks/")] {
+        for e in argo::edges(theory) {
+            assert!(dot.contains(&format!("\"{prefix}{}\" [", e.id())), "{} missing", e.id());
+        }
     }
 }
 
@@ -346,6 +349,17 @@ fn everything_documented_is_written_and_nothing_else() {
     let (_, summary, _) = run("lithium", &input("hf", "sto-3g", "environment.solvent = \"DMSO\"\n", (0, 1), hydride));
     assert!(summary["warnings"][0].as_str().unwrap().contains("no parameters for Li:"), "{summary}");
     paths("", &summary, &mut fields);
+    // The functional is written also where there is no algorithm for it yet: by its name, and as a table of libxc's names.
+    for functional in ["\"pbe\"", "{ gga_x_pbe = 0.5 }"] {
+        let text = input("ks", "sto-3g", "", (0, 1), H2);
+        let (_, summary, _) = run("pbe", &text.replacen("basis", &format!("functional = {functional}\nbasis"), 1));
+        paths("", &summary, &mut fields);
+    }
+    // (Of the components each has a field of its own.)
+    let of = |f: &String| f.strip_prefix("input.functional_components.").is_some();
+    assert!(fields.iter().any(of) && fields.remove("input.functional.gga_x_pbe"), "{fields:?}");
+    fields.retain(|f| !of(f));
+    fields.insert("input.functional_components.*".into());
     let declared: BTreeSet<String> = FIELDS.iter().map(|f| f.0.to_string()).collect();
     assert_eq!(fields, declared);
     let declared: BTreeSet<String> = ARRAYS.iter().map(|a| a.0.to_string()).collect();
@@ -509,4 +523,32 @@ fn a_failed_optimization_reports_why_and_keeps_its_best_geometry() {
     assert!(error.contains("dihedral of [0, 1, 2, 3] is undefined"), "{error}");
     assert_eq!(numbers(&archive, "positions").0, [4, 3]);
     assert_eq!(json!(numbers(&archive, "trajectory_energies").0[0]), summary["optimization"]["geometries"]);
+}
+
+/// Kohn-Sham is read and understood; that there is no algorithm for it yet is said, by every command.
+#[test]
+fn functionals_are_understood_and_have_no_plan_yet() {
+    let ks = |functional: &str, sections: &str| {
+        input("ks", "sto-3g", sections, (0, 1), H2).replacen("basis", &format!("functional = {functional}\nbasis"), 1)
+    };
+    let why = "not available with density functionals yet";
+    let text = ks("\"pbe\"", "properties.forces = true");
+    let (ok, summary, _) = run("pbe", &text);
+    assert!(!ok);
+    let said = summary.to_string();
+    assert!(said.contains(why), "{said}");
+    assert_eq!(summary["input"]["functional"], json!("pbe"));
+    assert_eq!(summary["input"]["functional_components"], json!({ "gga_x_pbe": 1.0, "gga_c_pbe": 1.0 }));
+    assert_eq!(summary["input"]["exact_exchange"], json!(0.0));
+    assert!(summary["input"]["libxc"].is_string());
+    let path = scratch("pbe.toml", &text);
+    for command in ["check", "plan", "estimate"] {
+        let out = argo(&[command, path.to_str().unwrap()]);
+        let said = String::from_utf8_lossy(&out.stderr).to_string() + &String::from_utf8_lossy(&out.stdout);
+        assert!(!out.status.success() && said.contains(why), "{command}: {said}");
+    }
+    // An optimization ends in the same way.
+    let (ok, summary, _) = run("pbe-opt", &ks("{ lda_x = 0.5 }", "optimize = {}"));
+    assert!(!ok && summary.to_string().contains(why), "{summary}");
+    assert_eq!(summary["input"]["functional"], json!({ "lda_x": 0.5 }));
 }

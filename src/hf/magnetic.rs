@@ -379,7 +379,7 @@ impl Edge for Exact {
     }
 
     fn estimate(&self, inputs: &[&Shape], ctx: &mut PlanCtx) -> Option<(Estimate, Shape)> {
-        let z = Sizes::of(inputs[0], inputs[1], inputs[2], Model::Exact)?;
+        let z = Sizes::of(inputs[0], inputs[1], inputs[2], Model::HF_EXACT)?;
         let w = z.pair_work;
         let serial = EXACT_FACTOR * SECONDS_PER_WORK2 * w * w / 2.0 + z.one_electron();
         let per_core = (3 * (1 + z.channels)) as u64 * z.matrix_bytes();
@@ -473,7 +473,7 @@ impl Edge for FittedField {
     }
 
     fn estimate(&self, inputs: &[&Shape], ctx: &mut PlanCtx) -> Option<(Estimate, Shape)> {
-        let z = Sizes::of(inputs[0], inputs[1], inputs[3], Model::Fitted)?;
+        let z = Sizes::of(inputs[0], inputs[1], inputs[3], Model::HF_FITTED)?;
         let Shape::Basis { nbf: naux, work: aux_work, .. } = inputs[2] else { return None };
         let (n, no, nm, na, ch) = (z.nbf as f64, z.nocc as f64, z.nmo as f64, *naux as f64, z.channels as f64);
         let flops = ch * na * (4.0 * (2.0 * n * n * no + 2.0 * n * nm * no) + na * nm * no + 3.0 * 6.0 * nm * no * no);
@@ -595,7 +595,7 @@ impl Edge for GridField {
     }
 
     fn estimate(&self, inputs: &[&Shape], ctx: &mut PlanCtx) -> Option<(Estimate, Shape)> {
-        let z = Sizes::of(inputs[0], inputs[1], inputs[2], Model::Seminumerical)?;
+        let z = Sizes::of(inputs[0], inputs[1], inputs[2], Model::HF_SEMINUMERICAL)?;
         let Shape::Eri(e) = inputs[3] else { return None };
         if e.layout != EriLayout::DfGrid {
             return None;

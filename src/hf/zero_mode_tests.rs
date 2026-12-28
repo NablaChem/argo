@@ -51,7 +51,7 @@ fn rotate(r: &mut ScfResult, size: f64) {
 
 /// The Hessian of the solution `r` by the route `edge`.
 fn hessian(request: &Request, edge: &dyn Edge, accuracy: Accuracy, r: &ScfResult) -> Option<Result<Mat<f64>, String>> {
-    let edges = crate::edges();
+    let edges = crate::edges(crate::input::Theory::HartreeFock);
     let steering = Steering { force: vec![edge.id().to_string()], forbid: Vec::new() };
     let planner = Planner::new(&edges, accuracy, 4 << 30, &steering).unwrap();
     let mut given = request.given().unwrap();
@@ -76,7 +76,7 @@ fn solution(request: &Request, edge: &dyn Edge, accuracy: Accuracy) -> Option<Bo
         _ => "hf.jk.s8",
     };
     let target = if jk == "hf.jk.snk" { vec![Kind::Scf, Kind::Hessian] } else { vec![Kind::Scf] };
-    let edges = crate::edges();
+    let edges = crate::edges(crate::input::Theory::HartreeFock);
     let force = if target.len() == 2 { vec![jk.to_string(), edge.id().to_string()] } else { vec![jk.to_string()] };
     let planner = Planner::new(&edges, accuracy, 4 << 30, &Steering { force, forbid: Vec::new() }).unwrap();
     let mut given = request.given().unwrap();
@@ -97,7 +97,7 @@ fn solution(request: &Request, edge: &dyn Edge, accuracy: Accuracy) -> Option<Bo
 /// largest difference from the reference.
 fn check(size: f64, shifts: &[f64], fault: impl Fn(&Result<f64, String>, &dyn Edge, Accuracy) -> bool) {
     let mut failures = Vec::new();
-    for edge in crate::edges().iter().filter(|e| e.output() == Kind::Hessian) {
+    for edge in crate::edges(crate::input::Theory::HartreeFock).iter().filter(|e| e.output() == Kind::Hessian) {
         let mut applies = false;
         for (case, accuracy) in
             CASES.iter().flat_map(|&c| [Accuracy::Spectroscopic, Accuracy::Chemical].map(|a| (c, a)))

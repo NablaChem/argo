@@ -43,7 +43,7 @@ fn solve(request: &Request, accuracy: Accuracy, memory: u64) -> Result<ScfResult
     let Value::Scf(r) = route.solve(request, Kind::Scf).ok_or("no such plan")??.value else {
         panic!("not an SCF result")
     };
-    assert_eq!(r.model, Model::Seminumerical);
+    assert_eq!(r.model, Model::HF_SEMINUMERICAL);
     Ok(*r)
 }
 
@@ -260,7 +260,7 @@ fn heavy_atoms_by_every_route() {
     for (element, multiplicity) in [("Sc", 1), ("Br", 1)] {
         let request = hydride(element, multiplicity, "def2-svp");
         let exact = by_route(&request, "hf.jk.s8", Accuracy::Spectroscopic).unwrap().unwrap().energy;
-        for edge in crate::edges() {
+        for edge in crate::edges(crate::input::Theory::HartreeFock) {
             if ![Kind::Eri, Kind::Jk, Kind::Scf].contains(&edge.output()) {
                 continue;
             }
@@ -268,13 +268,13 @@ fn heavy_atoms_by_every_route() {
                 let Some(r) = by_route(&request, edge.id(), accuracy) else { continue };
                 used.insert(edge.id());
                 let tolerance = match r.as_ref().map(|r| r.model) {
-                    Ok(Model::Exact) => 1e-7,
-                    Ok(Model::Seminumerical) => grid_tolerance(accuracy),
+                    Ok(Model::HF_EXACT) => 1e-7,
+                    Ok(Model::HF_SEMINUMERICAL) => grid_tolerance(accuracy),
                     // K is fitted, too.
                     _ => 1e-4,
                 };
-                let error =
-                    r.map(|r| r.energy - exact - if r.model == Model::Exact { 0.0 } else { fit_error(&request, &r) });
+                let error = r
+                    .map(|r| r.energy - exact - if r.model == Model::HF_EXACT { 0.0 } else { fit_error(&request, &r) });
                 errors.judge(&format!("{element}H {}", edge.id()), &request, accuracy, tolerance, error);
             }
         }
@@ -310,7 +310,7 @@ fn exact_from_every_guess(name: &str, request: &Request, tolerance: impl Fn(Accu
                 // (A route without fitting has no plan for some; nor has a guess that has to be given.)
                 let Some(solution) = steps.solve(request, Kind::Scf) else { continue };
                 let Value::Scf(r) = solution.unwrap().value else { panic!("not an SCF result") };
-                if r.model != Model::Exact {
+                if r.model != Model::HF_EXACT {
                     continue;
                 }
                 let error = r.energy - exact.energy;
@@ -367,7 +367,7 @@ fn exact_energy_of_heavy_atoms_from_every_guess() {
 #[test]
 fn worse_first_densities_cost_more() {
     let request = hydride("Sc", 1, "def2-svp");
-    let edges = crate::edges();
+    let edges = crate::edges(crate::input::Theory::HartreeFock);
     let mut compared = 0;
     for route in routes_to(&[Kind::Scf]) {
         for accuracy in [Accuracy::Spectroscopic, Accuracy::Chemical, Accuracy::Screening] {

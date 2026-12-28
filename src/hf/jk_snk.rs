@@ -867,7 +867,7 @@ mod tests {
                 format!("{} {} {} {z}", t[0], 0.8 * r[0] - 0.6 * y, 0.6 * r[0] + 0.8 * y)
             })
             .collect();
-        let edges = crate::edges();
+        let edges = crate::edges(crate::input::Theory::HartreeFock);
         for (name, xyz, basis, fine_builds) in [
             ("water", WATER.to_string(), "cc-pvdz", 1),
             ("benzene", acene("benzene"), "def2-tzvpp", 1),
@@ -1033,7 +1033,7 @@ mod tests {
             // The density of a fitted SCF.
             let d = {
                 use crate::planner::{Planner, Steering};
-                let edges = crate::edges();
+                let edges = crate::edges(crate::input::Theory::HartreeFock);
                 let steering = Steering { force: vec!["hf.jk.df".into()], ..Steering::default() };
                 let planner =
                     Planner::new(&edges, Accuracy::Screening, 40_000_000_000, &steering).unwrap().with_cores(6);
@@ -1117,7 +1117,7 @@ mod tests {
             _ => Accuracy::Chemical,
         };
         let request = crate::input::with_basis(&text, &basis);
-        let edges = crate::edges();
+        let edges = crate::edges(crate::input::Theory::HartreeFock);
         for route in var("ARGO_SNK_ROUTES", "hf.jk.snk,hf.jk.df,hf.jk.df.direct,hf.jk.direct").split(',') {
             // The other SCFs, which could run the route inside.
             let forbid = edges.iter().filter(|e| e.output() == Kind::Scf && e.id() != "hf.scf");

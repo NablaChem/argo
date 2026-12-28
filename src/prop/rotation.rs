@@ -276,7 +276,7 @@ mod tests {
     #[test]
     #[cfg_attr(not(feature = "slow-tests"), ignore = "slow")]
     fn every_route_gives_the_rotation() {
-        let edges = crate::edges();
+        let edges = crate::edges(crate::input::Theory::HartreeFock);
         let of_kind = |kind: Kind| edges.iter().filter(move |e| e.output() == kind).map(|e| e.id());
         let mut failures = Vec::new();
         let mut applied = std::collections::BTreeSet::new();
@@ -294,9 +294,9 @@ mod tests {
                             applied.extend(force);
                             // (The error of the fit, and that of the grids.)
                             let tolerance = match (model, accuracy) {
-                                (Model::Exact, Accuracy::Spectroscopic) => 1e-5,
-                                (Model::Exact, Accuracy::Chemical) => 1e-4,
-                                (Model::Exact, _) => 1e-3,
+                                (Model::HF_EXACT, Accuracy::Spectroscopic) => 1e-5,
+                                (Model::HF_EXACT, Accuracy::Chemical) => 1e-4,
+                                (Model::HF_EXACT, _) => 1e-3,
                                 (_, Accuracy::Chemical) => 1e-2,
                                 _ => 2e-2,
                             };
@@ -328,7 +328,7 @@ mod tests {
     #[test]
     fn responses_on_grids_are_planned_on_the_fine_one() {
         use crate::planner::{Planner, Shape, Steering};
-        let edges = crate::edges();
+        let edges = crate::edges(crate::input::Theory::HartreeFock);
         let mut checked = Vec::new();
         for (method, state, atoms) in [("rhf", (0, 1), PEROXIDE), ("uhf", (0, 2), RADICAL)] {
             let request = request(method, state, "{ wavelengths_nm = [589.3] }", atoms);
@@ -365,7 +365,7 @@ mod tests {
     fn light_on_grids() {
         use crate::planner::{Planner, Shape, Steering};
         let var = |name: &str, default: &str| std::env::var(name).unwrap_or(default.into());
-        let edges = crate::edges();
+        let edges = crate::edges(crate::input::Theory::HartreeFock);
         for case in var("ARGO_LIGHT_CASES", "").split(',') {
             let (basis, file) = case.split_once(':').unwrap();
             let text = std::fs::read_to_string(file).unwrap();
@@ -482,7 +482,7 @@ mod tests {
         use crate::planner::{Planner, Steering};
         let var = |name: &str, default: &str| std::env::var(name).unwrap_or(default.into());
         let cores = var("ARGO_CORES", "8").parse().unwrap();
-        let edges = crate::edges();
+        let edges = crate::edges(crate::input::Theory::HartreeFock);
         for n in var("ARGO_CHAINS", "2,4,8").split(',').map(|n| n.parse::<usize>().unwrap()) {
             // A helix of CHF groups, capped with H.
             let mut atoms = String::new();

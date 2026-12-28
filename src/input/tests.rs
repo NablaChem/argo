@@ -598,3 +598,80 @@ fn solvents_can_be_given_by_their_parameters() {
     }
     assert!(markdown().contains("### `[environment.solvent]`"));
 }
+
+/// An input of Kohn-Sham: the method and the lines after it.
+fn ks(method: &str, lines: &str) -> String {
+    with(lines).replacen("\"hf\"", &format!("\"{method}\""), 1)
+}
+
+#[test]
+fn functionals_by_shorthand_or_by_their_parts() {
+    for (lines, same) in [
+        ("functional = \"svwn\"", "functional = { lda_x = 1, lda_c_vwn = 1.0 }"),
+        ("functional = \"PBE\"", "[functional]\ngga_c_pbe = 1.0\ngga_x_pbe = 1.0"),
+    ] {
+        let (a, b) = (parse(&ks("ks", lines)).unwrap(), parse(&ks("ks", same)).unwrap());
+        assert_eq!(a.theory(), Theory::KohnSham);
+        assert_eq!(a.functional, b.functional, "{lines}");
+        assert!(a.functional.is_some());
+        assert!(matches!(a.functional_given, Some(crate::xc::Mix::Shorthand(_))));
+        assert!(matches!(b.functional_given, Some(crate::xc::Mix::Weights(w)) if w.len() == 2));
+        // It is among what the planner is given.
+        assert!(a.given().unwrap().iter().any(|(k, _)| *k == Kind::Functional));
+    }
+    let hf = parse(&with("")).unwrap();
+    assert_eq!((hf.theory(), hf.functional), (Theory::HartreeFock, None));
+    assert!(!hf.given().unwrap().iter().any(|(k, _)| *k == Kind::Functional));
+}
+
+#[test]
+fn methods_of_kohn_sham_are_those_of_hartree_fock_with_a_functional() {
+    let open = |method: &str| {
+        let text = ks(method, "functional = \"pbe\"").replacen("[molecule]\n", "[molecule]\nmultiplicity = 3\n", 1);
+        parse(&text).unwrap().molecule.reference
+    };
+    let closed = |method: &str| parse(&ks(method, "functional = \"pbe\"")).unwrap().molecule.reference;
+    for (method, of_closed, of_open) in [
+        ("ks", Reference::Restricted, Reference::Unrestricted),
+        ("dft", Reference::Restricted, Reference::Unrestricted),
+        ("rks", Reference::Restricted, Reference::RestrictedOpen),
+        ("roks", Reference::Restricted, Reference::RestrictedOpen),
+        ("uks", Reference::Unrestricted, Reference::Unrestricted),
+    ] {
+        assert_eq!((closed(method), open(method)), (of_closed, of_open), "{method}");
+        assert_eq!(Theory::of(method), Theory::KohnSham);
+    }
+    assert!(["hf", "rhf", "uhf", "rohf"].iter().all(|m| Theory::of(m) == Theory::HartreeFock));
+}
+
+#[test]
+fn wrong_functionals() {
+    for (method, lines, expected) in [
+        ("ks", "", "1:10: functional: missing"),
+        ("hf", "functional = \"pbe\"", "3:14: functional: Hartree-Fock has none"),
+        ("ks", "functional = \"pbee\"", "3:14: functional: "),
+        ("ks", "functional = 3", "3:14: functional: "),
+        ("ks", "functional = {}", "3:14: functional: "),
+        ("ks", "functional = { gga_x_pbee = 1.0 }", "3:14: functional: "),
+        ("ks", "functional = { gga_x_pbe = \"all\" }", "3:28: functional.gga_x_pbe: "),
+        ("ks", "functional = \"pbe0\"", "3:14: functional: "),
+    ] {
+        let said = problem(&ks(method, lines));
+        assert!(said.starts_with(expected), "{method}, {lines}: {said}");
+    }
+}
+
+/// Shieldings of standards that Hartree-Fock gave are no reference for those of a functional.
+#[test]
+fn standards_of_the_nmr_shifts_are_of_the_same_method() {
+    let table = |text: String| {
+        let given = parse(&text).unwrap().given().unwrap();
+        given.into_iter().find_map(|(_, v)| if let Value::NmrStandards(s) = v { Some(format!("{s:?}")) } else { None })
+    };
+    let lines = "basis = \"cc-pvdz\"\nproperties.nmr = true";
+    let of =
+        |method: &str, more: &str| table(ks(method, &format!("{more}{lines}")).replacen("basis = \"sto-3g\"\n", "", 1));
+    let (hf, pbe) = (of("hf", ""), of("ks", "functional = \"pbe\"\n"));
+    assert!(hf.is_some() && pbe.is_some());
+    assert_ne!(hf, pbe);
+}

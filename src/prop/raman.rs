@@ -225,7 +225,7 @@ impl Edge for Fields {
         let Shape::Molecule { natm, .. } = inputs[0] else { return None };
         let Shape::Scf { nbf, nocc, model, .. } = inputs[2] else { return None };
         // (Gradients from grids are not smooth enough: activities were off by a tenth and more.)
-        if *model == Model::Seminumerical {
+        if *model == Model::HF_SEMINUMERICAL {
             return None;
         }
         let density = Shape::Density {
@@ -411,7 +411,9 @@ mod tests {
             let differences = ["prop.raman.geometries"];
             let route = Route { force: &differences, ..Route::at(Accuracy::Spectroscopic) };
             let (exact, _) = spectrum(&request, route).unwrap();
-            for edge in crate::edges().iter().filter(|e| e.output() == Kind::RamanSpectrum) {
+            for edge in
+                crate::edges(crate::input::Theory::HartreeFock).iter().filter(|e| e.output() == Kind::RamanSpectrum)
+            {
                 let mut applies = false;
                 for hessian in HESSIANS {
                     let force = [edge.id(), hessian];
@@ -458,7 +460,7 @@ mod tests {
         forbid: &[&str],
     ) {
         const ANALYTIC: &str = "prop.raman.analytic";
-        let edges = crate::edges();
+        let edges = crate::edges(crate::input::Theory::HartreeFock);
         let numerical: Vec<_> = edges
             .iter()
             .filter(|e| e.output() == Kind::RamanSpectrum)
@@ -523,8 +525,11 @@ mod tests {
     #[cfg_attr(not(feature = "slow-tests"), ignore = "slow")]
     fn numerical_routes_agree_with_every_reaction_field() {
         use Accuracy::*;
-        let fields: Vec<_> =
-            crate::edges().iter().filter(|e| e.output() == Kind::ReactionField).map(|e| e.id()).collect();
+        let fields: Vec<_> = crate::edges(crate::input::Theory::HartreeFock)
+            .iter()
+            .filter(|e| e.output() == Kind::ReactionField)
+            .map(|e| e.id())
+            .collect();
         for field in &fields {
             println!("RESULT {field}");
             let others: Vec<_> = fields.iter().copied().filter(|f| f != field).collect();
@@ -540,7 +545,7 @@ mod tests {
             include_str!("../../tests/perf/acenes/naphthalene-cc-pvtz-energy/argo.toml").replace("cc-pvtz", "6-31g");
         let gas = Request { solvent: None, ..crate::input::parse(&text).unwrap() };
         let water = Request { solvent: crate::solvent::named("water"), ..gas.clone() };
-        let edges = crate::edges();
+        let edges = crate::edges(crate::input::Theory::HartreeFock);
         for id in edges.iter().filter(|e| e.output() == Kind::RamanSpectrum).map(|e| e.id()) {
             let step = |request: &Request| {
                 let steering = crate::planner::Steering { force: vec![id.into()], ..Default::default() };

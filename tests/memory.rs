@@ -176,7 +176,7 @@ fn run(
     cores: usize,
     memory: Memory,
 ) -> Option<(usize, usize)> {
-    let edges: Vec<Box<dyn Edge>> = argo::edges()
+    let edges: Vec<Box<dyn Edge>> = argo::edges(argo::input::Theory::HartreeFock)
         .into_iter()
         .map(|e| if TESTED.contains(&e.output()) { Box::new(Measured(e)) as Box<dyn Edge> } else { e })
         .collect();
@@ -255,12 +255,18 @@ fn no_derivative_route_takes_more_memory_than_planned() {
     one_electron_derivatives(&mut failures);
     let cases =
         [("closed shell", alkane(4, "cc-pvdz", "rhf", false)), ("open shell", alkane(3, "cc-pvdz", "uhf", true))];
-    for edge in argo::edges().iter().filter(|e| [Kind::Gradient, Kind::Hessian].contains(&e.output())) {
+    for edge in argo::edges(argo::input::Theory::HartreeFock)
+        .iter()
+        .filter(|e| [Kind::Gradient, Kind::Hessian].contains(&e.output()))
+    {
         check(&[edge.id()], [edge.output(); 2], &cases, &mut failures);
     }
     // The response to a field up to second order.
     let target = Kind::PolarizabilityDerivatives;
-    for edge in argo::edges().iter().filter(|e| [Kind::FieldResponse, target].contains(&e.output())) {
+    for edge in argo::edges(argo::input::Theory::HartreeFock)
+        .iter()
+        .filter(|e| [Kind::FieldResponse, target].contains(&e.output()))
+    {
         check(&[edge.id()], [target, edge.output()], &cases, &mut failures);
     }
     assert!(failures.is_empty(), "{} failures:\n{}", failures.len(), failures.join("\n"));
@@ -287,7 +293,10 @@ fn no_state_gradient_route_takes_more_memory_than_planned() {
         ("open shell", states(alkane(3, "cc-pvdz", "uhf", true))),
     ];
     let target = Kind::StateGradient;
-    for edge in argo::edges().iter().filter(|e| [Kind::RelaxedState, target].contains(&e.output())) {
+    for edge in argo::edges(argo::input::Theory::HartreeFock)
+        .iter()
+        .filter(|e| [Kind::RelaxedState, target].contains(&e.output()))
+    {
         check(&[edge.id()], [target, edge.output()], &cases, &mut failures);
     }
     assert!(failures.is_empty(), "{} failures:\n{}", failures.len(), failures.join("\n"));
@@ -307,7 +316,7 @@ fn no_optical_rotation_route_takes_more_memory_than_planned() {
     let cases = [("closed shell", with_light(4, "rhf", false)), ("open shell", with_light(3, "uhf", true))];
     let target = Kind::OpticalRotation;
     let kinds = [Kind::MagneticField, Kind::DynamicResponse, target];
-    for edge in argo::edges().iter().filter(|e| kinds.contains(&e.output())) {
+    for edge in argo::edges(argo::input::Theory::HartreeFock).iter().filter(|e| kinds.contains(&e.output())) {
         check(&[edge.id()], [target, edge.output()], &cases, &mut failures);
     }
     assert!(failures.is_empty(), "{} failures:\n{}", failures.len(), failures.join("\n"));
@@ -349,7 +358,7 @@ fn no_optical_rotation_in_a_solvent_takes_more_memory_than_planned() {
             }
         }
     }
-    let (edges, target) = (argo::edges(), Kind::OpticalRotation);
+    let (edges, target) = (argo::edges(argo::input::Theory::HartreeFock), Kind::OpticalRotation);
     for edge in edges.iter().filter(|e| [Kind::MagneticField, Kind::DynamicResponse].contains(&e.output())) {
         check(&[edge.id()], [target, edge.output()], &cases, &mut failures);
         for field in edges.iter().filter(|e| e.output() == Kind::ReactionField) {
@@ -372,7 +381,10 @@ fn no_nmr_route_takes_more_memory_than_planned() {
     };
     let cases = [("closed shell", with_nmr(4, "rhf", false)), ("open shell", with_nmr(3, "uhf", true))];
     let target = Kind::NmrShieldings;
-    for edge in argo::edges().iter().filter(|e| [Kind::MagneticResponse, target].contains(&e.output())) {
+    for edge in argo::edges(argo::input::Theory::HartreeFock)
+        .iter()
+        .filter(|e| [Kind::MagneticResponse, target].contains(&e.output()))
+    {
         check(&[edge.id()], [target, edge.output()], &cases, &mut failures);
     }
     assert!(failures.is_empty(), "{} failures:\n{}", failures.len(), failures.join("\n"));
@@ -392,7 +404,10 @@ fn no_nmr_route_in_a_solvent_takes_more_memory_than_planned() {
     };
     let cases = [("closed shell", wet(3, "rhf")), ("open shell", wet(2, "uhf"))];
     let target = Kind::NmrShieldings;
-    for edge in argo::edges().iter().filter(|e| [Kind::MagneticResponse, target].contains(&e.output())) {
+    for edge in argo::edges(argo::input::Theory::HartreeFock)
+        .iter()
+        .filter(|e| [Kind::MagneticResponse, target].contains(&e.output()))
+    {
         check(&[edge.id()], [target, edge.output()], &cases, &mut failures);
     }
     assert!(failures.is_empty(), "{} failures:\n{}", failures.len(), failures.join("\n"));
@@ -410,7 +425,7 @@ fn no_reaction_field_takes_more_memory_than_planned() {
         r
     };
     let cases = [("many points", wet(12, "sto-3g")), ("many functions", wet(4, "cc-pvtz"))];
-    for edge in argo::edges().iter().filter(|e| e.output() == Kind::ReactionField) {
+    for edge in argo::edges(argo::input::Theory::HartreeFock).iter().filter(|e| e.output() == Kind::ReactionField) {
         check(&[edge.id()], [edge.output(); 2], &cases, &mut failures);
     }
     assert!(failures.is_empty(), "{} failures:\n{}", failures.len(), failures.join("\n"));
@@ -475,7 +490,7 @@ fn no_route_in_a_solvent_takes_more_memory_than_planned() {
             }
         }
     }
-    let edges = argo::edges();
+    let edges = argo::edges(argo::input::Theory::HartreeFock);
     let of = |kind: Kind| edges.iter().filter(move |e| e.output() == kind).map(|e| e.id());
     for field in of(Kind::ReactionField) {
         check(&["hf.scf", field], [Kind::Scf; 2], &small, &mut failures);
@@ -557,7 +572,7 @@ fn no_polarizability_derivative_in_a_solvent_takes_more_memory_than_planned() {
         ("closed shell", wet(alkane(4, "cc-pvdz", "rhf", false))),
         ("open shell", wet(alkane(3, "cc-pvdz", "uhf", true))),
     ];
-    let edges = argo::edges();
+    let edges = argo::edges(argo::input::Theory::HartreeFock);
     let of = |kind: Kind| edges.iter().filter(move |e| e.output() == kind).map(|e| e.id());
     let target = Kind::PolarizabilityDerivatives;
     for field in of(Kind::ReactionField) {
@@ -587,7 +602,7 @@ fn no_scf_route_takes_more_memory_than_planned() {
         ("UHF", alkane(3, "cc-pvdz", "uhf", true)),
         ("ROHF", alkane(3, "cc-pvdz", "rohf", true)),
     ];
-    for edge in argo::edges().iter() {
+    for edge in argo::edges(argo::input::Theory::HartreeFock).iter() {
         match edge.output() {
             Kind::Scf if edge.id() != "hf.scf" => check(&[edge.id()], [Kind::Scf; 2], &cases, &mut failures),
             // The J/K routes in the plain SCF.
@@ -624,7 +639,7 @@ fn no_state_gradient_in_a_solvent_takes_more_memory_than_planned() {
         ("open shell", at_rest(with_states(2, "cc-pvdz", "uhf", "water"))),
     ];
     let points = [("many points", at_rest(with_states(6, "sto-3g", "rhf", "water")))];
-    let (edges, target) = (argo::edges(), Kind::StateGradient);
+    let (edges, target) = (argo::edges(argo::input::Theory::HartreeFock), Kind::StateGradient);
     for edge in edges.iter().filter(|e| [Kind::RelaxedState, target].contains(&e.output())) {
         check(&[edge.id()], [target, edge.output()], &cases, &mut failures);
         for field in edges.iter().filter(|e| e.output() == Kind::ReactionField) {
@@ -640,7 +655,7 @@ fn no_state_gradient_in_a_solvent_takes_more_memory_than_planned() {
 fn no_excited_state_takes_more_memory_than_planned() {
     let _alone = ALONE.lock().unwrap_or_else(|e| e.into_inner());
     let mut failures = Vec::new();
-    let edges = argo::edges();
+    let edges = argo::edges(argo::input::Theory::HartreeFock);
     for solvent in ["", "water"] {
         let cases = [
             ("closed shell", with_states(3, "cc-pvdz", "rhf", solvent)),
@@ -660,7 +675,7 @@ fn no_excited_state_with_many_points_takes_more_memory_than_planned() {
     let _alone = ALONE.lock().unwrap_or_else(|e| e.into_inner());
     let mut failures = Vec::new();
     let cases = [("many points", with_states(6, "sto-3g", "rhf", "water"))];
-    let edges = argo::edges();
+    let edges = argo::edges(argo::input::Theory::HartreeFock);
     let of = |kind: Kind| edges.iter().filter(move |e| e.output() == kind).map(|e| e.id());
     for id in of(Kind::ExcitedStates) {
         for field in of(Kind::ReactionField) {

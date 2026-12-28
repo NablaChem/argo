@@ -86,7 +86,7 @@ fn values(value: Value) -> Vec<f64> {
 fn check(kinds: &[Kind], target: Kind, tolerance: f64) {
     const CASES: [(&str, &str); 3] = [("rhf", "0 1"), ("uhf", "1 2"), ("rohf", "1 2")];
     let mut failures = Vec::new();
-    for edge in crate::edges().iter().filter(|e| kinds.contains(&e.output())) {
+    for edge in crate::edges(crate::input::Theory::HartreeFock).iter().filter(|e| kinds.contains(&e.output())) {
         let mut applies = false;
         for (method, state) in CASES {
             let Some(plain) = numbers(&request(method, state, false), edge.id(), target) else { continue };
@@ -131,7 +131,7 @@ fn copies_of_functions_change_the_hessian_by_no_route() {
 /// copies of functions in that basis.
 fn check_fitting(kinds: &[Kind], target: Kind, tolerance: f64) {
     const CASES: [(&str, &str); 2] = [("rhf", "0 1"), ("uhf", "1 2")];
-    let edges = crate::edges();
+    let edges = crate::edges(crate::input::Theory::HartreeFock);
     let (mut failures, mut used) = (Vec::new(), BTreeSet::new());
     for edge in edges.iter().filter(|e| kinds.contains(&e.output())) {
         for (method, state) in CASES {

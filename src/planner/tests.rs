@@ -509,7 +509,7 @@ fn composite_edges_must_declare_their_inner_kinds() {
 #[test]
 fn network_shows_every_edge_and_kind_with_inputs_marked() {
     let edges = graph_with_rejects();
-    let dot = graph::network(&edges);
+    let dot = graph::network(&[("hf", graph_with_rejects())]);
     assert!(dot.starts_with("digraph argo {") && dot.trim_end().ends_with('}'));
     for e in &edges {
         node(&dot, e.id());
@@ -589,7 +589,7 @@ fn quantities_are_printed_in_readable_units() {
 /// property (a Hessian considers the disk, too) and accuracy level (issue #28).
 #[test]
 fn planning_takes_less_than_a_tenth_of_a_second() {
-    let edges = crate::edges();
+    let edges = crate::edges(crate::input::Theory::HartreeFock);
     let case = |name: &str| std::fs::read_to_string(format!("tests/perf/{name}/argo.toml")).unwrap();
     for (name, properties) in [
         ("water/water-cc-pvtz-energy", &["energy", "forces", "hessian"][..]),
@@ -632,7 +632,7 @@ fn planning_takes_less_than_a_tenth_of_a_second() {
 /// Planning everything at once takes less than 0.1 s as well, also in a solvent (issue #56).
 #[test]
 fn planning_all_properties_at_once_takes_less_than_a_tenth_of_a_second() {
-    let edges = crate::edges();
+    let edges = crate::edges(crate::input::Theory::HartreeFock);
     let everything = "forces = true\nhessian = true\npolarizability = true\nhyperpolarizability = true\n\
                       raman_spectrum = true\noptical_rotation = true\nnmr = true\n\n\
                       [excited_states]\nmethod = \"tdhf\"\ncount = 3\n";
@@ -693,7 +693,7 @@ impl Edge for Random {
         let sizes = inputs.iter().fold(0, |sum, s| 5 * sum + s.bytes() / 24);
         let seed = self.seed + 1000 * sizes;
         // Its inputs' energy model, else one of its own; the planner has to refuse inputs of two.
-        let own = [Model::Exact, Model::Fitted][draw(self.seed, 2) as usize];
+        let own = [Model::HF_EXACT, Model::HF_FITTED][draw(self.seed, 2) as usize];
         let model = inputs.iter().find_map(|s| s.model()).unwrap_or(own);
         (0..draw(seed, 3))
             .map(|v| {
@@ -826,4 +826,80 @@ fn no_plan_is_better_than_the_one_found() {
         "{found} plans, {limited} of them slower than without limits, {forced} with a forced edge; {refused} refusals"
     );
     assert!(found > 1000 && limited > 100 && forced > 100 && refused > 100);
+}
+
+fn functional(name: &str) -> &'static crate::xc::Functional {
+    Box::leak(Box::new(crate::xc::Functional::new(&crate::xc::Mix::Shorthand(name.into())).unwrap()))
+}
+
+/// Makes an SCF energy of its model from the molecule.
+struct ScfOf(&'static str, Model, f64);
+
+impl Edge for ScfOf {
+    fn id(&self) -> &'static str {
+        self.0
+    }
+    fn inputs(&self) -> &'static [Kind] {
+        &[Kind::Molecule]
+    }
+    fn output(&self) -> Kind {
+        Kind::Scf
+    }
+    fn estimate(&self, _: &[&Shape], _: &mut PlanCtx) -> Option<(Estimate, Shape)> {
+        let reference = crate::input::Reference::Restricted;
+        let shape = Shape::Scf { nbf: 1, nmo: 1, nocc: 1, reference, model: self.1, kept: Kept::Nothing, field: None };
+        Some((Estimate { disk_bytes: 0, time_s: self.2, memory_bytes: 0 }, shape))
+    }
+    fn run(&self, _: &[&Value], _: &mut RunCtx) -> Result<Value, String> {
+        unreachable!()
+    }
+}
+
+/// With a functional given only its own energy is made, without one only that of Hartree-Fock, however cheap the others.
+#[test]
+fn energies_of_other_functionals_are_never_used() {
+    let of = |name: &str| Model { functional: Some(functional(name)), repulsion: Repulsion::Exact };
+    let edges: Vec<Box<dyn Edge>> = vec![
+        Box::new(ScfOf("hf", Model::HF_EXACT, 3.0)),
+        Box::new(ScfOf("pbe", of("pbe"), 2.0)),
+        Box::new(ScfOf("svwn", of("svwn"), 1.0)),
+    ];
+    let p = Planner::new(&edges, Accuracy::Chemical, u64::MAX, &Steering::default()).unwrap();
+    assert_eq!(p.solve(&molecule(), &[Kind::Scf]).unwrap().ids(), ["hf"]);
+    for name in ["pbe", "svwn"] {
+        let mut given = molecule();
+        given.push((Kind::Functional, Shape::Functional(functional(name))));
+        assert_eq!(p.solve(&given, &[Kind::Scf]).unwrap().ids(), [name]);
+    }
+    // (Nothing is left of the functional before.)
+    assert_eq!(p.solve(&molecule(), &[Kind::Scf]).unwrap().ids(), ["hf"]);
+}
+
+/// The message names what no algorithm makes, not what is made of it.
+#[test]
+fn what_functionals_lack_is_named() {
+    let r = crate::input::parse(
+        "method = \"ks\"\nfunctional = \"pbe\"\nbasis = \"sto-3g\"\nproperties.forces = true\n\
+         [molecule]\nxyz = \"H 0 0 0\\nH 0 0 0.74\"\n",
+    )
+    .unwrap();
+    let edges = crate::edges(r.theory());
+    let given = r.given().unwrap();
+    let shapes: Vec<_> = given.iter().map(|(k, v)| (*k, v.shape())).collect();
+    let p = Planner::new(&edges, r.accuracy, u64::MAX, &Steering::default()).unwrap();
+    let why = p.solve(&shapes, &r.targets()).unwrap_err().to_string();
+    assert!(why.contains("density functionals") && why.contains("Scf, Gradient") && why.contains("gga_x_pbe"), "{why}");
+    // Whichever edges it has, those of Hartree-Fock do not serve.
+    let edges = crate::edges(crate::input::Theory::HartreeFock);
+    let p = Planner::new(&edges, r.accuracy, u64::MAX, &Steering::default()).unwrap();
+    assert!(p.solve(&shapes, &r.targets()).is_err());
+}
+
+#[test]
+fn the_network_of_every_theory_is_drawn() {
+    let ks: Vec<Box<dyn Edge>> = vec![Box::new(ScfOf("ks.scf", Model::HF_EXACT, 1.0))];
+    let dot = graph::network(&[("hf", graph_with_rejects()), ("ks", ks)]);
+    node(&dot, "ks/ks.scf");
+    node(&dot, "loop");
+    assert!(dot.contains("subgraph \"cluster_hf\"") && dot.contains("subgraph \"cluster_ks\""));
 }

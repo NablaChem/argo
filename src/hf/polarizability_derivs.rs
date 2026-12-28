@@ -197,7 +197,7 @@ impl Edge for Exact {
         let [
             Shape::Molecule { natm, .. },
             Shape::Basis { lmax, screened_pair_work: w, .. },
-            Shape::Scf { model: Model::Exact, field, .. },
+            Shape::Scf { model: Model::HF_EXACT, field, .. },
             response,
         ] = inputs
         else {
@@ -213,7 +213,7 @@ impl Edge for Exact {
             common_time(*natm, n, nocc, channels, cores) + crate::par::wall_time(serial, cores, grad::EFFICIENCY);
         let own = Estimate { time_s, memory_bytes, disk_bytes: 0 };
         let densities = density_bytes(n, nocc, channels);
-        Some((with_solvent(own, field.as_ref(), densities, cores), shape(*natm, Model::Exact)))
+        Some((with_solvent(own, field.as_ref(), densities, cores), shape(*natm, Model::HF_EXACT)))
     }
 
     fn run(&self, inputs: &[&Value], ctx: &mut RunCtx) -> Result<Value, String> {
@@ -226,7 +226,7 @@ impl Edge for Exact {
         let mut two = eri_gradient_in_field(basis, &d.total, &d.channels, d.weight, mol.natm(), threshold);
         add(&mut two, &solvent);
         ctx.progress(&format!("  derivative integrals {:.2} s", start.elapsed().as_secs_f64()));
-        Ok(d.derivatives(mol, basis, &two, &[], Model::Exact))
+        Ok(d.derivatives(mol, basis, &two, &[], Model::HF_EXACT))
     }
 }
 
@@ -259,7 +259,7 @@ impl Edge for Fitted {
             Shape::Molecule { natm, .. },
             Shape::Basis { screened_pair_work: w, .. },
             Shape::Basis { nbf: naux, work: aux_work, .. },
-            Shape::Scf { model: Model::Fitted, field, .. },
+            Shape::Scf { model: Model::HF_FITTED, field, .. },
             response,
         ] = inputs
         else {
@@ -282,7 +282,7 @@ impl Edge for Fitted {
             + crate::par::wall_time(serial, cores, grad::EFFICIENCY_FITTED);
         let own = Estimate { time_s, memory_bytes, disk_bytes: 0 };
         let densities = density_bytes(n, nocc, channels);
-        Some((with_solvent(own, field.as_ref(), densities, cores), shape(*natm, Model::Fitted)))
+        Some((with_solvent(own, field.as_ref(), densities, cores), shape(*natm, Model::HF_FITTED)))
     }
 
     fn run(&self, inputs: &[&Value], ctx: &mut RunCtx) -> Result<Value, String> {
@@ -297,7 +297,7 @@ impl Edge for Fitted {
         let mut two = fit.gradient_in_field(&f, &d.orbitals, &d.total, mol.natm(), DERIV_SCREEN * threshold);
         add(&mut two, &solvent);
         ctx.progress(&format!("  derivative integrals {:.2} s", start.elapsed().as_secs_f64()));
-        Ok(d.derivatives(mol, basis, &two, &[], Model::Fitted))
+        Ok(d.derivatives(mol, basis, &two, &[], Model::HF_FITTED))
     }
 }
 
@@ -362,7 +362,7 @@ impl Edge for Seminumerical {
         let [
             molecule @ Shape::Molecule { natm, .. },
             basis @ Shape::Basis { screened_pair_work: w, .. },
-            Shape::Scf { model: Model::Seminumerical, field, .. },
+            Shape::Scf { model: Model::HF_SEMINUMERICAL, field, .. },
             Shape::Eri(e),
             response,
         ] = inputs
@@ -404,7 +404,7 @@ impl Edge for Seminumerical {
             + crate::par::wall_time(k, cores, grad::EFFICIENCY_GRID);
         let own = Estimate { time_s, memory_bytes, disk_bytes: 0 };
         let densities = density_bytes(n, nocc, channels);
-        Some((with_solvent(own, field.as_ref(), densities, cores), shape(*natm, Model::Seminumerical)))
+        Some((with_solvent(own, field.as_ref(), densities, cores), shape(*natm, Model::HF_SEMINUMERICAL)))
     }
 
     fn run(&self, inputs: &[&Value], ctx: &mut RunCtx) -> Result<Value, String> {
@@ -430,7 +430,7 @@ impl Edge for Seminumerical {
                 super::snk_field::gradient_in_field(&t.k, grid, &d.orbitals, &d.channels, d.weight, natm, threshold);
             add(&mut two, &ks);
             ctx.progress(&format!("  exchange derivatives {:.2} s", start.elapsed().as_secs_f64()));
-            return Ok(d.derivatives(mol, basis, &two, &[], Model::Seminumerical));
+            return Ok(d.derivatives(mol, basis, &two, &[], Model::HF_SEMINUMERICAL));
         }
         let exchange = super::snk_derivs::Exchange::new(&t.k, threshold);
         let mut added = Vec::with_capacity(PAIRS.len());
@@ -441,7 +441,7 @@ impl Edge for Seminumerical {
             added.push(k.energy_weighted);
         }
         ctx.progress(&format!("  exchange derivatives {:.2} s", start.elapsed().as_secs_f64()));
-        Ok(d.derivatives(mol, basis, &two, &added, Model::Seminumerical))
+        Ok(d.derivatives(mol, basis, &two, &added, Model::HF_SEMINUMERICAL))
     }
 }
 
@@ -485,9 +485,9 @@ mod tests {
     }
 
     const MODELS: [(Model, &str, Accuracy); 3] = [
-        (Model::Exact, "hf.jk.direct", Accuracy::Spectroscopic),
-        (Model::Fitted, "hf.jk.df", Accuracy::Chemical),
-        (Model::Seminumerical, "hf.jk.snk", Accuracy::Chemical),
+        (Model::HF_EXACT, "hf.jk.direct", Accuracy::Spectroscopic),
+        (Model::HF_FITTED, "hf.jk.df", Accuracy::Chemical),
+        (Model::HF_SEMINUMERICAL, "hf.jk.snk", Accuracy::Chemical),
     ];
 
     /// The largest sum over the atoms: what moving the whole molecule changes.
@@ -505,7 +505,7 @@ mod tests {
         models: &[(Model, &str, Accuracy)],
         step: f64,
     ) {
-        let edges = crate::edges();
+        let edges = crate::edges(crate::input::Theory::HartreeFock);
         let of = |kind: Kind| edges.iter().filter(move |e| e.output() == kind).map(|e| e.id());
         let mut failures = Vec::new();
         for (name, request) in cases {
@@ -526,9 +526,10 @@ mod tests {
                             let rigid = moved_as_a_whole(&got);
                             // (The differences' own errors: of the step, and what the solutions leave.)
                             let tolerance = match model {
-                                Model::Exact => 2e-4,
-                                Model::Fitted => 2e-3,
-                                Model::Seminumerical => 2e-2,
+                                Model::HF_EXACT => 2e-4,
+                                Model::HF_FITTED => 2e-3,
+                                Model::HF_SEMINUMERICAL => 2e-2,
+                                _ => unreachable!("Hartree-Fock"),
                             };
                             let line = format!(
                                 "{force:?} {name} {accuracy:?}: {worst:.1e} of {largest:.1} (tolerance \
@@ -552,7 +553,11 @@ mod tests {
     }
 
     fn all_jks() -> Vec<&'static str> {
-        crate::edges().iter().filter(|e| e.output() == Kind::Jk).map(|e| e.id()).collect()
+        crate::edges(crate::input::Theory::HartreeFock)
+            .iter()
+            .filter(|e| e.output() == Kind::Jk)
+            .map(|e| e.id())
+            .collect()
     }
 
     /// For every reference.
@@ -603,7 +608,7 @@ mod tests {
     #[test]
     #[cfg_attr(not(feature = "slow-tests"), ignore = "slow")]
     fn derivatives_agree_for_every_reaction_field() {
-        let edges = crate::edges();
+        let edges = crate::edges(crate::input::Theory::HartreeFock);
         let of = |kind: Kind| edges.iter().filter(move |e| e.output() == kind).map(|e| e.id());
         let (name, request) = &in_solvents()[2];
         for accuracy in [Accuracy::Spectroscopic, Accuracy::Chemical, Accuracy::Screening] {
@@ -639,7 +644,7 @@ mod tests {
             include_str!("../../tests/perf/acenes/naphthalene-cc-pvtz-energy/argo.toml").replace("cc-pvtz", "6-31g");
         let gas = Request { solvent: None, ..crate::input::parse(&text).unwrap() };
         let water = Request { solvent: crate::solvent::named("water"), ..gas.clone() };
-        let edges = crate::edges();
+        let edges = crate::edges(crate::input::Theory::HartreeFock);
         for edge in edges.iter().filter(|e| e.output() == Kind::PolarizabilityDerivatives) {
             let step = |request: &Request| {
                 let steering = crate::planner::Steering { force: vec![edge.id().into()], ..Default::default() };
