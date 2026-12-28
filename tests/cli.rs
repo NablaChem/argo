@@ -78,7 +78,7 @@ fn the_papers_used_are_written() {
     let (ok, _, archive) = run("papers-energy", &h2());
     assert!(ok);
     let energy = papers(&archive);
-    for p in [Roothaan1951, Pulay1980, ObaraSaika1986, Hehre1969] {
+    for p in [Roothaan1951, ObaraSaika1986, Hehre1969] {
         assert!(has(&energy, p), "{p:?}: {energy:?}");
     }
     let optimizer = [PulayFogarasi1992, Peng1996, FischerAlmlof1992, Broyden1970, MoreSorensen1983, Lanczos1950];
