@@ -11,7 +11,7 @@
 //! With a functional, only its share of exact exchange (`exchange`, all of it in Hartree-Fock) is in Γ; without any,
 //! nothing is made for K.
 
-use faer::Mat;
+use faer::{Mat, Scale};
 
 use super::field::PAIRS;
 use crate::integrals::deriv::{self, Work};
@@ -19,10 +19,10 @@ use crate::integrals::{Basis, Direct, PairInfo};
 
 /// Closed-shell density D = 2 C_occ C_occᵀ and energy-weighted density W = 2 C_occ ε C_occᵀ.
 pub fn densities(c: &Mat<f64>, eps: &[f64], nocc: usize) -> (Mat<f64>, Mat<f64>) {
-    let n = c.nrows();
-    let d = Mat::from_fn(n, n, |i, j| 2.0 * (0..nocc).map(|k| c[(i, k)] * c[(j, k)]).sum::<f64>());
-    let w = Mat::from_fn(n, n, |i, j| 2.0 * (0..nocc).map(|k| eps[k] * c[(i, k)] * c[(j, k)]).sum::<f64>());
-    (d, w)
+    let c = c.subcols(0, nocc);
+    let twice = c.to_owned() * Scale(2.0);
+    let weighted = Mat::from_fn(c.nrows(), nocc, |i, k| eps[k] * twice[(i, k)]);
+    (twice * c.transpose(), weighted * c.transpose())
 }
 
 /// The densities of the two spins, α and β (open shells).

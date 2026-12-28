@@ -35,20 +35,20 @@ use crate::solvent::field::FieldShape;
 use crate::xc::matrices::Electrons;
 
 /// Derivative contributions below this share of the integral threshold are skipped.
-pub(super) const DERIV_SCREEN: f64 = 1e-2;
+pub(crate) const DERIV_SCREEN: f64 = 1e-2;
 
 /// Time of a pass of first (second) derivative integrals relative to the integrals themselves,
 /// measured on a Ryzen 5 3600; three-index second derivatives gain less from shared work.
-pub(super) const FIRST_FACTOR: f64 = 5.1;
+pub(crate) const FIRST_FACTOR: f64 = 5.1;
 pub(super) const SECOND_FACTOR: f64 = 18.0;
 pub(super) const SECOND_FACTOR_FITTED: f64 = 24.0;
 
 /// Setting up the derivative integrals' classes: seconds for first and second derivatives.
-pub(super) const SECONDS_SETUP: [f64; 2] = [1e-2, 4e-2];
+pub(crate) const SECONDS_SETUP: [f64; 2] = [1e-2, 4e-2];
 
 /// Shares of every further core put to use: exact and fitted derivatives.
-pub(super) const EFFICIENCY: f64 = 0.74;
-pub(super) const EFFICIENCY_FITTED: f64 = 0.6;
+pub(crate) const EFFICIENCY: f64 = 0.74;
+pub(crate) const EFFICIENCY_FITTED: f64 = 0.6;
 
 /// Bytes of the one-electron derivatives: ∂S and ∂h for every coordinate. Making them takes no more
 /// (`one_deriv::first` has no copies per core).
@@ -58,14 +58,14 @@ pub(super) fn one_electron_bytes(natm: usize, n: usize) -> u64 {
 
 /// Bytes of work space of derivative integrals of `order` 1 or 2: the class tables once and
 /// buffers per core. They grow steeply with the angular momentum (measured in cc-pVDZ to cc-pVQZ).
-pub(super) fn work_bytes(lmax: usize, order: usize, cores: usize) -> u64 {
+pub(crate) fn work_bytes(lmax: usize, order: usize, cores: usize) -> u64 {
     let g = if order == 2 { 95e6 } else { 22e6 };
     (g * 6.5f64.powi(lmax as i32 - 4) * (cores + 1) as f64) as u64
 }
 
 /// The most cores on which a gradient that needs `memory(cores)` fits in what the plan may use (a
 /// tenth is left to the values kept meanwhile), and its memory.
-pub(super) fn cores_within(ctx: &mut PlanCtx, memory: impl Fn(usize) -> u64) -> (usize, u64) {
+pub(crate) fn cores_within(ctx: &mut PlanCtx, memory: impl Fn(usize) -> u64) -> (usize, u64) {
     let limit = ctx.memory_bytes() - ctx.memory_bytes() / 10;
     let cores = (1..=ctx.cores()).rev().find(|&c| memory(c) <= limit).unwrap_or(1);
     ctx.use_cores(cores);
@@ -528,7 +528,7 @@ impl Edge for GradSnk {
 /// its density `d`: none without both. Made before the other parts, so that their work space is not needed next to
 /// theirs.
 fn of_surroundings(r: &ScfResult, d: &Mat<f64>) -> Result<Vec<f64>, String> {
-    let solvent = r.solvent.as_ref().map(|s| s.field.gradient(d).concat());
+    let solvent = of_solvent(r, d);
     let functional = r.xc.as_ref().map(|xc| xc.field.gradient(Electrons::Matrices(&r.densities()))).transpose()?;
     Ok(match (solvent, functional) {
         (Some(mut a), Some(b)) => {
@@ -539,12 +539,17 @@ fn of_surroundings(r: &ScfResult, d: &Mat<f64>) -> Result<Vec<f64>, String> {
     })
 }
 
+/// The part of the solvent in them.
+pub(crate) fn of_solvent(r: &ScfResult, d: &Mat<f64>) -> Option<Vec<f64>> {
+    r.solvent.as_ref().map(|s| s.field.gradient(d).concat())
+}
+
 /// Seconds and bytes of the solvent's part of [`of_surroundings`].
-fn solvent_time(field: Option<&FieldShape>, cores: usize) -> f64 {
+pub(crate) fn solvent_time(field: Option<&FieldShape>, cores: usize) -> f64 {
     field.map_or(0.0, |f| f.gradient(cores))
 }
 
-fn solvent_bytes(field: Option<&FieldShape>) -> u64 {
+pub(crate) fn solvent_bytes(field: Option<&FieldShape>) -> u64 {
     field.map_or(0, FieldShape::gradient_bytes)
 }
 
@@ -595,7 +600,7 @@ pub(super) fn one_electron_hessian(mol: &Molecule, basis: &Basis, d: &Mat<f64>, 
 
 /// The total density D, the energy-weighted density W and, for open shells, the densities of the
 /// two spins (W = Σ_σ Dσ Fσ Dσ).
-pub(super) fn all_densities(r: &ScfResult) -> (Mat<f64>, Mat<f64>, Option<[Mat<f64>; 2]>) {
+pub(crate) fn all_densities(r: &ScfResult) -> (Mat<f64>, Mat<f64>, Option<[Mat<f64>; 2]>) {
     let Some(f) = &r.focks else {
         let (d, w) = densities(&r.mo_coeff, &r.mo_energy, r.nocc);
         return (d, w, None);

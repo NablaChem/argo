@@ -267,6 +267,67 @@ pub fn first(mol: &Molecule, basis: &Basis) -> (Vec<Mat<f64>>, Vec<Mat<f64>>) {
     (s1, h1)
 }
 
+/// The first derivatives Σ_μν D_μν H^x_μν − Σ_μν W_μν S^x_μν for every nuclear coordinate x, D and W symmetric, without
+/// the matrices of [`first`]: for whoever needs them for one pair of densities only.
+pub fn first_contracted(mol: &Molecule, basis: &Basis, d: &Mat<f64>, w: &Mat<f64>) -> Vec<f64> {
+    used(&[Paper::Pulay1969, Paper::ObaraSaika1986]);
+    let natm = mol.natm();
+    let pairs = shell_pairs(basis);
+    let t = tables();
+    crate::par::accumulate(
+        pairs.len(),
+        || vec![0.0; 3 * natm],
+        |sum: &mut Vec<f64>, ip| {
+            let (a, b) = (&basis.shells[pairs[ip].0], &basis.shells[pairs[ip].1]);
+            let (na, nb) = (ncart(a.l), ncart(b.l));
+            // (Both orders of a pair of different shells.)
+            let f = if a.start == b.start { 1.0 } else { 2.0 };
+            let (dc, wc) = (to_cart(a, b, d, f), to_cart(a, b, w, f));
+            let (mut dp, mut wp) = (vec![0.0; na * nb], vec![0.0; na * nb]);
+            let mut tmp: [Vec<f64>; 3] = Default::default();
+            let comp = |l: usize, x: usize| t.comp[ncum(l) + x].map(|x| x as usize);
+            // What a derivative by each of the coordinates of a and b makes of the weights of a primitive pair: those of
+            // integrals over raised and lowered functions.
+            let moved = |weights: &[f64], pp: &PrimPair| -> [Vec<(Comp, Comp, f64)>; 6] {
+                std::array::from_fn(|x| {
+                    let mut out = Vec::with_capacity(2 * weights.len());
+                    for (i, &v) in weights.iter().enumerate().filter(|(_, v)| **v != 0.0) {
+                        let centers = [comp(a.l, i / nb), comp(b.l, i % nb)];
+                        for (step, by) in [(1, 2.0 * [pp.alpha, pp.beta][x / 3]), (-1, -(centers[x / 3][x % 3] as f64))]
+                        {
+                            if by != 0.0 {
+                                let mut at = centers;
+                                at[x / 3][x % 3] = at[x / 3][x % 3].wrapping_add_signed(step);
+                                out.push((at[0], at[1], by * v));
+                            }
+                        }
+                    }
+                    out
+                })
+            };
+            for_prims(a, b, 1, |i, j, pp| {
+                prim_weights(a, b, i, j, &dc, &mut dp);
+                prim_weights(a, b, i, j, &wc, &mut wp);
+                let of_d = moved(&dp, pp);
+                for (x, terms) in moved(&wp, pp).iter().enumerate() {
+                    let at = 3 * [a.atom, b.atom][x / 3] + x % 3;
+                    sum[at] += of_d[x].iter().map(|&(p, q, v)| v * pp.kinetic(p, q)).sum::<f64>();
+                    sum[at] -= terms.iter().map(|&(p, q, v)| v * pp.overlap(p, q)).sum::<f64>();
+                }
+                for (nucleus, (&z, c)) in mol.charges().iter().zip(&mol.coords_bohr).enumerate() {
+                    let table = nuclear(a, b, pp, z as f64, *c, 1, &mut tmp);
+                    for (x, terms) in of_d.iter().enumerate() {
+                        let v = terms.iter().map(|&(p, q, v)| v * table.get(p, q)).sum::<f64>();
+                        sum[3 * [a.atom, b.atom][x / 3] + x % 3] += v;
+                        sum[3 * nucleus + x % 3] -= v;
+                    }
+                }
+            });
+        },
+        |a, b| crate::par::add_into(a, &b),
+    )
+}
+
 /// Second derivatives Σ_μν D_μν H^{xy}_μν − Σ_μν W_μν S^{xy}_μν for all coordinate pairs (3N × 3N),
 /// D and W symmetric.
 pub fn second_contracted(mol: &Molecule, basis: &Basis, d: &Mat<f64>, w: &Mat<f64>) -> Mat<f64> {
@@ -472,6 +533,21 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    /// The contracted first derivatives are the matrices' with the same densities.
+    #[test]
+    fn contracted_first_derivatives_are_those_of_the_matrices() {
+        let (mol, basis) = crate::integrals::tests::tiny();
+        let n = basis.nbf;
+        let d = Mat::from_fn(n, n, |i, j| (((i * 7 + j * 7 + i * j) % 11) as f64 - 5.0) / 10.0);
+        let w = Mat::from_fn(n, n, |i, j| (((i + j + 3 * i * j) % 7) as f64 - 3.0) / 5.0);
+        let (s1, h1) = first(&mol, &basis);
+        let of = |a: &Mat<f64>, b: &Mat<f64>| -> f64 { (0..n).map(|j| a.col(j).transpose() * b.col(j)).sum() };
+        for (x, v) in first_contracted(&mol, &basis, &d, &w).iter().enumerate() {
+            let expected = of(&d, &h1[x]) - of(&w, &s1[x]);
+            assert!((v - expected).abs() < 1e-11 * (1.0 + expected.abs()), "{x}: {v} {expected}");
         }
     }
 

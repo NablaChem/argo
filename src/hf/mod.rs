@@ -66,7 +66,7 @@ mod cphf_block;
 mod dependent_tests;
 #[cfg(test)]
 mod deriv_tests;
-mod derivs;
+pub(crate) mod derivs;
 pub(crate) mod determinant;
 mod df_derivs;
 mod diis;
@@ -75,7 +75,7 @@ pub mod excited;
 pub(crate) mod field;
 #[cfg(test)]
 mod functional_tests;
-mod grad;
+pub(crate) mod grad;
 pub(crate) mod guess_core;
 pub(crate) mod guess_sad;
 mod hess_cphf;
