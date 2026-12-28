@@ -18,6 +18,8 @@ pub struct Route<'a> {
     pub fitting: bool,
     /// Add (almost) exact copies of functions to the fitting basis.
     pub fitting_copies: bool,
+    /// Share of the accuracy level's commutator to which SCFs are converged, for differences of their results.
+    pub tighten: f64,
 }
 
 /// The value asked for and the edges that made it.
@@ -70,6 +72,7 @@ impl Route<'_> {
             reference: None,
             fitting: false,
             fitting_copies: false,
+            tighten: 1.0,
         }
     }
 
@@ -123,7 +126,7 @@ impl Route<'_> {
         let shapes: Vec<_> = given.iter().map(|(k, v)| (*k, v.shape())).collect();
         let plan = planner.solve(&shapes, targets).ok()?;
         let ids = plan.ids();
-        Some(planner.execute(&plan, given).map(|out| (ids, out)))
+        Some(planner.execute_tightened(&plan, given, self.tighten).map(|out| (ids, out)))
     }
 
     /// The SCF solution of `request`, which there must be, and the edges that made it.

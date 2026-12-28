@@ -42,8 +42,11 @@ Module `xc` has no cases: `xc/pyscf.out` holds the values of the functionals in 
 `xc/run_pyscf.py`.
 
 Module `ks` holds energies of functionals (`method` and `functional` of the case) and their gradients from PySCF on a grid
-without an error of its own, some of them in a solvent (then the gradient is that in the solvent). How close argo has to
-come depends on its accuracy level (`reference::functional_tolerance`, `reference::functional_gradient_tolerance`). The
+without an error of its own, some of them in a solvent (then the gradient is that in the solvent). Cases with
+`hessian = true` have second derivatives of the energy and first derivatives of the dipole, too: five-point differences of
+PySCF's gradients with the grid's own response, which PySCF's analytic Hessian leaves out. How close argo has to
+come depends on its accuracy level (`reference::functional_tolerance`, `functional_gradient_tolerance`,
+`functional_hessian_tolerances`). The
 cases named `minimum` are ends of argo's optimizations, where PySCF's gradient has to vanish. The solution is a minimum, by second-order steps where DIIS finds none: the lowest
 one of some open shells has an empty level below an occupied one, which DIIS cannot reach.
 

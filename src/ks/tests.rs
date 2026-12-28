@@ -236,7 +236,6 @@ fn kernels_are_derivatives_of_the_potentials() {
         let of_spin = field.kernel(Electrons::Orbitals(&closed), Change::Spin).unwrap();
         agree("triplet", &of_spin.of_matrices(&[vec![both]]).remove(0)[0], &slope(1.0, -1.0)[0]);
         assert!(field.kernel(Electrons::Orbitals(&open), Change::Spin).is_err());
-        assert!(field.second_derivatives(Electrons::Orbitals(&closed), &mut |_, _| {}).is_err());
     }
 }
 

@@ -782,7 +782,7 @@ fn largest(x: &[f64]) -> f64 {
 }
 
 /// A Hessian whose rows and columns of the last atom are minus the sum of the others'.
-pub(super) fn with_last_atom(h: &Mat<f64>) -> Mat<f64> {
+pub(crate) fn with_last_atom(h: &Mat<f64>) -> Mat<f64> {
     let (n, kept) = (h.nrows(), h.nrows() - 3);
     let mut out = h.clone();
     let others = |k: usize| (k..kept).step_by(3);

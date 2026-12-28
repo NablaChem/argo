@@ -29,7 +29,7 @@
 //! - Properties carry the energy model of what they are made of.
 
 mod hirshfeld;
-mod infrared;
+pub(crate) mod infrared;
 mod multipoles;
 mod polarizabilities;
 mod populations;
@@ -40,7 +40,7 @@ mod shieldings;
 #[cfg(test)]
 pub(crate) mod tests;
 mod thermochemistry;
-mod vibrations;
+pub(crate) mod vibrations;
 
 use faer::Mat;
 

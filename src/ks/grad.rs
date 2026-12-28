@@ -129,7 +129,7 @@ impl Edge for Gradient {
         let given = [
             (Kind::Functional, Shape::Functional(f)),
             (Kind::XcGrid, Shape::XcGrid(*grid)),
-            (Kind::Electrons, Shape::Electrons { nbf: *nbf, occupied, builds: 1 }),
+            (Kind::Electrons, Shape::Electrons { nbf: *nbf, occupied, builds: 1, together: 1 }),
         ];
         let xc = ctx.subplan(Kind::XcGradient, &given, 1)?;
         let (n2, field) = ((8 * nbf * nbf) as u64, field.as_ref());

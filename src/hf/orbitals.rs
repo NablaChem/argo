@@ -27,12 +27,12 @@ use crate::xc::matrices::{Change, Electrons};
 pub type Channel<'a> = (&'a Mat<f64>, usize);
 
 /// Electrons per occupied orbital when there are this many channels.
-pub(super) fn weight(channels: usize) -> f64 {
+pub(crate) fn weight(channels: usize) -> f64 {
     2.0 / channels as f64
 }
 
 /// J and K of every channel, `None` for channels without electrons.
-pub(super) type ChannelJk = Vec<Option<Jk>>;
+pub(crate) type ChannelJk = Vec<Option<Jk>>;
 
 /// The orbitals of a solution, arranged as sets and channels.
 pub struct Orbitals<'a> {
@@ -54,7 +54,7 @@ pub struct Orbitals<'a> {
 }
 
 /// What solvent and functional make of changes of the density, over the functions.
-pub(super) struct Around {
+pub(crate) struct Around {
     /// The solvent: the same for all channels.
     solvent: Vec<Mat<f64>>,
     /// The functional: per channel.
@@ -64,22 +64,37 @@ pub(super) struct Around {
 impl<'a> Orbitals<'a> {
     /// Those of a converged SCF.
     pub fn of(r: &'a ScfResult) -> Result<Orbitals<'a>, String> {
+        Orbitals::alone(r).surrounded(r.solvent.as_ref().map(|s| &s.field), r.xc.as_ref().map(|xc| &xc.field))
+    }
+
+    /// The same without the answers of the functional: [`Self::answered_by`] says these.
+    pub fn unanswered(r: &'a ScfResult) -> Orbitals<'a> {
+        let field = r.solvent.as_ref().map(|s| &*s.field);
+        let exchange = r.xc.as_ref().map(|xc| xc.field.functional().exact_exchange);
+        Orbitals { field, exchange, ..Orbitals::alone(r) }
+    }
+
+    pub fn answered_by(self, kernel: Arc<dyn XcKernel>) -> Orbitals<'a> {
+        Orbitals { kernel: Some(kernel), ..self }
+    }
+
+    /// Without what is around them.
+    fn alone(r: &'a ScfResult) -> Orbitals<'a> {
         let mut sets = vec![&r.mo_coeff];
         sets.extend(r.beta.as_ref().map(|(_, c)| c));
-        let o = match &r.focks {
+        match &r.focks {
             Some(f) => Orbitals::new(sets, &[r.nalpha, r.nbeta], f),
             None => {
                 let e = &r.mo_energy;
                 let fmo = Mat::from_fn(e.len(), e.len(), |p, q| if p == q { e[p] } else { 0.0 });
                 Orbitals::in_mo_basis(sets, &[r.nocc], vec![fmo])
             }
-        };
-        o.surrounded(r.solvent.as_ref().map(|s| &s.field), r.xc.as_ref().map(|xc| &xc.field))
+        }
     }
 
     /// The same as they respond to changes of the density: with a solvent and a functional that follow it, if there are
     /// any. Without a functional all of the exchange is exact.
-    pub(super) fn surrounded(
+    pub(crate) fn surrounded(
         self,
         field: Option<&'a Arc<ReactionField>>,
         xc: Option<&Arc<dyn XcField>>,
@@ -90,12 +105,12 @@ impl<'a> Orbitals<'a> {
     }
 
     /// The share of exact exchange.
-    pub(super) fn exchange(&self) -> f64 {
+    pub(crate) fn exchange(&self) -> f64 {
         self.exchange.expect("orbitals that respond")
     }
 
     /// The occupied orbitals of every channel.
-    pub(super) fn occupied(&self) -> Vec<Mat<f64>> {
+    pub(crate) fn occupied(&self) -> Vec<Mat<f64>> {
         self.channels().into_iter().map(|(c, n)| c.subcols(0, n).to_owned()).collect()
     }
 
@@ -124,7 +139,7 @@ impl<'a> Orbitals<'a> {
         Orbitals { sets, weight: weight(chans.len()), chans, level, fmo, field: None, kernel: None, exchange: None }
     }
 
-    pub(super) fn nmo(&self) -> usize {
+    pub(crate) fn nmo(&self) -> usize {
         self.sets[0].ncols()
     }
 
@@ -139,7 +154,7 @@ impl<'a> Orbitals<'a> {
     }
 
     /// Whether every set belongs to one channel: rotations are between occupied and empty orbitals.
-    pub(super) fn one_channel_per_set(&self) -> bool {
+    pub(crate) fn one_channel_per_set(&self) -> bool {
         self.sets.len() == self.chans.len()
     }
 
@@ -154,7 +169,7 @@ impl<'a> Orbitals<'a> {
     }
 
     /// The free pairs (p, q) of set `s`, column by column.
-    pub(super) fn pairs(&self, s: usize) -> impl Iterator<Item = (usize, usize)> + '_ {
+    pub(crate) fn pairs(&self, s: usize) -> impl Iterator<Item = (usize, usize)> + '_ {
         let nmo = self.nmo();
         (0..self.columns_of(s))
             .flat_map(move |q| (0..nmo).map(move |p| (p, q)))
@@ -162,7 +177,7 @@ impl<'a> Orbitals<'a> {
     }
 
     /// A rotation with `value(s, p, q)` on the free pairs of every set.
-    pub(super) fn rotation(&self, value: impl Fn(usize, usize, usize) -> f64) -> Vec<Mat<f64>> {
+    pub(crate) fn rotation(&self, value: impl Fn(usize, usize, usize) -> f64) -> Vec<Mat<f64>> {
         (0..self.sets.len())
             .map(|s| {
                 let mut k = Mat::zeros(self.nmo(), self.columns_of(s));
@@ -191,7 +206,7 @@ impl<'a> Orbitals<'a> {
     }
 
     /// Ū of set `s` (see `cphf.rs`) for the overlap derivative `s1` from [`Self::overlap`].
-    pub(super) fn ubar(&self, s: usize, s1: &Mat<f64>) -> Mat<f64> {
+    pub(crate) fn ubar(&self, s: usize, s1: &Mat<f64>) -> Mat<f64> {
         let (l, n) = (&self.level[s], s1.ncols());
         let s1 = |p: usize, q: usize| match (p < n, q < n) {
             (_, true) => s1[(p, q)],
@@ -218,18 +233,18 @@ impl<'a> Orbitals<'a> {
     }
 
     /// The Fock matrix of channel `c` in the orbitals of its set.
-    pub(super) fn fock(&self, c: usize) -> &Mat<f64> {
+    pub(crate) fn fock(&self, c: usize) -> &Mat<f64> {
         &self.fmo[c]
     }
 
     /// v_c = Cᵀ (J − K_c) C_o of every channel (nmo × n_c) for the same matrices as [`Self::potentials`].
-    pub(super) fn response(&self, jk: ChannelJk) -> Vec<Mat<f64>> {
+    pub(crate) fn response(&self, jk: ChannelJk) -> Vec<Mat<f64>> {
         self.potentials(jk).iter().enumerate().map(|(c, g)| self.occupied_columns(c, g)).collect()
     }
 
     /// J − K_c of every channel over the functions, J of both spins and of K the share of exact exchange, from the Coulomb and exchange matrices of
     /// the channels' [`Self::densities`].
-    pub(super) fn potentials(&self, jk: ChannelJk) -> Vec<Mat<f64>> {
+    pub(crate) fn potentials(&self, jk: ChannelJk) -> Vec<Mat<f64>> {
         let nbf = self.sets[0].nrows();
         let mut jt = Mat::<f64>::zeros(nbf, nbf);
         for (j, _) in jk.iter().flatten() {
@@ -245,12 +260,12 @@ impl<'a> Orbitals<'a> {
     }
 
     /// What solvent and functional add to J − K of the change of the density of every U (occupied columns per channel).
-    pub(super) fn around(&self, us: &[Vec<Mat<f64>>]) -> Around {
+    pub(crate) fn around(&self, us: &[Vec<Mat<f64>>]) -> Around {
         self.around_of(us.iter().map(|u| self.densities(u)))
     }
 
     /// The same for densities of the channels, one spin each (`None`: no electrons).
-    pub(super) fn around_of(&self, densities: impl Iterator<Item = Vec<Option<Mat<f64>>>>) -> Around {
+    pub(crate) fn around_of(&self, densities: impl Iterator<Item = Vec<Option<Mat<f64>>>>) -> Around {
         let densities: Vec<_> =
             if self.field.is_some() || self.kernel.is_some() { densities.collect() } else { Vec::new() };
         let solvent = self.field.map_or_else(Vec::new, |field| {
@@ -275,13 +290,13 @@ impl<'a> Orbitals<'a> {
     }
 
     /// The solvent around them.
-    pub(super) fn field(&self) -> Option<&'a ReactionField> {
+    pub(crate) fn field(&self) -> Option<&'a ReactionField> {
         self.field
     }
 
     /// Adds what solvent and functional make of the densities to the potentials J − K_c over the functions, per density
     /// and channel, that they have without them.
-    pub(super) fn add_around(potentials: &mut [Vec<Mat<f64>>], around: Around) {
+    pub(crate) fn add_around(potentials: &mut [Vec<Mat<f64>>], around: Around) {
         for (v, j) in potentials.iter_mut().zip(around.solvent) {
             v.iter_mut().for_each(|v| *v += &j);
         }
@@ -293,7 +308,7 @@ impl<'a> Orbitals<'a> {
     /// Adds what solvent and functional make of the change of the density of every U to the columns Cᵀ (J − K_c) C_o
     /// of [`Self::response`]. The solvent does so for few of them at a time, so that no more matrices over the
     /// functions are needed the more of them there are.
-    pub(super) fn add_response(&self, us: &[Vec<Mat<f64>>], columns: &mut [Vec<Mat<f64>>]) {
+    pub(crate) fn add_response(&self, us: &[Vec<Mat<f64>>], columns: &mut [Vec<Mat<f64>>]) {
         if let Some(field) = self.field {
             for (us, columns) in us.chunks(COORDINATES).zip(columns.chunks_mut(COORDINATES)) {
                 let densities: Vec<_> = us.iter().map(|u| self.densities(u)).collect();
@@ -311,7 +326,7 @@ impl<'a> Orbitals<'a> {
     }
 
     /// The functional's part of the columns of [`Self::response`] of every U; nothing without one.
-    pub(super) fn of_functional(&self, us: &[Vec<Mat<f64>>]) -> Vec<Vec<Mat<f64>>> {
+    pub(crate) fn of_functional(&self, us: &[Vec<Mat<f64>>]) -> Vec<Vec<Mat<f64>>> {
         let Some(kernel) = &self.kernel else { return Vec::new() };
         let channels = self.channels();
         let x = |u: &Vec<Mat<f64>>| u.iter().zip(&channels).map(|(u, (c, _))| *c * u * Scale(self.weight)).collect();
@@ -322,7 +337,7 @@ impl<'a> Orbitals<'a> {
 
     /// The part of solvent and functional in the products w Σ_c 2 U_c · v_c[U'] of all U with each other: for the
     /// solvent Vᵀ Q V of the potentials V of their densities.
-    pub(super) fn forms_around(&self, us: &[Vec<Mat<f64>>]) -> Option<Mat<f64>> {
+    pub(crate) fn forms_around(&self, us: &[Vec<Mat<f64>>]) -> Option<Mat<f64>> {
         let solvent = self.field.map(|field| {
             let mut v = Mat::<f64>::zeros(field.cavity.len(), us.len());
             for (i, us) in us.chunks(COORDINATES).enumerate() {
@@ -343,19 +358,19 @@ impl<'a> Orbitals<'a> {
     }
 
     /// The columns of the occupied orbitals of every channel of U (one U per set).
-    pub(super) fn columns(&self, us: &[Mat<f64>]) -> Vec<Mat<f64>> {
+    pub(crate) fn columns(&self, us: &[Mat<f64>]) -> Vec<Mat<f64>> {
         self.chans.iter().map(|&(s, n)| us[s].subcols(0, n).to_owned()).collect()
     }
 
     /// [`Self::columns`] of U = κ − κᵀ.
-    pub(super) fn rotation_columns(&self, k: &[Mat<f64>]) -> Vec<Mat<f64>> {
+    pub(crate) fn rotation_columns(&self, k: &[Mat<f64>]) -> Vec<Mat<f64>> {
         self.columns(&k.iter().map(antisym).collect::<Vec<_>>())
     }
 
     /// The stationarity conditions (see `cphf.rs`) of set `s` on its free pairs, for U and its
     /// response v (per channel, nmo × n_c), and the derivatives of the Fock matrices `f1` (per
     /// channel, nmo × n_c), if any.
-    pub(super) fn conditions(&self, s: usize, u: &Mat<f64>, v: &[Mat<f64>], f1: Option<&[Mat<f64>]>) -> Mat<f64> {
+    pub(crate) fn conditions(&self, s: usize, u: &Mat<f64>, v: &[Mat<f64>], f1: Option<&[Mat<f64>]>) -> Mat<f64> {
         let nmo = self.nmo();
         let mut r = Mat::<f64>::zeros(nmo, self.columns_of(s));
         for c in self.of_set(s) {
@@ -376,19 +391,19 @@ impl<'a> Orbitals<'a> {
 
     /// The conditions of every set for U = κ − κᵀ and its response: half the orbital Hessian
     /// applied to κ.
-    pub(super) fn hessian(&self, k: &[Mat<f64>], v: &[Mat<f64>]) -> Vec<Mat<f64>> {
+    pub(crate) fn hessian(&self, k: &[Mat<f64>], v: &[Mat<f64>]) -> Vec<Mat<f64>> {
         k.iter().enumerate().map(|(s, k)| self.conditions(s, &antisym(k), v, None)).collect()
     }
 
     /// The energy gradient on the free pairs of every set, Σ_c (n_c(q) − n_c(p)) F_c,pq: half of
     /// dE/dκ, on the scale of [`Self::conditions`] (E(κ) ≈ E + 2 g·κ + κ·Aκ).
-    pub(super) fn gradient(&self) -> Vec<Mat<f64>> {
+    pub(crate) fn gradient(&self) -> Vec<Mat<f64>> {
         self.rotation(|s, p, q| self.over_change(s, p, q, |c| self.fmo[c][(p, q)]))
     }
 
     /// Σ_c (n_c(q) − n_c(p)) (F_c,pp − F_c,qq) on the free pairs: the orbital Hessian's diagonal
     /// without its two-electron part.
-    pub(super) fn diagonal(&self) -> Vec<Mat<f64>> {
+    pub(crate) fn diagonal(&self) -> Vec<Mat<f64>> {
         self.rotation(|s, p, q| self.over_change(s, p, q, |c| self.fmo[c][(p, p)] - self.fmo[c][(q, q)]))
     }
 
@@ -399,7 +414,7 @@ impl<'a> Orbitals<'a> {
     }
 
     /// The preconditioner of the equations: [`Self::diagonal`] kept positive, 1 off the free pairs.
-    pub(super) fn preconditioner(&self) -> Vec<Mat<f64>> {
+    pub(crate) fn preconditioner(&self) -> Vec<Mat<f64>> {
         let mut m = self.diagonal();
         for (s, m) in m.iter_mut().enumerate() {
             *m = Mat::from_fn(m.nrows(), m.ncols(), |p, q| if self.free(s, p, q) { m[(p, q)].max(1e-2) } else { 1.0 });
@@ -409,53 +424,53 @@ impl<'a> Orbitals<'a> {
 
     /// F_c^(x) − F_c n S^x − S^x n F_c of channel `c` (nmo × n_c), from F_c^(x) = `f1` and the
     /// overlap derivatives `s1` of the sets.
-    pub(super) fn energy_weighted(&self, c: usize, f1: &Mat<f64>, s1: &[Mat<f64>]) -> Mat<f64> {
+    pub(crate) fn energy_weighted(&self, c: usize, f1: &Mat<f64>, s1: &[Mat<f64>]) -> Mat<f64> {
         let (s, n) = self.chans[c];
         let (f, s1) = (&self.fmo[c], &s1[s]);
         f1 - f.subcols(0, n) * s1.submatrix(0, 0, n, n) - s1.subcols(0, n) * f.submatrix(0, 0, n, n)
     }
 
     /// The set of channel `c`.
-    pub(super) fn set_of(&self, c: usize) -> usize {
+    pub(crate) fn set_of(&self, c: usize) -> usize {
         self.chans[c].0
     }
 }
 
 /// U = κ − κᵀ (nmo × nmo) for κ stored by its first columns.
-pub(super) fn antisym(k: &Mat<f64>) -> Mat<f64> {
+pub(crate) fn antisym(k: &Mat<f64>) -> Mat<f64> {
     let (nmo, n) = (k.nrows(), k.ncols());
     let at = |p: usize, q: usize| if q < n { k[(p, q)] } else { 0.0 };
     Mat::from_fn(nmo, nmo, |p, q| at(p, q) - at(q, p))
 }
 
 /// a · b over the pairs of all sets. (Rotations are zero off the free pairs.)
-pub(super) fn dot(a: &[Mat<f64>], b: &[Mat<f64>]) -> f64 {
+pub(crate) fn dot(a: &[Mat<f64>], b: &[Mat<f64>]) -> f64 {
     a.iter().zip(b).map(|(a, b)| super::linalg::dot(a, b)).sum()
 }
 
 /// a + t b.
-pub(super) fn axpy(a: &[Mat<f64>], t: f64, b: &[Mat<f64>]) -> Vec<Mat<f64>> {
+pub(crate) fn axpy(a: &[Mat<f64>], t: f64, b: &[Mat<f64>]) -> Vec<Mat<f64>> {
     a.iter().zip(b).map(|(a, b)| a + b * Scale(t)).collect()
 }
 
 /// t a.
-pub(super) fn scaled(a: &[Mat<f64>], t: f64) -> Vec<Mat<f64>> {
+pub(crate) fn scaled(a: &[Mat<f64>], t: f64) -> Vec<Mat<f64>> {
     a.iter().map(|a| a * Scale(t)).collect()
 }
 
 /// κ ∘ M.
-pub(super) fn times(k: &[Mat<f64>], m: &[Mat<f64>]) -> Vec<Mat<f64>> {
+pub(crate) fn times(k: &[Mat<f64>], m: &[Mat<f64>]) -> Vec<Mat<f64>> {
     let product = |(k, m): (&Mat<f64>, &Mat<f64>)| Mat::from_fn(k.nrows(), k.ncols(), |p, q| k[(p, q)] * m[(p, q)]);
     k.iter().zip(m).map(product).collect()
 }
 
 /// κ ∘ M⁻¹.
-pub(super) fn over(k: &[Mat<f64>], m: &[Mat<f64>]) -> Vec<Mat<f64>> {
+pub(crate) fn over(k: &[Mat<f64>], m: &[Mat<f64>]) -> Vec<Mat<f64>> {
     let ratio = |(k, m): (&Mat<f64>, &Mat<f64>)| Mat::from_fn(k.nrows(), k.ncols(), |p, q| k[(p, q)] / m[(p, q)]);
     k.iter().zip(m).map(ratio).collect()
 }
 
 /// The largest element.
-pub(super) fn largest(a: &[Mat<f64>]) -> f64 {
+pub(crate) fn largest(a: &[Mat<f64>]) -> f64 {
     a.iter().map(super::linalg::max_abs).fold(0.0, f64::max)
 }

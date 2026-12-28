@@ -20,14 +20,14 @@ use crate::xc::matrices::Electrons;
 
 /// What a solvent or a functional adds to a Hessian and to the derivatives of the Fock matrix (per coordinate the occupied
 /// columns of every channel) at the density of the orbitals.
-pub(super) struct AtFixedDensity {
+pub(crate) struct AtFixedDensity {
     hessian: Mat<f64>,
     fock: Vec<Vec<Mat<f64>>>,
 }
 
 /// Of solvent and functional of the solution `r`, one after the other; none without both. Made before anything else, so
 /// that their work space is not needed next to the route's own.
-pub(super) fn at_fixed_density(r: &ScfResult, o: &Orbitals, d: &Mat<f64>) -> Result<Vec<AtFixedDensity>, String> {
+pub(crate) fn at_fixed_density(r: &ScfResult, o: &Orbitals, d: &Mat<f64>) -> Result<Vec<AtFixedDensity>, String> {
     let functional = r.xc.as_ref().map(|xc| of_functional(xc, r, o)).transpose()?;
     Ok(of_solvent(o, d).into_iter().chain(functional).collect())
 }
@@ -53,7 +53,7 @@ fn of_solvent(o: &Orbitals, d: &Mat<f64>) -> Option<AtFixedDensity> {
 
 impl AtFixedDensity {
     /// Adds both to the Hessian and to the Fock matrix's derivatives without them.
-    pub(super) fn add_to(self, hessian: &mut Mat<f64>, fock: &mut [Vec<Mat<f64>>]) {
+    pub(crate) fn add_to(self, hessian: &mut Mat<f64>, fock: &mut [Vec<Mat<f64>>]) {
         *hessian += self.hessian;
         for (f, more) in fock.iter_mut().flatten().zip(self.fock.into_iter().flatten()) {
             *f += more;
@@ -62,7 +62,7 @@ impl AtFixedDensity {
 }
 
 /// Adds what solvent and functional make of the response of closed shells to its matrices.
-pub(super) fn add_to_matrices(o: &Orbitals, m: &mut ResponseMatrices) {
+pub(crate) fn add_to_matrices(o: &Orbitals, m: &mut ResponseMatrices) {
     add_functional(o, m);
     let Some(field) = o.field() else { return };
     let (c, nocc) = o.channels()[0];
@@ -103,16 +103,16 @@ fn add_functional(o: &Orbitals, m: &mut ResponseMatrices) {
 }
 
 /// What the points of a surface may be more than expected when the memory is planned.
-pub(super) const MARGIN: f64 = 1.2;
+pub(crate) const MARGIN: f64 = 1.2;
 
 /// Bytes next to which a route has to fit: what the solution keeps of the solvent, times `margin`, with what the
 /// response to the changes of some densities takes, and what it takes at the start, when there is nothing else.
-pub(super) struct Bytes {
+pub(crate) struct Bytes {
     pub next_to: u64,
     pub first: u64,
 }
 
-pub(super) fn bytes(field: Option<&FieldShape>, natm: usize, cores: usize, margin: f64) -> Bytes {
+pub(crate) fn bytes(field: Option<&FieldShape>, natm: usize, cores: usize, margin: f64) -> Bytes {
     let Some(f) = field else { return Bytes { next_to: 0, first: 0 } };
     let together = COORDINATES.min(3 * natm);
     // (With the densities and the matrices themselves.)
@@ -123,14 +123,14 @@ pub(super) fn bytes(field: Option<&FieldShape>, natm: usize, cores: usize, margi
 
 /// The memory of a route whose own plan, made next to `kept` and [`Bytes::next_to`], takes `planned`, without `kept` and
 /// what the field keeps. `None` if the start does not fit.
-pub(super) fn total(planned: u64, kept: u64, b: &Bytes, field: Option<&FieldShape>, memory: u64) -> Option<u64> {
+pub(crate) fn total(planned: u64, kept: u64, b: &Bytes, field: Option<&FieldShape>, memory: u64) -> Option<u64> {
     let Some(f) = field else { return Some(planned - kept) };
     let peak = planned.max(kept + b.first);
     (kept + b.first <= memory - memory / 10).then(|| peak - kept - f.bytes())
 }
 
 /// Seconds the solvent adds to a route that makes `builds` responses to all coordinates.
-pub(super) fn time(field: Option<&FieldShape>, natm: usize, builds: f64, cores: usize) -> f64 {
+pub(crate) fn time(field: Option<&FieldShape>, natm: usize, builds: f64, cores: usize) -> f64 {
     let Some(f) = field else { return 0.0 };
     let passes = 3.0 * natm as f64 / COORDINATES as f64;
     f.hessian(natm, cores) + builds * passes * f.response(COORDINATES, cores)

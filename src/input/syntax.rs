@@ -38,7 +38,8 @@ section! {
         /// which means what it does in PySCF: `"svwn"` (exchange of the uniform electron gas, with the correlation VWN5),
         /// `"pbe"` or `"pbe0"`. Or a table of functionals by their names in libxc, each with its weight:
         /// `{ gga_x_pbe = 0.75, gga_c_pbe = 1.0, hf = 0.25 }`, where `hf` is exact exchange. So far there are energies,
-        /// forces and optimizations of the geometry, in the gas phase and in solvents, with functionals without exact exchange.
+        /// forces, Hessians, optimizations of the geometry, vibrational frequencies with infrared intensities and
+        /// thermochemistry, in the gas phase and in solvents, with functionals without exact exchange.
         functional: Option<Functional> = None, "none";
         /// The basis set. Append `:cart` for Cartesian functions. Files are found from the input.
         basis: Checked<Basis>;

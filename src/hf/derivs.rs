@@ -502,7 +502,7 @@ pub fn eri_fock_derivatives(
 
 /// Add a quartet's second derivatives over centers a, b, c ([X][Y]) to the Hessian, extended to d
 /// by translational invariance (row and column d are minus the sums over a, b, c).
-pub(super) fn add_hessian(h: &mut [f64], m: usize, h3: &[[f64; 9]; 9], atoms: &[usize; 4]) {
+pub(crate) fn add_hessian(h: &mut [f64], m: usize, h3: &[[f64; 9]; 9], atoms: &[usize; 4]) {
     let mut h4 = [[0.0f64; 12]; 12];
     for x in 0..9 {
         h4[x][..9].copy_from_slice(&h3[x]);

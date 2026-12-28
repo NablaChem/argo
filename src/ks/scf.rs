@@ -345,7 +345,7 @@ impl<'a> Problem<'a> {
 
     /// So many evaluations of the functional.
     fn potentials(&self, builds: usize, ctx: &mut PlanCtx) -> Option<Estimate> {
-        let electrons = Shape::Electrons { nbf: self.nbf, occupied: self.occupied.clone(), builds };
+        let electrons = Shape::Electrons { nbf: self.nbf, occupied: self.occupied.clone(), builds, together: 1 };
         let given = [
             (Kind::Functional, Shape::Functional(self.functional)),
             (Kind::XcGrid, Shape::XcGrid(*self.work)),

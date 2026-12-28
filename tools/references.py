@@ -73,7 +73,8 @@ DOC = {
     "argo.toml the total energy in it (SMD, 590 points per atom) besides; what makes PySCF run is that of the module\n"
     "solvent. The solution is a minimum: where DIIS does not lead to one, or not at all, second-order steps do. As\n"
     "requested the gradient of the last energy (gradient_<x>, x = 3 atom + direction, hartree/bohr), with what the grid\n"
-    "changes.\n",
+    "changes, and its differences: the Hessian (hessian_<x>_<y>, x <= y, hartree/bohr^2) and the derivatives of the\n"
+    "dipole moment about a fixed point (dipole_derivative_<x>_<k>, e).\n",
     "prop": "Properties of a Hartree-Fock ({method}) solution, as argo.toml asks for them, in argo's units and\n"
     "conventions; responses also with density fitting (suffix _df). See tools/references.py.\n",
     "exc": "Excited states of a Hartree-Fock ({method}) solution by TD-HF (tdhf) and CIS (cis), singlets and\n"
@@ -457,7 +458,7 @@ from pyscf.solvent.grad import smd_experiment as smd_experiment_gradient
 BASIS = {pyscf_basis}
 METHOD = {method!r}
 FUNCTIONAL = {functional!r}
-FORCES = {forces!r}
+FORCES, HESSIAN = {forces!r}, {hessian!r}
 # n, n (not used), alpha, beta, gamma, epsilon, phi, psi
 SOLVENT, DESCRIPTORS = {solvent!r}, {descriptors!r}
 
@@ -471,6 +472,12 @@ def show(name, value):
 
 def largest(mf):
     return np.abs(mf.get_grad(mf.mo_coeff, mf.mo_occ)).max()
+
+
+def gradient(mf):
+    of = mf.nuc_grad_method()
+    of.grid_response = True
+    return of.kernel().ravel()
 
 
 def newton(mf, c, occupied):
@@ -518,10 +525,36 @@ if SOLVENT:
     show("energy_in_solvent", wet.e_tot)
     mf = wet
 if FORCES:
-    of = mf.nuc_grad_method()
-    of.grid_response = True
-    for x, v in enumerate(of.kernel().ravel()):
+    for x, v in enumerate(gradient(mf)):
         show(f"gradient_{{x}}", v)
+if HESSIAN:
+    R, n = mol.atom_coords(), 3 * mol.natm
+    STEP = 5e-3
+
+    def moved(x, k):
+        # Gradient and dipole about a fixed point, with atom x // 3 somewhere else.
+        c = R.copy()
+        c[x // 3, x % 3] += k * STEP
+        at = mf.copy().reset(mol.set_geom_(c, unit="Bohr", inplace=False))
+        at.kernel(mf.make_rdm1())
+        if not at.converged and largest(at) > 1e-6:
+            assert not SOLVENT
+            newton(at, at.mo_coeff, at.mo_occ)
+        assert at.converged or largest(at) < 1e-6
+        return np.concatenate([gradient(at), at.dip_moment(unit="AU", verbose=0)])
+
+    # The last atom moves as the others together, the other way: with the grid's changes that is exact.
+    rows = [(8 * (moved(x, 1) - moved(x, -1)) - moved(x, 2) + moved(x, -2)) / (12 * STEP) for x in range(n - 3)]
+    rows = np.array(rows)
+    last = -rows.reshape(-1, 3, n + 3).sum(0)
+    last[:, n:] += mol.charge * np.eye(3)
+    rows = np.vstack([rows, last])
+    for x in range(n):
+        for y in range(x, n):
+            show(f"hessian_{{x}}_{{y}}", (rows[x, y] + rows[y, x]) / 2)
+    for x in range(n):
+        for k in range(3):
+            show(f"dipole_derivative_{{x}}_{{k}}", rows[x, n + k])
 ''',
     "prop": '''import numpy as np
 import pyscf

@@ -40,8 +40,8 @@ pub(crate) const DERIV_SCREEN: f64 = 1e-2;
 /// Time of a pass of first (second) derivative integrals relative to the integrals themselves,
 /// measured on a Ryzen 5 3600; three-index second derivatives gain less from shared work.
 pub(crate) const FIRST_FACTOR: f64 = 5.1;
-pub(super) const SECOND_FACTOR: f64 = 18.0;
-pub(super) const SECOND_FACTOR_FITTED: f64 = 24.0;
+pub(crate) const SECOND_FACTOR: f64 = 18.0;
+pub(crate) const SECOND_FACTOR_FITTED: f64 = 24.0;
 
 /// Setting up the derivative integrals' classes: seconds for first and second derivatives.
 pub(crate) const SECONDS_SETUP: [f64; 2] = [1e-2, 4e-2];

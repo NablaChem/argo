@@ -14,6 +14,8 @@
 //! | `ks.xc.grad.density`, `ks.xc.grad.orbitals` | Functional, XcGrid, Electrons | XcGradient | `grad.rs`  |
 //! | `ks.grad.exact`      | Molecule, Basis, XcGrid, Functional, Scf      | Gradient        | `grad.rs`          |
 //! | `ks.grad.df`         | the same, AuxBasis                            | Gradient        | `grad.rs`          |
+//! | `ks.xc.response.density`, `ks.xc.response.orbitals` | Functional, XcGrid, Electrons | XcResponse | `xc.rs` |
+//! | `ks.hess.exact`, `ks.hess.df` | Molecule, Basis, XcGrid, Functional, Scf, Eri | Hessian | `hess.rs`           |
 //! | `ks.free_energy`     | see `solvent/free_energy.rs`                  | SolvationFreeEnergy | |
 //!
 //! They are for functionals without exact exchange. In a solvent the SCFs take the ReactionField, too.
@@ -29,9 +31,13 @@ use crate::xc::Functional;
 use crate::xc::matrices::{Change, Electrons, Xc};
 
 mod coulomb;
+mod fitted_second;
 mod grad;
 #[cfg(test)]
 mod grad_tests;
+mod hess;
+#[cfg(test)]
+mod hess_tests;
 pub mod integrals;
 mod scf;
 #[cfg(test)]
@@ -58,6 +64,10 @@ pub fn edges() -> Vec<Box<dyn Edge>> {
         Box::new(grad::Functional { orbitals: true }),
         Box::new(grad::Gradient { fitted: false }),
         Box::new(grad::Gradient { fitted: true }),
+        Box::new(xc::Responses { orbitals: false }),
+        Box::new(xc::Responses { orbitals: true }),
+        Box::new(hess::Hessian { fitted: false }),
+        Box::new(hess::Hessian { fitted: true }),
     ]
 }
 

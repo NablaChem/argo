@@ -1,5 +1,5 @@
 //! The functional on a grid: the grid, energy and potentials for the electrons of an SCF iteration by two algorithms,
-//! and what the rest of the code asks of the functional ([`OnGrid`]).
+//! its answers to changes of these electrons by two as well, and what the rest of the code asks of the functional ([`OnGrid`]).
 
 use std::sync::Arc;
 
@@ -65,7 +65,7 @@ impl Edge for Potential {
     }
 
     fn estimate(&self, inputs: &[&Shape], ctx: &mut PlanCtx) -> Option<(Estimate, Shape)> {
-        let [Shape::Functional(f), Shape::XcGrid(work), Shape::Electrons { nbf, occupied, builds }] = inputs else {
+        let [Shape::Functional(f), Shape::XcGrid(work), Shape::Electrons { nbf, occupied, builds, .. }] = inputs else {
             return None;
         };
         let (channels, gradient, cores) = (occupied.len(), f.gradient(), ctx.cores());
@@ -123,8 +123,97 @@ const KERNEL_SHARE: f64 = 0.1;
 const SUMS_SHARE: f64 = 0.1;
 
 /// Whether the kernel is evaluated once and kept in memory.
-fn kept(points: f64, channels: usize, f: &Functional, memory: u64) -> bool {
+pub(super) fn kept(points: f64, channels: usize, f: &Functional, memory: u64) -> bool {
     kernel_bytes(points, channels, f) as f64 <= KERNEL_SHARE * memory as f64
+}
+
+/// Share of the plan's memory for the derivatives of the potentials that a pass over the grid makes.
+const SECOND_SHARE: f64 = 0.3;
+
+/// Wall time and bytes of the second derivatives at a fixed density, for so many functions of so many atoms.
+pub(super) fn second_derivatives(
+    work: &Work,
+    f: &Functional,
+    channels: usize,
+    (nbf, natm): (usize, usize),
+    memory: u64,
+    cores: usize,
+) -> (f64, u64) {
+    let together = plan::atoms_together(nbf, natm, channels, (SECOND_SHARE * memory as f64) as u64);
+    let serial = work.second_derivatives(channels, f.gradient(), (natm, nbf), natm.div_ceil(together));
+    let bytes = work.second_derivative_bytes((nbf, natm), channels, f.gradient(), (together, cores));
+    (wall_time(serial, 0.0, cores), bytes)
+}
+
+/// `ks.xc.response.density`, `ks.xc.response.orbitals`: the kernel at the density of the electrons, evaluated once and
+/// kept if it is a small part of the memory, else in every pass, and its products with changes of the occupied orbitals
+/// (as many as the electrons have `builds`, `together` of them at once): by way of the density matrices (points × functions near²) or not (points ×
+/// functions near × orbitals).
+pub struct Responses {
+    pub orbitals: bool,
+}
+
+/// How many changes whose sums are `columns` columns over `n` functions, and that take as much themselves `with` times, are
+/// made in a pass with `memory` for all sums.
+fn together(n: usize, columns: usize, with: usize, memory: u64, cores: usize) -> usize {
+    let one = (8 * n * columns * (cores + 1 + with)) as u64;
+    ((SUMS_SHARE * memory as f64) as u64 / one.max(1)).max(1) as usize
+}
+
+impl Edge for Responses {
+    fn id(&self) -> &'static str {
+        if self.orbitals { "ks.xc.response.orbitals" } else { "ks.xc.response.density" }
+    }
+
+    fn inputs(&self) -> &'static [Kind] {
+        &[Kind::Functional, Kind::XcGrid, Kind::Electrons]
+    }
+
+    fn output(&self) -> Kind {
+        Kind::XcResponse
+    }
+
+    fn estimate(&self, inputs: &[&Shape], ctx: &mut PlanCtx) -> Option<(Estimate, Shape)> {
+        let [Shape::Functional(f), Shape::XcGrid(work), Shape::Electrons { nbf, occupied, builds, together: most }] =
+            inputs
+        else {
+            return None;
+        };
+        let (n, channels, gradient, cores, memory) =
+            (*nbf, occupied.len(), f.gradient(), ctx.cores(), ctx.memory_bytes());
+        let cost = if self.orbitals {
+            let columns = occupied.iter().sum();
+            let count = together(n, columns, 0, memory, cores).min(*most);
+            let keep = kept(work.points, channels, f, memory);
+            let density: f64 = occupied.iter().map(|&n| work.orbitals(n, gradient)).sum();
+            let once = work.kernel(channels, gradient, density, keep);
+            let pass = work.response_of_orbitals(occupied, gradient, count) + if keep { 0.0 } else { once };
+            let own = if keep { kernel_bytes(work.points, channels, f) } else { 0 };
+            let passes = builds.div_ceil(count.max(1)) as f64;
+            Estimate {
+                time_s: if keep { wall_time(once, 0.0, cores) } else { 0.0 }
+                    + passes * wall_time(pass, (count * n * columns) as f64, cores),
+                memory_bytes: own
+                    + work.memory_bytes(n, 0, gradient, cores)
+                    + (8 * count * n * columns * (cores + 1)) as u64,
+                disk_bytes: 0,
+            }
+        } else {
+            let count = together(n, channels * n, 1, memory, cores).min(*most);
+            let mut cost = responses(work, f, n, occupied, [*builds, count], memory, cores);
+            // (The changes of the matrices, and the potentials times the orbitals.)
+            cost.time_s += crate::par::wall_time(2.0 * *builds as f64 * matrices_time(n, occupied), cores, 0.7);
+            cost.memory_bytes += (8 * count * channels * n * n) as u64;
+            cost
+        };
+        Some((cost, Shape::XcResponse))
+    }
+
+    fn run(&self, inputs: &[&Value], ctx: &mut RunCtx) -> Result<Value, String> {
+        let [Value::Functional(f), grid, Value::Electrons(electrons)] = inputs else { unreachable!() };
+        let on = OnGrid { functional: f, points: OnGrid::points(grid), memory: ctx.memory_bytes() };
+        Ok(Value::XcResponse(Arc::new(on.responses(electrons.electrons(), Change::Density, self.orbitals)?)))
+    }
 }
 
 /// A functional on the grid of a calculation.
@@ -140,21 +229,16 @@ impl OnGrid {
     /// `points`: a value of [`Kind::XcGrid`]; `memory`: what the plan may use.
     #[allow(clippy::new_ret_no_self)]
     pub fn new(functional: &'static Functional, points: &Value, memory: u64) -> Arc<dyn XcField> {
-        let Value::XcGrid(points) = points else { panic!("not a grid for functionals") };
-        Arc::new(OnGrid { functional, points: points.clone(), memory })
-    }
-}
-
-fn not_yet(what: &str, f: &Functional) -> String {
-    format!("{what} with density functionals (here {f}) are not available yet in this version of argo")
-}
-
-impl XcField for OnGrid {
-    fn functional(&self) -> &'static Functional {
-        self.functional
+        Arc::new(OnGrid { functional, points: OnGrid::points(points), memory })
     }
 
-    fn kernel(&self, electrons: Electrons, change: Change) -> Result<Arc<dyn XcKernel>, String> {
+    fn points(grid: &Value) -> Arc<Points> {
+        let Value::XcGrid(points) = grid else { panic!("not a grid for functionals") };
+        points.clone()
+    }
+
+    /// The kernel, with products by way of the orbitals or of the density matrices where changes of orbitals are given.
+    fn responses(&self, electrons: Electrons, change: Change, orbitals: bool) -> Result<Kernel, String> {
         if change == Change::Spin && electrons.channels() != 1 {
             return Err("planner bug: changes of the spin alone are those of a closed shell".into());
         }
@@ -163,14 +247,25 @@ impl XcField for OnGrid {
         let keep = kept(points, electrons.channels(), self.functional, self.memory);
         let electrons = Held::from(electrons);
         let kernel = Response::new(&self.points, self.functional, electrons.electrons(), change, keep).into_kept();
-        Ok(Arc::new(Kernel {
+        Ok(Kernel {
             functional: self.functional,
             points: self.points.clone(),
             electrons,
             change,
             kernel,
-            sums: (SUMS_SHARE * self.memory as f64) as u64,
-        }))
+            memory: self.memory,
+            orbitals,
+        })
+    }
+}
+
+impl XcField for OnGrid {
+    fn functional(&self) -> &'static Functional {
+        self.functional
+    }
+
+    fn kernel(&self, electrons: Electrons, change: Change) -> Result<Arc<dyn XcKernel>, String> {
+        Ok(Arc::new(self.responses(electrons, change, true)?))
     }
 
     fn gradient(&self, electrons: Electrons) -> Result<Vec<f64>, String> {
@@ -178,8 +273,14 @@ impl XcField for OnGrid {
         Ok(self.points.gradient(self.functional, electrons))
     }
 
-    fn second_derivatives(&self, _: Electrons, _: &mut dyn FnMut(usize, Vec<Mat<f64>>)) -> Result<Mat<f64>, String> {
-        Err(not_yet("second derivatives", self.functional))
+    fn second_derivatives(
+        &self,
+        electrons: Electrons,
+        fock: &mut dyn FnMut(usize, Vec<Mat<f64>>),
+    ) -> Result<Mat<f64>, String> {
+        used(&[Paper::KohnSham1965, Paper::Pople1992]);
+        let memory = (SECOND_SHARE * self.memory as f64) as u64;
+        Ok(self.points.second_derivatives(self.functional, electrons, memory, fock))
     }
 }
 
@@ -190,11 +291,18 @@ struct Kernel {
     electrons: Held,
     change: Change,
     kernel: Option<Vec<Vec<f64>>>,
-    /// Bytes for the sums of a pass.
-    sums: u64,
+    /// Of the plan.
+    memory: u64,
+    /// Whether products with changes of orbitals are made without density matrices.
+    orbitals: bool,
 }
 
 impl Kernel {
+    /// Bytes for the sums of a pass.
+    fn sums(&self) -> u64 {
+        (SUMS_SHARE * self.memory as f64) as u64
+    }
+
     fn response(&self) -> Response<'_> {
         let r = Response::new(&self.points, self.functional, self.electrons.electrons(), self.change, false);
         match &self.kernel {
@@ -206,11 +314,26 @@ impl Kernel {
 
 impl XcKernel for Kernel {
     fn of_matrices(&self, changes: &[Vec<Mat<f64>>]) -> Vec<Vec<Mat<f64>>> {
-        self.response().of_matrices(changes, self.sums)
+        self.response().of_matrices(changes, self.sums())
     }
 
     fn of_orbitals(&self, c: &[Mat<f64>], xs: &[Vec<Mat<f64>>]) -> Vec<Vec<Mat<f64>>> {
-        self.response().of_orbitals(c, xs, self.sums)
+        if self.orbitals {
+            return self.response().of_orbitals(c, xs, self.sums());
+        }
+        let n = self.points.basis.nbf;
+        let count = together(n, c.len() * n, 1, self.memory, crate::par::cores());
+        let mut out = Vec::with_capacity(xs.len());
+        for xs in xs.chunks(count) {
+            let change = |(c, x): (&Mat<f64>, &Mat<f64>)| {
+                let half = x * c.transpose();
+                &half + half.transpose()
+            };
+            let changes: Vec<Vec<_>> = xs.iter().map(|x| c.iter().zip(x).map(change).collect()).collect();
+            let v = self.response().of_matrices(&changes, u64::MAX);
+            out.extend(v.iter().map(|v| v.iter().zip(c).map(|(v, c)| v * c).collect::<Vec<_>>()));
+        }
+        out
     }
 }
 

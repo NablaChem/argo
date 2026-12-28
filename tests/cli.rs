@@ -525,10 +525,10 @@ fn a_failed_optimization_reports_why_and_keeps_its_best_geometry() {
     assert_eq!(json!(numbers(&archive, "trajectory_energies").0[0]), summary["optimization"]["geometries"]);
 }
 
-/// Energies, forces and optimizations of functionals, alone and in a solvent; that there is no algorithm for their second
-/// derivatives yet is said, by every command.
+/// Energies, forces, optimizations and vibrations of functionals, alone and in a solvent; that there is no algorithm for
+/// their polarizabilities yet is said, by every command.
 #[test]
-fn functionals_give_energies_and_forces_but_no_vibrations_yet() {
+fn functionals_give_energies_forces_and_vibrations_but_no_polarizabilities_yet() {
     let ks = |functional: &str, sections: &str| {
         input("ks", "sto-3g", sections, (0, 1), H2).replacen("basis", &format!("functional = {functional}\nbasis"), 1)
     };
@@ -556,7 +556,22 @@ fn functionals_give_energies_and_forces_but_no_vibrations_yet() {
         assert!(ok && summary["status"] == "converged", "{summary}");
         assert!(numbers(&arrays, "forces").1.iter().all(|f| f.abs() < 1e-3), "{summary}");
     }
-    let text = ks("\"pbe\"", "properties.ir_frequencies = true");
+    // Vibrations at the end of an optimization that starts from the Hessian: one of the molecule along its bond, without
+    // intensity.
+    for around in ["", "environment.solvent = \"water\"\n"] {
+        let what = "properties.hessian = true\nproperties.ir_frequencies = true\nproperties.ir_spectrum.harmonic = true\n\
+                    properties.thermochemistry = true\noptimize = {}\n";
+        let (ok, summary, arrays) = run("pbe-vibrations", &ks("\"pbe\"", &format!("{what}{around}")));
+        assert!(ok && summary["status"] == "converged", "{summary}");
+        let hessian = numbers(&arrays, "hessian").1;
+        assert!(hessian.len() == 36 && (hessian[14] + hessian[17]).abs() < 1e-7, "{hessian:?}");
+        let found = summary["properties"].to_string();
+        assert!(found.contains("ir_frequencies") && found.contains("ir_spectrum"), "{found}");
+        let zero = summary["properties"]["thermochemistry"]["zero_point_energy"].as_f64().unwrap();
+        // (4100 to 5500 cm⁻¹ in this basis.)
+        assert!((0.0093..0.0125).contains(&zero), "{found}");
+    }
+    let text = ks("\"pbe\"", "properties.polarizability.static = true");
     let (ok, summary, _) = run("pbe", &text);
     assert!(!ok);
     let said = summary.to_string();
@@ -572,7 +587,7 @@ fn functionals_give_energies_and_forces_but_no_vibrations_yet() {
         assert!(!out.status.success() && said.contains(why), "{command}: {said}");
     }
     // An optimization ends in the same way.
-    let text = ks("{ lda_x = 0.5 }", "properties.ir_frequencies = true\noptimize = {}");
+    let text = ks("{ lda_x = 0.5 }", "properties.polarizability.static = true\noptimize = {}");
     let (ok, summary, _) = run("pbe-opt", &text);
     assert!(!ok && summary.to_string().contains(why), "{summary}");
     assert_eq!(summary["input"]["functional"], json!({ "lda_x": 0.5 }));

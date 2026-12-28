@@ -38,7 +38,7 @@ pub(super) fn response_builds(accuracy: Accuracy) -> f64 {
 }
 
 /// The same with all coordinates solved together, in builds for all of them (glycine and diglycine).
-pub(super) fn block_builds(accuracy: Accuracy) -> f64 {
+pub(crate) fn block_builds(accuracy: Accuracy) -> f64 {
     match accuracy {
         Accuracy::Spectroscopic => 5.2,
         Accuracy::Chemical => 4.2,
@@ -47,7 +47,7 @@ pub(super) fn block_builds(accuracy: Accuracy) -> f64 {
 }
 
 /// Vectors of nmo × nocc per coordinate the response needs, with h1 and s1, of either solver.
-pub(super) fn vectors(block: bool) -> u64 {
+pub(crate) fn vectors(block: bool) -> u64 {
     if block { 13 } else { 10 }
 }
 
@@ -68,7 +68,7 @@ fn builds(accuracy: Accuracy, block: bool, open: bool) -> f64 {
 
 /// Seconds per integral value added into J and K of one more density.
 /// (Ryzen 5 3600.)
-pub(super) const SECONDS_PER_DIGEST: f64 = 1.2e-9;
+pub(crate) const SECONDS_PER_DIGEST: f64 = 1.2e-9;
 
 /// How the work is split to fit in memory.
 #[derive(Debug, PartialEq)]
@@ -82,13 +82,13 @@ struct Layout {
 }
 
 /// The solvent the solution is in, if any.
-pub(super) fn shape_of(r: &ScfResult) -> Option<FieldShape> {
+pub(crate) fn shape_of(r: &ScfResult) -> Option<FieldShape> {
     r.solvent.as_ref().map(|s| s.field.shape())
 }
 
 /// The channels of a reference: one for closed shells, one per spin for open shells. Each stores
 /// what the one of closed shells does.
-pub(super) fn channels(reference: Reference) -> usize {
+pub(crate) fn channels(reference: Reference) -> usize {
     if reference == Reference::Restricted { 1 } else { 2 }
 }
 
@@ -316,7 +316,7 @@ impl Edge for HessExactCphf {
 /// overlap derivative of every set and the core Hamiltonian's on the occupied columns of every
 /// channel.
 #[allow(clippy::type_complexity)]
-fn one_electron(
+pub(crate) fn one_electron(
     mol: &crate::input::Molecule,
     basis: &crate::integrals::Basis,
     o: &Orbitals,
@@ -332,7 +332,7 @@ fn one_electron(
 }
 
 /// The residual the response is solved to: the Hessian's error is quadratic in it.
-pub(super) fn residual(ctx: &RunCtx) -> f64 {
+pub(crate) fn residual(ctx: &RunCtx) -> f64 {
     0.1 * ctx.accuracy().scf_gradient().sqrt()
 }
 

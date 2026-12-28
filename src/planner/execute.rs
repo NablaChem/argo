@@ -87,6 +87,11 @@ impl RunCtx<'_, '_> {
         events::record("decision", line.trim(), serde_json::json!({ "step": self.path }));
     }
 
+    /// The memory the inner plan chosen for `target` takes.
+    pub fn inner_bytes(&self, target: Kind) -> u64 {
+        self.sub.iter().filter(|s| s.0 == target).map(|s| s.1.cost().memory_bytes).max().unwrap_or(0)
+    }
+
     /// Run the inner plan chosen for `target` on the given values and return its result.
     pub fn run_sub(&mut self, target: Kind, given: &[(Kind, &Value)]) -> Result<Value, String> {
         let (_, plan, _) = self
@@ -103,9 +108,19 @@ impl Planner<'_> {
     /// Execute `plan` on the given values; returns the value of every target, in the order of
     /// `plan.targets`.
     pub fn execute(&self, plan: &Plan, given: Vec<(Kind, Value)>) -> Result<Vec<(Kind, Value)>, String> {
+        self.execute_tightened(plan, given, 1.0)
+    }
+
+    /// The same with SCFs converged to `share` of the accuracy level's commutator ([`RunCtx::tighten`]).
+    pub fn execute_tightened(
+        &self,
+        plan: &Plan,
+        given: Vec<(Kind, Value)>,
+        share: f64,
+    ) -> Result<Vec<(Kind, Value)>, String> {
         let refs: Vec<(Kind, &Value)> = given.iter().map(|(k, v)| (*k, v)).collect();
         self.timings.lock().unwrap().clear();
-        self.pool(self.cores)?.install(|| self.run(plan, &refs, &[], 0.0, 1.0))
+        self.pool(self.cores)?.install(|| self.run(plan, &refs, &[], 0.0, share))
     }
 
     /// Wall time of every step run by the last `execute`, inner steps included, by the path of edge

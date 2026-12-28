@@ -12,16 +12,16 @@ use crate::planner::{Accuracy, Kind, Plan, Planner, Repulsion, Steering, Value};
 use crate::reference::{Case, fitted_coulomb_gradient_tolerance, functional_gradient_tolerance, load};
 use crate::xc::matrices::{Electrons, Points};
 
-const HYDROXYL: &str = "O 0 0.02 0.1173\nH 0.3 0.7572 -0.4692\n";
+pub(super) const HYDROXYL: &str = "O 0 0.02 0.1173\nH 0.3 0.7572 -0.4692\n";
 
 /// How the derivatives of the functional are made, by turns for the routes to a solution.
 const OF_FUNCTIONAL: [&str; 2] = ["ks.xc.grad.density", "ks.xc.grad.orbitals"];
 
-fn largest(g: &[f64]) -> f64 {
+pub(super) fn largest(g: &[f64]) -> f64 {
     g.iter().fold(0.0, |m, x| m.max(x.abs()))
 }
 
-fn differences(a: &[f64], b: &[f64]) -> Vec<f64> {
+pub(super) fn differences(a: &[f64], b: &[f64]) -> Vec<f64> {
     assert_eq!(a.len(), b.len());
     a.iter().zip(b).map(|(a, b)| a - b).collect()
 }
@@ -151,7 +151,7 @@ fn slopes_from(request: &Request, accuracy: Accuracy, used: &mut BTreeSet<&'stat
     wrong
 }
 
-fn in_water(r: Request) -> Request {
+pub(super) fn in_water(r: Request) -> Request {
     Request { solvent: crate::solvent::named("water"), ..r }
 }
 
@@ -278,7 +278,7 @@ fn planned(request: &Request, accuracy: Accuracy, cores: usize, force: &[&str]) 
     planner.solve(&shapes, &[Kind::Gradient]).map_err(|e| e.to_string())
 }
 
-fn large(path: &str, name: Option<&str>) -> Request {
+pub(super) fn large(path: &str, name: Option<&str>) -> Request {
     let text = std::fs::read_to_string(format!("tests/perf/{path}-energy/argo.toml")).unwrap();
     let mut request = crate::input::parse(&text).unwrap();
     request.functional = name.map(functional);

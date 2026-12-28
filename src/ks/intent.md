@@ -55,3 +55,23 @@ and K are made is argo's.
 - **Only what J needs.** Quartets are screened by J alone, fitted J takes one vector over the fitting basis and nothing
   per pair of orbitals, and the one-electron part is contracted at once (`one_deriv::first_contracted`): no matrix for
   every coordinate, which would be the largest thing in memory here.
+
+## Hessians of pure functionals
+
+- **One solver, two ways to J.** `ks.hess.exact` and `ks.hess.df` solve the response of the orbitals to all displacements
+  together (`hf/cphf_block.rs`), as J and the functional are made for many densities in a pass: the integrals, the
+  functions at the points and the kernel are the same for all of them. Solving for each displacement alone would make
+  every one of them again.
+- **The Hessian is that of the energy on the grid**, with its weights and points moving along: it is symmetric, and its
+  rows add up to zero over the atoms on any grid. (The Hessian of PySCF leaves these terms out, so references are
+  differences of gradients.)
+- **The answers of the functional are an inner problem** (`Kind::XcResponse`), by the matrix of the change or by its
+  orbitals, whichever is the cheaper. The kernel at the points is evaluated once and kept when it takes a small share of
+  the memory, and in every pass otherwise. Nobody has to choose.
+- **Only what J needs.** Fitted J is differentiated with one vector over the fitting basis and three matrices per atom,
+  without an integral over orbitals; the response takes one J for each displacement whatever the spin.
+- **What only the grid gives a curvature stays out of the response.** A degenerate open shell can turn at no cost, but for
+  the grid, which holds it with a curvature of 1e-6. Its share in the force of a displacement is noise of the grid of
+  about the same size, and dividing the one by the other would add noise to the Hessian. That share is below the
+  residual at which the solver stops, so such a mode is never entered; a mode that a displacement really drives is, however
+  soft. So the Hessian differs from the slope of the gradient by up to 1e-4 there, less than the grid is off by.

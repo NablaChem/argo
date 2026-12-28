@@ -139,6 +139,24 @@ pub fn fitted_coulomb_gradient_tolerance(accuracy: crate::planner::Accuracy) -> 
     if accuracy == crate::planner::Accuracy::Screening { 4e-4 } else { 3e-4 }
 }
 
+/// The same for second derivatives: elements of the Hessian (hartree/bohr²) and of the derivatives of the dipole (e),
+/// frequencies (cm⁻¹) and infrared intensities (km/mol). Those of dipoles are linear in the residual of the orbitals'
+/// response, for which the solvers stop at 0.1 √(that of the SCF).
+pub fn functional_hessian_tolerances(accuracy: crate::planner::Accuracy, fitted: bool) -> [f64; 4] {
+    use crate::planner::Accuracy::*;
+    let of_grid = match accuracy {
+        Screening => [1.5e-3, 1e-3, 4.0, 1.0],
+        Chemical => [3e-4, 1e-4, 1.5, 0.1],
+        Spectroscopic => [4e-5, 1e-5, 0.15, 0.02],
+    };
+    let of_fit = match accuracy {
+        _ if !fitted => [0.0; 4],
+        Screening => [2e-3, 1e-3, 4.0, 1.0],
+        _ => [1e-3, 5e-4, 4.0, 0.5],
+    };
+    std::array::from_fn(|k| of_grid[k] + of_fit[k])
+}
+
 /// How closely argo (and the reference codes among themselves) must agree, per property. Elements
 /// of a gradient or Hessian (`gradient_<x>`, `hessian_<x>_<y>`) share the tolerance of the whole.
 pub fn tolerance(property: &str, reference: f64) -> f64 {

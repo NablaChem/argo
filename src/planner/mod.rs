@@ -56,6 +56,8 @@ pub enum Kind {
     Xc,
     /// The derivatives of a functional's energy at a fixed density by the positions of the nuclei.
     XcGradient,
+    /// How the potentials of the functional answer to changes of these electrons.
+    XcResponse,
     // What is made of these: see `src/prop/mod.rs`.
     Dipole,
     Quadrupole,
@@ -139,6 +141,7 @@ impl Kind {
             | Kind::Electrons
             | Kind::Xc
             | Kind::XcGradient
+            | Kind::XcResponse
             | Kind::Dipole
             | Kind::Quadrupole
             | Kind::MullikenCharges
@@ -374,17 +377,19 @@ pub enum Shape {
     Functional(&'static Functional),
     XcGrid(crate::xc::plan::Work),
     /// `occupied`: orbitals of every channel; `builds`: evaluations to expect in an SCF, the first of them from a
-    /// density matrix.
+    /// density matrix, or answers to changes of the density in a response, `together` of them at once.
     Electrons {
         nbf: usize,
         occupied: Vec<usize>,
         builds: usize,
+        together: usize,
     },
     Xc {
         nbf: usize,
         channels: usize,
     },
     XcGradient,
+    XcResponse,
     Solvent(Solvent),
     ReactionField(crate::solvent::field::FieldShape),
     /// So many.
@@ -446,7 +451,7 @@ impl Shape {
             Shape::Hessian { natm, .. } => mat(3 * natm, 3 * natm),
             Shape::Property { numbers, .. } => (*numbers * 8) as u64,
             Shape::Conditions => 16,
-            Shape::XcGradient => 0,
+            Shape::XcGradient | Shape::XcResponse => 0,
             Shape::Functional(_) | Shape::Solvent(_) => 0,
             Shape::XcGrid(work) => mat(4, work.points as usize),
             Shape::Electrons { nbf, occupied, .. } => mat(*nbf, occupied.iter().sum()),
@@ -569,6 +574,7 @@ pub enum Value {
     Xc(crate::xc::matrices::Xc),
     /// By every coordinate of the nuclei, 3·atom + direction.
     XcGradient(Vec<f64>),
+    XcResponse(std::sync::Arc<dyn crate::ks::XcKernel>),
     Solvent(Solvent),
     ReactionField(std::sync::Arc<crate::solvent::field::ReactionField>),
     /// In bohr.
@@ -744,10 +750,14 @@ impl Value {
             Value::Conditions(_) => Shape::Conditions,
             Value::Functional(f) => Shape::Functional(f),
             Value::XcGrid(p) => Shape::XcGrid(p.work()),
-            Value::Electrons(e) => {
-                Shape::Electrons { nbf: e.functions(), occupied: e.occupied(), builds: crate::hf::RESTARTED_ITERATIONS }
-            }
+            Value::Electrons(e) => Shape::Electrons {
+                nbf: e.functions(),
+                occupied: e.occupied(),
+                builds: crate::hf::RESTARTED_ITERATIONS,
+                together: 1,
+            },
             Value::XcGradient(_) => Shape::XcGradient,
+            Value::XcResponse(_) => Shape::XcResponse,
             Value::Xc(xc) => Shape::Xc { nbf: xc.potentials[0].nrows(), channels: xc.potentials.len() },
             Value::Solvent(s) => Shape::Solvent(*s),
             Value::ReactionField(f) => Shape::ReactionField(f.shape()),
@@ -836,6 +846,7 @@ impl Value {
             Value::Electrons(_) => "Electrons",
             Value::Xc(_) => "Xc",
             Value::XcGradient(_) => "XcGradient",
+            Value::XcResponse(_) => "XcResponse",
             Value::Solvent(_) => "Solvent",
             Value::ReactionField(_) => "ReactionField",
             Value::StatesWanted(_) => "StatesWanted",

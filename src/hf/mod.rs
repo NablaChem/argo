@@ -60,8 +60,8 @@
 //! To add an algorithm from a paper: write a new file with a type that implements `Edge`, declare
 //! the module below and add it to [`edges`].
 
-mod cphf;
-mod cphf_block;
+pub(crate) mod cphf;
+pub(crate) mod cphf_block;
 #[cfg(test)]
 mod dependent_tests;
 #[cfg(test)]
@@ -70,7 +70,7 @@ pub(crate) mod derivs;
 pub(crate) mod determinant;
 mod df_derivs;
 mod diis;
-mod dipole_derivs;
+pub(crate) mod dipole_derivs;
 pub mod excited;
 pub(crate) mod field;
 #[cfg(test)]
@@ -78,9 +78,9 @@ mod functional_tests;
 pub(crate) mod grad;
 pub(crate) mod guess_core;
 pub(crate) mod guess_sad;
-mod hess_cphf;
+pub(crate) mod hess_cphf;
 mod hess_snk;
-mod hess_solvent;
+pub(crate) mod hess_solvent;
 #[cfg(test)]
 mod hess_solvent_tests;
 mod jk_df;
@@ -93,7 +93,7 @@ pub mod magnetic;
 #[cfg(test)]
 mod magnetic_solvent_tests;
 mod mo_ints;
-mod orbitals;
+pub(crate) mod orbitals;
 pub(crate) mod orthogonalize;
 mod polarizability_derivs;
 mod reference;
@@ -112,7 +112,7 @@ pub(crate) mod second_order;
 mod snk_derivs;
 mod snk_field;
 mod snk_fused;
-mod snk_fused_second;
+pub(crate) mod snk_fused_second;
 mod snk_points;
 mod snk_second;
 mod snk_stacked;
