@@ -311,6 +311,7 @@ impl Edge for Dense {
 
     fn run(&self, inputs: &[&Value], ctx: &mut RunCtx) -> Result<Value, String> {
         let [Value::MagneticField(field), _, basis, Value::Scf(r), eri @ ..] = inputs else { unreachable!() };
+        r.without_functional()?;
         used(&[Paper::Ditchfield1974]);
         let space = Space::of(r);
         let b = right(&space, field);
@@ -335,6 +336,7 @@ impl Edge for Dense {
 
 fn run_search(ctx: &mut RunCtx, inputs: &[&Value], products: &mut Products) -> Result<Value, String> {
     let [Value::MagneticField(field), mol, basis, Value::Scf(r), ..] = inputs else { unreachable!() };
+    r.without_functional()?;
     used(&[Paper::Ditchfield1974, Paper::Pople1979]);
     let found = search(ctx, (mol.molecule(), basis.basis(), r), field, products)?;
     Ok(Value::MagneticResponse(Box::new(found)))
@@ -366,6 +368,7 @@ impl Edge for Direct {
 
     fn run(&self, inputs: &[&Value], ctx: &mut RunCtx) -> Result<Value, String> {
         let [_, _, _, Value::Scf(r), Value::Eri(Eri::Direct(eri))] = inputs else { unreachable!() };
+        r.without_functional()?;
         let per_pass = iterative::vectors_per_pass(eri.nbf(), r.channels().len(), ctx.cores(), ctx.memory_bytes());
         let threshold = ctx.accuracy().integral_threshold();
         run_search(ctx, inputs, &mut |_, space, b| Ok(iterative::direct_odd(eri, space, per_pass, threshold, b)))

@@ -360,6 +360,8 @@ fn everything_documented_is_written_and_nothing_else() {
     assert!(fields.iter().any(of) && fields.remove("input.functional.gga_x_pbe"), "{fields:?}");
     fields.retain(|f| !of(f));
     fields.insert("input.functional_components.*".into());
+    // (Until there is an algorithm.)
+    fields.insert("properties.energy.exchange_correlation".into());
     let declared: BTreeSet<String> = FIELDS.iter().map(|f| f.0.to_string()).collect();
     assert_eq!(fields, declared);
     let declared: BTreeSet<String> = ARRAYS.iter().map(|a| a.0.to_string()).collect();

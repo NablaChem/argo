@@ -275,6 +275,7 @@ impl Edge for Dense {
 
     fn run(&self, inputs: &[&Value], ctx: &mut RunCtx) -> Result<Value, String> {
         let [Value::StatesWanted(wanted), mol, basis, Value::Scf(r), eri @ ..] = inputs else { unreachable!() };
+        r.without_functional()?;
         let (mol, basis) = (mol.molecule(), basis.basis());
         let ints = integrals(ctx, basis, r, eri)?;
         Ok(states(r, &ints, &Moments::new(mol, basis, r), *wanted)?.finish(ctx))

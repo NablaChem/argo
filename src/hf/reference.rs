@@ -80,6 +80,48 @@ impl Occupation {
         }
     }
 
+    /// The same for the orbitals the densities `d` of the channels are made of, whatever levels they are.
+    ///
+    /// Without all of the exact exchange an electron repels itself, and in the determinant of lowest energy an empty
+    /// level may lie below an occupied one or on it (atoms with open shells, C₂, the water cation). The lowest levels
+    /// then have another density than the one whose levels they are.
+    pub fn orbitals_of(&self, x: &Mat<f64>, s: &Mat<f64>, effective: &[Mat<f64>], d: &[Mat<f64>]) -> Vec<Solved> {
+        let sx = s * x;
+        let sets = effective.iter().zip(self.commuting(d)).enumerate();
+        sets.map(|(set, (m, d))| {
+            // The most occupied ones first, and the levels within each group of the same occupation.
+            let (_, natural) = eigh(&(sx.transpose() * d * &sx * Scale(-1.0)));
+            let c = x * natural;
+            let mut ends = match self.reference {
+                Reference::RestrictedOpen => vec![self.nocc[1], self.nocc[0]],
+                _ => vec![self.nocc[set]],
+            };
+            ends.push(c.ncols());
+            let (mut energies, mut out, mut first) = (Vec::new(), c.clone(), 0);
+            for end in ends {
+                if end > first {
+                    let group = c.subcols(first, end - first);
+                    let (e, u) = eigh(&(group.transpose() * m * group));
+                    out.subcols_mut(first, end - first).copy_from(group * u);
+                    energies.extend(e);
+                }
+                first = end;
+            }
+            (energies, out)
+        })
+        .collect()
+    }
+
+    /// Whether an empty orbital of `solved` lies below an occupied one of its set.
+    pub fn has_holes(&self, solved: &[Solved]) -> bool {
+        let hole = |(set, (e, _)): (usize, &Solved)| {
+            let n = self.nocc[set];
+            // (ROHF's effective matrix has no levels to compare.)
+            self.reference != Reference::RestrictedOpen && n > 0 && n < e.len() && e[n] < e[n - 1]
+        };
+        solved.iter().enumerate().any(hole)
+    }
+
     /// Settles which of degenerate orbitals the first occupied ones of an open shell are, where the
     /// α and the β electrons each fill only part of a degenerate level, and not of the same one
     /// (stretched N₂, triplet: one of πu for β, one of πg for α). `solved` are orbitals of a Fock

@@ -242,26 +242,27 @@ fn jk<T: Real>(t: &DfTensor, d: &Mat<f64>) -> Result<(Mat<f64>, Mat<f64>), Strin
 ///
 /// `blocks` from [`occupied_blocks`] save the products with C_o. `single`: in single precision
 /// (errors about 10⁻⁶ of the response, twice as fast; for iterative solvers whose residuals are far
-/// larger, as the stability analysis's 10⁻⁴).
+/// larger, as the stability analysis's 10⁻⁴). `exchange`: the share of K in it.
 pub fn response_df(
     t: &DfTensor,
     cs: &[Channel],
     blocks: Option<&[Vec<f64>]>,
     us: &[Vec<Mat<f64>>],
+    exchange: f64,
     single: bool,
 ) -> Result<Vec<Vec<Mat<f64>>>, String> {
     let blocks = blocks.map(Blocks::Kept);
     if single {
         used(&[Paper::VysotskiyCederbaum2011]);
     }
-    if single { responses::<f32>(t, cs, us, blocks) } else { responses::<f64>(t, cs, us, blocks) }
+    if single { responses::<f32>(t, cs, us, exchange, blocks) } else { responses::<f64>(t, cs, us, exchange, blocks) }
 }
 
 /// The blocks M_c of every auxiliary function P (see [`response_df`]) of each channel, each in one
 /// vector of naux matrices nmo × n_c, for responses of the same orbitals again and again.
 pub fn occupied_blocks(t: &DfTensor, cs: &[Channel]) -> Result<Vec<Vec<f64>>, String> {
     let out: Vec<_> = cs.iter().map(|&(c, no)| std::sync::Mutex::new(vec![0.0; t.naux * c.ncols() * no])).collect();
-    responses::<f64>(t, cs, &[], Some(Blocks::Make(&out)))?;
+    responses::<f64>(t, cs, &[], 1.0, Some(Blocks::Make(&out)))?;
     Ok(out.into_iter().map(|m| m.into_inner().expect("no panics")).collect())
 }
 
@@ -282,6 +283,7 @@ fn responses<T: Real>(
     t: &DfTensor,
     cs: &[Channel],
     us: &[Vec<Mat<f64>>],
+    exchange: f64,
     blocks: Option<Blocks>,
 ) -> Result<Vec<Vec<Mat<f64>>>, String> {
     let (n, np, nd) = (t.nbf, t.pairs.len(), us.len());
@@ -382,8 +384,10 @@ fn responses<T: Real>(
                                 vk[(p, i)] = g.mul_add(m[(p, i)], vk[(p, i)]);
                             }
                         }
-                        gemm(vk.as_mut(), Accum::Add, czk, oo, T::of(-1.0));
-                        gemm(vk.as_mut(), Accum::Add, m, czk.subrows(0, no).transpose(), T::of(-1.0));
+                        if exchange != 0.0 {
+                            gemm(vk.as_mut(), Accum::Add, czk, oo, T::of(-exchange));
+                            gemm(vk.as_mut(), Accum::Add, m, czk.subrows(0, no).transpose(), T::of(-exchange));
+                        }
                     }
                 }
             }
@@ -515,8 +519,8 @@ pub fn orbital_integrals<T: Real>(t: &DfTensor, cs: &[Channel]) -> Result<Vec<Ve
 
 /// The responses of [`response_df`] (single precision) from a [`MoTensor`], for U whose
 /// occupied rows are zero; only the rows of empty orbitals of each response are made (the others
-/// are zero).
-pub fn response_mo(m: &MoTensor, us: &[Vec<Mat<f64>>]) -> Vec<Vec<Mat<f64>>> {
+/// are zero). `exchange`: the share of K in them.
+pub fn response_mo(m: &MoTensor, us: &[Vec<Mat<f64>>], exchange: f64) -> Vec<Vec<Mat<f64>>> {
     let nd = us.len();
     let nspin = m.spins.len();
     let weight = 4.0 / nspin as f32;
@@ -572,8 +576,11 @@ pub fn response_mo(m: &MoTensor, us: &[Vec<Mat<f64>>]) -> Vec<Vec<Mat<f64>>> {
                             vk[(a, i)] = g.mul_add(mv[(a, i)], vk[(a, i)]);
                         }
                     }
-                    gemm(vk.as_mut(), Accum::Add, czk.subrows(no, nmo - no), oo, -1.0);
-                    gemm(vk.as_mut(), Accum::Add, mv, czk.subrows(0, no).transpose(), -1.0);
+                    if exchange != 0.0 {
+                        let share = -exchange as f32;
+                        gemm(vk.as_mut(), Accum::Add, czk.subrows(no, nmo - no), oo, share);
+                        gemm(vk.as_mut(), Accum::Add, mv, czk.subrows(0, no).transpose(), share);
+                    }
                 }
             }
         },

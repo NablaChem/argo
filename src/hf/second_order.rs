@@ -35,7 +35,7 @@ use std::sync::Arc;
 use crate::papers::{Paper, used};
 use faer::Mat;
 
-use super::determinant::{Determinant, Known, minus};
+use super::determinant::{Determinant, Jk, Known, minus};
 use super::linalg::{eigh, max_abs};
 use super::orbitals::{Channel, Orbitals, axpy, dot, largest, over, scaled, times};
 use crate::planner::{Kept, RunCtx};
@@ -59,6 +59,19 @@ pub(super) fn soft_convergence(conv: f64) -> f64 {
 
 /// Closed shells are checked below this gap between the frontier orbitals (hartree; 12.5 eV).
 pub(super) const CLOSED_GAP: f64 = 0.46;
+/// The same without exact exchange (hartree; 1.1 eV): gaps of pure functionals are about the energies of excitations,
+/// those of Hartree-Fock lack the attraction of electron and hole. Of the solutions of SVWN and PBE for 27 molecules
+/// (PySCF), stretched and twisted ones, diradicals and oxides among them, those that rotations of closed shells can
+/// lower had an empty orbital 0.7 eV or more below an occupied one (C₂, TiO); of those with a positive gap, from
+/// 0.09 eV (BN) on, none had a curvature below 0.0128. Those of Hartree-Fock had gaps up to 12.2 eV (N₂ at 1.6 Å).
+const CLOSED_GAP_PURE: f64 = 0.04;
+
+/// The gap below which closed shells are checked with this share of exact exchange: [`CLOSED_GAP`] with all of it, and
+/// [`CLOSED_GAP_PURE`] without any.
+pub(super) fn closed_gap(exchange: f64) -> f64 {
+    exchange * CLOSED_GAP + (1.0 - exchange) * CLOSED_GAP_PURE
+}
+
 /// J/K builds a stability analysis takes the time of, about (per spin): for the planner's
 /// estimate. Measured 19–37 (allyl, benzyl and vinyl UHF, cc-pVDZ, fitted; 1 and 4 cores).
 pub(crate) const BUILDS: usize = 30;
@@ -249,10 +262,14 @@ impl<'a> Integrals<'a> {
     }
 }
 
-/// J and K of a density, as the SCF builds them.
-pub(super) type JkFn<'a> = dyn FnMut(&mut RunCtx, &Mat<f64>) -> Result<(Mat<f64>, Mat<f64>), String> + 'a;
+fn difference(plus: Option<Mat<f64>>, minus: Option<Mat<f64>>) -> Option<Mat<f64>> {
+    Some(plus? - minus?)
+}
 
-/// The response v_c[U] of every channel, that of the solvent included, for every U (occupied columns per channel): with kept
+/// J and K of a density, as the SCF builds them. (K only where there is exact exchange.)
+pub(super) type JkFn<'a> = dyn FnMut(&mut RunCtx, &Mat<f64>) -> Result<Jk, String> + 'a;
+
+/// The response v_c[U] of every channel, those of solvent and functional included, for every U (occupied columns per channel): with kept
 /// fitted integrals all in one pass over them, else from J/K builds of `jk`, one per channel. Fitted
 /// J/K factorize the density: the response density X C_oᵀ + C_o Xᵀ is built as
 /// ½ [(C_o + X)(C_o + X)ᵀ − (C_o − X)(C_o − X)ᵀ], from two positive semidefinite densities.
@@ -266,13 +283,17 @@ fn response(
     jk: &mut JkFn,
 ) -> Result<Vec<Vec<Mat<f64>>>, String> {
     let fitted = match ints {
-        Integrals::Mo(m) => Some(super::jk_df::response_mo(m, us)),
-        Integrals::Blocks(t, blocks) => Some(super::jk_df::response_df(t, &o.channels(), Some(blocks), us, single)?),
-        Integrals::Fitted { t, .. } => Some(super::jk_df::response_df(t, &o.channels(), None, us, single)?),
+        Integrals::Mo(m) => Some(super::jk_df::response_mo(m, us, o.exchange())),
+        Integrals::Blocks(t, blocks) => {
+            Some(super::jk_df::response_df(t, &o.channels(), Some(blocks), us, o.exchange(), single)?)
+        }
+        Integrals::Fitted { t, .. } => {
+            Some(super::jk_df::response_df(t, &o.channels(), None, us, o.exchange(), single)?)
+        }
         _ => None,
     };
     if let Some(mut v) = fitted {
-        o.add_solvent_columns(&mut v, o.solvent(us));
+        o.add_response(us, &mut v);
         return Ok(v);
     }
     // (One at a time: the potentials are large.)
@@ -284,8 +305,8 @@ fn response(
     Ok(out)
 }
 
-/// The potentials J − K_c over the functions of every channel for every U (see [`response`]), from J/K builds. J has the
-/// solvent's part.
+/// The potentials J − K_c over the functions of every channel for every U (see [`response`]), from J/K builds. They have
+/// the parts of solvent and functional.
 pub(super) fn potentials(
     ctx: &mut RunCtx,
     o: &Orbitals,
@@ -293,13 +314,13 @@ pub(super) fn potentials(
     ints: Integrals,
     jk: &mut JkFn,
 ) -> Result<Vec<Vec<Mat<f64>>>, String> {
-    let mut of_channel = |(c, n): Channel, u: &Mat<f64>| -> Result<(Mat<f64>, Mat<f64>), String> {
+    let mut of_channel = |(c, n): Channel, u: &Mat<f64>| -> Result<Jk, String> {
         let (x, co) = (c * u, c.subcols(0, n));
         if matches!(ints, Integrals::FittedDirect) {
             let (plus, minus) = (co + &x, co - &x);
             let (jp, kp) = jk(ctx, &(&plus * plus.transpose()))?;
             let (jm, km) = jk(ctx, &(&minus * minus.transpose()))?;
-            return Ok(((jp - jm) * faer::Scale(0.5), (kp - km) * faer::Scale(0.5)));
+            return Ok(((jp - jm) * faer::Scale(0.5), difference(kp, km).map(|k| k * faer::Scale(0.5))));
         }
         let xc = &x * co.transpose();
         let d = &xc + xc.transpose();
@@ -317,11 +338,12 @@ pub(super) fn potentials(
             Ok(o.potentials(jks?))
         })
         .collect::<Result<Vec<_>, String>>()?;
-    Orbitals::add_solvent(&mut all, o.solvent(us));
+    Orbitals::add_around(&mut all, o.around(us));
     Ok(all)
 }
 
-/// The potentials J − K_c of any densities A Aᵀ − B Bᵀ of the channels (`None`: no electrons). J has the solvent's part.
+/// The potentials J − K_c of any densities A Aᵀ − B Bᵀ of the channels (`None`: no electrons). They have the
+/// parts of solvent and functional.
 pub(super) fn potentials_of(
     ctx: &mut RunCtx,
     o: &Orbitals,
@@ -329,7 +351,7 @@ pub(super) fn potentials_of(
     ints: Integrals,
     jk: &mut JkFn,
 ) -> Result<Vec<Vec<Mat<f64>>>, String> {
-    let mut of_channel = |[a, b]: &[Mat<f64>; 2]| -> Result<(Mat<f64>, Mat<f64>), String> {
+    let mut of_channel = |[a, b]: &[Mat<f64>; 2]| -> Result<Jk, String> {
         let (plus, minus) = (a * a.transpose(), b * b.transpose());
         match ints {
             Integrals::Exact => jk(ctx, &(plus - minus)),
@@ -337,7 +359,7 @@ pub(super) fn potentials_of(
             // (Fitted J and K factorize the density.)
             _ => {
                 let ((jp, kp), (jm, km)) = (jk(ctx, &plus)?, jk(ctx, &minus)?);
-                Ok((jp - jm, kp - km))
+                Ok((jp - jm, difference(kp, km)))
             }
         }
     };
@@ -349,30 +371,25 @@ pub(super) fn potentials_of(
         })
         .collect::<Result<Vec<_>, String>>()?;
     let of_channel = |[a, b]: &[Mat<f64>; 2]| a * a.transpose() - b * b.transpose();
-    let solvent = o.solvent_of(densities.iter().map(|d| d.iter().flatten().map(of_channel).collect()));
-    Orbitals::add_solvent(&mut all, solvent);
+    let around = o.around_of(densities.iter().map(|d| d.iter().map(|d| d.as_ref().map(of_channel)).collect()));
+    Orbitals::add_around(&mut all, around);
     Ok(all)
 }
 
 /// Seminumerical J and K of a change of the density, on the fine or the coarse grid. The change is
 /// scaled to a largest element of one for the build, so that what screening leaves out is relative
 /// to it however small it is: the build is as linear as the Newton steps take it to be.
-pub(super) fn change_on_grid(
-    ctx: &mut RunCtx,
-    d: &Mat<f64>,
-    fine: bool,
-    jk: &mut JkFn,
-) -> Result<(Mat<f64>, Mat<f64>), String> {
+pub(super) fn change_on_grid(ctx: &mut RunCtx, d: &Mat<f64>, fine: bool, jk: &mut JkFn) -> Result<Jk, String> {
     let size = max_abs(d);
     if size == 0.0 {
-        return Ok((d.clone(), d.clone()));
+        return Ok((d.clone(), Some(d.clone())));
     }
     let tolerance = ctx.tolerance();
     ctx.set_tolerance(if fine { 0.0 } else { super::jk_snk::COARSE_TOLERANCE });
     let built = jk(ctx, &(d * faer::Scale(1.0 / size)));
     ctx.set_tolerance(tolerance);
     let (j, k) = built?;
-    Ok((j * faer::Scale(size), k * faer::Scale(size)))
+    Ok((j * faer::Scale(size), k.map(|k| k * faer::Scale(size))))
 }
 
 /// The half orbital Hessian A of `o` applied to rotations κ (per set, on the free pairs), in
@@ -592,8 +609,9 @@ pub(super) fn descend(
             let (c, _) = det.step(&cs, &scaled(k, side * t));
             let d = det.densities(&c);
             let jks = det.build(&d, |d| jk(ctx, d))?;
-            let built = Known { d, jk: jks, exact: None };
-            let e = det.total(&built, &det.focks(&built.jk));
+            let xc = det.functional(ctx, Some(&c), &d)?;
+            let built = Known { d, jk: jks, xc, exact: None };
+            let e = det.total(&built, &det.focks(&built));
             if best.as_ref().is_none_or(|b| e < b.0) {
                 best = Some((e, side * t, c));
             }
@@ -632,14 +650,16 @@ pub(super) fn beyond_barrier(
     }
     let ints = ints.on_fine_grid();
     let cs: Vec<Mat<f64>> = sets.iter().map(|&c| c.clone()).collect();
-    let f = det.focks(&build_all(ctx, det, ints, det.densities(&cs), jk)?.jk);
+    let here = build_all(ctx, det, ints, &cs, jk)?;
+    let f = det.focks(&here);
     // The change of the energy at y, its gradient there (within the soft modes) and the orbitals.
     let mut at = |y: &[f64]| -> Result<(f64, Vec<f64>, Vec<Mat<f64>>), String> {
         let zero = scaled(&soft[0], 0.0);
         let kappa = soft.iter().zip(y).fold(zero, |sum, (k, y)| axpy(&sum, BEYOND * y, k));
         let (c, dd) = det.step(&cs, &kappa);
-        let f_new = det.focks(&build_all(ctx, det, ints, det.densities(&c), jk)?.jk);
-        let de = 0.5 * dot(&dd, &axpy(&f, 1.0, &f_new));
+        let there = build_all(ctx, det, ints, &c, jk)?;
+        let f_new = det.focks(&there);
+        let de = det.change(&dd, (&here, &f), (&there, &f_new));
         let g = Orbitals::new(c.iter().collect(), det.nocc, &f_new).gradient();
         // dE = 2 g·dκ, as in [`newton`].
         let g = soft.iter().map(|k| 2.0 * BEYOND * dot(&g, k)).collect();
@@ -760,17 +780,20 @@ const OSCILLATION_WINDOW: usize = 10;
 const TURNS: usize = 4;
 pub(super) const ENERGY_NOISE: f64 = 1e-6;
 
-/// J and K of the whole densities `d`: on grids from known ones on, if there are any.
+/// J and K, and what the functional gives, of the whole densities of the orbitals `cs`: J and K on grids from known ones
+/// on, if there are any.
 fn build_all(
     ctx: &mut RunCtx,
     det: &Determinant,
     ints: Integrals,
-    d: Vec<Mat<f64>>,
+    cs: &[Mat<f64>],
     jk: &mut JkFn,
 ) -> Result<Known, String> {
+    let d = det.densities(cs);
     let mut built = ints.known().map(Known::from_exact).unwrap_or_else(|| Known::nothing(d[0].nrows(), d.len()));
     let change = det.build(&minus(&d, &built.d), |d| jk(ctx, d))?;
-    built.advance(d, change);
+    let xc = det.functional(ctx, Some(cs), &d)?;
+    built.advance(d, change, xc);
     Ok(built)
 }
 
@@ -799,9 +822,9 @@ const DETERMINED: f64 = -UNSTABLE / 9.0;
 ///
 /// The steps need energies, gradients and Hessians of one smooth function:
 ///
-/// - The energy is quadratic in the density, so a step ΔD changes it by exactly
+/// - The energy is quadratic in the density but for a functional, so a step ΔD changes it by exactly
 ///   ½ Σ_σ tr[(F_σ + F'_σ) ΔD_σ]. The difference of two total energies has lost these digits
-///   near convergence.
+///   near convergence. (With a functional: [`Determinant::change`].)
 /// - Seminumerical J and K follow the density by its changes. Built from the full density at every
 ///   step, which pairs were screened out changed from step to step: energies scattered by 1e-9
 ///   hartree, and steps were rejected until the trust radius vanished.
@@ -851,8 +874,8 @@ pub(super) fn newton(
         _ => det.around.field.map(|_| soft_convergence(ctx.scf_gradient())),
     };
     let mut shift = if by_changes { -UNSTABLE } else { 0.0 };
-    let mut built = build_all(ctx, det, ints, det.densities(&cs), jk)?;
-    let mut f = det.focks(&built.jk);
+    let mut built = build_all(ctx, det, ints, &cs, jk)?;
+    let mut f = det.focks(&built);
     let mut e = det.total(&built, &f);
     let mut radius = RADIUS;
     let mut watch: Option<Watch> = None;
@@ -863,7 +886,7 @@ pub(super) fn newton(
     let mut share = f64::INFINITY;
     for step in 1..=NEWTON_STEPS {
         let t_step = std::time::Instant::now();
-        let o = Orbitals::new(cs.iter().collect(), det.nocc, &f).in_solvent(det.around.field);
+        let o = Orbitals::new(cs.iter().collect(), det.nocc, &f);
         let g = o.gradient();
         let gmax = largest(&g);
         if gmax < conv && watch.is_none() {
@@ -875,9 +898,14 @@ pub(super) fn newton(
         // What the determined modes may have left of the gradient, and no need to solve for much less.
         let left = conv.max(UNDETERMINED * gmax);
         let enough = if last { 0.1 * left } else { 0.0 };
-        let mut solution = match known.take().and_then(|path| path.shorter(radius, &precond)) {
-            Some(step) => step,
-            None => steihaug(ctx, &o, &g, &precond, radius, mu, enough, ints, jk)?,
+        let shorter = known.take().and_then(|path| path.shorter(radius, &precond));
+        let (o, mut solution) = match shorter {
+            Some(step) => (o, step),
+            None => {
+                let o = det.respond(o)?;
+                let step = steihaug(ctx, &o, &g, &precond, radius, mu, enough, ints, jk)?;
+                (o, step)
+            }
         };
         let iterations = solution.iterations;
         let before = std::mem::replace(&mut share, f64::INFINITY);
@@ -903,13 +931,15 @@ pub(super) fn newton(
         let new = if by_changes {
             let change = det.build(&dd, |d| change_on_grid(ctx, d, true, jk))?;
             let mut new = built.clone();
-            new.advance(axpy(&built.d, 1.0, &dd), change);
+            let d = axpy(&built.d, 1.0, &dd);
+            let xc = det.functional(ctx, Some(&trial), &d)?;
+            new.advance(d, change, xc);
             new
         } else {
-            build_all(ctx, det, ints, det.densities(&trial), jk)?
+            build_all(ctx, det, ints, &trial, jk)?
         };
-        let f_new = det.focks(&new.jk);
-        let de = 0.5 * dot(&dd, &axpy(&f, 1.0, &f_new));
+        let f_new = det.focks(&new);
+        let de = det.change(&dd, (&built, &f), (&new, &f_new));
         // The quadratic model predicts ΔE = 2 (g·κ + ½ κ·Aκ).
         let ratio = de / (2.0 * model);
         ctx.progress(&format!(

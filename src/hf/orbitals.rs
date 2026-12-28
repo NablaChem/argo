@@ -16,9 +16,12 @@ use std::sync::Arc;
 use faer::{Mat, Scale};
 
 use super::ScfResult;
+use super::determinant::Jk;
+use crate::ks::{XcField, XcKernel};
 use crate::solvent::Speed;
 use crate::solvent::field::ReactionField;
 use crate::solvent::hessian::COORDINATES;
+use crate::xc::matrices::Electrons;
 
 /// Orbitals (columns) of an exchange channel and how many, the first ones, are occupied.
 pub type Channel<'a> = (&'a Mat<f64>, usize);
@@ -29,7 +32,7 @@ pub(super) fn weight(channels: usize) -> f64 {
 }
 
 /// J and K of every channel, `None` for channels without electrons.
-pub(super) type ChannelJk = Vec<Option<(Mat<f64>, Mat<f64>)>>;
+pub(super) type ChannelJk = Vec<Option<Jk>>;
 
 /// The orbitals of a solution, arranged as sets and channels.
 pub struct Orbitals<'a> {
@@ -44,11 +47,23 @@ pub struct Orbitals<'a> {
     fmo: Vec<Mat<f64>>,
     /// The solvent around them, if any.
     field: Option<&'a ReactionField>,
+    /// How their functional responds, if they have one.
+    kernel: Option<Arc<dyn XcKernel>>,
+    /// The share of exact exchange, once it is known how they respond ([`Self::surrounded`]).
+    exchange: Option<f64>,
+}
+
+/// What solvent and functional make of changes of the density, over the functions.
+pub(super) struct Around {
+    /// The solvent: the same for all channels.
+    solvent: Vec<Mat<f64>>,
+    /// The functional: per channel.
+    functional: Vec<Vec<Mat<f64>>>,
 }
 
 impl<'a> Orbitals<'a> {
     /// Those of a converged SCF.
-    pub fn of(r: &'a ScfResult) -> Orbitals<'a> {
+    pub fn of(r: &'a ScfResult) -> Result<Orbitals<'a>, String> {
         let mut sets = vec![&r.mo_coeff];
         sets.extend(r.beta.as_ref().map(|(_, c)| c));
         let o = match &r.focks {
@@ -59,12 +74,29 @@ impl<'a> Orbitals<'a> {
                 Orbitals::in_mo_basis(sets, &[r.nocc], vec![fmo])
             }
         };
-        o.in_solvent(r.solvent.as_ref().map(|s| &s.field))
+        o.surrounded(r.solvent.as_ref().map(|s| &s.field), r.xc.as_ref().map(|xc| &xc.field))
     }
 
-    /// The same in a solvent, which follows changes of the density.
-    pub(super) fn in_solvent(self, field: Option<&'a Arc<ReactionField>>) -> Orbitals<'a> {
-        Orbitals { field: field.map(|f| &**f), ..self }
+    /// The same as they respond to changes of the density: with a solvent and a functional that follow it, if there are
+    /// any. Without a functional all of the exchange is exact.
+    pub(super) fn surrounded(
+        self,
+        field: Option<&'a Arc<ReactionField>>,
+        xc: Option<&Arc<dyn XcField>>,
+    ) -> Result<Orbitals<'a>, String> {
+        let kernel = xc.map(|xc| xc.kernel(Electrons::Orbitals(&self.occupied()))).transpose()?;
+        let exchange = Some(xc.map_or(1.0, |xc| xc.functional().exact_exchange));
+        Ok(Orbitals { field: field.map(|f| &**f), kernel, exchange, ..self })
+    }
+
+    /// The share of exact exchange.
+    pub(super) fn exchange(&self) -> f64 {
+        self.exchange.expect("orbitals that respond")
+    }
+
+    /// The occupied orbitals of every channel.
+    pub(super) fn occupied(&self) -> Vec<Mat<f64>> {
+        self.channels().into_iter().map(|(c, n)| c.subcols(0, n).to_owned()).collect()
     }
 
     /// The sets, each with its occupied orbitals first, and per channel the count of occupied
@@ -89,7 +121,7 @@ impl<'a> Orbitals<'a> {
                 (0..sets[s].ncols()).map(level).collect()
             })
             .collect();
-        Orbitals { sets, weight: weight(chans.len()), chans, level, fmo, field: None }
+        Orbitals { sets, weight: weight(chans.len()), chans, level, fmo, field: None, kernel: None, exchange: None }
     }
 
     pub(super) fn nmo(&self) -> usize {
@@ -195,7 +227,7 @@ impl<'a> Orbitals<'a> {
         self.potentials(jk).iter().enumerate().map(|(c, g)| self.occupied_columns(c, g)).collect()
     }
 
-    /// J − K_c of every channel over the functions, J of both spins, from the Coulomb and exchange matrices of
+    /// J − K_c of every channel over the functions, J of both spins and of K the share of exact exchange, from the Coulomb and exchange matrices of
     /// the channels' [`Self::densities`].
     pub(super) fn potentials(&self, jk: ChannelJk) -> Vec<Mat<f64>> {
         let nbf = self.sets[0].nrows();
@@ -203,25 +235,42 @@ impl<'a> Orbitals<'a> {
         for (j, _) in jk.iter().flatten() {
             jt += j * Scale(self.weight);
         }
-        jk.into_iter().map(|jk| jk.map_or_else(|| jt.clone(), |(_, k)| &jt - k)).collect()
+        let exchange = self.exchange();
+        let without = |(_, k): Jk| match exchange {
+            0.0 => jt.clone(),
+            1.0 => &jt - k.expect("exact exchange"),
+            share => &jt - k.expect("exact exchange") * Scale(share),
+        };
+        jk.into_iter().map(|jk| jk.map_or_else(|| jt.clone(), without)).collect()
     }
 
-    /// What a solvent at rest adds to J (over the functions) of the change of the density of every U (occupied columns
-    /// per channel); nothing without one.
-    pub(super) fn solvent(&self, us: &[Vec<Mat<f64>>]) -> Vec<Mat<f64>> {
-        self.solvent_of(us.iter().map(|u| self.densities(u).into_iter().flatten().collect()))
+    /// What solvent and functional add to J − K of the change of the density of every U (occupied columns per channel).
+    pub(super) fn around(&self, us: &[Vec<Mat<f64>>]) -> Around {
+        self.around_of(us.iter().map(|u| self.densities(u)))
     }
 
-    /// The same for densities of the channels, one spin each.
-    pub(super) fn solvent_of(&self, densities: impl Iterator<Item = Vec<Mat<f64>>>) -> Vec<Mat<f64>> {
-        let Some(field) = self.field else { return Vec::new() };
-        field.response(&self.totals(densities).iter().collect::<Vec<_>>(), Speed::Static)
+    /// The same for densities of the channels, one spin each (`None`: no electrons).
+    pub(super) fn around_of(&self, densities: impl Iterator<Item = Vec<Option<Mat<f64>>>>) -> Around {
+        let densities: Vec<_> =
+            if self.field.is_some() || self.kernel.is_some() { densities.collect() } else { Vec::new() };
+        let solvent = self.field.map_or_else(Vec::new, |field| {
+            field.response(&self.totals(densities.iter()).iter().collect::<Vec<_>>(), Speed::Static)
+        });
+        let functional = self.kernel.as_ref().map_or_else(Vec::new, |kernel| {
+            let n = self.sets[0].nrows();
+            let whole = |d: Option<Mat<f64>>| d.map_or_else(|| Mat::zeros(n, n), |d| d * Scale(self.weight));
+            let changes: Vec<Vec<_>> = densities.into_iter().map(|d| d.into_iter().map(whole).collect()).collect();
+            kernel.of_matrices(&changes)
+        });
+        Around { solvent, functional }
     }
 
     /// Of all electrons, for densities of the channels, one spin each.
-    fn totals(&self, densities: impl Iterator<Item = Vec<Mat<f64>>>) -> Vec<Mat<f64>> {
+    fn totals<'d>(&self, densities: impl Iterator<Item = &'d Vec<Option<Mat<f64>>>>) -> Vec<Mat<f64>> {
         let n = self.sets[0].nrows();
-        let total = |d: Vec<Mat<f64>>| d.iter().fold(Mat::zeros(n, n), |sum, d| sum + d * Scale(self.weight));
+        let total = |d: &Vec<Option<Mat<f64>>>| {
+            d.iter().flatten().fold(Mat::zeros(n, n), |sum, d| sum + d * Scale(self.weight))
+        };
         densities.map(total).collect()
     }
 
@@ -230,42 +279,67 @@ impl<'a> Orbitals<'a> {
         self.field
     }
 
-    /// Adds what the solvent makes of the densities (from [`Self::solvent`] or [`Self::solvent_of`]) to the potentials
-    /// J − K_c over the functions, per density and channel, that they have without it.
-    pub(super) fn add_solvent(potentials: &mut [Vec<Mat<f64>>], solvent: Vec<Mat<f64>>) {
-        for (v, j) in potentials.iter_mut().zip(solvent) {
+    /// Adds what solvent and functional make of the densities to the potentials J − K_c over the functions, per density
+    /// and channel, that they have without them.
+    pub(super) fn add_around(potentials: &mut [Vec<Mat<f64>>], around: Around) {
+        for (v, j) in potentials.iter_mut().zip(around.solvent) {
             v.iter_mut().for_each(|v| *v += &j);
         }
-    }
-
-    /// The same for the occupied columns of the potentials alone, Cᵀ (J − K_c) C_o.
-    pub(super) fn add_solvent_columns(&self, columns: &mut [Vec<Mat<f64>>], solvent: Vec<Mat<f64>>) {
-        for (v, j) in columns.iter_mut().zip(solvent) {
-            v.iter_mut().enumerate().for_each(|(c, v)| *v += self.occupied_columns(c, &j));
+        for (v, more) in potentials.iter_mut().flatten().zip(around.functional.into_iter().flatten()) {
+            *v += more;
         }
     }
 
-    /// Adds to the columns of [`Self::response`] of every U what the solvent makes of the densities, for few of them at a
-    /// time, so that no more matrices over the functions are needed the more of them there are.
-    pub(super) fn add_solvent_response(&self, us: &[Vec<Mat<f64>>], columns: &mut [Vec<Mat<f64>>]) {
-        if self.field.is_some() {
+    /// Adds what solvent and functional make of the change of the density of every U to the columns Cᵀ (J − K_c) C_o
+    /// of [`Self::response`]. The solvent does so for few of them at a time, so that no more matrices over the
+    /// functions are needed the more of them there are.
+    pub(super) fn add_response(&self, us: &[Vec<Mat<f64>>], columns: &mut [Vec<Mat<f64>>]) {
+        if let Some(field) = self.field {
             for (us, columns) in us.chunks(COORDINATES).zip(columns.chunks_mut(COORDINATES)) {
-                self.add_solvent_columns(columns, self.solvent(us));
+                let densities: Vec<_> = us.iter().map(|u| self.densities(u)).collect();
+                let totals = self.totals(densities.iter());
+                drop(densities);
+                for (v, j) in columns.iter_mut().zip(field.response(&totals.iter().collect::<Vec<_>>(), Speed::Static))
+                {
+                    v.iter_mut().enumerate().for_each(|(c, v)| *v += self.occupied_columns(c, &j));
+                }
             }
         }
+        for (v, more) in columns.iter_mut().flatten().zip(self.of_functional(us).into_iter().flatten()) {
+            *v += more;
+        }
     }
 
-    /// The solvent's part of the products w Σ_c 2 U_c · v_c[U'] of all U with each other: Vᵀ Q V of the potentials V of
-    /// their densities.
-    pub(super) fn solvent_forms(&self, us: &[Vec<Mat<f64>>]) -> Option<Mat<f64>> {
-        let field = self.field?;
-        let mut v = Mat::<f64>::zeros(field.cavity.len(), us.len());
-        for (i, us) in us.chunks(COORDINATES).enumerate() {
-            let totals = self.totals(us.iter().map(|u| self.densities(u).into_iter().flatten().collect()));
-            let some = field.potentials(&totals.iter().collect::<Vec<_>>());
-            v.subcols_mut(i * COORDINATES, us.len()).copy_from(some);
+    /// The functional's part of the columns of [`Self::response`] of every U; nothing without one.
+    pub(super) fn of_functional(&self, us: &[Vec<Mat<f64>>]) -> Vec<Vec<Mat<f64>>> {
+        let Some(kernel) = &self.kernel else { return Vec::new() };
+        let channels = self.channels();
+        let x = |u: &Vec<Mat<f64>>| u.iter().zip(&channels).map(|(u, (c, _))| *c * u * Scale(self.weight)).collect();
+        let xs: Vec<Vec<Mat<f64>>> = us.iter().map(x).collect();
+        let columns = |v: Vec<Mat<f64>>| v.iter().zip(&channels).map(|(v, (c, _))| c.transpose() * v).collect();
+        kernel.of_orbitals(&self.occupied(), &xs).into_iter().map(columns).collect()
+    }
+
+    /// The part of solvent and functional in the products w Σ_c 2 U_c · v_c[U'] of all U with each other: for the
+    /// solvent Vᵀ Q V of the potentials V of their densities.
+    pub(super) fn forms_around(&self, us: &[Vec<Mat<f64>>]) -> Option<Mat<f64>> {
+        let solvent = self.field.map(|field| {
+            let mut v = Mat::<f64>::zeros(field.cavity.len(), us.len());
+            for (i, us) in us.chunks(COORDINATES).enumerate() {
+                let densities: Vec<_> = us.iter().map(|u| self.densities(u)).collect();
+                let some = field.potentials(&self.totals(densities.iter()).iter().collect::<Vec<_>>());
+                v.subcols_mut(i * COORDINATES, us.len()).copy_from(some);
+            }
+            v.transpose() * field.charges_of(&v, Speed::Static)
+        });
+        let functional = self.kernel.is_some().then(|| {
+            let v = self.of_functional(us);
+            Mat::from_fn(us.len(), us.len(), |i, j| 2.0 * self.weight * dot(&us[i], &v[j]))
+        });
+        match (solvent, functional) {
+            (Some(a), Some(b)) => Some(a + b),
+            (a, b) => a.or(b),
         }
-        Some(v.transpose() * field.charges_of(&v, Speed::Static))
     }
 
     /// The columns of the occupied orbitals of every channel of U (one U per set).

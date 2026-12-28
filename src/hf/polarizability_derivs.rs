@@ -218,6 +218,7 @@ impl Edge for Exact {
 
     fn run(&self, inputs: &[&Value], ctx: &mut RunCtx) -> Result<Value, String> {
         let [mol, basis, Value::Scf(r), Value::FieldResponse(response)] = inputs else { unreachable!() };
+        r.without_functional()?;
         let (mol, basis) = (mol.molecule(), basis.basis());
         let start = std::time::Instant::now();
         let d = Densities::of(r, response);
@@ -287,6 +288,7 @@ impl Edge for Fitted {
 
     fn run(&self, inputs: &[&Value], ctx: &mut RunCtx) -> Result<Value, String> {
         let [mol, basis, aux, Value::Scf(r), Value::FieldResponse(response)] = inputs else { unreachable!() };
+        r.without_functional()?;
         let (mol, basis, aux) = (mol.molecule(), basis.basis(), aux.basis());
         let start = std::time::Instant::now();
         let d = Densities::of(r, response);
@@ -411,6 +413,7 @@ impl Edge for Seminumerical {
         let [mol, basis, Value::Scf(r), Value::Eri(Eri::DfGrid(t)), Value::FieldResponse(response)] = inputs else {
             unreachable!()
         };
+        r.without_functional()?;
         let (mol, basis) = (mol.molecule(), basis.basis());
         let natm = mol.natm();
         let start = std::time::Instant::now();

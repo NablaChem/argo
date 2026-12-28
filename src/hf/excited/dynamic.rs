@@ -344,6 +344,7 @@ impl Edge for Dense {
 
     fn run(&self, inputs: &[&Value], ctx: &mut RunCtx) -> Result<Value, String> {
         let [Value::Light(light), mol, basis, Value::Scf(r), eri @ ..] = inputs else { unreachable!() };
+        r.without_functional()?;
         used(&[Paper::Casida1995, Paper::Norman2001]);
         let (mol, basis) = (mol.molecule(), basis.basis());
         let ints = dense::integrals(ctx, basis, r, eri)?;
@@ -361,6 +362,7 @@ impl Edge for Dense {
 
 fn run_search(ctx: &mut RunCtx, inputs: &[&Value], products: &mut Products) -> Result<Value, String> {
     let [Value::Light(light), mol, basis, Value::Scf(r), ..] = inputs else { unreachable!() };
+    r.without_functional()?;
     used(&[Paper::Olsen1988, Paper::Norman2001]);
     let found = search(ctx, (mol.molecule(), basis.basis(), r), light, products)?;
     Ok(Value::DynamicResponse(Box::new(found)))
@@ -392,6 +394,7 @@ impl Edge for Direct {
 
     fn run(&self, inputs: &[&Value], ctx: &mut RunCtx) -> Result<Value, String> {
         let [_, _, _, Value::Scf(r), Value::Eri(Eri::Direct(eri))] = inputs else { unreachable!() };
+        r.without_functional()?;
         let per_pass = iterative::vectors_per_pass(eri.nbf(), r.channels().len(), ctx.cores(), ctx.memory_bytes());
         let (threshold, spin) = (ctx.accuracy().integral_threshold(), spin(r));
         run_search(ctx, inputs, &mut |_, space, b| {
@@ -430,6 +433,7 @@ impl Edge for Builds {
 
     fn run(&self, inputs: &[&Value], ctx: &mut RunCtx) -> Result<Value, String> {
         let [_, _, _, Value::Scf(r), eri] = inputs else { unreachable!() };
+        r.without_functional()?;
         let of = (Method::Tdhf, spin(r));
         run_search(ctx, inputs, &mut |ctx, space, b| iterative::by_builds(ctx, eri, space, of, true, b))
     }

@@ -7,7 +7,8 @@
 //!
 //! E(c) = E(D_n) + 2 Σ_i c_i tr[(D_i − D_n) F_n] + Σ_ij c_i c_j tr[(D_i − D_n)(F_j − F_n)]
 //!
-//! (PySCF's form). It needs only traces of the stored pairs, no further Fock builds. Far from
+//! (PySCF's form). With a functional, whose energy is not quadratic in the density, it is a model all the more, exact to
+//! second order at best; it only steers, and only far from convergence. It needs only traces of the stored pairs, no further Fock builds. Far from
 //! convergence ADIIS steers to lower energies where CDIIS, which only minimizes the commutator,
 //! oscillates; near convergence CDIIS is faster. Between commutators of [`ADIIS_ABOVE`] and
 //! [`CDIIS_BELOW`] the two Fock matrices are mixed linearly in the commutator, as Garza and

@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 
 use faer::Mat;
 
-use super::determinant::{Determinant, Surroundings};
+use super::determinant::{Determinant, Known, Surroundings};
 use super::orbitals::{Orbitals, axpy, largest, scaled};
 use super::routes::{Route, unused};
 use super::second_order::{self, Integrals};
@@ -123,11 +123,16 @@ fn gradient(request: &Request, r: &ScfResult) -> f64 {
         unreachable!()
     };
     let field = &r.solvent.as_ref().unwrap().field;
-    let around = Surroundings::new(&h, Some(field));
+    let around = Surroundings::new(&h, Some(field), None);
     let nocc: Vec<usize> = r.channels().iter().map(|c| c.1).collect();
     let det = Determinant::new(&request.molecule, &around, &nocc);
-    let jk = det.build(&r.densities(), |d| Ok(exact_jk(&basis, d))).unwrap();
-    largest(&Orbitals::new(sets(r), &nocc, &det.focks(&jk)).gradient())
+    let jk = det.build(&r.densities(), |d| Ok(whole(exact_jk(&basis, d)))).unwrap();
+    let known = Known { d: r.densities(), jk, xc: None, exact: None };
+    largest(&Orbitals::new(sets(r), &nocc, &det.focks(&known)).gradient())
+}
+
+fn whole((j, k): (Mat<f64>, Mat<f64>)) -> super::determinant::Jk {
+    (j, Some(k))
 }
 
 fn sets(r: &ScfResult) -> Vec<&Mat<f64>> {
@@ -136,7 +141,7 @@ fn sets(r: &ScfResult) -> Vec<&Mat<f64>> {
 
 /// Compares products of the orbital Hessian, by every way there is with the integrals it gets, with differences of
 /// the gradient between rotated orbitals. The result is a dummy.
-struct Products;
+pub(super) struct Products;
 
 const PRODUCTS: &[Kind] = &[Kind::Molecule, Kind::Hcore, Kind::Eri, Kind::Scf];
 
@@ -172,18 +177,25 @@ impl Edge for Products {
         let [mol, h, eri, Value::Scf(r)] = inputs else { unreachable!() };
         let mut jk = |ctx: &mut RunCtx, d: &Mat<f64>| {
             let v = ctx.run_sub(Kind::Jk, &[(Kind::Eri, eri), (Kind::Density, &Value::Mat(d.clone()))])?;
-            Ok::<_, String>((v.jk().0.clone(), v.jk().1.clone()))
+            Ok::<_, String>((v.jk().0.clone(), Some(v.jk().1.clone())))
         };
-        let around = Surroundings::new(h.mat(), r.solvent.as_ref().map(|s| &s.field));
+        // (The functional is that of `functional_tests.rs`.)
+        let toy = r.xc.as_ref().map(|xc| super::functional_tests::Toy::of(mol.molecule(), xc.field.functional()));
+        let build = |_: &mut RunCtx, e: crate::xc::matrices::Electrons| Ok(toy.as_ref().unwrap().evaluate(e));
+        let xc = r.xc.as_ref().map(|xc| crate::ks::KohnSham { field: &xc.field, build: &build });
+        let around = Surroundings::new(h.mat(), r.solvent.as_ref().map(|s| &s.field), xc);
         let nocc: Vec<usize> = r.channels().iter().map(|c| c.1).collect();
         let det = Determinant::new(mol.molecule(), &around, &nocc);
-        let o = Orbitals::of(r);
+        let o = Orbitals::of(r)?;
         let kappa = o.rotation(|s, p, q| ((s * 5 + p * 7 + q * 13) as f64 * 0.37).sin());
         let cs: Vec<Mat<f64>> = sets(r).into_iter().cloned().collect();
         const STEP: f64 = 1e-4;
         let mut at = |t: f64| -> Result<Vec<Mat<f64>>, String> {
             let (cs, _) = det.step(&cs, &scaled(&kappa, t));
-            let f = det.focks(&det.build(&det.densities(&cs), |d| jk(ctx, d))?);
+            let d = det.densities(&cs);
+            let jk = det.build(&d, |d| jk(ctx, d))?;
+            let xc = det.functional(ctx, Some(&cs), &d)?;
+            let f = det.focks(&Known { d, jk, xc, exact: None });
             Ok(Orbitals::new(cs.iter().collect(), &nocc, &f).gradient())
         };
         let expected = scaled(&axpy(&at(STEP)?, -1.0, &at(-STEP)?), 0.5 / STEP);
@@ -653,18 +665,18 @@ const ALONG: [f64; 3] = [0.48, 0.6, 0.64];
 const FIELD: f64 = 4e-3;
 
 /// The first derivative of `of` along [`ALONG`], by five points.
-fn slope(of: impl Fn([f64; 3]) -> Vec<f64>) -> Vec<f64> {
+pub(super) fn slope(of: impl Fn([f64; 3]) -> Vec<f64>) -> Vec<f64> {
     let at = |t: f64| of(ALONG.map(|x| t * FIELD * x));
     let v = [at(1.0), at(-1.0), at(2.0), at(-2.0)];
     (0..v[0].len()).map(|i| (8.0 * (v[0][i] - v[1][i]) - (v[2][i] - v[3][i])) / (12.0 * FIELD)).collect()
 }
 
 /// Σ_j a_ij ALONG_j over the last index of `a`.
-fn along(a: &[f64]) -> Vec<f64> {
+pub(super) fn along(a: &[f64]) -> Vec<f64> {
     a.chunks(3).map(|a| a.iter().zip(ALONG).map(|(a, x)| a * x).sum()).collect()
 }
 
-fn furthest(a: &[f64], b: &[f64]) -> f64 {
+pub(super) fn furthest(a: &[f64], b: &[f64]) -> f64 {
     assert_eq!(a.len(), b.len());
     a.iter().zip(b).fold(0.0, |m, (a, b)| m.max((a - b).abs()))
 }

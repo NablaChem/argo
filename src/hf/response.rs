@@ -45,8 +45,8 @@ pub struct ResponseMatrices {
     pub boo: Mat<f64>,
 }
 
-/// [`ResponseMatrices`] from MO integrals.
-pub fn matrices_from_ints(ints: &MoInts, eps: &[f64], nocc: usize) -> ResponseMatrices {
+/// [`ResponseMatrices`] from MO integrals, with the share `exchange` of the exchange integrals.
+pub fn matrices_from_ints(ints: &MoInts, eps: &[f64], nocc: usize, exchange: f64) -> ResponseMatrices {
     let w = &ints.w;
     let npo = w.nrows();
     let nmo = npo / nocc;
@@ -58,7 +58,7 @@ pub fn matrices_from_ints(ints: &MoInts, eps: &[f64], nocc: usize) -> ResponseMa
         } else {
             w[(b * nocc + p, k * nocc + j)]
         };
-        4.0 * w[(p * nocc + k, b * nocc + j)] - pb_kj - w[(p * nocc + j, b * nocc + k)]
+        4.0 * w[(p * nocc + k, b * nocc + j)] - exchange * pb_kj - exchange * w[(p * nocc + j, b * nocc + k)]
     };
     let a = Mat::from_fn(nov, nov, |r, s| {
         let (a, i, b, j) = (nocc + r / nocc, r % nocc, nocc + s / nocc, s % nocc);
@@ -67,7 +67,7 @@ pub fn matrices_from_ints(ints: &MoInts, eps: &[f64], nocc: usize) -> ResponseMa
     let aoo = Mat::from_fn(noo, nov, |r, s| aprime(r / nocc, r % nocc, nocc + s / nocc, s % nocc));
     let boo = Mat::from_fn(npo, noo, |row, col| {
         let (p, k, l, m) = (row / nocc, row % nocc, col / nocc, col % nocc);
-        -2.0 * w[(p * nocc + k, l * nocc + m)] + w[(p * nocc + l, k * nocc + m)]
+        -2.0 * w[(p * nocc + k, l * nocc + m)] + exchange * w[(p * nocc + l, k * nocc + m)]
     });
     ResponseMatrices { a, aoo, boo }
 }
@@ -75,8 +75,15 @@ pub fn matrices_from_ints(ints: &MoInts, eps: &[f64], nocc: usize) -> ResponseMa
 /// [`ResponseMatrices`] straight from fitted three-index integrals `bpo` (naux × nmo·nocc, column
 /// p·nocc + q) and `bvv` (naux × nvir², column a·nvir + b), without the MO integrals over all
 /// pairs: A from G = B_voᵀ B_vo (A_ai,bj = 4 G_ai,bj − G_aj,bi − (ab|ij), each nocc × nocc block of
-/// G turned into A's in place, (ab|ij) one virtual a at a time). Memory: about nov² besides B.
-pub fn matrices_fitted(bpo: MatRef<f64>, bvv: MatRef<f64>, eps: &[f64], nocc: usize) -> ResponseMatrices {
+/// G turned into A's in place, (ab|ij) one virtual a at a time). Memory: about nov² besides B. `exchange`: the share
+/// of the exchange integrals; without any `bvv` is not needed.
+pub fn matrices_fitted(
+    bpo: MatRef<f64>,
+    bvv: MatRef<f64>,
+    eps: &[f64],
+    nocc: usize,
+    exchange: f64,
+) -> ResponseMatrices {
     let par = faer::get_global_parallelism();
     let npo = bpo.ncols();
     let nmo = npo / nocc;
@@ -89,12 +96,14 @@ pub fn matrices_fitted(bpo: MatRef<f64>, bvv: MatRef<f64>, eps: &[f64], nocc: us
     let mut block = Mat::<f64>::zeros(nocc, nocc);
     for av in 0..nvir {
         // (ab|ij) for this a and every b: nvir × noo.
-        matmul(vab.as_mut(), Accum::Replace, bvv.subcols(av * nvir, nvir).transpose(), boo_b, 1.0, par);
+        if exchange != 0.0 {
+            matmul(vab.as_mut(), Accum::Replace, bvv.subcols(av * nvir, nvir).transpose(), boo_b, 1.0, par);
+        }
         for bv in 0..nvir {
             block.copy_from(a.submatrix(av * nocc, bv * nocc, nocc, nocc));
             for i in 0..nocc {
                 for j in 0..nocc {
-                    let mut x = 4.0 * block[(i, j)] - block[(j, i)] - vab[(bv, i * nocc + j)];
+                    let mut x = 4.0 * block[(i, j)] - exchange * block[(j, i)] - exchange * vab[(bv, i * nocc + j)];
                     if av == bv && i == j {
                         x += eps[nocc + av] - eps[i];
                     }
@@ -108,7 +117,9 @@ pub fn matrices_fitted(bpo: MatRef<f64>, bvv: MatRef<f64>, eps: &[f64], nocc: us
     matmul(wov.as_mut(), Accum::Replace, boo_b.transpose(), bvo, 1.0, par);
     let aoo = Mat::from_fn(noo, nov, |r, s| {
         let (l, k, b, j) = (r / nocc, r % nocc, s / nocc, s % nocc);
-        4.0 * wov[(l * nocc + k, b * nocc + j)] - wov[(k * nocc + j, b * nocc + l)] - wov[(l * nocc + j, b * nocc + k)]
+        4.0 * wov[(l * nocc + k, b * nocc + j)]
+            - exchange * wov[(k * nocc + j, b * nocc + l)]
+            - exchange * wov[(l * nocc + j, b * nocc + k)]
     });
     drop(wov);
     // B from (pk|lm) = B_poᵀ B_oo.
@@ -116,7 +127,7 @@ pub fn matrices_fitted(bpo: MatRef<f64>, bvv: MatRef<f64>, eps: &[f64], nocc: us
     matmul(woo.as_mut(), Accum::Replace, bpo.transpose(), boo_b, 1.0, par);
     let boo = Mat::from_fn(npo, noo, |row, col| {
         let (p, k, l, m) = (row / nocc, row % nocc, col / nocc, col % nocc);
-        -2.0 * woo[(p * nocc + k, l * nocc + m)] + woo[(p * nocc + l, k * nocc + m)]
+        -2.0 * woo[(p * nocc + k, l * nocc + m)] + exchange * woo[(p * nocc + l, k * nocc + m)]
     });
     drop(woo);
     ResponseMatrices { a, aoo, boo }

@@ -26,6 +26,7 @@ use super::scf_grid_refined::{self, CoulombGrid, GRID_SHARE};
 use super::second_order::{self, Integrals, Sizes};
 use super::{ScfResult, density, guess_sad};
 use crate::integrals::eri_df;
+use crate::ks::KohnSham;
 use crate::planner::{Edge, Estimate, Kept, Kind, PlanCtx, RunCtx, Shape, Value};
 
 /// Expected fitted SCF iterations (from superposed atomic densities, then per refinement) and
@@ -92,7 +93,7 @@ impl Edge for DfRefined {
     }
 
     fn run(&self, inputs: &[&Value], ctx: &mut RunCtx) -> Result<Value, String> {
-        refine(inputs, ctx, None)
+        refine(inputs, ctx, None, None)
     }
 }
 
@@ -104,7 +105,7 @@ pub(super) fn variants(
     builds: usize,
     corrections: impl Fn(usize) -> Estimate,
 ) -> Option<Vec<(Estimate, Shape)>> {
-    let (inputs, field) = super::split_field(inputs);
+    let (inputs, field, functional) = super::split_field(inputs);
     let [
         Shape::Molecule { natm, nelec, multiplicity, reference: crate::input::Reference::Restricted, .. },
         Shape::Basis { nbf, screened_pair_work, screened_pair_functions, .. },
@@ -161,18 +162,26 @@ pub(super) fn variants(
         cost.memory_bytes = cost.memory_bytes.max(tensor + matrices + build + sizes.vectors_bytes() + bytes);
         cost.time_s += corrections.time_s;
         cost.memory_bytes += corrections.memory_bytes;
-        let (model, reference) = (crate::planner::Model::HF_EXACT, crate::input::Reference::Restricted);
+        let model = crate::planner::Model { functional, repulsion: crate::planner::Repulsion::Exact };
+        let reference = crate::input::Reference::Restricted;
         (cost, Shape::Scf { nbf: *nbf, nmo: *nmo, nocc, model, reference, kept, field: field.copied() })
     };
     Some(ways(cores).into_iter().map(variant).collect())
 }
 
-/// The refinement. With `grid`, builds of small changes of the density are made there.
-pub(super) fn refine(inputs: &[&Value], ctx: &mut RunCtx, grid: Option<&CoulombGrid>) -> Result<Value, String> {
-    let (inputs, field) = super::split_reaction(inputs);
+/// The refinement. With `grid`, builds of small changes of the density are made there. `xc`: the functional, if there is
+/// one among the inputs.
+pub(super) fn refine(
+    inputs: &[&Value],
+    ctx: &mut RunCtx,
+    grid: Option<&CoulombGrid>,
+    xc: Option<KohnSham>,
+) -> Result<Value, String> {
+    let (inputs, field, functional) = super::split_reaction(inputs);
+    super::same_functional(functional, xc.as_ref());
     let [mol, basis, aux, s, h, eri, x, d0] = inputs else { unreachable!() };
     let (mol, basis, s, x) = (mol.molecule(), basis.basis(), s.mat(), x.mat());
-    let around = Surroundings::new(h.mat(), field);
+    let around = Surroundings::new(h.mat(), field, xc);
     let conv = ctx.scf_gradient();
     let t = eri_df::build(basis, aux.basis(), ctx.accuracy().integral_threshold(), 1.0, 0)?;
     ctx.progress(&format!("  fitted SCF ({} auxiliary functions)", t.naux));
@@ -183,7 +192,7 @@ pub(super) fn refine(inputs: &[&Value], ctx: &mut RunCtx, grid: Option<&CoulombG
     let mut d = Mat::zeros(0, 0);
     let n = basis.nbf;
     let zero = || Mat::<f64>::zeros(n, n);
-    let (mut dj, mut dk) = (zero(), zero());
+    let (mut dj, mut dk) = (zero(), (around.exchange() != 0.0).then(zero));
     let mut built = Known::nothing(n, 1);
     let mut inner = CONV_FIRST;
     let mut grid_error = 0.0;
@@ -192,7 +201,7 @@ pub(super) fn refine(inputs: &[&Value], ctx: &mut RunCtx, grid: Option<&CoulombG
     let mut soft = false;
     for build in 0..MAX_ITER {
         let analysis = match build {
-            0 => guess.analysis(None),
+            0 => guess.analysis(around.functional()),
             _ if soft => Analysis::Run,
             _ => Analysis::Skip,
         };
@@ -201,7 +210,7 @@ pub(super) fn refine(inputs: &[&Value], ctx: &mut RunCtx, grid: Option<&CoulombG
         let r =
             iterate(ctx, mol, s, &around, x, first, inner, Integrals::Fitted { t: &t, kept }, analysis, |ctx, dd| {
                 let (jf, kf) = jk_df(&t, dd, ctx.tolerance() >= jk_df::SINGLE_TOLERANCE)?;
-                Ok((jf + &dj, kf + &dk))
+                Ok((jf + &dj, dk.as_ref().map(|dk| kf + dk)))
             })?;
         soft |= r.soft;
         d = density(&r.mo_coeff, r.nocc, 2.0);
@@ -228,19 +237,23 @@ pub(super) fn refine(inputs: &[&Value], ctx: &mut RunCtx, grid: Option<&CoulombG
             Some(jk) => Ok(jk),
             None => scf_grid_refined::four_index(ctx, eri, change.clone()),
         })?;
-        built.advance(vec![d.clone()], change);
-        let f = det.focks(&built.jk);
+        let xc = det.functional(ctx, None, std::slice::from_ref(&d))?;
+        built.advance(vec![d.clone()], change, xc);
+        let f = det.focks(&built);
         let err = max_abs(&commutator(&f[0], &d, s, x));
         ctx.progress(&format!("  exact build {:>2}  E={:.12}  err={err:.2e}", build + 1, det.total(&built, &f)));
         if err < conv {
-            let solved = occupation.orbitals(x, &f, &f);
+            let solved = match around.xc {
+                Some(_) => occupation.orbitals_of(x, s, &f, std::slice::from_ref(&d)),
+                None => occupation.orbitals(x, &f, &f),
+            };
             let mut result = ScfResult::new(&occupation, &det, &built, solved, f, s, build + 1);
             (result.soft, result.commutator) = (soft, err);
             return Ok(Value::Scf(Box::new(result)));
         }
         let (jf, kf) = jk_df(&t, &d, false)?;
         let (j, k) = &built.jk.channels[0];
-        (dj, dk) = (j - jf, k - kf);
+        (dj, dk) = (j - jf, k.as_ref().map(|k| k - kf));
         inner = (CONV_SHARE * err).max(0.1 * conv);
     }
     Err(format!("refined SCF did not converge in {MAX_ITER} exact builds"))

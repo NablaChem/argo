@@ -43,6 +43,7 @@ pub enum Electrons<'a> {
 }
 
 /// What a functional gives for a density.
+#[derive(Clone, Debug)]
 pub struct Xc {
     /// E_xc, without exact exchange.
     pub energy: f64,

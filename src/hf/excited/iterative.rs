@@ -487,6 +487,7 @@ impl Edge for ExcDirect {
         let [Value::StatesWanted(wanted), mol, basis, Value::Scf(r), Value::Eri(Eri::Direct(eri))] = inputs else {
             unreachable!()
         };
+        r.without_functional()?;
         let per_pass = vectors_per_pass(eri.nbf(), r.channels().len(), ctx.cores(), ctx.memory_bytes());
         let threshold = ctx.accuracy().integral_threshold();
         let given = (mol.molecule(), basis.basis(), &**r);
@@ -563,6 +564,7 @@ impl Edge for ExcJk {
 
     fn run(&self, inputs: &[&Value], ctx: &mut RunCtx) -> Result<Value, String> {
         let [Value::StatesWanted(wanted), mol, basis, Value::Scf(r), eri] = inputs else { unreachable!() };
+        r.without_functional()?;
         let grid = matches!(eri, Value::Eri(Eri::DfGrid(_)));
         let given = (mol.molecule(), basis.basis(), &**r);
         let found = states(ctx, given, *wanted, grid, |ctx, space, spin, fine, b| {
@@ -640,7 +642,9 @@ pub(super) fn inner_jk(
     let d = u * v.transpose();
     let d = &d + d.transpose();
     if grid {
-        change_on_grid(ctx, &d, fine, &mut |ctx, d| build(ctx, Value::Mat(d.clone())))
+        let (j, k) =
+            change_on_grid(ctx, &d, fine, &mut |ctx, d| build(ctx, Value::Mat(d.clone())).map(|(j, k)| (j, Some(k))))?;
+        Ok((j, k.expect("as built")))
     } else {
         build(ctx, Value::Mat(d))
     }
@@ -972,6 +976,7 @@ impl Edge for ExcDf {
         else {
             unreachable!()
         };
+        r.without_functional()?;
         let orbitals = over_orbitals(&Shape::StatesWanted(*wanted), &scf.shape(), eri, ctx);
         let given = (mol.molecule(), basis.basis(), &**r);
         let found = if single(ctx.accuracy()) {

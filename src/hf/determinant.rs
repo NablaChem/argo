@@ -6,6 +6,10 @@
 //!
 //! (with changes of J and K from grids: [`Determinant::energy`]).
 //!
+//! With a functional K has the share a of exact exchange it asks for (none: K is not needed at all), F_c the potential
+//! V_c = ∂E_xc/∂D_c besides, and E is ½ Σ_c tr D_c (h + F_c − V_c) + E_nuc + E_xc. E_xc is not quadratic in the density,
+//! nor V_c linear: both are made for every density anew, never from its changes.
+//!
 //! In a solvent h has the matrix of the charges that the nuclei induce, J that of those that all electrons do, and
 //! E_nuc the solvent's constant (`solvent/field.rs`). J and K of the electrons themselves stay as they are built.
 
@@ -15,34 +19,43 @@ use std::sync::Arc;
 use faer::{Mat, Scale};
 
 use super::linalg::dot;
-use super::orbitals::{antisym, weight};
+use super::orbitals::{Orbitals, antisym, axpy, weight};
 use crate::input::Molecule;
+use crate::ks::KohnSham;
+use crate::planner::RunCtx;
 use crate::solvent::Speed;
 use crate::solvent::field::ReactionField;
+use crate::xc::Functional;
+use crate::xc::matrices::{Electrons, Xc};
+
+/// J and K of a density. K only where there is exact exchange.
+pub(crate) type Jk = (Mat<f64>, Option<Mat<f64>>);
 
 /// J and K of the densities of all channels.
 #[derive(Clone)]
-pub(super) struct Jks {
-    pub channels: Vec<(Mat<f64>, Mat<f64>)>,
+pub(crate) struct Jks {
+    pub channels: Vec<Jk>,
     /// What the solvent adds to the J of all channels together.
     pub solvent: Option<Mat<f64>>,
 }
 
 /// Densities of all channels and their J and K.
 #[derive(Clone)]
-pub(super) struct Known {
+pub(crate) struct Known {
     pub d: Vec<Mat<f64>>,
     pub jk: Jks,
+    /// Energy and potentials of the functional at these densities, if there is one.
+    pub xc: Option<Xc>,
     /// The exact ones that these differ from by changes built on grids, if they do ([`Determinant::energy`]).
     pub exact: Option<Arc<Known>>,
 }
 
 impl Known {
-    /// Those of no electrons.
+    /// J and K of no electrons, to add changes to.
     pub fn nothing(n: usize, channels: usize) -> Known {
         let zero = || Mat::zeros(n, n);
-        let jk = Jks { channels: (0..channels).map(|_| (zero(), zero())).collect(), solvent: None };
-        Known { d: (0..channels).map(|_| zero()).collect(), jk, exact: None }
+        let jk = Jks { channels: (0..channels).map(|_| (zero(), None)).collect(), solvent: None };
+        Known { d: (0..channels).map(|_| zero()).collect(), jk, xc: None, exact: None }
     }
 
     /// What changes on grids start from: these exact J and K.
@@ -50,12 +63,16 @@ impl Known {
         Known { exact: Some(exact.clone()), ..Known::clone(exact) }
     }
 
-    /// Adds J and K of the change that leads to the densities `d`.
-    pub fn advance(&mut self, d: Vec<Mat<f64>>, change: Jks) {
-        self.d = d;
+    /// Adds J and K of the change that leads to the densities `d`; `xc` is what the functional gives for `d` itself.
+    pub fn advance(&mut self, d: Vec<Mat<f64>>, change: Jks, xc: Option<Xc>) {
+        (self.d, self.xc) = (d, xc);
         for ((j, k), (dj, dk)) in self.jk.channels.iter_mut().zip(change.channels) {
             *j += dj;
-            *k += dk;
+            *k = match (k.take(), dk) {
+                (Some(k), Some(dk)) => Some(k + dk),
+                (None, dk) => dk,
+                (Some(_), None) => panic!("exchange of a part of the density only"),
+            };
         }
         self.jk.solvent = match (self.jk.solvent.take(), change.solvent) {
             (Some(j), Some(dj)) => Some(j + dj),
@@ -64,12 +81,16 @@ impl Known {
     }
 }
 
-/// The electronic energy: one- and two-electron part.
+/// The electronic energy: one- and two-electron part, and that of the functional.
 #[derive(Clone, Copy)]
-pub(super) struct Energy {
+pub(crate) struct Energy {
     pub one: f64,
     pub two: f64,
+    pub xc: f64,
 }
+
+/// Relative error of a sum over the points of a grid, far more than it is.
+const ROUNDING: f64 = 1e-13;
 
 /// a − b, channel by channel.
 pub(super) fn minus(a: &[Mat<f64>], b: &[Mat<f64>]) -> Vec<Mat<f64>> {
@@ -82,25 +103,37 @@ pub(crate) fn density(c: &Mat<f64>, nocc: usize, weight: f64) -> Mat<f64> {
     co * co.transpose() * Scale(weight)
 }
 
-/// What acts on the electrons besides themselves: the core Hamiltonian, and the solvent if there is one.
-pub(super) struct Surroundings<'a> {
+/// What acts on the electrons besides their own J and K: the core Hamiltonian, the solvent if there is one, and the
+/// functional if there is one.
+pub(crate) struct Surroundings<'a> {
     /// Kinetic energy and nuclei.
     pub gas: &'a Mat<f64>,
     /// The same with the charges that the nuclei induce in the solvent.
     pub h: Cow<'a, Mat<f64>>,
     pub field: Option<&'a Arc<ReactionField>>,
+    pub xc: Option<KohnSham<'a>>,
 }
 
 impl<'a> Surroundings<'a> {
-    pub fn new(gas: &'a Mat<f64>, field: Option<&'a Arc<ReactionField>>) -> Self {
+    pub fn new(gas: &'a Mat<f64>, field: Option<&'a Arc<ReactionField>>, xc: Option<KohnSham<'a>>) -> Self {
         let h = field.map_or(Cow::Borrowed(gas), |f| Cow::Owned(gas + f.core()));
-        Surroundings { gas, h, field }
+        Surroundings { gas, h, field, xc }
+    }
+
+    /// The functional (none: Hartree-Fock).
+    pub fn functional(&self) -> Option<&'static Functional> {
+        self.xc.map(|xc| xc.field.functional())
+    }
+
+    /// The share of exact exchange: all of it in Hartree-Fock.
+    pub fn exchange(&self) -> f64 {
+        self.functional().map_or(1.0, |f| f.exact_exchange)
     }
 }
 
 /// A determinant but for its orbitals, which come as sets (two for UHF, else one).
 #[derive(Clone, Copy)]
-pub(super) struct Determinant<'a> {
+pub(crate) struct Determinant<'a> {
     pub around: &'a Surroundings<'a>,
     /// The repulsion of the nuclei.
     pub enuc: f64,
@@ -113,6 +146,14 @@ impl<'a> Determinant<'a> {
         Determinant { around, enuc: mol.nuclear_repulsion(), nocc }
     }
 
+    /// Orbitals of it as they respond to changes of the density.
+    pub fn respond<'o>(&self, o: Orbitals<'o>) -> Result<Orbitals<'o>, String>
+    where
+        'a: 'o,
+    {
+        o.surrounded(self.around.field, self.around.xc.map(|xc| xc.field))
+    }
+
     /// The densities of the orbitals `cs`.
     pub fn densities(&self, cs: &[Mat<f64>]) -> Vec<Mat<f64>> {
         let w = weight(self.nocc.len());
@@ -120,14 +161,11 @@ impl<'a> Determinant<'a> {
     }
 
     /// J and K of the densities (or their changes) `d`, from the builds `jk` of the electrons' own; channels without
-    /// electrons take no build.
-    pub fn build(
-        &self,
-        d: &[Mat<f64>],
-        mut jk: impl FnMut(&Mat<f64>) -> Result<(Mat<f64>, Mat<f64>), String>,
-    ) -> Result<Jks, String> {
+    /// electrons take no build. (No K is asked for without exact exchange.)
+    pub fn build(&self, d: &[Mat<f64>], mut jk: impl FnMut(&Mat<f64>) -> Result<Jk, String>) -> Result<Jks, String> {
         let zero = || Mat::zeros(d[0].nrows(), d[0].nrows());
-        let build = |(d, &n): (&Mat<f64>, &usize)| if n > 0 { jk(d) } else { Ok((zero(), zero())) };
+        let exchange = self.around.exchange() != 0.0;
+        let build = |(d, &n): (&Mat<f64>, &usize)| if n > 0 { jk(d) } else { Ok((zero(), exchange.then(zero))) };
         let channels = d.iter().zip(self.nocc).map(build).collect::<Result<_, String>>()?;
         let solvent = self.around.field.map(|f| {
             let total = d.iter().fold(zero(), |sum, d| sum + d);
@@ -136,13 +174,42 @@ impl<'a> Determinant<'a> {
         Ok(Jks { channels, solvent })
     }
 
-    pub fn focks(&self, jks: &Jks) -> Vec<Mat<f64>> {
+    /// What the functional gives, if there is one, for the densities `d`: those of the orbitals `cs`, if these are known.
+    pub fn functional(&self, ctx: &mut RunCtx, cs: Option<&[Mat<f64>]>, d: &[Mat<f64>]) -> Result<Option<Xc>, String> {
+        let Some(xc) = &self.around.xc else { return Ok(None) };
+        let made = match cs {
+            Some(cs) => {
+                let occupied = |(c, &n): (usize, &usize)| cs[c.min(cs.len() - 1)].subcols(0, n).to_owned();
+                let occupied: Vec<_> = self.nocc.iter().enumerate().map(occupied).collect();
+                (xc.build)(ctx, Electrons::Orbitals(&occupied))
+            }
+            None => (xc.build)(ctx, Electrons::Matrices(d)),
+        };
+        made.map(Some)
+    }
+
+    /// The Fock matrices of `known`.
+    pub fn focks(&self, known: &Known) -> Vec<Mat<f64>> {
+        let mut f = self.without_functional(&known.jk);
+        if self.around.xc.is_some() {
+            let xc = known.xc.as_ref().expect("the functional at these densities");
+            f.iter_mut().zip(&xc.potentials).for_each(|(f, v)| *f += v);
+        }
+        f
+    }
+
+    /// h + J − K, with the share of exact exchange.
+    fn without_functional(&self, jks: &Jks) -> Vec<Mat<f64>> {
         let mut hj = self.around.h.as_ref().clone();
         for j in jks.channels.iter().map(|(j, _)| j).chain(&jks.solvent) {
             hj += j;
         }
-        let share = Scale(1.0 / weight(self.nocc.len()));
-        jks.channels.iter().map(|(_, k)| &hj - k * share).collect()
+        let exchange = self.around.exchange();
+        if exchange == 0.0 {
+            return vec![hj; jks.channels.len()];
+        }
+        let share = Scale(exchange / weight(self.nocc.len()));
+        jks.channels.iter().map(|(_, k)| &hj - k.as_ref().expect("exact exchange") * share).collect()
     }
 
     /// The energy of `known` with its Fock matrices `f`.
@@ -151,16 +218,46 @@ impl<'a> Determinant<'a> {
     /// then ½ tr D G has the grid's error in first order, from ½ tr D₀ G'[δ]. The exact G is symmetric, so the latter
     /// is ½ tr δ G₀, which is known. With that in its place, E₂ = ½ tr D₀ G₀ + tr δ G₀ + ½ tr δ G'[δ]: the error is of
     /// second order, and h + G is the gradient of this energy.
+    ///
+    /// The functional has no part in this: its energy is that of the densities themselves.
     pub fn energy(&self, known: &Known, f: &[Mat<f64>]) -> Energy {
         let h = self.around.h.as_ref();
+        let xc = known.xc.as_ref();
+        assert_eq!(xc.is_some(), self.around.xc.is_some(), "a functional and its energy go together");
+        // Without the functional's potentials.
+        let of_f: Vec<Mat<f64>>;
+        let f = match xc {
+            Some(xc) => {
+                of_f = minus(f, &xc.potentials);
+                &of_f
+            }
+            None => f,
+        };
         let one = known.d.iter().map(|d| dot(d, h)).sum::<f64>();
         let mut two = 0.5 * known.d.iter().zip(f).map(|(d, f)| dot(d, &(f - h))).sum::<f64>();
         if let Some(exact) = &known.exact {
-            for (((d, d0), f), f0) in known.d.iter().zip(&exact.d).zip(f).zip(self.focks(&exact.jk)) {
+            for (((d, d0), f), f0) in known.d.iter().zip(&exact.d).zip(f).zip(self.without_functional(&exact.jk)) {
                 two += 0.5 * (dot(&(d - d0), &(&f0 - h)) - dot(d0, &(f - &f0)));
             }
         }
-        Energy { one, two }
+        Energy { one, two, xc: xc.map_or(0.0, |xc| xc.energy) }
+    }
+
+    /// How much the energy changes by a change `change` of the densities, from `from` to `to` with their Fock matrices.
+    ///
+    /// All of it but the functional is quadratic in the density, so its change is exactly ½ Σ_c tr[(F_c + F'_c) δD_c],
+    /// where the difference of two total energies has lost its digits near convergence. For the functional that is only
+    /// the first two orders in δD: it gets the difference of its energies, but where what the difference tells beyond
+    /// that is less than its own rounding.
+    pub fn change(&self, change: &[Mat<f64>], from: (&Known, &[Mat<f64>]), to: (&Known, &[Mat<f64>])) -> f64 {
+        let mean = |a: &[Mat<f64>], b: &[Mat<f64>]| 0.5 * super::orbitals::dot(change, &axpy(a, 1.0, b));
+        let all = mean(from.1, to.1);
+        let (Some(a), Some(b)) = (&from.0.xc, &to.0.xc) else {
+            assert!(self.around.xc.is_none(), "a functional and its energy go together");
+            return all;
+        };
+        let more = b.energy - a.energy - mean(&a.potentials, &b.potentials);
+        if more.abs() > ROUNDING * a.energy.abs().max(b.energy.abs()) { all + more } else { all }
     }
 
     /// All that does not depend on the electrons.
@@ -173,14 +270,16 @@ impl<'a> Determinant<'a> {
     pub fn of_solvent(&self, known: &Known) -> Energy {
         let sum = |m: &Mat<f64>| known.d.iter().map(|d| dot(d, m)).sum::<f64>();
         match (self.around.field, &known.jk.solvent) {
-            (Some(_), Some(j)) => Energy { one: sum(&(self.around.h.as_ref() - self.around.gas)), two: 0.5 * sum(j) },
-            _ => Energy { one: 0.0, two: 0.0 },
+            (Some(_), Some(j)) => {
+                Energy { one: sum(&(self.around.h.as_ref() - self.around.gas)), two: 0.5 * sum(j), xc: 0.0 }
+            }
+            _ => Energy { one: 0.0, two: 0.0, xc: 0.0 },
         }
     }
 
     pub fn total(&self, known: &Known, f: &[Mat<f64>]) -> f64 {
         let e = self.energy(known, f);
-        e.one + e.two + self.constant()
+        e.one + e.two + self.constant() + e.xc
     }
 
     /// The orbitals `cs` rotated by exp(κ − κᵀ), and the change of the densities. With

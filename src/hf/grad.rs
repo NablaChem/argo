@@ -186,7 +186,7 @@ impl Edge for HessExact {
         let threshold = DERIV_SCREEN * ctx.accuracy().integral_threshold();
         let t = std::time::Instant::now();
         let (d, w) = densities(&r.mo_coeff, &r.mo_energy, r.nocc);
-        let o = Orbitals::of(r);
+        let o = Orbitals::of(r)?;
         let solvent = hess_solvent::at_fixed_density(&o, &d);
         let mut hess = one_electron_hessian(mol, basis, &d, &w);
         let (s1, h1) = one_deriv::first(mol, basis);
@@ -202,7 +202,7 @@ impl Edge for HessExact {
         let ints = mo_ints::exact(basis, &r.mo_coeff, r.nocc);
         ctx.progress(&format!("  MO integrals {:.2} s", t.elapsed().as_secs_f64()));
         let t = std::time::Instant::now();
-        let mut matrices = response::matrices_from_ints(&ints, &r.mo_energy, r.nocc);
+        let mut matrices = response::matrices_from_ints(&ints, &r.mo_energy, r.nocc, o.exchange());
         drop(ints);
         hess_solvent::add_to_matrices(&o, &mut matrices);
         let moments = dipole_derivs::occupied(mol, basis, &o);
@@ -366,7 +366,7 @@ impl Edge for HessDf {
         let (c, nocc) = (&r.mo_coeff, r.nocc);
         let t = std::time::Instant::now();
         let (d, w) = densities(c, &r.mo_energy, nocc);
-        let o = Orbitals::of(r);
+        let o = Orbitals::of(r)?;
         let solvent = hess_solvent::at_fixed_density(&o, &d);
         let mut hess = one_electron_hessian(mol, basis, &d, &w);
         let (s1, h1) = one_deriv::first(mol, basis);
@@ -388,7 +388,7 @@ impl Edge for HessDf {
         let (nmo, nvir, naux) = (f.nmo, f.nmo - nocc, aux.nbf);
         let bpo = faer::MatRef::from_column_major_slice(&f.bpo, naux, nmo * nocc);
         let bvv = faer::MatRef::from_column_major_slice(&f.bvv, naux, nvir * nvir);
-        let mut matrices = response::matrices_fitted(bpo, bvv, &r.mo_energy, nocc);
+        let mut matrices = response::matrices_fitted(bpo, bvv, &r.mo_energy, nocc, o.exchange());
         drop(f);
         hess_solvent::add_to_matrices(&o, &mut matrices);
         let moments = dipole_derivs::occupied(mol, basis, &o);

@@ -66,7 +66,7 @@ impl Edge for Hyperpolarizability {
         let [mol, basis, Value::Scf(r), Value::FieldResponse(response)] = inputs else { unreachable!() };
         used(&[Paper::KarnaDupuis1991]);
         let moments = moments::dipole(basis.basis(), charge_centre(mol.molecule()));
-        let beta = crate::hf::field::hyperpolarizability(r, &moments, response);
+        let beta = crate::hf::field::hyperpolarizability(r, &moments, response)?;
         Ok(Value::Property(Property::Hyperpolarizability(beta), response.model))
     }
 }

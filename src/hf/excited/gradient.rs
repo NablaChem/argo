@@ -223,6 +223,7 @@ impl Edge for RelaxedEdge {
         else {
             unreachable!()
         };
+        r.without_functional()?;
         let start = std::time::Instant::now();
         let (mol, basis) = (mol.molecule(), basis.basis());
         if r.solvent.is_some() && found.speed != Speed::Static {
@@ -402,6 +403,7 @@ impl Edge for StateGradient {
 
     fn run(&self, inputs: &[&Value], ctx: &mut RunCtx) -> Result<Value, String> {
         let [mol, basis, Value::Scf(r), Value::RelaxedState(state), ..] = inputs else { unreachable!() };
+        r.without_functional()?;
         let (mol, basis, natm) = (mol.molecule(), basis.basis(), mol.molecule().natm());
         let threshold = ctx.accuracy().integral_threshold();
         let relaxed = &state.relaxed;

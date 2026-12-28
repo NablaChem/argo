@@ -393,6 +393,7 @@ impl Edge for Exact {
 
     fn run(&self, inputs: &[&Value], ctx: &mut RunCtx) -> Result<Value, String> {
         let [mol, basis, Value::Scf(r)] = inputs else { unreachable!() };
+        r.without_functional()?;
         let (mol, basis) = (mol.molecule(), basis.basis());
         let (origin, threshold) = (crate::prop::charge_centre(mol), SCREEN * ctx.accuracy().integral_threshold());
         Ok(Value::MagneticField(Box::new(exactly((mol, basis, r), origin, threshold))))
@@ -488,6 +489,7 @@ impl Edge for FittedField {
 
     fn run(&self, inputs: &[&Value], ctx: &mut RunCtx) -> Result<Value, String> {
         let [mol, basis, aux, Value::Scf(r)] = inputs else { unreachable!() };
+        r.without_functional()?;
         let (mol, basis) = (mol.molecule(), basis.basis());
         used(&[Paper::Weigend2002]);
         let origin = crate::prop::charge_centre(mol);
@@ -613,6 +615,7 @@ impl Edge for GridField {
 
     fn run(&self, inputs: &[&Value], ctx: &mut RunCtx) -> Result<Value, String> {
         let [mol, basis, Value::Scf(r), Value::Eri(Eri::DfGrid(t))] = inputs else { unreachable!() };
+        r.without_functional()?;
         let (mol, basis) = (mol.molecule(), basis.basis());
         let origin = crate::prop::charge_centre(mol);
         let overlaps = Overlaps::new(basis, origin, r);

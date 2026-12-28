@@ -322,7 +322,8 @@ unzip -p water.npz events.jsonl | jq .message
 | `properties.energy.value` | hartree | total energy |
 | `properties.energy.unit` |  | unit of the numbers here |
 | `properties.energy.one_electron` | hartree | kinetic energy and attraction to the nuclei |
-| `properties.energy.two_electron` | hartree | Coulomb and exchange energy |
+| `properties.energy.two_electron` | hartree | Coulomb and exact exchange energy |
+| `properties.energy.exchange_correlation` | hartree | energy of the functional, without exact exchange |
 | `properties.energy.nuclear_repulsion` | hartree | repulsion of the nuclei |
 | `properties.energy.solvent_electrostatic` | hartree | of the polarized solvent with nuclei and electrons, what its polarization costs included; in a solvent |
 | `properties.energy.solvent_cds` | hartree | of the cavity, dispersion and changes of the solvent's structure; in a solvent. All these parts add up to the value |

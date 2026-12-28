@@ -245,7 +245,7 @@ impl Edge for HessExactCphf {
         let threshold = ctx.accuracy().integral_threshold();
         let screen = super::grad::DERIV_SCREEN * threshold;
         let t = std::time::Instant::now();
-        let o = Orbitals::of(r);
+        let o = Orbitals::of(r)?;
         let (d, w, spins) = super::grad::all_densities(r);
         let spins = spins.as_ref().map(|[a, b]| [a, b]);
         let solvent = hess_solvent::at_fixed_density(&o, &d);
@@ -285,10 +285,12 @@ impl Edge for HessExactCphf {
             let ds: Vec<Vec<Option<Mat<f64>>>> = us.iter().map(|u| o.densities(u)).collect();
             let refs: Vec<&Mat<f64>> = ds.iter().flatten().flatten().collect();
             let mut jk = jk_direct_many(eri, &refs, threshold).into_iter();
-            let mut next = |d: &Option<Mat<f64>>| d.as_ref().map(|_| jk.next().expect("one J/K per density"));
+            let mut next = |d: &Option<Mat<f64>>| {
+                d.as_ref().map(|_| jk.next().expect("one J/K per density")).map(|(j, k)| (j, Some(k)))
+            };
             let mut v: Vec<_> = ds.iter().map(|d| o.response(d.iter().map(&mut next).collect())).collect();
             drop(ds);
-            o.add_solvent_response(us, &mut v);
+            o.add_response(us, &mut v);
             Ok(v)
         };
         let moments = dipole_derivs::occupied(mol, basis, &o);
@@ -559,7 +561,7 @@ impl Edge for HessDfCphf {
         let threshold = ctx.accuracy().integral_threshold();
         let screen = super::grad::DERIV_SCREEN * threshold;
         let t0 = std::time::Instant::now();
-        let o = Orbitals::of(r);
+        let o = Orbitals::of(r)?;
         let (d, w, _) = super::grad::all_densities(r);
         let solvent = hess_solvent::at_fixed_density(&o, &d);
         let (mut hess, s1, mut f1) = one_electron(mol, basis, &o, &d, &w);
@@ -639,8 +641,8 @@ impl Edge for HessDfCphf {
         let t0 = std::time::Instant::now();
         let batch = (l.densities / cs.len()).max(1);
         let vresp = |us: &[Vec<Mat<f64>>], _| {
-            let mut v = super::jk_df::response_df(t, &cs, None, us, false)?;
-            o.add_solvent_response(us, &mut v);
+            let mut v = super::jk_df::response_df(t, &cs, None, us, o.exchange(), false)?;
+            o.add_response(us, &mut v);
             Ok(v)
         };
         let moments = dipole_derivs::occupied(mol, basis, &o);

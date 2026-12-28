@@ -20,7 +20,7 @@
 //! - `hf.resp.field.direct`: from one pass over the exact integrals for all densities;
 //! - `hf.resp.field.df`: from one pass over kept fitted integrals for all orbitals.
 //!
-//! In a solvent J has the part of the solvent on every route and to every order (`Orbitals::add_solvent`): a uniform field
+//! In a solvent J has the part of the solvent on every route and to every order (`Orbitals::add_around`): a uniform field
 //! acts on the molecule, and the solvent follows its density at the static dielectric constant. It feels the field
 //! only through the molecule, and how a cavity changes a field from outside is not counted.
 
@@ -109,7 +109,7 @@ fn respond(
     let Shape::FieldResponse { extent, .. } = *ctx.shape() else { unreachable!() };
     let wanted = extent >= FieldExtent::Potentials;
     let start = std::time::Instant::now();
-    let o = Orbitals::of(r);
+    let o = Orbitals::of(r)?;
     let moments = dipole_derivs::occupied(mol.molecule(), basis.basis(), &o);
     let nothing: Vec<Mat<f64>> = o.sets.iter().map(|c| Mat::zeros(c.ncols(), c.ncols())).collect();
     let s1 = vec![nothing; 3];
@@ -419,7 +419,7 @@ impl Edge for FieldJk {
         let mut jk = |ctx: &mut RunCtx, d: &Mat<f64>| match ctx
             .run_sub(Kind::Jk, &[(Kind::Eri, eri), (Kind::Density, &Value::Mat(d.clone()))])?
         {
-            Value::Jk { j, k } => Ok((j, k)),
+            Value::Jk { j, k } => Ok((j, Some(k))),
             _ => unreachable!(),
         };
         let approximate = matches!(eri, Value::Eri(Eri::DfGrid(_)));
@@ -498,12 +498,15 @@ impl Edge for FieldDirect {
                 }
             };
             // (First, so that what it takes is gone when J and K are there.)
-            let solvent = o.solvent_of(ds.iter().map(|d| d.iter().flatten().cloned().collect()));
+            let around = o.around_of(ds.iter().cloned());
             let refs: Vec<&Mat<f64>> = ds.iter().flatten().flatten().collect();
             let mut jk = jk_direct::jk_direct_many(eri, &refs, threshold).into_iter();
-            let mut next = |d: &Option<Mat<f64>>| d.as_ref().map(|_| jk.next().expect("one J/K per density"));
+            let mut next = |d: &Option<Mat<f64>>| {
+                let whole = |(j, k)| (j, Some(k));
+                d.as_ref().map(|_| whole(jk.next().expect("one J/K per density")))
+            };
             let mut all: Vec<_> = ds.iter().map(|d| o.potentials(d.iter().map(&mut next).collect())).collect();
-            Orbitals::add_solvent(&mut all, solvent);
+            Orbitals::add_around(&mut all, around);
             Ok(Made::Potentials(all))
         })
     }
@@ -603,12 +606,12 @@ impl Edge for FieldDf {
         } else {
             None
         };
-        let mut jk = |_: &mut RunCtx, d: &Mat<f64>| jk_df::jk_df(t, d, false);
+        let mut jk = |_: &mut RunCtx, d: &Mat<f64>| jk_df::jk_df(t, d, false).map(|(j, k)| (j, Some(k)));
         let ints = Integrals::FittedDirect;
         respond(ctx, r, basis, mol, false, |ctx, o, of| match of {
             Of::Response(us, Quality::Iteration) => {
-                let mut v = jk_df::response_df(t, &cs, blocks.as_deref(), us, false)?;
-                o.add_solvent_columns(&mut v, o.solvent(us));
+                let mut v = jk_df::response_df(t, &cs, blocks.as_deref(), us, o.exchange(), false)?;
+                o.add_response(us, &mut v);
                 Ok(Made::Columns(v))
             }
             Of::Response(us, Quality::Full) => {
@@ -628,8 +631,17 @@ impl Edge for FieldDf {
 ///   w Σ_c tr(F_c [K,[K,[K,n]]]/6 + (r + v_c[K]) [K,[K,n]]/2),
 ///
 /// and tr(F [K, Q]) = tr([F, K] Q).
-pub fn hyperpolarizability(r: &ScfResult, moments: &[Mat<f64>; 3], response: &FieldResponse) -> [[[f64; 3]; 3]; 3] {
-    let o = Orbitals::of(r);
+///
+/// With a functional K also changes its potentials in second order, which takes its third derivatives: an error.
+pub fn hyperpolarizability(
+    r: &ScfResult,
+    moments: &[Mat<f64>; 3],
+    response: &FieldResponse,
+) -> Result<[[[f64; 3]; 3]; 3], String> {
+    if r.xc.is_some() {
+        return Err("the hyperpolarizability needs third derivatives of functionals, which argo does not have".into());
+    }
+    let o = Orbitals::of(r)?;
     let potentials = response.potentials.as_ref().expect("a response with potentials");
     let mut e = [[[0.0; 3]; 3]; 3];
     for (c, &(coefficients, n)) in o.channels().iter().enumerate() {
@@ -657,5 +669,5 @@ pub fn hyperpolarizability(r: &ScfResult, moments: &[Mat<f64>; 3], response: &Fi
             }
         }
     }
-    e
+    Ok(e)
 }

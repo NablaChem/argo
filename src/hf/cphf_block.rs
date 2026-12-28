@@ -302,7 +302,7 @@ mod tests {
     fn noise_in_the_response_does_not_make_the_residual_grow() {
         let request = crate::input::request_of("hf/6-31g", "0 1", WATER);
         let (r, _) = Route::at(Accuracy::Spectroscopic).scf(&request);
-        let o = Orbitals::of(&r);
+        let o = Orbitals::of(&r).unwrap();
         let (nmo, no) = (r.mo_coeff.ncols(), r.nocc);
         let wave = |x: usize| Mat::from_fn(nmo, no, |p, q| 0.1 * ((3 * p + 7 * q + x * (p + 1)) as f64).sin());
         let f1: Vec<Vec<Mat<f64>>> = (0..9).map(|x| vec![wave(x)]).collect();

@@ -73,6 +73,8 @@ mod diis;
 mod dipole_derivs;
 pub mod excited;
 pub(crate) mod field;
+#[cfg(test)]
+mod functional_tests;
 mod grad;
 mod guess_core;
 mod guess_sad;
@@ -135,8 +137,10 @@ pub use restart::{Guess, Restart};
 pub(crate) use routes::Route;
 
 use crate::input::Reference;
+use crate::ks::{InFunctional, KohnSham};
 use crate::planner::{Edge, Eri, Estimate, Kept, Kind, Model, PlanCtx, RunCtx, Shape, Value};
 use crate::solvent::field::{FieldShape, ReactionField};
+use crate::xc::Functional;
 
 /// Every edge that can take part in Hartree-Fock. The planner decides which are used.
 pub fn edges() -> Vec<Box<dyn Edge>> {
@@ -221,22 +225,42 @@ pub(crate) fn sad_density(mol: &crate::input::Molecule, basis: &crate::integrals
 /// SCF iterations from the density of solutions at nearby geometries (see `restart.rs`).
 pub const RESTARTED_ITERATIONS: usize = 10;
 
-/// The reaction field among the inputs of an edge, which is the last of them in a solvent, and the others.
-pub(crate) fn split_field<'a, 'b>(inputs: &'a [&'b Shape]) -> (&'a [&'b Shape], Option<&'b FieldShape>) {
-    match inputs.split_last() {
-        Some((Shape::ReactionField(f), others)) => (others, Some(f)),
-        _ => (inputs, None),
+/// The inputs of an edge, and what is around the molecule among them: the reaction field and the functional, which are
+/// the last ones, in any order, where there are any.
+pub(crate) type SplitInputs<'a, 'b, T, F> = (&'a [&'b T], Option<&'b F>, Option<&'static Functional>);
+
+pub(crate) fn split_field<'a, 'b>(mut inputs: &'a [&'b Shape]) -> SplitInputs<'a, 'b, Shape, FieldShape> {
+    let (mut field, mut functional) = (None, None);
+    while let Some((last, others)) = inputs.split_last() {
+        match last {
+            Shape::ReactionField(f) => field = Some(f),
+            Shape::Functional(f) => functional = Some(*f),
+            _ => break,
+        }
+        inputs = others;
     }
+    (inputs, field, functional)
 }
 
 /// [`split_field`] of the values.
 pub(crate) fn split_reaction<'a, 'b>(
-    inputs: &'a [&'b Value],
-) -> (&'a [&'b Value], Option<&'b std::sync::Arc<ReactionField>>) {
-    match inputs.split_last() {
-        Some((Value::ReactionField(f), others)) => (others, Some(f)),
-        _ => (inputs, None),
+    mut inputs: &'a [&'b Value],
+) -> SplitInputs<'a, 'b, Value, std::sync::Arc<ReactionField>> {
+    let (mut field, mut functional) = (None, None);
+    while let Some((last, others)) = inputs.split_last() {
+        match last {
+            Value::ReactionField(f) => field = Some(f),
+            Value::Functional(f) => functional = Some(*f),
+            _ => break,
+        }
+        inputs = others;
     }
+    (inputs, field, functional)
+}
+
+/// What makes the functional `f` of a plan at run time: an error of the caller if there is none for it.
+fn same_functional(f: Option<&'static Functional>, xc: Option<&KohnSham>) {
+    assert_eq!(f, xc.map(|xc| xc.field.functional()), "the functional of the plan");
 }
 
 /// The solvent of an SCF solution.
@@ -252,12 +276,14 @@ pub struct InSolvent {
 /// Converged SCF solution.
 #[derive(Clone, Debug)]
 pub struct ScfResult {
-    /// The sum of the next three, and of the solvent's parts.
+    /// The sum of the next three, and of the parts of solvent and functional.
     pub energy: f64,
     pub e_one: f64,
     pub e_two: f64,
     pub enuc: f64,
     pub solvent: Option<InSolvent>,
+    /// With a functional only.
+    pub xc: Option<InFunctional>,
     /// Orbital energies (ascending) and orbitals (columns): of the α electrons for UHF; for ROHF
     /// the eigenvalues of Roothaan's effective Fock matrix (see `reference.rs`).
     pub mo_energy: Vec<f64>,
@@ -295,6 +321,14 @@ impl ScfResult {
             (Reference::Restricted, _) => vec![alpha],
             (_, Some((_, c))) => vec![alpha, (c, self.nbeta)],
             (_, None) => vec![alpha, (&self.mo_coeff, self.nbeta)],
+        }
+    }
+
+    /// For what is written for Hartree-Fock alone: an error for the solution of a functional.
+    pub(crate) fn without_functional(&self) -> Result<(), String> {
+        match self.model.functional {
+            None => Ok(()),
+            Some(f) => Err(format!("planner bug: an algorithm for Hartree-Fock alone, not for {f}")),
         }
     }
 
@@ -357,6 +391,7 @@ impl ScfResult {
                 .around
                 .field
                 .map(|f| InSolvent { electrostatic: f.nuclear_energy + solvent.one + solvent.two, field: f.clone() }),
+            xc: det.around.xc.map(|xc| InFunctional { energy: all.xc, field: xc.field.clone() }),
             mo_energy,
             mo_coeff,
             beta: solved.next(),
@@ -370,7 +405,7 @@ impl ScfResult {
             s2,
             soft: false,
             commutator: 0.0,
-            model: Model::HF_EXACT,
+            model: Model { functional: det.around.functional(), repulsion: crate::planner::Repulsion::Exact },
         }
     }
 }
@@ -435,9 +470,20 @@ impl Edge for Scf {
         self.variants(inputs, ctx).into_iter().next()
     }
 
-    /// With kept fitted integrals: what is kept for the stability analysis.
     fn variants(&self, inputs: &[&Shape], ctx: &mut PlanCtx) -> Vec<(Estimate, Shape)> {
-        let (inputs, field) = split_field(inputs);
+        Scf::variants_of(inputs, ctx)
+    }
+
+    fn run(&self, inputs: &[&Value], ctx: &mut RunCtx) -> Result<Value, String> {
+        Scf::run_with(inputs, ctx, None)
+    }
+}
+
+impl Scf {
+    /// The SCF with and without a functional among the inputs, whose own work and memory are not in the estimate. With
+    /// kept fitted integrals: what is kept for the stability analysis.
+    pub(crate) fn variants_of(inputs: &[&Shape], ctx: &mut PlanCtx) -> Vec<(Estimate, Shape)> {
+        let (inputs, field, functional) = split_field(inputs);
         let [
             Shape::Molecule { reference, natm, .. },
             _,
@@ -481,7 +527,7 @@ impl Edge for Scf {
         let dense = |c: usize| scf_iterations as f64 * dense_time(*nbf, c) + solvent(c);
         let (cores, _) = crate::par::best_cores(ctx.cores(), |c| dense(c) + likely * ways(c)[0].1);
         ctx.use_cores(cores);
-        let model = Model { functional: None, repulsion: eri.layout.repulsion() };
+        let model = Model { functional, repulsion: eri.layout.repulsion() };
         let variant = |(kept, time, bytes): (Kept, f64, u64)| {
             let own = Estimate {
                 disk_bytes: 0,
@@ -498,8 +544,10 @@ impl Edge for Scf {
         ways(cores).into_iter().map(variant).collect()
     }
 
-    fn run(&self, inputs: &[&Value], ctx: &mut RunCtx) -> Result<Value, String> {
-        let (inputs, field) = split_reaction(inputs);
+    /// The SCF, with the functional `xc` if there is one among the inputs.
+    pub(crate) fn run_with(inputs: &[&Value], ctx: &mut RunCtx, xc: Option<KohnSham>) -> Result<Value, String> {
+        let (inputs, field, functional) = split_reaction(inputs);
+        same_functional(functional, xc.as_ref());
         let [mol, s, h, eri, x, d0] = inputs else { unreachable!() };
         let x = x.mat();
         if x.ncols() < x.nrows() {
@@ -522,16 +570,17 @@ impl Edge for Scf {
             _ => second_order::Integrals::Exact,
         };
         let conv = ctx.scf_gradient();
+        let around = Surroundings::new(h.mat(), field, xc);
+        let exchange = around.exchange() != 0.0;
         let jk = |ctx: &mut RunCtx, dv: &Mat<f64>| match ctx
             .run_sub(Kind::Jk, &[(Kind::Eri, eri), (Kind::Density, &Value::Mat(dv.clone()))])?
         {
-            Value::Jk { j, k } => Ok((j, k)),
+            Value::Jk { j, k } => Ok((j, exchange.then_some(k))),
             _ => unreachable!(),
         };
         let mol = mol.molecule();
         let first = scf::First::of(d0);
-        let analysis = first.analysis(None);
-        let around = Surroundings::new(h.mat(), field);
+        let analysis = first.analysis(around.functional());
         let mut r = scf::iterate(ctx, mol, s.mat(), &around, x, &first, conv, ints, analysis, jk)?;
         let Shape::Eri(shape) = eri.shape() else { unreachable!() };
         r.model.repulsion = shape.layout.repulsion();

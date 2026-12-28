@@ -441,29 +441,29 @@ fn fitted_responses_from_kept_blocks_equal_those_made_in_the_pass() {
     for channels in [2, 1] {
         let cs = &cs[..channels];
         let us: Vec<_> = us.iter().map(|u| u[..channels].to_vec()).collect();
-        let reference = response_df(&whole, cs, None, &us, false).unwrap();
+        let reference = response_df(&whole, cs, None, &us, 1.0, false).unwrap();
         for (cores, share) in [(1, 1.0), (3, 1.0), (3, 0.5)] {
             let pool = rayon::ThreadPoolBuilder::new().num_threads(cores).build().unwrap();
             let kept = pool.install(|| {
                 let t = crate::integrals::eri_df::build(&basis, &aux, 1e-12, share, 4096).unwrap();
                 let blocks = occupied_blocks(&t, cs).unwrap();
-                response_df(&t, cs, Some(&blocks), &us, false).unwrap()
+                response_df(&t, cs, Some(&blocks), &us, 1.0, false).unwrap()
             });
             assert!(close(&kept, &reference, 1e-10), "{channels} channels, {cores} cores, share {share}");
         }
         // In single precision, to its rounding.
         let blocks = occupied_blocks(&whole, cs).unwrap();
         for blocks in [None, Some(&blocks[..])] {
-            let single = response_df(&whole, cs, blocks, &us, true).unwrap();
+            let single = response_df(&whole, cs, blocks, &us, 1.0, true).unwrap();
             assert!(close(&single, &reference, 1e-5), "{channels} channels, single precision");
         }
         // From the integrals in the orbitals' basis, for U on the empty rows only (rotations of one
         // channel per set), on the empty rows (the others are not made), also on several cores.
         let us = empty_rows(&us);
-        let reference = empty_rows(&response_df(&whole, cs, None, &us, false).unwrap());
+        let reference = empty_rows(&response_df(&whole, cs, None, &us, 1.0, false).unwrap());
         for cores in [1, 3] {
             let pool = rayon::ThreadPoolBuilder::new().num_threads(cores).build().unwrap();
-            let mo = pool.install(|| response_mo(&mo_tensor(&whole, cs).unwrap(), &us));
+            let mo = pool.install(|| response_mo(&mo_tensor(&whole, cs).unwrap(), &us, 1.0));
             assert!(close(&empty_rows(&mo), &reference, 1e-5), "{channels} channels, {cores} cores: orbitals' basis");
         }
     }

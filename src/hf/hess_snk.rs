@@ -255,7 +255,7 @@ impl Edge for HessSnk {
             l.atoms = atoms;
             l.coordinates = 2 * atoms;
         }
-        let o = Orbitals::of(r);
+        let o = Orbitals::of(r)?;
         let cs = o.channels();
         let par = faer::get_global_parallelism();
         let start = std::time::Instant::now();
@@ -340,7 +340,7 @@ impl Edge for HessSnk {
                 let ks = columns(&t.k, grid, &co, &xs, threshold);
                 out.iter_mut().zip(ks).for_each(|(out, k)| out[ic] -= c.transpose() * k);
             }
-            o.add_solvent_response(us, &mut out);
+            o.add_response(us, &mut out);
             Ok(out)
         };
         // The molecule moved as a whole responds to nothing: the last atom's response is minus the others'.
@@ -361,7 +361,7 @@ impl Edge for HessSnk {
                 let co = c.subcols(0, no).to_owned();
                 out -= snk_points::exchange_forms(&t.k, last, &co, &xs, threshold) * Scale(o.weight);
             }
-            if let Some(more) = o.solvent_forms(us) {
+            if let Some(more) = o.forms_around(us) {
                 out += more;
             }
             Ok(out)

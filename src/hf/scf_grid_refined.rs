@@ -30,7 +30,7 @@ use std::sync::Arc;
 
 use faer::{Mat, Scale};
 
-use super::determinant::{Determinant, Known, Surroundings};
+use super::determinant::{Determinant, Jk, Known, Surroundings};
 use super::linalg::max_abs;
 use super::orbitals::weight;
 use super::reference::Occupation;
@@ -40,6 +40,7 @@ use super::{ScfResult, jk_snk, scf, scf_df_refined, second_order};
 use crate::input::Reference;
 use crate::integrals::coulomb::Coulomb;
 use crate::integrals::eri_grid::{self, ExchangeGrid};
+use crate::ks::KohnSham;
 use crate::planner::{Accuracy, Edge, Estimate, Kept, Kind, PlanCtx, RunCtx, Shape, Value};
 
 /// The grids used, whatever the accuracy: they only see changes of the density.
@@ -90,9 +91,9 @@ const CONV_DRAFT: f64 = 1e-5;
 const MAX_REFINEMENTS: usize = 6;
 
 /// J and K from the planned four-index builds.
-pub(super) fn four_index(ctx: &mut RunCtx, eri: &Value, d: Mat<f64>) -> Result<(Mat<f64>, Mat<f64>), String> {
+pub(super) fn four_index(ctx: &mut RunCtx, eri: &Value, d: Mat<f64>) -> Result<Jk, String> {
     match ctx.run_sub(Kind::Jk, &[(Kind::Eri, eri), (Kind::Density, &Value::Mat(d))])? {
-        Value::Jk { j, k } => Ok((j, k)),
+        Value::Jk { j, k } => Ok((j, Some(k))),
         _ => unreachable!(),
     }
 }
@@ -103,10 +104,10 @@ pub(super) fn four_index(ctx: &mut RunCtx, eri: &Value, d: Mat<f64>) -> Result<(
 const CORRECTION_SCREEN: f64 = 1e-8;
 
 /// Exact J and K on the fine grid for a small change of the density.
-pub(super) fn correction(ctx: &RunCtx, t: &CoulombGrid, change: &Mat<f64>) -> (Mat<f64>, Mat<f64>) {
+pub(super) fn correction(ctx: &RunCtx, t: &CoulombGrid, change: &Mat<f64>) -> Jk {
     let threshold = (CORRECTION_SCREEN * max_abs(change)).max(1e-14);
     let j = t.j.build(change, ctx.accuracy().integral_threshold());
-    (j, jk_snk::exchange(&t.k, t.k.grid(false), change, threshold))
+    (j, Some(jk_snk::exchange(&t.k, t.k.grid(false), change, threshold)))
 }
 
 /// Exact J without four-index integrals, K on grids.
@@ -220,11 +221,18 @@ impl Edge for DfGridRefined {
     }
 
     fn run(&self, inputs: &[&Value], ctx: &mut RunCtx) -> Result<Value, String> {
+        DfGridRefined::run_with(inputs, ctx, None)
+    }
+}
+
+impl DfGridRefined {
+    /// The SCF, with the functional `xc` if there is one among the inputs.
+    pub(super) fn run_with(inputs: &[&Value], ctx: &mut RunCtx, xc: Option<KohnSham>) -> Result<Value, String> {
         // A grid that does not fit the basis set leaves all builds to the four-index integrals.
         let t = grids(inputs[0].molecule(), inputs[1].basis())
             .map_err(|e| ctx.warn(&format!("no corrections on grids: {e}")))
             .ok();
-        scf_df_refined::refine(inputs, ctx, t.as_ref())
+        scf_df_refined::refine(inputs, ctx, t.as_ref(), xc)
     }
 }
 
@@ -268,7 +276,7 @@ impl Edge for GridRefined {
     }
 
     fn estimate(&self, inputs: &[&Shape], ctx: &mut PlanCtx) -> Option<(Estimate, Shape)> {
-        let (inputs, field) = super::split_field(inputs);
+        let (inputs, field, functional) = super::split_field(inputs);
         let [
             Shape::Molecule { reference, natm, .. },
             _,
@@ -282,7 +290,7 @@ impl Edge for GridRefined {
             return None;
         };
         let Shape::Density { nocc, scf_iterations, .. } = **density else { return None };
-        let model = crate::planner::Model::HF_EXACT;
+        let model = crate::planner::Model { functional, repulsion: crate::planner::Repulsion::Exact };
         if eri.layout.repulsion() != model.repulsion {
             return None;
         }
@@ -323,9 +331,17 @@ impl Edge for GridRefined {
     }
 
     fn run(&self, inputs: &[&Value], ctx: &mut RunCtx) -> Result<Value, String> {
-        let (inputs, field) = super::split_reaction(inputs);
+        GridRefined::run_with(inputs, ctx, None)
+    }
+}
+
+impl GridRefined {
+    /// The SCF, with the functional `xc` if there is one among the inputs.
+    pub(super) fn run_with(inputs: &[&Value], ctx: &mut RunCtx, xc: Option<KohnSham>) -> Result<Value, String> {
+        let (inputs, field, functional) = super::split_reaction(inputs);
+        super::same_functional(functional, xc.as_ref());
         let [mol, basis, s, h, eri, x, d0] = inputs else { unreachable!() };
-        let around = Surroundings::new(h.mat(), field);
+        let around = Surroundings::new(h.mat(), field, xc);
         let given = Given { mol: mol.molecule(), s: s.mat(), around: &around, x: x.mat(), first: scf::First::of(d0) };
         let r = on_grids(&given, basis.basis(), eri, ctx).or_else(|e| {
             // The grid does not fit the basis set, or its noise keeps a flat minimum from converging
@@ -333,7 +349,7 @@ impl Edge for GridRefined {
             ctx.set_tolerance(0.0);
             ctx.warn(&format!("all builds from four-index integrals: {e}"));
             let conv = ctx.scf_gradient();
-            let analysis = given.first.analysis(None);
+            let analysis = given.first.analysis(given.around.functional());
             given.iterate(ctx, conv, Integrals::Exact, analysis, |ctx, d| four_index(ctx, eri, d.clone()))
         })?;
         Ok(Value::Scf(Box::new(r)))
@@ -356,7 +372,7 @@ impl Given<'_> {
         conv: f64,
         ints: Integrals,
         analysis: Analysis,
-        jk: impl FnMut(&mut RunCtx, &Mat<f64>) -> Result<(Mat<f64>, Mat<f64>), String>,
+        jk: impl FnMut(&mut RunCtx, &Mat<f64>) -> Result<Jk, String>,
     ) -> Result<ScfResult, String> {
         scf::iterate(ctx, self.mol, self.s, self.around, self.x, &self.first, conv, ints, analysis, jk)
     }
@@ -375,7 +391,7 @@ fn on_grids(
     let solve = |ctx: &mut RunCtx, conv: f64, ints: Integrals, analysis: Analysis| {
         given.iterate(ctx, conv, ints, analysis, |ctx, d| {
             let j = t.j.build(d, ctx.accuracy().integral_threshold());
-            Ok((j, jk_snk::build(&t.k, d, ctx, jk_snk::threshold(GRID))))
+            Ok((j, Some(jk_snk::build(&t.k, d, ctx, jk_snk::threshold(GRID)))))
         })
     };
     ctx.progress("  draft on grids");
@@ -388,7 +404,7 @@ fn on_grids(
         let d = r.densities();
         ctx.progress("  four-index build");
         let jk = det.build(&d, |d| four_index(ctx, eri, d.clone()))?;
-        let known = Arc::new(Known { d, jk, exact: None });
+        let known = Arc::new(Known { d, jk, xc: None, exact: None });
         let start = Start::Exact(&known);
         // The first refinement can go far, to another minimum. There the grid gives a zero mode a slope
         // above `conv` (1e-7 for stretched N₂, ROHF), and second-order steps would follow it without
@@ -396,7 +412,7 @@ fn on_grids(
         let whole = if refinement == 0 { rough } else { conv };
         let ints = Integrals::Seminumerical { change: coarse_change(conv), fine: false, whole, start };
         let analysis = match refinement {
-            0 => given.first.analysis(None),
+            0 => given.first.analysis(given.around.functional()),
             _ if soft => Analysis::Soft(r.energy),
             _ => Analysis::Skip,
         };

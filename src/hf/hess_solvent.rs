@@ -1,7 +1,7 @@
 //! What a solvent adds to a Hessian, for every route: the second derivatives of its energy and the derivatives of its
 //! part of the Fock matrix at a fixed density (`solvent/hessian.rs`), which are ready before the route begins with its
 //! own, and its answer to the changes of the density in the coupled-perturbed equations. Solvers that iterate get it
-//! with every build ([`Orbitals::add_solvent_response`]). Those with a matrix over pairs of orbitals get
+//! with every build ([`Orbitals::add_response`]). Those with a matrix over pairs of orbitals get
 //! Xᵀ Q X, of the rank of the surface's points at most, with X the potentials of the pairs' products and Q what turns
 //! potentials into charges.
 
@@ -40,8 +40,9 @@ impl AtFixedDensity {
     }
 }
 
-/// Adds what the solvent makes of the response of closed shells to its matrices.
+/// Adds what solvent and functional make of the response of closed shells to its matrices.
 pub(super) fn add_to_matrices(o: &Orbitals, m: &mut ResponseMatrices) {
+    add_functional(o, m);
     let Some(field) = o.field() else { return };
     let (c, nocc) = o.channels()[0];
     // (Columns p·nocc + k.)
@@ -54,6 +55,30 @@ pub(super) fn add_to_matrices(o: &Orbitals, m: &mut ResponseMatrices) {
     matmul(m.a.as_mut(), Accum::Add, vo.transpose(), q.subcols(noo, nov), 4.0, par);
     matmul(m.aoo.as_mut(), Accum::Add, oo.transpose(), q.subcols(noo, nov), 4.0, par);
     matmul(m.boo.as_mut(), Accum::Add, x.transpose(), q.subcols(0, noo), -2.0, par);
+}
+
+/// The functional's part: the potentials of the density w (c_p c_jᵀ + c_j c_pᵀ) of every pair of an orbital p with an
+/// occupied one j, for all p of a j at a time.
+fn add_functional(o: &Orbitals, m: &mut ResponseMatrices) {
+    let (c, nocc) = o.channels()[0];
+    let nmo = c.ncols();
+    for j in 0..nocc {
+        let unit = |p: usize| vec![Mat::from_fn(nmo, nocc, |q, k| if (q, k) == (p, j) { 1.0 } else { 0.0 })];
+        let units: Vec<_> = (0..nmo).map(unit).collect();
+        for (p, v) in o.of_functional(&units).iter().enumerate() {
+            for k in 0..nocc {
+                for q in 0..nmo {
+                    let (row, x) = (q * nocc + k, v[0][(q, k)]);
+                    // (Occupied pairs answer to U_oo = −½ S^x.)
+                    match (q.checked_sub(nocc), p.checked_sub(nocc)) {
+                        (_, None) => m.boo[(row, p * nocc + j)] -= 0.5 * x,
+                        (Some(q), Some(p)) => m.a[(q * nocc + k, p * nocc + j)] += x,
+                        (None, Some(p)) => m.aoo[(row, p * nocc + j)] += x,
+                    }
+                }
+            }
+        }
+    }
 }
 
 /// What the points of a surface may be more than expected when the memory is planned.

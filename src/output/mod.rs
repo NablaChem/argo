@@ -61,7 +61,8 @@ pub const FIELDS: &[(&str, &str, &str)] = &[
     ("properties.energy.value", "hartree", "total energy"),
     ("properties.energy.unit", "", "unit of the numbers here"),
     ("properties.energy.one_electron", "hartree", "kinetic energy and attraction to the nuclei"),
-    ("properties.energy.two_electron", "hartree", "Coulomb and exchange energy"),
+    ("properties.energy.two_electron", "hartree", "Coulomb and exact exchange energy"),
+    ("properties.energy.exchange_correlation", "hartree", "energy of the functional, without exact exchange"),
     ("properties.energy.nuclear_repulsion", "hartree", "repulsion of the nuclei"),
     (
         "properties.energy.solvent_electrostatic",
@@ -437,6 +438,9 @@ impl Report {
                     self.set("properties.energy.value", s.energy);
                     self.set("properties.energy.unit", "hartree");
                     self.set("properties.energy.one_electron", s.e_one);
+                    if let Some(xc) = &s.xc {
+                        self.set("properties.energy.exchange_correlation", xc.energy);
+                    }
                     self.set("properties.energy.two_electron", s.e_two);
                     self.set("properties.energy.nuclear_repulsion", s.enuc);
                     if let Some(solvent) = &s.solvent {
