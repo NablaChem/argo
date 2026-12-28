@@ -31,3 +31,25 @@ x86-64 and ARM, with plain loops for the rest. There is no parallel loop in here
 **To add a functional:** a line in `COMPONENTS` of the generator (or `MIXTURES`), its papers in `names.rs`, a line in
 `tests/xc/run_pyscf.py`; the tests loop over all there are. A density threshold other than 10⁻¹⁵ has to become an argument
 of the kernels first; the generator refuses it.
+
+## On a grid (`matrices.rs`, `plan.rs`)
+
+**Two ways to the density, one way on from there.** From density matrices (points × near functions²) or from occupied
+orbitals (points × near functions × occupied): which one is cheaper depends on the molecule and the basis set, so they
+are separate edges' work, and `Work` tells what each will take. What follows is shared: every functional, its potential
+as well as its kernel, ends in a field that acts on ρ and ∇ρ, and there is one routine for the matrix of a field. The
+response has the same two ways; that from orbitals gives only the columns of V an orbital response needs, and forms
+nothing that is quadratic in the near functions.
+
+**E and V leave out the same.** Functions below a cutoff on a batch are left out of the density and of V alike, so V
+stays the exact derivative of E, and the error of E is of second order in what is missing. The cutoffs of the accuracy
+levels were measured, not tuned: far below the error of the grid for every molecule tried.
+
+**Grids by measured errors** (`plan::spec`; the measurement is `xc_grids` in `matrices_tests.rs`). Near nuclei few
+directions are enough; between atoms they decide the error. Cells are sized by the atoms (`Grid::sized`), without which
+bonds of hydrogen to heavy atoms need several times the points.
+
+**E and the number of electrons do not depend on the cores to the last bit; V does to rounding**, as sums of matrices
+of several cores do everywhere in argo.
+
+**Kernels are evaluated once for many changes**, kept in memory or again in every pass, as the caller says.
