@@ -10,11 +10,14 @@ use super::integrals::{Costs, fitted};
 use super::xc::{OnGrid, evaluate, responses};
 use super::{KohnSham, XcFn};
 use crate::hf::determinant::{Jk, Jks, Known, Surroundings};
-use crate::hf::scf::{Analysis, First, iterate, matrices_bytes};
+use crate::hf::linalg::max_abs;
+use crate::hf::scf::{Analysis, First, commutator, iterate, matrices_bytes};
 use crate::hf::second_order::{self, Integrals, Sizes, soft_convergence};
 use crate::hf::{ScfResult, dense_time, solvent_time, split_field, split_reaction};
 use crate::input::{Molecule, Reference};
-use crate::planner::{Edge, Estimate, Kept, Kind, Model, PlanCtx, Repulsion, RunCtx, Shape, Value};
+use crate::planner::{
+    Accuracy, Edge, EriLayout, Estimate, Kept, Kind, Model, PlanCtx, Repulsion, RunCtx, Shape, Value,
+};
 use crate::solvent::field::{FieldShape, ReactionField};
 use crate::xc::Functional;
 use crate::xc::plan::Work;
@@ -110,9 +113,14 @@ pub struct DfRefined;
 
 /// The first solution, with fitted J alone, is converged to this commutator: it is off by the error of the fit anyway.
 const FIRST: f64 = 1e-5;
-/// Exact builds to expect, and iterations with fitted J after the first solution.
-const EXACT_BUILDS: usize = 3;
-const FURTHER: usize = 7;
+/// Exact builds to expect, and iterations with fitted J after the first solution. (Small molecules of `tests/ks`: 2 and
+/// 3 to 6; at spectroscopic accuracy 3 and 6 to 9.)
+fn expected_rounds(accuracy: Accuracy) -> [usize; 2] {
+    if accuracy == Accuracy::Spectroscopic { [3, 8] } else { [2, 4] }
+}
+
+/// The solution is accepted if the fit of the last change adds this share of the threshold to the commutator at most.
+const SHARE: f64 = 0.3;
 /// Exact builds at most.
 const ROUNDS: usize = 12;
 /// Share of the plan's memory for three-index integrals.
@@ -145,9 +153,10 @@ impl Edge for DfRefined {
         if p.eri.layout.repulsion() != Repulsion::Exact {
             return None;
         }
-        let iterations = p.iterations + FURTHER;
+        let [exact_builds, further] = expected_rounds(ctx.accuracy());
+        let iterations = p.iterations + further;
         let products = p.likely() * second_order::BUILDS as f64;
-        let j = p.coulomb(EXACT_BUILDS, ctx)?;
+        let j = p.coulomb(exact_builds, ctx)?;
         let xc = p.potentials(iterations, ctx)?;
         let fit = Costs::of(basis, aux, MEMORY_SHARE * ctx.memory_bytes() as f64)?;
         // Fitted J is built on this step's cores.
@@ -187,18 +196,23 @@ impl Edge for DfRefined {
         for round in 1..=ROUNDS {
             let d = r.densities();
             let total = d.iter().zip(&exact.d).fold(Mat::zeros(n, n), |sum, (d, d0)| sum + (d - d0));
+            let j = s.coulomb(ctx, &total)?;
+            if round > 1 {
+                // What the fit was off by for the change of the density, in the commutator.
+                let off = &j - coulomb::build(&t, &total);
+                let err = d.iter().map(|d| max_abs(&commutator(&off, d, s.s, s.x))).fold(0.0, f64::max);
+                ctx.progress(&format!("  exact J {round}: the fit of the change was off by {err:.1e}"));
+                if err < SHARE * conv {
+                    (r.soft, r.iterations) = (soft, iterations);
+                    return Ok(Value::Scf(Box::new(r)));
+                }
+            }
             let mut change = Known::nothing(n, d.len()).jk;
-            change.channels[0].0 = s.coulomb(ctx, &total)?;
+            change.channels[0].0 = j;
             exact.advance(d, Jks { solvent: s.solvent(&total), ..change }, None);
-            ctx.progress(&format!("  exact J {round}"));
             let known = Arc::new(exact);
             r = s.iterate(ctx, &first, conv, Integrals::Changes(&known), Analysis::Skip, approximate)?;
             iterations += r.iterations;
-            // The first iteration was with exact J alone.
-            if r.iterations == 1 {
-                (r.soft, r.iterations) = (soft, iterations);
-                return Ok(Value::Scf(Box::new(r)));
-            }
             exact = Arc::unwrap_or_clone(known);
         }
         Err(format!("refined SCF did not converge in {ROUNDS} exact builds"))
@@ -260,10 +274,15 @@ impl<'a> Problem<'a> {
         if self.occupied.len() > 1 { 1.0 } else { second_order::likelihood_pure(self.natm) }
     }
 
-    /// So many builds of J.
+    /// So many builds of J, the first for a whole density and the others for its changes.
     fn coulomb(&self, builds: usize, ctx: &mut PlanCtx) -> Option<Estimate> {
         let given = [(Kind::Eri, Shape::Eri(self.eri.clone())), (Kind::Density, self.density.clone())];
-        ctx.subplan(Kind::Coulomb, &given, builds)
+        let mut cost = ctx.subplan(Kind::Coulomb, &given, builds)?;
+        // (Fitted J takes the same time for every density.)
+        if self.eri.layout == EriLayout::Hermite {
+            cost.time_s *= (1.0 + CHANGE * (builds - 1) as f64) / builds as f64;
+        }
+        Some(cost)
     }
 
     /// So many evaluations of the functional.
@@ -308,6 +327,9 @@ impl<'a> Problem<'a> {
         }
     }
 }
+
+/// Time of exact J for the change of the density in an iteration, relative to that for the density.
+const CHANGE: f64 = 0.65;
 
 /// Products of the stability analysis in a pass over the grid.
 const TOGETHER: usize = 3;

@@ -882,9 +882,9 @@ const DETERMINED: f64 = -UNSTABLE / 9.0;
 ///
 /// - The steps solve (A + μ) κ = −g. μ starts at the curvature below which the stability analysis
 ///   tells a mode from an instability (−[`UNSTABLE`]), and falls while the model holds.
-/// - Once the whole gradient is below `whole` (see [`Integrals::Seminumerical`]; with other integrals
-///   only in a solvent or with a functional, whose points make such zero modes, and there what a soft
-///   minimum needs, as the slope along them is more than noise above it), only modes with a
+/// - Once the whole gradient is below `whole` (see [`Integrals::Seminumerical`]; with other integrals only with a
+///   functional, there the threshold of the accuracy level, and in a solvent, whose surface has points and so such zero
+///   modes, there what a soft minimum needs, as the slope along them is more than noise above it), only modes with a
 ///   curvature of their own ([`DETERMINED`]) are converged on to `conv`, and the others stay where
 ///   they are. With μ = −[`UNSTABLE`] again, the conjugate gradients span the space the modes are
 ///   found in ([`Path::determined`]). The step goes to the stationary point of the determined ones,
@@ -914,10 +914,10 @@ pub(super) fn newton(
     let by_changes = matches!(ints, Integrals::Seminumerical { .. });
     let whole = match ints {
         Integrals::Seminumerical { whole, .. } => Some(whole),
-        _ => {
-            let points = det.around.field.is_some() || det.around.xc.is_some();
-            points.then(|| soft_convergence(ctx.scf_gradient()))
-        }
+        // (A functional's grid leaves a gradient of a few 1e-10 along a zero mode: more than a soft minimum is to have at
+        // the level that asks for the most.)
+        _ if det.around.xc.is_some() => Some(ctx.scf_gradient()),
+        _ => det.around.field.map(|_| soft_convergence(ctx.scf_gradient())),
     };
     // Zero modes have a curvature that is an error of the grids.
     let on_grids = by_changes || det.around.xc.is_some();

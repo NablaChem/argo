@@ -498,7 +498,7 @@ fn natural_orbitals(d: &Mat<f64>, s: &Mat<f64>, x: &Mat<f64>) -> Mat<f64> {
 }
 
 /// The orthogonalized commutator Xᵀ(FDS − SDF)X.
-pub(super) fn commutator(f: &Mat<f64>, d: &Mat<f64>, s: &Mat<f64>, x: &Mat<f64>) -> Mat<f64> {
+pub(crate) fn commutator(f: &Mat<f64>, d: &Mat<f64>, s: &Mat<f64>, x: &Mat<f64>) -> Mat<f64> {
     let fds = f * d * s;
     x.transpose() * (&fds - fds.transpose()) * x
 }

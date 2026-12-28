@@ -146,9 +146,9 @@ impl Work {
         32 * self.points as u64
     }
 
-    /// Seconds on one core of making the grid, for so many atoms.
-    pub fn setup(&self, natm: usize) -> f64 {
-        SECONDS_PER_SHARE * self.points * NEIGHBOURS.min(natm as f64)
+    /// Wall time of making the grid, for so many atoms.
+    pub fn setup(&self, natm: usize, cores: usize) -> f64 {
+        crate::par::wall_time(SECONDS_PER_SHARE * self.points * NEIGHBOURS.min(natm as f64), cores, EFFICIENCY_SETUP)
     }
 
     /// Seconds on one core of the energy and the potentials from density matrices.
@@ -164,9 +164,9 @@ impl Work {
     }
 
     /// Seconds of evaluating the kernel, from whatever gives the density in `density` seconds: once if it is kept, else
-    /// in every pass. (Every pass has the values of the functions besides.)
-    pub fn kernel(&self, channels: usize, gradient: bool, density: f64) -> f64 {
-        self.common(channels, gradient, Order::Second) - self.values(gradient) + density
+    /// in every pass, which has the values of the functions anyway.
+    pub fn kernel(&self, channels: usize, gradient: bool, density: f64, kept: bool) -> f64 {
+        self.common(channels, gradient, Order::Second) + density - if kept { 0.0 } else { self.values(gradient) }
     }
 
     /// Seconds of a pass of the response for `count` changes of density matrices.
@@ -262,7 +262,7 @@ impl Work {
 
     /// Products of columns, point by point, for a density and for a potential.
     fn pointwise(&self, gradient: bool) -> f64 {
-        SECONDS_PER_PRODUCT * self.near * if gradient { 8.0 } else { 2.0 }
+        SECONDS_PER_PRODUCT * self.near * if gradient { 3.0 } else { 2.0 }
     }
 
     fn values(&self, gradient: bool) -> f64 {
@@ -293,18 +293,23 @@ pub fn atoms_together(functions: usize, atoms: usize, channels: usize, memory: u
     ((memory / one.max(1)) as usize).clamp(1, atoms.max(1))
 }
 
-// PROVISIONAL: orders of magnitude, from single runs on a busy machine. To be calibrated on a quiet one.
+// PROVISIONAL: calibrated for energies and first responses of four molecules (water/cc-pVQZ, hexane and Gly4/cc-pVDZ,
+// benzene/cc-pVTZ) on 1 and 6 cores, by `ks::tests::ks_times`: within 30%, and a factor of two for water. Open shells and
+// large molecules are not in that, nor is anything of second and third derivatives and of weights: those constants are
+// orders of magnitude, from single runs on a busy machine.
 
 /// Share of every further core a pass puts to use.
-const EFFICIENCY: f64 = 0.85;
+const EFFICIENCY: f64 = 0.76;
 
 /// Seconds per point and neighbour of its atom, of dividing space among them, and how many of them count at most.
-const SECONDS_PER_SHARE: f64 = 2e-8;
+const SECONDS_PER_SHARE: f64 = 5.6e-8;
 const NEIGHBOURS: f64 = 60.0;
+const EFFICIENCY_SETUP: f64 = 0.55;
 
-/// Seconds per point and function near it: its value, and its value with the first derivatives.
+/// Seconds per point and function near it: its value, and its value with the first derivatives (exponentials take most of
+/// both).
 const SECONDS_PER_VALUE: f64 = 1.2e-8;
-const SECONDS_PER_DERIVATIVES: f64 = 3e-8;
+const SECONDS_PER_DERIVATIVES: f64 = 1.4e-8;
 
 /// The same with the second and the third derivatives.
 const SECONDS_PER_SECOND: f64 = 7e-8;

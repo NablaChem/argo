@@ -34,7 +34,7 @@ impl Edge for Grid {
         let accuracy = ctx.accuracy();
         let work = Work::expected(functions, charges, spec(accuracy), cutoff(accuracy));
         let cost = Estimate {
-            time_s: crate::par::wall_time(work.setup(charges.len()), ctx.cores(), 0.9),
+            time_s: work.setup(charges.len(), ctx.cores()),
             memory_bytes: 2 * work.grid_bytes(),
             disk_bytes: 0,
         };
@@ -227,12 +227,12 @@ pub(super) fn responses(
     let (channels, gradient) = (occupied.len(), f.gradient());
     let passes = products.div_ceil(count.max(1)) as f64;
     let density: f64 = occupied.iter().map(|&n| work.orbitals(n, gradient)).sum();
-    let once = work.kernel(channels, gradient, density);
     let keep = kept(work.points, channels, f, memory);
+    let once = work.kernel(channels, gradient, density, keep);
     let pass = work.response_of_matrices(channels, gradient, count) + if keep { 0.0 } else { once };
     let own = if keep { kernel_bytes(work.points, channels, f) } else { 0 };
     Estimate {
-        time_s: plan::wall_time(once, 0.0, cores)
+        time_s: if keep { plan::wall_time(once, 0.0, cores) } else { 0.0 }
             + passes * plan::wall_time(pass, (count * channels * nbf * nbf) as f64, cores),
         memory_bytes: own + work.memory_bytes(nbf, channels * count, gradient, cores),
         disk_bytes: 0,
