@@ -309,14 +309,8 @@ impl Points {
         };
         parents.iter().for_each(|p| add(p.0));
         w.weights.resize_with(m.max(w.weights.len()), WeightDerivatives::default);
-        for (i, of) in w.weights[..m].iter_mut().enumerate() {
-            if b.w[i] == 0.0 {
-                of.atoms.clear();
-            } else {
-                self.grid.weight_derivatives(b, i, energy, of);
-            }
-            of.atoms.iter().for_each(|&a| add(a));
-        }
+        self.grid.derivatives_of_weights(b, energy, &mut w.weights[..m]);
+        w.weights[..m].iter().for_each(|of| of.atoms.iter().for_each(|&a| add(a)));
         if !energy && !atoms.iter().any(|a| pass.atoms.contains(a)) {
             return;
         }

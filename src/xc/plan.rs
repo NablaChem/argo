@@ -138,8 +138,11 @@ impl Work {
         let (all, close) = (3.0 * atoms as f64, 3.0 * atoms as f64 * near / n);
         // Values, products with the density matrix and with the potential; changes of densities and fields, twice.
         let points = near * (10.0 + 10.0 * g + c + 12.0) + close * 4.0 * c * (1.0 + 3.0 * g);
+        // Of the weights by the atoms in reach of every point, and what one is made in: a matrix for each of its cells.
+        let reach = (NEAR_AT_MOST * (self.pairs / self.points.max(1.0)).sqrt()).min(atoms as f64);
+        let weights = 9.0 * reach.powi(2) * (BATCH as f64 + reach);
         // Matrices over the near functions, and second derivatives.
-        let batch = BATCH as f64 * points + (c + 4.0) * near * near + 2.0 * close * close + all * all;
+        let batch = BATCH as f64 * points + weights + (c + 4.0) * near * near + 2.0 * close * close + all * all;
         (8.0 * (3.0 * together as f64 * c * n * n + cores as f64 * batch)) as u64
     }
 

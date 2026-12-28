@@ -20,6 +20,12 @@ pub struct WeightDerivatives {
     pub first: Vec<f64>,
     /// w^xy / w, all pairs of x and y (if asked for).
     pub second: Vec<f64>,
+    space: Space,
+}
+
+/// Space to make the derivatives in: for the second ones a matrix for every cell, many times what comes out.
+#[derive(Default)]
+struct Space {
     cells: Vec<Cell>,
     distances: Distances,
 }
@@ -77,6 +83,24 @@ impl Grid {
         self.cells.weight_derivatives(b.atom[i] as usize, &p, second, out);
     }
 
+    /// The derivatives of the weights of all points of batch `b`, the second ones if `second`; those of points without
+    /// weight have no atoms.
+    pub fn derivatives_of_weights(&self, b: &super::Batch, second: bool, out: &mut [WeightDerivatives]) {
+        used(&[Paper::Johnson1993]);
+        // (One space for all points.)
+        let mut space = std::mem::take(&mut out[0].space);
+        for (i, out) in out.iter_mut().enumerate() {
+            if b.w[i] == 0.0 {
+                out.atoms.clear();
+                continue;
+            }
+            std::mem::swap(&mut space, &mut out.space);
+            self.weight_derivatives(b, i, second, out);
+            std::mem::swap(&mut space, &mut out.space);
+        }
+        out[0].space = space;
+    }
+
     /// Adds `factor` times the derivatives of ln w of point `i` of batch `b` to `sum`, over the coordinates of all atoms.
     /// Terms below `least` are left out. The sum takes a fraction of the time of the derivatives themselves
     /// ([`Grid::weight_derivatives`]).
@@ -96,7 +120,7 @@ impl Grid {
 
 impl Neighbours {
     fn weight_derivatives(&self, a: usize, p: &[f64; 3], second: bool, out: &mut WeightDerivatives) {
-        let WeightDerivatives { atoms, first, second: hess, cells, distances: r } = out;
+        let WeightDerivatives { atoms, first, second: hess, space: Space { cells, distances: r } } = out;
         atoms.clear();
         first.clear();
         hess.clear();
@@ -142,6 +166,8 @@ impl Neighbours {
         first.extend((0..n).map(|x| cells[0].first[x] - zx[x]));
         if second {
             // Z^xy/Z first, cell by cell.
+            // (There is one for every point of a batch: no larger than it has to be.)
+            hess.reserve_exact(n * n);
             hess.resize(n * n, 0.0);
             for c in cells.iter() {
                 for ((zxy, second), fx) in hess.chunks_exact_mut(n).zip(c.second.chunks_exact(n)).zip(&c.first) {
