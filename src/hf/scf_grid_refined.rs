@@ -203,14 +203,17 @@ impl Edge for DfGridRefined {
     }
 
     fn variants(&self, inputs: &[&Shape], ctx: &mut PlanCtx) -> Vec<(Estimate, Shape)> {
-        let Some(mut variants) = scf_df_refined::variants(inputs, ctx, 1) else { return Vec::new() };
-        let Some(c) = costs(inputs[0], inputs[1], ctx.cores()) else { return Vec::new() };
-        for (cost, _) in &mut variants {
-            // Every correction with the estimate of its error.
-            cost.time_s += c.setup + CORRECTIONS * (c.j + (1.0 + TIGHT) * c.fine + c.coarse);
-            cost.memory_bytes += c.memory_bytes;
+        let on = |cores: usize| costs(inputs[0], inputs[1], cores);
+        if on(1).is_none() {
+            return Vec::new();
         }
-        variants
+        let corrections = |cores: usize| {
+            let c = on(cores).unwrap();
+            // Every correction with the estimate of its error.
+            let time_s = c.setup + CORRECTIONS * (c.j + (1.0 + TIGHT) * c.fine + c.coarse);
+            Estimate { disk_bytes: 0, time_s, memory_bytes: c.memory_bytes }
+        };
+        scf_df_refined::variants(inputs, ctx, 1, corrections).unwrap_or_default()
     }
 
     fn run(&self, inputs: &[&Value], ctx: &mut RunCtx) -> Result<Value, String> {
@@ -607,21 +610,23 @@ mod tests {
         (scf(vec![]).unwrap().0, all)
     }
 
-    /// The step makes its grid builds itself: it takes the cores that make them fast, not only the dense
-    /// algebra (butane in the gas phase).
+    /// The steps make their grid builds themselves: they take the cores that make them fast, not only the
+    /// dense algebra or the fitted SCF (butane and methanol in the gas phase).
     #[test]
     fn grid_builds_run_on_the_cores_that_suit_them() {
-        let atoms = "C 0 0 0\nC 1.53 0 0\nC 2.04 1.44 0\nC 3.57 1.44 0\n\
+        let butane = "C 0 0 0\nC 1.53 0 0\nC 2.04 1.44 0\nC 3.57 1.44 0\n\
                      H -0.36 -1.03 0\nH -0.36 0.51 0.89\nH -0.36 0.51 -0.89\nH 1.89 -0.51 0.89\nH 1.89 -0.51 -0.89\n\
                      H 1.68 1.95 0.89\nH 1.68 1.95 -0.89\nH 3.93 2.47 0\nH 3.93 0.93 0.89\nH 3.93 0.93 -0.89\n";
-        let given = crate::input::request_of("hf/cc-pvdz", "0 1", atoms).given().unwrap();
-        let shapes: Vec<_> = given.iter().map(|(k, v)| (*k, v.shape())).collect();
         let edges = crate::edges();
-        let steering = Steering { force: vec!["hf.scf.grid_refined".into()], ..Steering::default() };
-        let planner = Planner::new(&edges, Accuracy::Screening, 40_000_000_000, &steering).unwrap().with_cores(8);
-        let plan = planner.solve(&shapes, &[Kind::Scf]).unwrap();
-        let step = plan.steps.iter().find(|s| s.id == "hf.scf.grid_refined").unwrap();
-        assert_eq!(step.cores, 8);
+        for (route, atoms) in [("hf.scf.grid_refined", butane), ("hf.scf.df_refined.grid", CASES[1].3)] {
+            let given = crate::input::request_of("hf/cc-pvdz", "0 1", atoms).given().unwrap();
+            let shapes: Vec<_> = given.iter().map(|(k, v)| (*k, v.shape())).collect();
+            let steering = Steering { force: vec![route.into()], ..Steering::default() };
+            let planner = Planner::new(&edges, Accuracy::Screening, 40_000_000_000, &steering).unwrap().with_cores(8);
+            let plan = planner.solve(&shapes, &[Kind::Scf]).unwrap();
+            let step = plan.steps.iter().find(|s| s.id == route).unwrap();
+            assert_eq!(step.cores, 8, "{route}");
+        }
     }
 
     /// The planner takes the routes where they were measured to be clearly the fastest, and only there

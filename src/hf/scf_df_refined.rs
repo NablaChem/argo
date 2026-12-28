@@ -85,7 +85,8 @@ impl Edge for DfRefined {
     }
 
     fn variants(&self, inputs: &[&Shape], ctx: &mut PlanCtx) -> Vec<(Estimate, Shape)> {
-        variants(inputs, ctx, EXACT_BUILDS).unwrap_or_default()
+        let nothing = |_| Estimate { disk_bytes: 0, time_s: 0.0, memory_bytes: 0 };
+        variants(inputs, ctx, EXACT_BUILDS, nothing).unwrap_or_default()
     }
 
     fn run(&self, inputs: &[&Value], ctx: &mut RunCtx) -> Result<Value, String> {
@@ -93,8 +94,14 @@ impl Edge for DfRefined {
     }
 }
 
-/// The fitted SCFs and `builds` exact ones, by what is kept for the stability analysis.
-pub(super) fn variants(inputs: &[&Shape], ctx: &mut PlanCtx, builds: usize) -> Option<Vec<(Estimate, Shape)>> {
+/// The fitted SCFs and `builds` exact ones, by what is kept for the stability analysis. `corrections`: what
+/// the step does besides on a number of cores, its memory next to all else.
+pub(super) fn variants(
+    inputs: &[&Shape],
+    ctx: &mut PlanCtx,
+    builds: usize,
+    corrections: impl Fn(usize) -> Estimate,
+) -> Option<Vec<(Estimate, Shape)>> {
     let (inputs, field) = super::split_field(inputs);
     let [
         Shape::Molecule { natm, nelec, multiplicity, reference: crate::input::Reference::Restricted, .. },
@@ -123,7 +130,7 @@ pub(super) fn variants(inputs: &[&Shape], ctx: &mut PlanCtx, builds: usize) -> O
     // The fitted SCF takes fewer iterations from a better density.
     let rank = *rank;
     let iterations = (DF_ITERATIONS * scf_iterations).div_ceil(guess_sad::scf_iterations(ctx.accuracy()));
-    // The fitted part runs on this step's cores: as many as make it fastest.
+    // The fitted part and the corrections run on this step's cores: as many as make them fastest.
     // The first fitted SCF analyses the stability of a solution with a small gap.
     let sizes = Sizes { nbf: *nbf, nmo: *nmo, nocc, channels: 1 };
     let ways = |c: usize| sizes.ways(*naux, true, c);
@@ -137,8 +144,10 @@ pub(super) fn variants(inputs: &[&Shape], ctx: &mut PlanCtx, builds: usize) -> O
             .then(jk_df::cost(*nbf, *naux, nocc, rank, c).then(dense).times(iterations))
             .then(Estimate { disk_bytes: 0, time_s: solvent(c), memory_bytes: 0 })
     };
-    let (cores, _) = crate::par::best_cores(ctx.cores(), |c| fitted(c).then(analysis(ways(c)[0].1)).time_s);
+    let (cores, _) =
+        crate::par::best_cores(ctx.cores(), |c| fitted(c).then(analysis(ways(c)[0].1)).time_s + corrections(c).time_s);
     ctx.use_cores(cores);
+    let corrections = corrections(cores);
     // The fitted integrals stay in memory next to the builds and the SCF's matrices.
     let cost = fitted(cores).then(exact);
     let tensor = (*screened_pair_functions * *naux as f64 * 8.0) as u64;
@@ -148,6 +157,8 @@ pub(super) fn variants(inputs: &[&Shape], ctx: &mut PlanCtx, builds: usize) -> O
     let variant = |(kept, time, bytes): (Kept, f64, u64)| {
         let mut cost = cost.then(analysis(time));
         cost.memory_bytes = cost.memory_bytes.max(tensor + matrices + build + sizes.vectors_bytes() + bytes);
+        cost.time_s += corrections.time_s;
+        cost.memory_bytes += corrections.memory_bytes;
         let (model, reference) = (crate::planner::Model::Exact, crate::input::Reference::Restricted);
         (cost, Shape::Scf { nbf: *nbf, nmo: *nmo, nocc, model, reference, kept, field: field.copied() })
     };
