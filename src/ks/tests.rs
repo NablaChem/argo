@@ -304,6 +304,17 @@ fn turned_molecules_have_the_same_energy() {
     assert!(spread < 5e-7, "{spread:e}");
 }
 
+/// Triplet ScH has a mode along which the energy hardly changes, so that the fit's error in J of a change moves the
+/// density by nearly that change again (issue #66).
+#[test]
+fn the_refined_scf_converges_along_soft_modes() {
+    let request = request("uks", "\"svwn\"", "0 3", "Sc 0 0 0\nH 0.2 0.5 1.7\n");
+    let of = |id| scf(&request, Accuracy::Spectroscopic, &[id, "ks.xc.orbitals"]).expect("a plan");
+    let (refined, exact) = (of("ks.scf.df_refined"), of("ks.scf"));
+    let off = refined.energy - exact.energy;
+    assert!(off.abs() < 1e-8, "{off:e}");
+}
+
 /// A shorthand and the table it stands for are one functional, and other weights another one.
 #[test]
 fn a_table_of_weights_gives_the_energy_of_its_shorthand() {

@@ -10,7 +10,7 @@ use super::integrals::{Costs, fitted};
 use super::xc::{OnGrid, evaluate, responses};
 use super::{KohnSham, XcFn};
 use crate::hf::determinant::{Jk, Jks, Known, Surroundings};
-use crate::hf::linalg::max_abs;
+use crate::hf::linalg::{dot, eigh, max_abs};
 use crate::hf::scf::{Analysis, First, commutator, iterate, matrices_bytes};
 use crate::hf::second_order::{self, Integrals, Sizes, soft_convergence};
 use crate::hf::{ScfResult, dense_time, solvent_time, split_field, split_reaction};
@@ -108,7 +108,8 @@ impl Edge for Scf {
 /// `ks.scf.df_refined`: the solution with exact J by way of that with fitted J. J is linear in the density and the fit
 /// is good to a few parts in a thousand, so of the exact J at the fitted solution on, fitted J of the change is enough:
 /// the energy has only an error of second order in it (`Determinant::energy`). An exact build at the end, of that small
-/// change, tells whether it was, or starts the next round.
+/// change, tells whether it was, or starts the next round,
+/// for which it corrects the fit ([`Missed`]).
 pub struct DfRefined;
 
 /// The first solution, with fitted J alone, is converged to this commutator: it is off by the error of the fit anyway.
@@ -164,7 +165,8 @@ impl Edge for DfRefined {
             let builds = coulomb::fitted(&fit.shape, c);
             let mut own = p.own(iterations, ctx.memory_bytes(), c);
             own.time_s += fit.setup(c).time_s + (iterations as f64 + products) * builds.time_s;
-            own.memory_bytes += fit.setup(c).memory_bytes;
+            // (And what the fit misses for the change before every exact build but the first.)
+            own.memory_bytes += fit.setup(c).memory_bytes + ((exact_builds - 1) * p.nbf * p.nbf * 8) as u64;
             (own, builds.memory_bytes)
         };
         let (cores, _) = crate::par::best_cores(ctx.cores(), |c| own(c).0.time_s);
@@ -180,11 +182,13 @@ impl Edge for DfRefined {
         let s = Setting::of(others, ctx);
         let stored = (MEMORY_SHARE * ctx.memory_bytes() as f64 / 8.0) as usize;
         let t = fitted(basis.basis(), aux.basis(), stored, ctx);
-        let approximate = |_: &mut RunCtx, d: &Mat<f64>| Ok(coulomb::build(&t, d));
+        let mut missed = Missed::nothing();
+        let approximate = |missed: &Missed, d: &Mat<f64>| missed.add_to(coulomb::build(&t, d), d);
         let first = First::of(s.guess);
         let analysis = first.analysis(Some(s.functional));
         let mut conv = ctx.scf_gradient();
-        let mut r = s.iterate(ctx, &first, conv.max(FIRST), Integrals::Exact, analysis, approximate)?;
+        let mut r =
+            s.iterate(ctx, &first, conv.max(FIRST), Integrals::Exact, analysis, |_, d| Ok(approximate(&missed, d)))?;
         // (Whether it is a minimum is known now. A soft one has to be converged further, as in `hf/scf.rs`.)
         let soft = r.soft;
         if soft {
@@ -199,23 +203,77 @@ impl Edge for DfRefined {
             let j = s.coulomb(ctx, &total)?;
             if round > 1 {
                 // What the fit was off by for the change of the density, in the commutator.
-                let off = &j - coulomb::build(&t, &total);
+                let fitted = coulomb::build(&t, &total);
+                let off = &j - missed.add_to(fitted.clone(), &total);
                 let err = d.iter().map(|d| max_abs(&commutator(&off, d, s.s, s.x))).fold(0.0, f64::max);
                 ctx.progress(&format!("  exact J {round}: the fit of the change was off by {err:.1e}"));
                 if err < SHARE * conv {
                     (r.soft, r.iterations) = (soft, iterations);
                     return Ok(Value::Scf(Box::new(r)));
                 }
+                missed.learn(&j - fitted, &total);
             }
             let mut change = Known::nothing(n, d.len()).jk;
             change.channels[0].0 = j;
             exact.advance(d, Jks { solvent: s.solvent(&total), ..change }, None);
             let known = Arc::new(exact);
-            r = s.iterate(ctx, &first, conv, Integrals::Changes(&known), Analysis::Skip, approximate)?;
+            r = s.iterate(ctx, &first, conv, Integrals::Changes(&known), Analysis::Skip, |_, d| {
+                Ok(approximate(&missed, d))
+            })?;
             iterations += r.iterations;
             exact = Arc::unwrap_or_clone(known);
         }
         Err(format!("refined SCF did not converge in {ROUNDS} exact builds"))
+    }
+}
+
+/// What the fit misses of J, R = J − J_fit, as far as exact builds have told: R δ of the changes δ of the density between
+/// them. Along a soft mode the energy curves less than the fit is off by; with fitted J alone every round goes the wrong
+/// distance along it, and the rounds do not end (issue #66). With Σ R δᵢ (δ R δ)⁻¹ᵢⱼ (R δⱼ)ᵀ in place of R, J is exact for
+/// all changes there were, and still a symmetric operator, that is the derivative of an energy. (R has no negative
+/// eigenvalues, and this is never more than R.)
+struct Missed {
+    /// R δ, scaled to δ R δ = 1.
+    parts: Vec<Mat<f64>>,
+    /// δᵢ R δⱼ for j < i, and the pseudoinverse of the whole matrix.
+    products: Vec<Vec<f64>>,
+    inverse: Mat<f64>,
+}
+
+/// Changes whose δ R δ depends on that of others but for this share say nothing new.
+const DEPENDENT: f64 = 1e-8;
+
+impl Missed {
+    fn nothing() -> Missed {
+        Missed { parts: Vec::new(), products: Vec::new(), inverse: Mat::new() }
+    }
+
+    /// `part` is R `change`.
+    fn learn(&mut self, part: Mat<f64>, change: &Mat<f64>) {
+        let own = dot(&part, change);
+        // (Nothing but rounding.)
+        if own <= 0.0 {
+            return;
+        }
+        let scale = faer::Scale(1.0 / own.sqrt());
+        let change = change * scale;
+        self.products.push(self.parts.iter().map(|p| dot(p, &change)).collect());
+        self.parts.push(part * scale);
+        let m = self.parts.len();
+        let all = Mat::from_fn(m, m, |i, j| if i == j { 1.0 } else { self.products[i.max(j)][i.min(j)] });
+        let (e, u) = eigh(&all);
+        let kept = Mat::from_fn(m, m, |i, k| if e[k] > DEPENDENT { u[(i, k)] / e[k].sqrt() } else { 0.0 });
+        self.inverse = &kept * kept.transpose();
+    }
+
+    /// `j` + R `d`, as far as it is known.
+    fn add_to(&self, mut j: Mat<f64>, d: &Mat<f64>) -> Mat<f64> {
+        let along = Mat::from_fn(self.parts.len(), 1, |i, _| dot(&self.parts[i], d));
+        let weights = &self.inverse * along;
+        for (i, part) in self.parts.iter().enumerate() {
+            j += part * faer::Scale(weights[(i, 0)]);
+        }
+        j
     }
 }
 
@@ -400,5 +458,32 @@ impl<'a> Setting<'a> {
             Ok((if none { d.clone() } else { j(ctx, d)? }, None))
         };
         iterate(ctx, self.mol, self.s, &around, self.x, first, conv, ints, analysis, jk)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What is missed is exact for every change learned and their sums, symmetric for all, and never more than the whole.
+    #[test]
+    fn what_the_fit_misses_is_exact_for_the_changes_learned() {
+        let n = 5;
+        // A symmetric operator on matrices without negative eigenvalues: R d = A d A.
+        let a = Mat::from_fn(n, n, |i, j| 1.0 / (1 + i + j) as f64);
+        let r = |d: &Mat<f64>| &a * d * &a;
+        let change = |k: usize| Mat::from_fn(n, n, |i, j| ((1 + k) as f64 * (i + j) as f64 + (i * j) as f64).sin());
+        let mut missed = Missed::nothing();
+        let of = |missed: &Missed, d: &Mat<f64>| missed.add_to(Mat::zeros(n, n), d);
+        assert_eq!(max_abs(&of(&missed, &change(0))), 0.0);
+        // (Changes get small, and one says nothing new.)
+        let changes = [change(0), change(1) * faer::Scale(1e-6), change(1) * faer::Scale(2e-6)];
+        changes.iter().for_each(|d| missed.learn(r(d), d));
+        let sum = change(0) + change(1);
+        assert!(max_abs(&(of(&missed, &sum) - r(&sum))) < 1e-9 * max_abs(&r(&sum)));
+        let (x, y) = (change(2), change(3));
+        assert!((dot(&x, &of(&missed, &y)) - dot(&y, &of(&missed, &x))).abs() < 1e-12);
+        let (part, whole) = (dot(&x, &of(&missed, &x)), dot(&x, &r(&x)));
+        assert!(0.0 < part && part < whole);
     }
 }

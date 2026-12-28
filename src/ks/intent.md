@@ -37,6 +37,9 @@ and K are made is argo's.
 - **The refined SCF goes on from exact J with fitted changes.** Of the exact J of a density near the solution on, the
   error of the energy is of second order in that of the fit (`Determinant::energy`), and so small that a second exact
   build confirms the solution. The functional is never approximated on the way: its cost is that of a few more iterations.
+  Along a soft mode the energy can curve less than the fit is off by, and then fitted changes lead nowhere, however many
+  exact builds follow. So every exact build also corrects the fit, for the change of the density it was made for
+  (`Missed`, the secant condition): that takes no further build.
 - **Fitted J alone refuses spectroscopic accuracy**; the refined SCF has no error of a fit, and takes part at every level.
 - **The grid is one per accuracy level and calculation**, an input like the integrals (`Kind::XcGrid`), so that every
   build and the kernel are those of one function of the density.

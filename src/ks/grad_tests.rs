@@ -164,7 +164,13 @@ fn gradients_are_the_slopes_of_the_energy_everywhere() {
             request("rks", name, "0 1", WATER),
             request("rks", name, "0 1", peroxide),
             request("rks", name, "0 1", bromide),
-            request("rks", name, "0 1", hydride),
+            // (With PBE the triplet has two minima 1e-7 to 3e-6 hartree apart, where its open shell lies along one direction
+            // of the grid or another, and the SCFs of the displaced molecules find now this one, now that.)
+            if name == "\"svwn\"" {
+                request("uks", name, "0 3", hydride)
+            } else {
+                request("rks", name, "0 1", hydride)
+            },
             request("uks", name, "1 2", WATER),
             request("roks", name, "1 2", WATER),
             in_water(request("rks", name, "0 1", WATER)),
