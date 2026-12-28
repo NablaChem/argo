@@ -18,7 +18,7 @@ use std::ops::Range;
 use faer::linalg::matmul::{matmul, triangular};
 use faer::{Accum, Mat, MatMut, MatRef, Par};
 
-use super::plan::{Work, cutoff, spec};
+use super::plan::{Work, cutoff, spec, steps};
 use super::{Functional, Order, closed, open};
 use crate::grid::{Batch, Grid, Spec};
 use crate::input::Molecule;
@@ -577,14 +577,22 @@ impl Points {
             let shells = self.extents.shells(&self.basis, b);
             let near = shells.iter().map(|&s| self.basis.shells[s].nfunc()).sum::<usize>() as f64;
             let points = b.len() as f64;
-            Work { points, near: points * near, near2: points * near.powi(2), near3: points * near.powi(3), atoms: 0 }
+            let (near, near2, near3) = (points * near, points * near.powi(2), points * near.powi(3));
+            let (mut divided, mut pairs) = (0.0, 0.0);
+            for i in 0..b.len() {
+                let close = self.grid.in_reach(b, i) as f64;
+                divided += steps(close);
+                pairs += close.powi(2);
+            }
+            Work { points, near, near2, near3, steps: divided, pairs }
         };
-        self.grid.batches.iter().map(of).fold(Work { atoms: self.grid.atoms(), ..Work::default() }, |a, b| Work {
-            atoms: a.atoms,
+        self.grid.batches.iter().map(of).fold(Work::default(), |a, b| Work {
             points: a.points + b.points,
             near: a.near + b.near,
             near2: a.near2 + b.near2,
             near3: a.near3 + b.near3,
+            steps: a.steps + b.steps,
+            pairs: a.pairs + b.pairs,
         })
     }
 

@@ -8,7 +8,7 @@
 //! (ln w)^x = L_a^x − Z^x/Z, (ln w)^xy = L_a^xy − Z^xy/Z + Z^x Z^y/Z²,
 //! Z^x = Σ P_b L_b^x, Z^xy = Σ P_b (L_b^x L_b^y + L_b^xy).
 
-use super::{Distances, Grid, Neighbours, shifted};
+use super::{Distances, Grid, Group, Neighbours, TOGETHER, shifted};
 use crate::papers::{Paper, used};
 
 /// Derivatives of a weight w: those of ln w with respect to the atoms it depends on.
@@ -51,6 +51,19 @@ fn bend((u, r): ([f64; 3], f64)) -> M3 {
     std::array::from_fn(|i| std::array::from_fn(|j| (if i == j { 1.0 } else { 0.0 } - u[i] * u[j]) / r))
 }
 
+/// Space for [`Grid::add_weight_gradient`].
+#[derive(Default)]
+pub struct WeightGradient {
+    distances: Distances,
+    /// The cells that share a point, and where the boundaries of each end in `groups`.
+    shares: Vec<(usize, f64, usize)>,
+    groups: Vec<Group>,
+}
+
+/// |∂ ln s/∂x| of any boundary times s^¼ is below this for atoms at least 0.7 bohr apart (s ends as the fourth power of the
+/// distance from the edge or a higher one).
+const STEEPEST: f64 = 50.0;
+
 impl Grid {
     /// Atoms the grid is for.
     pub fn atoms(&self) -> usize {
@@ -62,6 +75,22 @@ impl Grid {
         used(&[Paper::Johnson1993]);
         let p = std::array::from_fn(|k| b.x[k][i]);
         self.cells.weight_derivatives(b.atom[i] as usize, &p, second, out);
+    }
+
+    /// Adds `factor` times the derivatives of ln w of point `i` of batch `b` to `sum`, over the coordinates of all atoms.
+    /// Terms below `least` are left out. The sum takes a fraction of the time of the derivatives themselves
+    /// ([`Grid::weight_derivatives`]).
+    pub fn add_weight_gradient(
+        &self,
+        b: &super::Batch,
+        i: usize,
+        (factor, least): (f64, f64),
+        work: &mut WeightGradient,
+        sum: &mut [f64],
+    ) {
+        used(&[Paper::Johnson1993]);
+        let p = std::array::from_fn(|k| b.x[k][i]);
+        self.cells.add_weight_gradient(b.atom[i] as usize, &p, (factor, least), work, sum);
     }
 }
 
@@ -78,10 +107,10 @@ impl Neighbours {
         }
         // The cells that share the point, and the atoms at whose boundaries it is.
         // (For the derivatives, too, the cells left out are as good as nothing: they are smooth at their ends.)
-        let (ra, least) = (r.to(&self.atoms, a), self.boundary.negligible() * own);
-        let near = self.near[a].iter().take_while(|(rab, ..)| rab * (1.0 - self.edge) < 2.0 * ra);
+        let least = self.boundary.negligible() * own;
+        let front = self.front(a, r);
         let shares: Vec<(usize, f64)> = std::iter::once((a, own))
-            .chain(near.map(|&(_, b, _)| (b, self.cell(b, r, least))))
+            .chain(self.sharing(a, r).map(|b| (b, self.cell_behind(b, &front, r, least))))
             .filter(|s| s.1 > 0.0)
             .collect();
         let boundaries: Vec<Vec<At>> = shares.iter().map(|&(b, _)| self.boundaries(b, r)).collect();
@@ -125,6 +154,81 @@ impl Neighbours {
                 for (y, (h, own)) in h.iter_mut().zip(own).enumerate() {
                     *h = first[x] * first[y] + own - *h / z + zx[x] * zx[y];
                 }
+            }
+        }
+    }
+
+    /// (ln w)^x = Σ_b q_b L_b^x with q_b = −P_b/Z, for the point's own cell 1 − P_a/Z = Σ_{b≠a} P_b/Z. So every boundary of
+    /// every cell adds to three atoms, once.
+    fn add_weight_gradient(
+        &self,
+        a: usize,
+        p: &[f64; 3],
+        (factor, least): (f64, f64),
+        WeightGradient { distances: r, shares, groups }: &mut WeightGradient,
+        sum: &mut [f64],
+    ) {
+        // (No term of a cell is larger, whose share is `q`.)
+        let counts = |q: f64| STEEPEST * factor.abs() * q.sqrt() * q.sqrt().sqrt() > least;
+        if !counts(1.0) {
+            return;
+        }
+        r.start(p, self.atoms.len());
+        groups.clear();
+        let own = self.cell_in_groups(a, r, 0.0, Some(groups));
+        if own == 0.0 || own == 1.0 {
+            return;
+        }
+        // (Cells that would not count are not finished.)
+        let small = least / (STEEPEST * factor.abs());
+        let negligible = own * self.boundary.negligible().max(small * small.cbrt());
+        let front = self.front(a, r);
+        shares.clear();
+        shares.push((a, 0.0, groups.len()));
+        for b in self.sharing(a, r) {
+            if !self.hidden(b, &front, r, negligible) {
+                let share = self.cell_in_groups(b, r, negligible, Some(groups));
+                if share > 0.0 {
+                    shares.push((b, share, groups.len()));
+                }
+            }
+        }
+        let others: f64 = shares.iter().map(|s| s.1).sum();
+        let z = own + others;
+        shares[0].1 = -others;
+        let mut first = 0;
+        for &(b, share, end) in shares.iter() {
+            let (q, groups) = (-share / z, &groups[first..end]);
+            first = end;
+            if !counts(q.abs()) {
+                continue;
+            }
+            let (rb, xb, fq) = (r.to(&self.atoms, b), &self.atoms[b], factor * q);
+            // By the distance of the point from b, and the rest by the point and by b.
+            let (mut along, mut of_p, mut of_b) = (0.0, [0.0; 3], [0.0; 3]);
+            for (some, group) in self.near[b].chunks(TOGETHER).zip(groups) {
+                // (A boundary far away, where the cell is nearly 1, adds nothing. The shift at most doubles the slope.)
+                let most = least * some[0].0 / (2.0 * fq.abs());
+                let slopes = group.m.map(|m| self.boundary.slope_at_most(m));
+                for (k, &(rbc, c, shift)) in some.iter().enumerate().filter(|(k, _)| slopes[*k] > most) {
+                    let (mu, m, rc) = (group.mu[k], group.m[k], r.to(&self.atoms, c));
+                    let g = self.boundary.logarithmic_derivatives(m).0;
+                    let f = fq * g * (1.0 - 2.0 * shift * mu) / rbc;
+                    along += f;
+                    // ∂μ/∂p = (u_b − u_c)/R, ∂μ/∂b = −(u_b + μ v)/R and ∂μ/∂c = (u_c + μ v)/R, v from c to b.
+                    let (by_c, by_v, xc) = (f / rc, f * mu / rbc, &self.atoms[c]);
+                    for k in 0..3 {
+                        let (u, v) = (by_c * (p[k] - xc[k]), by_v * (xb[k] - xc[k]));
+                        of_p[k] -= u;
+                        of_b[k] -= v;
+                        sum[3 * c + k] += u + v;
+                    }
+                }
+            }
+            for k in 0..3 {
+                let u = along * (p[k] - xb[k]) / rb;
+                sum[3 * a + k] += of_p[k] + u;
+                sum[3 * b + k] += of_b[k] - u;
             }
         }
     }
@@ -211,6 +315,37 @@ mod tests {
             assert!(w >= 0.0, "{w}");
             let of = |v: &[f64]| v.iter().all(|x| (w * x).is_finite() && (w * x).abs() < 1.0);
             assert!(of(&d.first) && of(&d.second), "{i}: {w:e} {:?}", d.first);
+        }
+    }
+
+    /// The sum over points is that of the derivatives themselves, and what is left out as small as it was asked to be.
+    #[test]
+    fn weight_gradients_are_sums_of_derivatives() {
+        let atoms: Vec<[f64; 3]> =
+            (0..14).map(|i| [(i * 7 % 11) as f64, (i * 5 % 13) as f64, (i * 3 % 7) as f64 * 1.3]).collect();
+        let charges: Vec<u32> = (0..14).map(|i| [1, 6, 1, 17][i % 4]).collect();
+        for near in [Neighbours::new(&atoms), Neighbours::sized(&atoms, &charges)] {
+            let (mut d, mut work, mut some) = (WeightDerivatives::default(), WeightGradient::default(), 0);
+            for i in 0..400 {
+                let (a, r) = (i % atoms.len(), 0.2 + 0.013 * i as f64);
+                let u = [(0.7 * i as f64).sin(), (1.3 * i as f64).cos(), (2.1 * i as f64).sin()];
+                let p: [f64; 3] = std::array::from_fn(|k| atoms[a][k] + r * u[k]);
+                let factor = near.share(a, &p, &mut Distances::default()) * -10f64.powi(-(i as i32 % 9));
+                near.weight_derivatives(a, &p, false, &mut d);
+                let mut want = vec![0.0; 3 * atoms.len()];
+                for (b, of) in d.atoms.iter().zip(d.first.chunks_exact(3)) {
+                    (0..3).for_each(|k| want[3 * b + k] += factor * of[k]);
+                }
+                some += (factor != 0.0 && !d.atoms.is_empty()) as usize;
+                for least in [0.0, 1e-12, 1e-8] {
+                    let mut got = vec![0.0; 3 * atoms.len()];
+                    near.add_weight_gradient(a, &p, (factor, least), &mut work, &mut got);
+                    let off = got.iter().zip(&want).map(|(a, b)| (a - b).abs()).fold(0.0, f64::max);
+                    assert!(off <= 1e-12 * factor.abs() + 30.0 * least, "{i} {least:e}: {off:e}");
+                    assert!((0..3).all(|k| got[k..].iter().step_by(3).sum::<f64>().abs() < 1e-13), "{i}");
+                }
+            }
+            assert!(some > 200, "{some}");
         }
     }
 

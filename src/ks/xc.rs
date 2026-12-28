@@ -33,11 +33,7 @@ impl Edge for Grid {
         let [Shape::Molecule { charges, .. }, Shape::Basis { functions, .. }] = inputs else { return None };
         let accuracy = ctx.accuracy();
         let work = Work::expected(functions, charges, spec(accuracy), cutoff(accuracy));
-        let cost = Estimate {
-            time_s: work.setup(charges.len(), ctx.cores()),
-            memory_bytes: 2 * work.grid_bytes(),
-            disk_bytes: 0,
-        };
+        let cost = Estimate { time_s: work.setup(ctx.cores()), memory_bytes: 2 * work.grid_bytes(), disk_bytes: 0 };
         Some((cost, Shape::XcGrid(work)))
     }
 

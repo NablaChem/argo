@@ -68,9 +68,11 @@ spectroscopic:
 So 0.9 was chosen by one frequency of two molecules. The errors of energies and electrons are an independent check. For
 the nine molecules of the limits all are smaller than with Stratmann's boundaries, at the finest level ten times. For
 the others energies are, too, but the electrons got worse: from 2.1e-5, 5.1e-6 and 3.1e-6 to 5.7e-5, 9.1e-6 and 6.8e-6
-at the three levels. With Becke's own width of 1 energies of these are worse. The price: a tenth more points; over twice
-the time for dividing space for 60 atoms (once per geometry); and derivatives of the weights that take two to four times as
-long, which are most of the gradient of a functional.
+at the three levels. With Becke's own width of 1 energies of these are worse. The price: a tenth more points, and
+many more boundaries at each. Nearly all cells that reach a point are hidden by the three atoms closest to it, which are
+therefore looked at first; the time for dividing space (once per geometry) then grows with points times atoms in reach.
+Gradients need the sum of the weights' derivatives only, each boundary once, and those far from their edge not at all:
+what is left out is as small as what the cutoffs leave out of the energy. Second derivatives have none of the latter.
 
 **E and the number of electrons do not depend on the cores to the last bit; V does to rounding**, as sums of matrices
 of several cores do everywhere in argo.

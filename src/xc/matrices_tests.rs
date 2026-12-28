@@ -524,8 +524,15 @@ fn xc_times() {
         let c = [some(basis.nbf, no, 1)];
         let d = [&c[0] * c[0].transpose() * faer::Scale(2.0)];
         on_cores(cores, || {
+            let start = std::time::Instant::now();
             let points = Points::new(&mol, &basis, Accuracy::Chemical);
+            let grid = start.elapsed().as_secs_f64();
             let work = Work::expected(&basis, &mol.charges(), spec(Accuracy::Chemical), cutoff(Accuracy::Chemical));
+            println!(
+                "{path}: grid {grid:.3} s, estimate {:.3} s, ratio {:.2}",
+                work.setup(cores),
+                work.setup(cores) / grid
+            );
             println!(
                 "{path}: {} functions, {no} orbitals, {:.0} points, {:.0} near",
                 basis.nbf,
@@ -590,6 +597,8 @@ fn expected_work_is_that_of_the_grid() {
                 let built = Points::new(mol, basis, accuracy).work();
                 let expected = Work::expected(basis, &mol.charges(), spec(accuracy), cutoff(accuracy));
                 let ratios = [expected.points / built.points, expected.near / built.near, expected.near2 / built.near2];
+                let divided = [expected.steps / built.steps, expected.pairs / built.pairs];
+                assert!(divided.iter().all(|r| (0.75..1.3).contains(r)), "{name} {accuracy:?}: {divided:?}");
                 let cubes = expected.near3 / built.near3;
                 assert!((0.7..1.4).contains(&cubes), "{name} {accuracy:?}: {cubes}");
                 assert!(ratios.iter().all(|r| (0.75..1.3).contains(r)), "{name} {accuracy:?}: {ratios:?}");

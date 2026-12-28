@@ -2,7 +2,7 @@
 //! will be, and how long that takes.
 
 use super::Order;
-use crate::grid::{BATCH, Spec};
+use crate::grid::{BATCH, REACH, Spec};
 use crate::integrals::ao_values::Extents;
 use crate::integrals::{Basis, SECONDS_PER_FLOP};
 use crate::planner::Accuracy;
@@ -41,8 +41,9 @@ pub struct Work {
     pub near: f64,
     pub near2: f64,
     pub near3: f64,
-    /// Atoms of the molecule.
-    pub atoms: usize,
+    /// Σ over the points of the steps to divide space there ([`steps`]), and of the pairs of atoms within its reach.
+    pub steps: f64,
+    pub pairs: f64,
 }
 
 /// Share of the points of the atomic grids that is left after the partition of space, if there is one: 0.97 for water,
@@ -74,7 +75,7 @@ impl Work {
         }
         let every = charges.len().div_ceil(ATOMS).max(1);
         let left = if charges.len() == 1 { 1.0 } else { POINTS_LEFT };
-        let mut sum = Work { atoms: charges.len(), ..Work::default() };
+        let mut sum = Work::default();
         for a in (0..charges.len()).step_by(every) {
             let count = every.min(charges.len() - a) as f64;
             let spheres = spec.spheres(charges[a] as usize, reach[a]);
@@ -85,14 +86,12 @@ impl Work {
                 // The volume of so many points there, and of a batch.
                 let volume = 4.0 * std::f64::consts::PI * r * r * (last - first).max(0.1 * r);
                 let edge = (volume * BATCH as f64 / points as f64).cbrt();
-                let near: f64 = groups
-                    .iter()
-                    .map(|&(b, e, n)| {
-                        let d = (0..3).map(|k| (atoms[a][k] - atoms[b][k]).powi(2)).sum::<f64>().sqrt();
-                        n * share(r, d, e + EDGE * edge)
-                    })
-                    .sum();
+                let away = |b: &[f64; 3]| (0..3).map(|k| (atoms[a][k] - b[k]).powi(2)).sum::<f64>().sqrt();
+                let near: f64 = groups.iter().map(|&(b, e, n)| n * share(r, away(&atoms[b]), e + EDGE * edge)).sum();
+                let close = atoms.iter().filter(|b| away(b) < REACH * r).count() as f64;
                 let points = left * count * points as f64;
+                sum.steps += points * steps(close);
+                sum.pairs += points * close.powi(2);
                 sum.points += points;
                 sum.near += points * near;
                 sum.near2 += points * near.powi(2);
@@ -149,9 +148,9 @@ impl Work {
         32 * self.points as u64
     }
 
-    /// Wall time of making the grid, for so many atoms.
-    pub fn setup(&self, natm: usize, cores: usize) -> f64 {
-        crate::par::wall_time(SECONDS_PER_SHARE * self.points * neighbours(natm as f64), cores, EFFICIENCY_SETUP)
+    /// Wall time of making the grid.
+    pub fn setup(&self, cores: usize) -> f64 {
+        crate::par::wall_time(SECONDS_PER_SHARE * self.steps, cores, EFFICIENCY_SETUP)
     }
 
     /// Seconds on one core of the energy and the potentials from density matrices.
@@ -205,7 +204,7 @@ impl Work {
         self.functional(channels, gradient, Order::First)
             + self.near * if gradient { SECONDS_PER_SECOND } else { SECONDS_PER_DERIVATIVES }
             + channels as f64 * products * SECONDS_PER_PRODUCT * self.near
-            + self.points * SECONDS_PER_WEIGHT * neighbours(self.atoms as f64)
+            + SECONDS_PER_WEIGHT * self.steps
     }
 
     /// Seconds on one core of the second derivatives of E at fixed density matrices and of the derivatives of the
@@ -233,7 +232,7 @@ impl Work {
             + 3.0 * (1.0 + g) * self.product();
         let values = if gradient { SECONDS_PER_THIRD } else { SECONDS_PER_SECOND } * self.near;
         self.common(channels, gradient, Order::Second)
-            + self.points * SECONDS_PER_SECOND_WEIGHT * (self.atoms as f64).min(NEAR_ATOMS).powi(2)
+            + SECONDS_PER_SECOND_WEIGHT * self.pairs
             + channels as f64 * (once + potentials)
             + passes as f64 * (values + channels as f64 * (each + kernel))
     }
@@ -310,17 +309,19 @@ pub fn atoms_together(functions: usize, atoms: usize, channels: usize, memory: u
 /// Share of every further core a pass puts to use.
 const EFFICIENCY: f64 = 0.76;
 
-/// Seconds of dividing space among so many atoms, per point and [`neighbours`]. Within 20% for 3 to 74 atoms (alkanes,
-/// clusters of water, cholesterol) on one core, 1.5 times too much for a chain of 152.
-const SECONDS_PER_SHARE: f64 = 2.6e-8;
+/// Seconds of dividing space, for each of the [`steps`]: within 10% for 8 to 74 atoms (alkanes, clusters of water,
+/// cholesterol) on one core; for water, 0.02 s, a third of it.
+const SECONDS_PER_SHARE: f64 = 1e-8;
 const EFFICIENCY_SETUP: f64 = 0.55;
 
-/// How the work per point grows with the atoms: more cells share it, and each has more boundaries, until all further
-/// atoms are too far away. (That is where the cells of `Grid::sized` end; the number is a guess, beyond the molecules
-/// measured.)
-fn neighbours(atoms: f64) -> f64 {
-    atoms.min(240.0).powf(1.4)
+/// Boundaries between atoms looked at for a point with so many atoms in reach: those of its own cell; for each other cell
+/// whether the atoms closest to the point leave anything of it, which takes one or two; and those of the few cells they
+/// do leave. Counted for 3 to 152 atoms, that is within 20%, or 1.5 times too much for the chain of 152 and 3 atoms.
+pub fn steps(atoms: f64) -> f64 {
+    atoms * (2.5 + atoms.min(CELLS_LEFT))
 }
+
+const CELLS_LEFT: f64 = 7.0;
 
 /// Seconds per point and function near it: its value, and its value with the first derivatives (exponentials take most of
 /// both).
@@ -331,12 +332,11 @@ const SECONDS_PER_DERIVATIVES: f64 = 1.4e-8;
 const SECONDS_PER_SECOND: f64 = 4.7e-8;
 const SECONDS_PER_THIRD: f64 = 2e-7;
 
-/// Seconds of the derivatives of the weights, per point and [`neighbours`] (within 20% for 3 to 24 atoms, 1.5 times too much
-/// for 62), and of the second ones, per point and pair of atoms (3 to 24 atoms, within a factor of two), of which so many
-/// are near a point at most.
-const SECONDS_PER_WEIGHT: f64 = 1.1e-7;
+/// Seconds of the derivatives of the weights, for each of the [`steps`] that divided space (gradients of LDAs are
+/// within 20% for 8 to 74 atoms), and of the second ones, for
+/// each pair of atoms in reach (3 to 24 atoms, within a factor of two).
+const SECONDS_PER_WEIGHT: f64 = 7.5e-9;
 const SECONDS_PER_SECOND_WEIGHT: f64 = 1.6e-7;
-const NEAR_ATOMS: f64 = 60.0;
 
 /// Seconds per point, near function and product of two values.
 const SECONDS_PER_PRODUCT: f64 = 3e-10;

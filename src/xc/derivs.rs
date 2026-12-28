@@ -32,7 +32,7 @@ use super::matrices::{
 };
 use super::plan::atoms_together;
 use super::{Functional, Order};
-use crate::grid::{Batch, WeightDerivatives};
+use crate::grid::{Batch, WeightDerivatives, WeightGradient};
 use crate::integrals::Basis;
 use crate::integrals::ao_values::{second, third};
 use crate::integrals::eri_grid::Values;
@@ -119,7 +119,7 @@ struct First {
     fields: Vec<Field>,
     sigma: [Vec<f64>; 3],
     results: Vec<f64>,
-    weights: WeightDerivatives,
+    weights: WeightGradient,
 }
 
 impl Points {
@@ -187,15 +187,10 @@ impl Points {
                 }
             }
         }
+        // (The energy, too, leaves out what is of the order of the cutoff's square.)
+        let least = self.extents.cutoff().powi(2);
         for (i, (weight, e)) in b.w.iter().zip(&w.results).enumerate() {
-            let e = weight * e;
-            if e == 0.0 {
-                continue;
-            }
-            self.grid.weight_derivatives(b, i, false, &mut w.weights);
-            for (a, of) in w.weights.atoms.iter().zip(w.weights.first.chunks_exact(3)) {
-                (0..3).for_each(|x| sum[3 * a + x] += e * of[x]);
-            }
+            self.grid.add_weight_gradient(b, i, (weight * e, least), &mut w.weights, sum);
         }
     }
 }

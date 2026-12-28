@@ -499,9 +499,7 @@ fn ks_times() {
                     println!("TIMES   {what:24} {took:8.3} s, expected {expected:8.3} s, ratio {:.2}", expected / took);
                 };
                 let mut points = None;
-                time("grid", work.setup(mol.natm(), threads), &mut || {
-                    points = Some(Points::new(&mol, &basis, accuracy))
-                });
+                time("grid", work.setup(threads), &mut || points = Some(Points::new(&mol, &basis, accuracy)));
                 let points = points.unwrap();
                 println!("TIMES   work {:?} expected {work:?}", points.work());
                 let mut t = None;
