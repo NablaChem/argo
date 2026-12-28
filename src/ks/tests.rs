@@ -307,6 +307,7 @@ fn turned_molecules_have_the_same_energy() {
 /// Triplet ScH has a mode along which the energy hardly changes, so that the fit's error in J of a change moves the
 /// density by nearly that change again (issue #66).
 #[test]
+#[cfg_attr(not(feature = "slow-tests"), ignore = "slow")]
 fn the_refined_scf_converges_along_soft_modes() {
     let request = request("uks", "\"svwn\"", "0 3", "Sc 0 0 0\nH 0.2 0.5 1.7\n");
     let of = |id| scf(&request, Accuracy::Spectroscopic, &[id, "ks.xc.orbitals"]).expect("a plan");

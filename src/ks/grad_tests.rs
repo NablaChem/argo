@@ -4,8 +4,8 @@
 use std::collections::BTreeSet;
 
 use super::tests::{LEVELS, ROUTES, WATER, functional, request};
-use crate::hf::ScfResult;
 use crate::hf::routes::{Route, routes_of, unused};
+use crate::hf::{Restart, ScfResult};
 use crate::input::{Request, Theory};
 use crate::integrals::Basis;
 use crate::planner::{Accuracy, Kind, Plan, Planner, Repulsion, Steering, Value};
@@ -45,9 +45,15 @@ fn gradient(request: &Request, accuracy: Accuracy, force: &[&str]) -> Option<(Sc
     Some((*r, gradient.concat(), ids))
 }
 
-fn energy(request: &Request, accuracy: Accuracy, force: &[&str]) -> f64 {
+/// The energy of `request` by these edges, of the solution next to the one `near` if there is one.
+fn energy(request: &Request, accuracy: Accuracy, force: &[&str], near: Option<&Restart>) -> f64 {
     let route = Route { force, memory: 4 << 30, fitting: true, ..Route::at(accuracy) };
-    route.scf(request).0.energy
+    let mol = &request.molecule;
+    let guess = near.map(|r| r.guess(mol, &Basis::new(mol, &mol.basis).unwrap(), true).unwrap());
+    match route.solve_from(request, Kind::Scf, guess).unwrap().unwrap_or_else(|e| panic!("{force:?}: {e}")).value {
+        Value::Scf(r) => r.energy,
+        _ => unreachable!(),
+    }
 }
 
 /// The kinds a gradient is made by, whose every edge has to run in the tests of all routes.
@@ -104,6 +110,11 @@ fn slope_tolerance(accuracy: Accuracy) -> f64 {
 /// What is wrong with the gradients of `request` on all routes at `accuracy`: compared with four-point differences of the
 /// energy as all atoms move, each somewhere else, and with themselves by the other edge of the functional.
 fn slopes(request: &Request, accuracy: Accuracy, used: &mut BTreeSet<&'static str>) -> Vec<String> {
+    slopes_from(request, accuracy, used, false)
+}
+
+/// The same; `follow`: the SCFs of the displaced molecules start from the solution of the one in the middle.
+fn slopes_from(request: &Request, accuracy: Accuracy, used: &mut BTreeSet<&'static str>, follow: bool) -> Vec<String> {
     let mut request = request.clone();
     // (The points on a cavity stand still.)
     request.molecule.frame = crate::solvent::orientation::Frame::Fixed;
@@ -114,13 +125,18 @@ fn slopes(request: &Request, accuracy: Accuracy, used: &mut BTreeSet<&'static st
     for (i, route) in ROUTES.into_iter().enumerate() {
         let [potentials, first] = [["ks.xc.density", "ks.xc.orbitals"][i % 2], OF_FUNCTIONAL[i % 2]];
         let of_energy = [route, &[potentials]].concat();
-        let Some((_, g, ids)) = gradient(request, accuracy, &[&of_energy[..], &[first]].concat()) else { continue };
+        let Some((r, g, ids)) = gradient(request, accuracy, &[&of_energy[..], &[first]].concat()) else { continue };
         used.extend(ids);
+        let near = follow.then(|| {
+            let mut restart = Restart::default();
+            restart.learn(&request.molecule, &Basis::new(&request.molecule, &request.molecule.basis).unwrap(), &r);
+            restart
+        });
         let at = |t: f64| {
             let mut moved = request.clone();
             let x = moved.molecule.coords_bohr.as_flattened_mut();
             x.iter_mut().zip(&step).for_each(|(x, s)| *x += t * s);
-            energy(&moved, accuracy, &of_energy)
+            energy(&moved, accuracy, &of_energy, near.as_ref())
         };
         // (Points on the cavity appear and vanish over a short way.)
         let h = if request.solvent.is_some() { 2.5e-3 } else { 5e-3 };
@@ -164,13 +180,7 @@ fn gradients_are_the_slopes_of_the_energy_everywhere() {
             request("rks", name, "0 1", WATER),
             request("rks", name, "0 1", peroxide),
             request("rks", name, "0 1", bromide),
-            // (With PBE the triplet has two minima 1e-7 to 3e-6 hartree apart, where its open shell lies along one direction
-            // of the grid or another, and the SCFs of the displaced molecules find now this one, now that.)
-            if name == "\"svwn\"" {
-                request("uks", name, "0 3", hydride)
-            } else {
-                request("rks", name, "0 1", hydride)
-            },
+            request("uks", name, "0 3", hydride),
             request("uks", name, "1 2", WATER),
             request("roks", name, "1 2", WATER),
             in_water(request("rks", name, "0 1", WATER)),
@@ -179,7 +189,11 @@ fn gradients_are_the_slopes_of_the_energy_everywhere() {
         ];
         for case in cases {
             println!("RESULT {name} {:?} in {:?}", case.molecule.symbols, case.solvent.map(|s| s.name));
-            LEVELS.iter().for_each(|&a| wrong.extend(slopes(&case, a, &mut used)));
+            // (Triplet ScH has several minima, where its open shell lies along one direction of the grid or another: with PBE
+            // 1.4e-5 hartree apart at screening accuracy and 1.4e-8 at spectroscopic. From the first densities the SCFs of
+            // the displaced molecules find now this one, now that.)
+            let follow = case.molecule.symbols[0] == "Sc";
+            LEVELS.iter().for_each(|&a| wrong.extend(slopes_from(&case, a, &mut used, follow)));
         }
     }
     assert_eq!(wrong, Vec::<String>::new());
