@@ -4,9 +4,10 @@
 //! without being named here. The same holds for the auxiliary basis of the fitted routes, whose
 //! metric such copies make singular.
 
+use std::collections::BTreeSet;
 use std::path::Path;
 
-use super::routes::Route;
+use super::routes::{Route, unused};
 use crate::input::Request;
 use crate::planner::{Accuracy, Kind, Value};
 
@@ -131,7 +132,7 @@ fn copies_of_functions_change_the_hessian_by_no_route() {
 fn check_fitting(kinds: &[Kind], target: Kind, tolerance: f64) {
     const CASES: [(&str, &str); 2] = [("rhf", "0 1"), ("uhf", "1 2")];
     let edges = crate::edges();
-    let (mut failures, mut routes) = (Vec::new(), 0);
+    let (mut failures, mut used) = (Vec::new(), BTreeSet::new());
     for edge in edges.iter().filter(|e| kinds.contains(&e.output())) {
         for (method, state) in CASES {
             let r = request(method, state, false);
@@ -146,7 +147,7 @@ fn check_fitting(kinds: &[Kind], target: Kind, tolerance: f64) {
             if plain.as_ref().is_ok_and(|s| !fitted(&s.ids)) {
                 continue;
             }
-            routes += 1;
+            used.insert(edge.id());
             let worst = match (plain, solve(true)) {
                 (Ok(a), Some(Ok(b))) if fitted(&b.ids) => {
                     let (a, b) = (values(a.value), values(b.value));
@@ -161,7 +162,8 @@ fn check_fitting(kinds: &[Kind], target: Kind, tolerance: f64) {
             }
         }
     }
-    assert!(routes > 0, "no fitted route");
+    let fitted = edges.iter().filter(|e| kinds.contains(&e.output()) && e.inputs().contains(&Kind::AuxBasis));
+    failures.extend(unused(&fitted.map(|e| e.id()).collect::<Vec<_>>(), &used, &[]));
     assert!(failures.is_empty(), "{} failures:\n{}", failures.len(), failures.join("\n"));
 }
 

@@ -1,7 +1,7 @@
 //! Excited states against PySCF and Psi4 (`tests/exc/`), and what the equations have to do.
 
 use super::{Excited, Method, Spin, State, Wanted};
-use crate::hf::Route;
+use crate::hf::routes::{Route, routes_to, unused};
 use crate::input::Reference;
 use crate::planner::{Accuracy, Kind, Value};
 use crate::prop::Property;
@@ -179,6 +179,11 @@ fn an_invalid_reference_is_an_error() {
     assert_eq!(solve(&bad, &good, Method::Tdhf, Spin::Triplet).unwrap().3, 1);
 }
 
+/// The iterative routes to states, and those to their gradients, that are refused at spectroscopic accuracy.
+const APPROXIMATE: &[&str] = &["hf.exc.df"];
+pub(super) const APPROXIMATE_GRADIENTS: &[&str] =
+    &["hf.exc.relaxed.df", "hf.exc.grad.df", "hf.exc.grad.snk", "hf.exc.grad.snk.fused"];
+
 /// The routes to `kind` of the planner.
 pub(super) fn ids(kind: Kind) -> Vec<&'static str> {
     crate::edges().iter().filter(|e| e.output() == kind).map(|e| e.id()).collect()
@@ -270,9 +275,8 @@ pub(super) fn check_routes_of(cases: &[Case], names: &[&str], accuracy: Accuracy
             }
         }
     }
-    if accuracy != Accuracy::Spectroscopic {
-        failures.extend(routes.iter().filter(|r| !applied.contains(*r)).map(|r| format!("{r}: never applies")));
-    }
+    let except = if accuracy == Accuracy::Spectroscopic { APPROXIMATE } else { &[] };
+    failures.extend(unused(&routes, &applied, except));
     assert!(failures.is_empty(), "{} failures:\n{}", failures.len(), failures.join("\n"));
 }
 
@@ -514,10 +518,8 @@ fn check_gradients(names: &[&str], accuracies: &[Accuracy]) {
             }
         }
     }
-    if accuracies.contains(&Accuracy::Chemical) {
-        let all = [Kind::StateGradient, Kind::RelaxedState].into_iter().flat_map(ids);
-        failures.extend(all.filter(|r| !applied.contains(r)).map(|r| format!("{r}: never applies")));
-    }
+    let except = if accuracies.contains(&Accuracy::Chemical) { &[] } else { APPROXIMATE_GRADIENTS };
+    failures.extend(unused(&routes_to(&[Kind::StateGradient, Kind::RelaxedState]), &applied, except));
     assert!(failures.is_empty(), "{} failures:\n{}", failures.len(), failures.join("\n"));
 }
 

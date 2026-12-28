@@ -3,8 +3,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::tests::{StateOf, ids, state_gradient, try_state_gradient};
+use super::tests::{APPROXIMATE_GRADIENTS, StateOf, ids, state_gradient, try_state_gradient};
 use super::{Method, Spins, Wanted};
+use crate::hf::routes::{routes_to, unused};
 use crate::hf::solvent_tests::{WATER, sums, wet};
 use crate::input::Request;
 use crate::planner::{Accuracy, Kind, Planner, Shape, Steering, Value};
@@ -69,11 +70,9 @@ fn check(cases: &[Case], levels: &[Accuracy]) {
     }
     crate::integrals::eri_grid::SINGLE_GRID.set(false);
     crate::hf::jk_snk::TIGHT.set(false);
-    if levels.contains(&Accuracy::Chemical) {
-        let all = [Kind::StateGradient, Kind::RelaxedState].into_iter().flat_map(ids);
-        wrong.extend(all.filter(|r| !used.contains(r)).map(|r| format!("{r}: never applies")));
-    }
-    assert!(!used.is_empty() && wrong.is_empty(), "{} failures:\n{}", wrong.len(), wrong.join("\n"));
+    let except = if levels.contains(&Accuracy::Chemical) { &[] } else { APPROXIMATE_GRADIENTS };
+    wrong.extend(unused(&routes_to(&[Kind::StateGradient, Kind::RelaxedState]), &used, except));
+    assert!(wrong.is_empty(), "{} failures:\n{}", wrong.len(), wrong.join("\n"));
 }
 
 #[test]
@@ -181,7 +180,7 @@ fn estimates_of_gradients_of_states_count_the_solvent() {
 #[cfg_attr(not(feature = "slow-tests"), ignore = "slow")]
 fn a_hole_that_can_turn_is_no_state() {
     let not_converged = format!("second-order SCF did not converge in {} steps", crate::hf::second_order::NEWTON_STEPS);
-    let (mut wrong, mut without) = (Vec::new(), 0);
+    let (mut wrong, mut without, mut used) = (Vec::new(), 0, BTreeSet::new());
     let (water, hexane) = (("water", Accuracy::Screening), ("n-hexane", Accuracy::Spectroscopic));
     let cases = [("O", 0.97, water), ("S", 1.34, water), ("C", 1.12, water), ("O", 0.97, hexane), ("C", 1.12, hexane)];
     for (heavy, length, (solvent, accuracy)) in cases {
@@ -207,6 +206,7 @@ fn a_hole_that_can_turn_is_no_state() {
                     }
                     Some(Err(why)) => panic!("{why}"),
                 };
+                used.insert(relaxed);
                 let along: f64 = (0..3).map(|x| axis[x] * got.gradient[3 + x]).sum();
                 let across = (0..3).fold(0.0f64, |m, x| m.max((got.gradient[3 + x] - along * axis[x]).abs()));
                 let energy = got.energy - ground;
@@ -219,6 +219,7 @@ fn a_hole_that_can_turn_is_no_state() {
             }
         }
     }
+    wrong.extend(unused(&ids(Kind::RelaxedState), &used, &[]));
     assert!(without == 0, "{without} have no solution");
     assert!(wrong.is_empty(), "{wrong:#?}");
 }

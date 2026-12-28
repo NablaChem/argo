@@ -9,7 +9,7 @@
 use std::path::{Path, PathBuf};
 
 use super::ScfResult;
-use super::routes::Route;
+use super::routes::{Route, routes_to, unused};
 
 use crate::input::Request;
 use crate::integrals::{Basis, DfDirect, Direct, JKFIT};
@@ -256,6 +256,7 @@ fn fourth_period_matches_exact_integrals() {
 #[cfg_attr(not(feature = "slow-tests"), ignore = "slow")]
 fn heavy_atoms_by_every_route() {
     let mut errors = Errors::default();
+    let mut used = std::collections::BTreeSet::new();
     for (element, multiplicity) in [("Sc", 1), ("Br", 1)] {
         let request = hydride(element, multiplicity, "def2-svp");
         let exact = by_route(&request, "hf.jk.s8", Accuracy::Spectroscopic).unwrap().unwrap().energy;
@@ -265,6 +266,7 @@ fn heavy_atoms_by_every_route() {
             }
             for accuracy in [Accuracy::Spectroscopic, Accuracy::Chemical, Accuracy::Screening] {
                 let Some(r) = by_route(&request, edge.id(), accuracy) else { continue };
+                used.insert(edge.id());
                 let tolerance = match r.as_ref().map(|r| r.model) {
                     Ok(Model::Exact) => 1e-7,
                     Ok(Model::Seminumerical) => grid_tolerance(accuracy),
@@ -277,6 +279,8 @@ fn heavy_atoms_by_every_route() {
             }
         }
     }
+    let never = unused(&routes_to(&[Kind::Eri, Kind::Jk, Kind::Scf]), &used, &[]);
+    assert!(never.is_empty(), "{never:?}");
     errors.finish();
 }
 

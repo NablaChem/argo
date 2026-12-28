@@ -2,9 +2,8 @@
 //! finite differences of the model's own energy and gradient, and the planner's pairing of models,
 //! for every reference: water (RHF) and its cation (UHF, ROHF).
 
-use faer::Mat;
-
-use crate::planner::{Accuracy, Edge, Kind, Planner, Steering, Value};
+use super::routes::{routes_to, unused};
+use crate::planner::{Accuracy, Kind, Planner, Steering, Value};
 
 /// Water without symmetry (one hydrogen moved off the plane), Ångström.
 const ATOMS: [(&str, [f64; 3]); 3] =
@@ -74,35 +73,75 @@ fn five_point(f: impl Fn(f64) -> Vec<f64>, h: f64) -> Vec<f64> {
     (0..p1.len()).map(|i| (8.0 * (p1[i] - m1[i]) - (p2[i] - m2[i])) / (12.0 * h) * BOHR).collect()
 }
 
-/// Analytic gradient and Hessian against five-point differences (step 2·10⁻³ Å) of the energy
-/// and the analytic gradient of the same model.
-#[allow(clippy::too_many_arguments)]
-fn check(
-    head: Head,
-    accuracy: Accuracy,
-    energy_force: &[&str],
-    grad_force: &[&str],
-    hess_force: &[&str],
-    gtol: f64,
-    htol: f64,
-) {
+/// The routes to `output` that apply to `head` with these J and K: taken from the planner's edges, so a new
+/// one is tested without being named.
+fn routes(head: Head, accuracy: Accuracy, jk: &[&str], output: Kind) -> Vec<&'static str> {
+    let edges = crate::edges();
+    let xyz: String = ATOMS.iter().map(|(s, r)| format!("{s} {} {} {}\n", r[0], r[1], r[2])).collect();
+    let given = crate::input::request_of(head.0, head.1, &xyz).given().unwrap();
+    let shapes: Vec<_> = given.iter().map(|(k, v)| (*k, v.shape())).collect();
+    let applies = |id: &str| {
+        let force = jk.iter().chain([&id]).map(|s| s.to_string()).collect();
+        let steering = Steering { force, ..Steering::default() };
+        Planner::new(&edges, accuracy, u64::MAX, &steering).unwrap().solve(&shapes, &[output]).is_ok()
+    };
+    let ids: Vec<_> = edges.iter().filter(|e| e.output() == output).map(|e| e.id()).filter(|id| applies(id)).collect();
+    assert!(!ids.is_empty(), "{head:?}, {jk:?}: no route to {output:?}");
+    ids
+}
+
+/// The J and K of each energy model whose derivatives are compared with finite differences.
+const EXACT: (Accuracy, &[&str]) = (Accuracy::Spectroscopic, &[]);
+const FITTED: (Accuracy, &[&str]) = (Accuracy::Chemical, &["hf.jk.df"]);
+const SEMINUMERICAL: (Accuracy, &[&str]) = (Accuracy::Chemical, &["hf.jk.snk"]);
+
+/// Every derivative route of the planner is in one of the comparisons with finite differences.
+#[test]
+fn every_derivative_route_is_compared_with_finite_differences() {
+    for output in [Kind::Gradient, Kind::Hessian] {
+        let mut compared = Vec::new();
+        for head in [RHF].into_iter().chain(OPEN) {
+            for (accuracy, jk) in [EXACT, FITTED, SEMINUMERICAL] {
+                compared.extend(routes(head, accuracy, jk, output));
+            }
+        }
+        let never = unused(&routes_to(&[output]), &compared.into_iter().collect(), &[]);
+        assert!(never.is_empty(), "{never:?}");
+    }
+}
+
+/// Analytic gradients and Hessians by every route against five-point differences (step 2·10⁻³ Å) of the
+/// energy and the analytic gradient (by all its routes in turn) of the same model.
+fn check(head: Head, (accuracy, jk): (Accuracy, &[&str]), gtol: f64, htol: f64) {
     let h = 2e-3;
-    let g = gradient(&compute(head, Kind::Gradient, accuracy, grad_force, None));
-    let Value::Hessian { hessian, .. } = compute(head, Kind::Hessian, accuracy, hess_force, None) else { panic!() };
-    let mut fd_h = Mat::<f64>::zeros(9, 9);
+    let forced = |route| [jk, &[route]].concat();
+    let gradients = routes(head, accuracy, jk, Kind::Gradient);
+    let hessians = routes(head, accuracy, jk, Kind::Hessian);
+    println!("ROUTES {head:?} {accuracy:?}: {gradients:?} {hessians:?}");
+    let gs: Vec<_> =
+        gradients.iter().map(|r| gradient(&compute(head, Kind::Gradient, accuracy, &forced(r), None))).collect();
+    let hs: Vec<_> = hessians
+        .iter()
+        .map(|r| match compute(head, Kind::Hessian, accuracy, &forced(r), None) {
+            Value::Hessian { hessian, .. } => hessian,
+            _ => unreachable!(),
+        })
+        .collect();
     for x in 0..9 {
         let at = |dx: f64| Some((x / 3, x % 3, dx));
-        let fd = five_point(|dx| vec![energy(&compute(head, Kind::Scf, accuracy, energy_force, at(dx)))], h)[0];
-        assert!((fd - g[x]).abs() < gtol, "{head:?}: gradient {x}: analytic {} finite differences {fd}", g[x]);
-        let row = five_point(|dx| gradient(&compute(head, Kind::Gradient, accuracy, grad_force, at(dx))), h);
-        for y in 0..9 {
-            fd_h[(x, y)] = row[y];
+        let fd = five_point(|dx| vec![energy(&compute(head, Kind::Scf, accuracy, jk, at(dx)))], h)[0];
+        for (route, g) in gradients.iter().zip(&gs) {
+            let g = g[x];
+            assert!((fd - g).abs() < gtol, "{head:?}, {route}: gradient {x}: analytic {g} finite differences {fd}");
         }
-    }
-    for x in 0..9 {
-        for y in 0..9 {
-            let (a, b) = (hessian[(x, y)], fd_h[(x, y)]);
-            assert!((a - b).abs() < htol, "{head:?}: Hessian ({x}, {y}): analytic {a} finite differences {b}");
+        let force = forced(gradients[x % gradients.len()]);
+        let row = five_point(|dx| gradient(&compute(head, Kind::Gradient, accuracy, &force, at(dx))), h);
+        for (route, h) in hessians.iter().zip(&hs) {
+            for y in 0..9 {
+                let (a, b) = (h[(x, y)], row[y]);
+                let what = format!("{head:?}, {route}: Hessian ({x}, {y})");
+                assert!((a - b).abs() < htol, "{what}: analytic {a} finite differences {b}");
+            }
         }
     }
 }
@@ -219,7 +258,7 @@ fn open_shell_hessians_take_at_most_twice_the_memory() {
 #[cfg_attr(not(feature = "slow-tests"), ignore = "slow")]
 fn exact_derivatives_match_finite_differences() {
     for head in [RHF].into_iter().chain(OPEN) {
-        check(head, Accuracy::Spectroscopic, &[], &[], &[], 1e-7, 1e-6);
+        check(head, EXACT, 1e-7, 1e-6);
     }
 }
 
@@ -228,18 +267,9 @@ fn exact_derivatives_match_finite_differences() {
 #[test]
 #[cfg_attr(not(feature = "slow-tests"), ignore = "slow")]
 fn fitted_derivatives_match_finite_differences() {
-    check(RHF, Accuracy::Chemical, &["hf.jk.df"], &["hf.grad.df"], &["hf.hess.df"], 1e-6, 1e-5);
-    for head in OPEN {
-        check(head, Accuracy::Chemical, &["hf.jk.df"], &["hf.grad.df"], &["hf.hess.df.cphf"], 1e-6, 1e-5);
+    for head in [RHF].into_iter().chain(OPEN) {
+        check(head, FITTED, 1e-6, 1e-5);
     }
-}
-
-/// The edges for derivatives of the seminumerical energy.
-fn seminumerical(output: Kind) -> Vec<&'static str> {
-    let of = |e: &Box<dyn Edge>| (e.output() == output && e.id().contains(".snk")).then(|| e.id());
-    let ids: Vec<_> = crate::edges().iter().filter_map(of).collect();
-    assert!(!ids.is_empty());
-    ids
 }
 
 /// Seminumerical J and K on a single grid (with two, small changes of the density stay on the coarse
@@ -254,7 +284,7 @@ fn seminumerical_gradients_match_finite_differences() {
             Value::Gradient { energy, gradient, .. } => (energy, gradient.concat()),
             _ => unreachable!(),
         };
-        let routes = seminumerical(Kind::Gradient);
+        let routes = routes(head, SEMINUMERICAL.0, SEMINUMERICAL.1, Kind::Gradient);
         crate::integrals::eri_grid::SINGLE_GRID.set(true);
         let gs: Vec<_> = routes.iter().map(|r| at(r, None).1).collect();
         for x in [1, 5, 6] {
@@ -285,12 +315,12 @@ fn seminumerical_hessians_match_finite_differences() {
         Value::Hessian { hessian, .. } => hessian,
         _ => unreachable!(),
     };
-    let routes = seminumerical(Kind::Hessian);
     for head in [RHF].into_iter().chain(OPEN) {
+        let of = |output| routes(head, SEMINUMERICAL.0, SEMINUMERICAL.1, output);
+        let (gradients, routes) = (of(Kind::Gradient), of(Kind::Hessian));
         crate::integrals::eri_grid::SINGLE_GRID.set(true);
         let hs: Vec<_> = routes.iter().map(|r| hessian(head, r)).collect();
         for (i, x) in [1, 5, 6].into_iter().enumerate() {
-            let gradients = seminumerical(Kind::Gradient);
             let force = ["hf.jk.snk", gradients[i % gradients.len()]];
             let at = |d| gradient(&compute(head, Kind::Gradient, Accuracy::Chemical, &force, Some((x / 3, x % 3, d))));
             let fd = five_point(at, 1e-2);

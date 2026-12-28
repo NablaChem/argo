@@ -178,13 +178,25 @@ pub struct Report {
     rows: Vec<serde_json::Value>,
     failures: Vec<String>,
     unchecked: Vec<String>,
+    /// The route that makes the values compared now, if the test chose it.
+    route: Option<&'static str>,
 }
 
 impl Report {
     pub fn new(module: &str, cases: &[Case]) -> Self {
         let unchecked =
             cases.iter().flat_map(|c| c.values.keys().map(move |p| format!("{}/{p}", c.name))).collect::<Vec<_>>();
-        Self { module: module.to_string(), rows: Vec::new(), failures: Vec::new(), unchecked }
+        Self { module: module.to_string(), rows: Vec::new(), failures: Vec::new(), unchecked, route: None }
+    }
+
+    /// The values compared from now on are made by `route`; `None`: by the planner's choice.
+    pub fn by(&mut self, route: Option<&'static str>) {
+        self.route = route;
+    }
+
+    /// Something else that went wrong.
+    pub fn fail(&mut self, what: String) {
+        self.failures.push(what);
     }
 
     /// Compare argo's `value` of `property` with every code that computed it.
@@ -200,12 +212,16 @@ impl Report {
         };
         self.unchecked.retain(|u| *u != format!("{}/{property}", case.name));
         let mut row = json!({ "case": case.name, "property": property, "argo": value });
+        if let Some(route) = self.route {
+            row["route"] = route.into();
+        }
+        let by = self.route.map(|r| format!(" by {r}")).unwrap_or_default();
         for (code, &r) in refs {
             row[code] = r.into();
             let tol = scale * tolerance(property, r);
             if (value - r).abs() > tol {
                 self.failures.push(format!(
-                    "{}: {property} = {value:.12} vs {code} {r:.12} (diff {:.1e}, tolerance {tol:.0e})",
+                    "{}: {property}{by} = {value:.12} vs {code} {r:.12} (diff {:.1e}, tolerance {tol:.0e})",
                     case.name,
                     value - r
                 ));

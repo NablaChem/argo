@@ -418,7 +418,7 @@ fn on_grids(
 
 #[cfg(test)]
 mod tests {
-    use super::super::routes::Route;
+    use super::super::routes::{Route, routes_to, unused};
     use super::*;
     use crate::input::with_basis;
     use crate::planner::{Model, Planner, Steering};
@@ -427,7 +427,7 @@ mod tests {
     /// with the density: the same wave function, which all later steps take it for.
     #[test]
     fn exact_routes_end_at_the_exact_wave_function() {
-        let mut wrong = Vec::new();
+        let (mut wrong, mut used) = (Vec::new(), std::collections::BTreeSet::new());
         for (title, model, state, atoms) in CASES {
             let request = crate::input::request_of(model, state, atoms);
             for edge in crate::edges().iter().filter(|e| e.output() == Kind::Scf || e.output() == Kind::Jk) {
@@ -447,6 +447,7 @@ mod tests {
                 if r.model != Model::Exact {
                     continue;
                 }
+                used.insert(edge.id());
                 let err = commutator(
                     r,
                     &basis,
@@ -460,6 +461,9 @@ mod tests {
                 }
             }
         }
+        // (Refused at this accuracy.)
+        let approximate = ["hf.jk.df", "hf.jk.df.direct", "hf.jk.snk"];
+        wrong.extend(unused(&routes_to(&[Kind::Scf, Kind::Jk]), &used, &approximate));
         assert!(wrong.is_empty(), "{wrong:#?}");
     }
 
@@ -541,7 +545,7 @@ mod tests {
         let request = crate::input::parse(&text.replacen("cc-pvtz", "aug-cc-pvdz", 1)).unwrap();
         let exact = solve(&request, "hf.jk.direct").unwrap().energy;
         for route in ROUTES {
-            let Some(r) = solve(&request, route) else { continue };
+            let r = solve(&request, route).expect(route);
             assert!((r.energy - exact).abs() < 1e-8, "{route}: {:e}", r.energy - exact);
         }
     }

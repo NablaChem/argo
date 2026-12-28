@@ -1,5 +1,7 @@
 //! Solves requests by chosen routes, for the tests.
 
+use std::collections::BTreeSet;
+
 use crate::input::{Reference, Request};
 use crate::planner::{Accuracy, Kind, Planner, Steering, Value};
 
@@ -22,6 +24,20 @@ pub struct Route<'a> {
 pub struct Solution {
     pub ids: Vec<&'static str>,
     pub value: Value,
+}
+
+/// The routes to `kinds`, from the planner's list of edges.
+pub fn routes_to(kinds: &[Kind]) -> Vec<&'static str> {
+    crate::edges().iter().filter(|e| kinds.contains(&e.output())).map(|e| e.id()).collect()
+}
+
+/// What is wrong with a test meant to run each of `routes` (forced, so that no change of the estimates can take
+/// one out) that ran those of `used`: a route that never ran, except for those of `except`, which cannot in
+/// its cases, and an exception that did run.
+pub fn unused(routes: &[&'static str], used: &BTreeSet<&str>, except: &[&str]) -> Vec<String> {
+    let never = routes.iter().filter(|r| !used.contains(*r) && !except.contains(r));
+    let stale = except.iter().filter(|r| used.contains(*r) || !routes.contains(r));
+    never.map(|r| format!("{r}: applies to no case")).chain(stale.map(|r| format!("{r}: no exception"))).collect()
 }
 
 /// Copies two of three shells of `basis`: one exactly, the other with its exponents off by 1e-8.
@@ -64,15 +80,29 @@ impl Route<'_> {
         target: Kind,
         guess: Option<super::Guess>,
     ) -> Option<Result<Solution, String>> {
+        let known = guess.map(|g| (Kind::Density, Value::Guess(g))).into_iter().collect();
+        let solved = self.solve_with(request, &[target], known)?;
+        Some(solved.map(|(ids, mut out)| Solution { ids, value: out.remove(0).1 }))
+    }
+
+    /// All `targets` in one plan and the edges that made them, with `known` values given besides the request's:
+    /// an SCF solution, for example, to calculate its derivatives by several routes.
+    #[allow(clippy::type_complexity)]
+    pub fn solve_with(
+        &self,
+        request: &Request,
+        targets: &[Kind],
+        known: Vec<(Kind, Value)>,
+    ) -> Option<Result<(Vec<&'static str>, Vec<(Kind, Value)>), String>> {
         let edges = crate::edges();
         let names = |ids: &[&str]| ids.iter().map(|s| s.to_string()).collect();
         let steering = Steering { force: names(self.force), forbid: names(self.forbid) };
         let planner = Planner::new(&edges, self.accuracy, self.memory, &steering).unwrap();
         let mut given = request.given().unwrap();
-        if target == Kind::Thermochemistry && !given.iter().any(|(k, _)| *k == Kind::Conditions) {
+        if targets.contains(&Kind::Thermochemistry) && !given.iter().any(|(k, _)| *k == Kind::Conditions) {
             given.push((Kind::Conditions, Value::Conditions(request.conditions)));
         }
-        given.extend(guess.map(|g| (Kind::Density, Value::Guess(g))));
+        given.extend(known);
         if self.fitting && !given.iter().any(|(k, _)| *k == Kind::AuxBasis) {
             let aux = crate::integrals::Basis::new(&request.molecule, crate::integrals::JKFIT).unwrap();
             given.push((Kind::AuxBasis, Value::Basis(aux)));
@@ -86,9 +116,9 @@ impl Route<'_> {
             }
         }
         let shapes: Vec<_> = given.iter().map(|(k, v)| (*k, v.shape())).collect();
-        let plan = planner.solve(&shapes, &[target]).ok()?;
+        let plan = planner.solve(&shapes, targets).ok()?;
         let ids = plan.ids();
-        Some(planner.execute(&plan, given).map(|mut out| Solution { ids, value: out.remove(0).1 }))
+        Some(planner.execute(&plan, given).map(|out| (ids, out)))
     }
 
     /// The SCF solution of `request`, which there must be, and the edges that made it.

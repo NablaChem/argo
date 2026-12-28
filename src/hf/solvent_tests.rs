@@ -1,11 +1,13 @@
 //! SCF solutions in a solvent, on every route of the planner: energies against PySCF, agreement of the routes,
 //! stationary solutions, unstable ones left, and estimates that count the solvent.
 
+use std::collections::BTreeSet;
+
 use faer::Mat;
 
 use super::determinant::{Determinant, Surroundings};
 use super::orbitals::{Orbitals, axpy, largest, scaled};
-use super::routes::Route;
+use super::routes::{Route, unused};
 use super::second_order::{self, Integrals};
 use super::{ScfResult, exact_jk};
 use crate::input::{Request, request_of};
@@ -286,13 +288,17 @@ fn an_unstable_solution_is_left() {
 #[test]
 #[cfg_attr(not(feature = "slow-tests"), ignore = "slow")]
 fn unstable_solutions_are_left_on_every_route() {
+    let mut used = BTreeSet::new();
     for (length, stall) in [(2.0003, 0), (2.0004, 3)] {
         for id in routes() {
             let Some(r) = stretched(length, stall, id) else { continue };
+            used.insert(id);
             println!("RESULT {id} {stall}: {:.7}, soft {}", r.energy, r.soft);
             assert!((r.energy - STRETCHED).abs() < 5e-4, "{id} {stall}: {}", r.energy);
         }
     }
+    let never = unused(&routes(), &used, &[]);
+    assert!(never.is_empty(), "{never:?}");
 }
 
 /// The estimate of every SCF route counts the solvent's response in every iteration, and the solution's shape its
@@ -331,11 +337,13 @@ fn the_solvation_free_energy_is_that_to_the_gas_phase() {
     let water = |solvent| wet("rhf/6-31g*", "0 1", "O 0 0 0\nH 0 0.76 0.59\nH 0 -0.76 0.59", solvent);
     let case = crate::reference::load("solvent").into_iter().find(|c| c.name == "water-in-water-rhf").unwrap();
     let expected = case.value("energy_in_solvent", "pyscf") - case.value("energy", "pyscf");
+    let mut used = BTreeSet::new();
     for id in routes() {
         for accuracy in [Accuracy::Spectroscopic, Accuracy::Chemical] {
             let force = [id];
             let route = Route { force: &force, fitting: true, memory: 4 << 30, ..Route::at(accuracy) };
             let Some(found) = route.solve(&water("water"), Kind::SolvationFreeEnergy) else { continue };
+            used.insert(id);
             let found = found.unwrap();
             let Value::Property(Property::Solvation(s), _) = found.value else { unreachable!() };
             println!("RESULT {id} {accuracy:?}: {:.8}, {:+.1e}", s.free_energy, s.free_energy - expected);
@@ -345,6 +353,8 @@ fn the_solvation_free_energy_is_that_to_the_gas_phase() {
             assert!(found.ids.iter().filter(|i| i.starts_with("solvent.") && !i.contains("free_energy")).count() == 1);
         }
     }
+    let never = unused(&routes(), &used, &[]);
+    assert!(never.is_empty(), "{never:?}");
     // An open shell and an ion.
     for (method, state) in [("uhf/6-31g", "1 2"), ("rohf/6-31g", "1 2"), ("rhf/6-31g", "-2 1")] {
         let request = wet(method, state, WATER, "methanol");

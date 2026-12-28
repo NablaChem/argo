@@ -5,7 +5,9 @@
 //! the dense Hessian routes fail (issue #2). The routes differ in the signs and rounding of the
 //! orbitals, on which it depends whether the mode is found.
 
-use super::routes::Route;
+use std::collections::BTreeSet;
+
+use super::routes::{Route, routes_to, unused};
 use crate::planner::{Accuracy, Kind, Planner, Shape, Steering, Value};
 
 /// Method and basis, charge and multiplicity, element, bond length (Å). Chosen because the analysis
@@ -75,6 +77,9 @@ fn zero_modes_are_found_on_every_route() {
     assert!(failures.is_empty(), "{} failures:\n{}", failures.len(), failures.join("\n"));
 }
 
+/// The routes for closed shells only.
+const CLOSED_SHELL: &[&str] = &["hf.scf.df_refined", "hf.scf.df_refined.grid"];
+
 /// Issue #23: the solution does not depend on the orientation of the molecule, on any route. After
 /// the first iteration the open shell of stretched triplet N₂ (ROHF) is chosen among degenerate
 /// orbitals, by rounding, so each orientation takes its own way past the saddle points.
@@ -88,6 +93,7 @@ fn solutions_do_not_depend_on_the_orientation_on_any_route() {
     // The lowest solution known, in any orientation.
     let lowest = -108.41929;
     let mut failures = Vec::new();
+    let mut used = BTreeSet::new();
     for edge in crate::edges().iter().filter(|e| [Kind::Jk, Kind::Scf].contains(&e.output())) {
         for accuracy in [Accuracy::Spectroscopic, Accuracy::Chemical] {
             for axis in axes {
@@ -97,6 +103,7 @@ fn solutions_do_not_depend_on_the_orientation_on_any_route() {
                     run_along(case, axis, accuracy, &[edge.id()], Kind::Scf)
                 });
                 let Some(out) = out else { continue };
+                used.insert(edge.id());
                 let (ok, found) = match out {
                     // Fitting changes the energy by about 1e-4.
                     Ok(Value::Scf(r)) => {
@@ -114,6 +121,7 @@ fn solutions_do_not_depend_on_the_orientation_on_any_route() {
             }
         }
     }
+    failures.extend(unused(&routes_to(&[Kind::Jk, Kind::Scf]), &used, CLOSED_SHELL));
     assert!(failures.is_empty(), "{} failures:\n{}", failures.len(), failures.join("\n"));
 }
 
@@ -129,6 +137,7 @@ fn second_order_steps_converge_along_zero_modes_on_every_route() {
     // at -108.274 and -108.399.
     let minima = -108.4025;
     let mut failures = Vec::new();
+    let mut used = BTreeSet::new();
     for edge in crate::edges().iter().filter(|e| [Kind::Jk, Kind::Scf].contains(&e.output())) {
         for accuracy in [Accuracy::Spectroscopic, Accuracy::Chemical] {
             for axis in [[0.0, 0.0, 1.0], [0.6, 0.0, 0.8]] {
@@ -143,6 +152,7 @@ fn second_order_steps_converge_along_zero_modes_on_every_route() {
                         Some(Ok(_)) => unreachable!(),
                         Some(Err(e)) => (false, e),
                     };
+                    used.insert(edge.id());
                     let line =
                         format!("{} {accuracy:?} {axis:?} stall {stall}: {found}, {unconverged} ran out", edge.id());
                     println!("RESULT {line}");
@@ -153,6 +163,7 @@ fn second_order_steps_converge_along_zero_modes_on_every_route() {
             }
         }
     }
+    failures.extend(unused(&routes_to(&[Kind::Jk, Kind::Scf]), &used, CLOSED_SHELL));
     assert!(failures.is_empty(), "{} failures:\n{}", failures.len(), failures.join("\n"));
 }
 
@@ -166,11 +177,13 @@ fn minima_behind_a_low_barrier_are_left_on_every_route() {
     let request = crate::input::request_of("uhf/def2-svp", "0 5", "Fe 0 0 0\nHe 0 0 20");
     let enuc = request.molecule.nuclear_repulsion();
     let mut failures = Vec::new();
+    let mut used = BTreeSet::new();
     for edge in crate::edges().iter().filter(|e| [Kind::Jk, Kind::Scf].contains(&e.output())) {
         for accuracy in [Accuracy::Spectroscopic, Accuracy::Chemical] {
             let route = Route { force: &[edge.id()], memory: 4 << 30, fitting: true, ..Route::at(accuracy) };
             let (out, _) = super::second_order::tests::with_stall(enuc, 3, || route.solve(&request, Kind::Scf));
             let Some(out) = out else { continue };
+            used.insert(edge.id());
             let (ok, found) = match out.map(|s| s.value) {
                 // Fitting changes the energy by about 1e-4.
                 Ok(Value::Scf(r)) => ((r.energy + 1265.115).abs() < 1e-3, format!("E={:.8}", r.energy)),
@@ -184,6 +197,7 @@ fn minima_behind_a_low_barrier_are_left_on_every_route() {
             }
         }
     }
+    failures.extend(unused(&routes_to(&[Kind::Jk, Kind::Scf]), &used, CLOSED_SHELL));
     assert!(failures.is_empty(), "{} failures:\n{}", failures.len(), failures.join("\n"));
 }
 
@@ -196,11 +210,13 @@ fn flat_valleys_take_few_second_order_steps_on_every_route() {
     let request = crate::input::request_of("uhf/def2-svp", "0 5", "Fe 0 0 0\nHe 0 0 21");
     let enuc = request.molecule.nuclear_repulsion();
     let mut failures = Vec::new();
+    let mut used = BTreeSet::new();
     for edge in crate::edges().iter().filter(|e| [Kind::Jk, Kind::Scf].contains(&e.output())) {
         for accuracy in [Accuracy::Spectroscopic, Accuracy::Chemical] {
             let route = Route { force: &[edge.id()], memory: 4 << 30, fitting: true, ..Route::at(accuracy) };
             let t = std::time::Instant::now();
             let Some(out) = route.solve(&request, Kind::Scf) else { continue };
+            used.insert(edge.id());
             let (steps, products) = super::second_order::tests::steps_made(enuc);
             let (ok, found) = match out.map(|s| s.value) {
                 // Fitting changes the energy by about 1e-4.
@@ -220,6 +236,7 @@ fn flat_valleys_take_few_second_order_steps_on_every_route() {
             }
         }
     }
+    failures.extend(unused(&routes_to(&[Kind::Jk, Kind::Scf]), &used, CLOSED_SHELL));
     assert!(failures.is_empty(), "{} failures:\n{}", failures.len(), failures.join("\n"));
 }
 
@@ -233,12 +250,14 @@ fn diis_converges_with_nearly_dependent_functions_on_every_route() {
     let request = crate::input::parse(&text).unwrap();
     let enuc = request.molecule.nuclear_repulsion();
     let mut failures = Vec::new();
+    let mut used = BTreeSet::new();
     for edge in crate::edges().iter().filter(|e| [Kind::Jk, Kind::Scf].contains(&e.output())) {
         // Where the errors are largest. (The slowest routes take minutes at each level.)
         for accuracy in [Accuracy::Screening] {
             let route = Route { force: &[edge.id()], memory: 16 << 30, fitting: true, ..Route::at(accuracy) };
             let t = std::time::Instant::now();
             let Some(out) = route.solve(&request, Kind::Scf) else { continue };
+            used.insert(edge.id());
             let (steps, products) = super::second_order::tests::steps_made(enuc);
             let (ok, found) = match out.map(|s| s.value) {
                 // Fitting changes the energy by about 1e-4 per atom at most.
@@ -257,6 +276,7 @@ fn diis_converges_with_nearly_dependent_functions_on_every_route() {
             }
         }
     }
+    failures.extend(unused(&routes_to(&[Kind::Jk, Kind::Scf]), &used, &[]));
     assert!(failures.is_empty(), "{} failures:\n{}", failures.len(), failures.join("\n"));
 }
 

@@ -6,7 +6,7 @@ use std::sync::atomic::Ordering;
 
 use faer::Mat;
 
-use super::routes::Route;
+use super::routes::{Route, unused};
 use super::solvent_tests::{WATER, slopes, wet};
 use crate::input::Request;
 use crate::planner::{Accuracy, Kind, Model, Planner, Shape, Steering, Value};
@@ -116,6 +116,7 @@ fn hessians_are_slopes_in_a_solvent_on_every_route() {
 #[cfg_attr(not(feature = "slow-tests"), ignore = "slow")]
 fn hessians_agree_for_every_reaction_field() {
     let fields: Vec<_> = crate::edges().iter().filter(|e| e.output() == Kind::ReactionField).map(|e| e.id()).collect();
+    let mut used = std::collections::BTreeSet::new();
     for (method, state, solvent) in [CASES[0], CASES[2]] {
         let request = wet(method, state, WATER, solvent);
         for (accuracy, allowed) in
@@ -125,6 +126,7 @@ fn hessians_agree_for_every_reaction_field() {
                 let mut first: Option<Mat<f64>> = None;
                 for field in &fields {
                     let Some((h, ..)) = hessian(&request, accuracy, &[id, field]) else { continue };
+                    used.extend([id, *field]);
                     let first = first.get_or_insert_with(|| h.clone());
                     let off = (&h - &*first).norm_max();
                     println!("RESULT {method} {accuracy:?} {id} {field}: {off:.1e}");
@@ -139,6 +141,9 @@ fn hessians_agree_for_every_reaction_field() {
             }
         }
     }
+    let all = [hessian_routes(), fields].concat();
+    let never = unused(&all, &used, &[]);
+    assert!(never.is_empty(), "{never:?}");
 }
 
 /// Hessians in a solvent against PySCF: neutral and charged, RHF, UHF and ROHF, polar and nonpolar solvents.
