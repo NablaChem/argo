@@ -38,6 +38,9 @@ structure (CDS) on 590. Then the energy of the SCF in the solvent (590 points) w
 Module `exc_solvent` holds excited states in solvents, from PySCF's SMD and its linear response: with the optical dielectric
 constant, exact (590 points) and fitted (302 points, suffix `_df`), and with the static one (suffix `_static`).
 
+Module `xc` has no cases: `xc/pyscf.out` holds the values of the functionals in PySCF's libxc at single points, by
+`xc/run_pyscf.py`.
+
 Modules `integrals` and `hf` (restricted energies) are compared with PySCF and Psi4; module `scf`
 with PySCF only. An `scf` case names its method (`hf`, `rhf`, `uhf`, `rohf`; the case name ends in
 the reference argo solves for, `-rhf`, `-uhf` or `-rohf`) and its properties (`forces`,

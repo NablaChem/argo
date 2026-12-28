@@ -1,0 +1,33 @@
+# Exchange-correlation functionals: intent
+
+**libxc's definitions, as Rust.** A functional is what libxc says it is, parameters, thresholds and cutoffs included.
+`tools/gen_xc.py` lets libxc's own code generator derive the pieces of a functional and their derivatives, and turns the
+result into straight-line code (`kernels_gen.rs`, `names_gen.rs`; committed, under libxc's license, the MPL). argo needs no
+libxc to build or run. `RELEASE` says which one it was.
+
+**The code need not be libxc's, only its values.** The generator may rewrite as long as nothing cancels: it computes each
+root and logarithm once, takes powers of reciprocals (which cannot overflow), and drops branches no density reaches. It
+checks every kernel against libxc's code with 50 digits. libxc guards against large errors at the edges
+(`log1p`, `expm1`, series); those stay, or are replaced by forms that are as good. New ideas for rewriting go into the
+generator, not into its output.
+
+**One energy density, no slots for exchange and correlation.** At each point there is one e, the weighted sum of all
+components, and its derivatives; what a component describes is in its name and matters for messages only. Mixtures of
+libxc (`hyb_gga_xc_pbeh`) are data: components, weights, share of exact exchange. Two functionals are equal if their
+components are, whatever the input called them.
+
+**Nobody pays for what they do not ask for.** Each order of derivatives has a function of its own, and so do closed
+shells, open shells and triplets of closed shells. The last is the open-shell functional at equal spin densities,
+worked out by the generator: about the cost of the closed-shell one, a third of the open-shell one. Closed-shell
+results and triplet ones have the same places and enter the same formula (`mod.rs`), so that a response needs one code.
+
+**e is an energy per volume**, unlike libxc's energy per particle, so it has no quotient at small densities and fits its
+own derivatives. Points below libxc's density threshold are zero; a spin below it is raised to it, as in libxc.
+
+**Groups of points, on any CPU.** Kernels work on `LANES` points at a time. `math.rs` has the elementary functions, from
+additions, products and one division at most, written once; only the simplest operations are vector instructions, for
+x86-64 and ARM, with plain loops for the rest. There is no parallel loop in here: callers have batches of points.
+
+**To add a functional:** a line in `COMPONENTS` of the generator (or `MIXTURES`), its papers in `names.rs`, a line in
+`tests/xc/run_pyscf.py`; the tests loop over all there are. A density threshold other than 10⁻¹⁵ has to become an argument
+of the kernels first; the generator refuses it.

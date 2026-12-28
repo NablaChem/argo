@@ -16,6 +16,7 @@ use std::path::Path;
 
 pub use field::{About, Problem, Problems};
 use field::{Checked, Field, Reading, name_of};
+pub(crate) use field::{NOT_YET, unknown};
 pub use molecule::{Molecule, Reference, atomic_number};
 pub use syntax::{EXAMPLE, PARAMETERS, PLANNED, PROPERTIES, Property};
 use values::{Nothing, Requested, System};

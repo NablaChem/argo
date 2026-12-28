@@ -49,6 +49,15 @@ papers! {
     Polack2020 = "10.1080/00268976.2020.1779834", "guess extrapolated over earlier geometries";
     Kolafa2004 = "10.1002/jcc.10385", "extrapolated densities applied to occupied orbitals";
 
+    // Exchange-correlation functionals.
+    Dirac1930 = "10.1017/s0305004100016108", "exchange energy of the electron gas";
+    Bloch1929 = "10.1007/bf01340281", "exchange energy of the electron gas";
+    Vosko1980 = "10.1139/p80-159", "VWN correlation of the electron gas";
+    PerdewBurke1996 = "10.1103/physrevlett.77.3865", "PBE functional";
+    PerdewBurke1997 = "10.1103/physrevlett.78.1396", "PBE functional";
+    AdamoBarone1999 = "10.1063/1.478522", "PBE0 functional";
+    ErnzerhofScuseria1999 = "10.1063/1.478401", "PBE0 functional";
+
     // Excited states.
     Casida1995 = "10.1142/9789812830586_0005", "excitation energies from (A - B)(A + B)";
     Olsen1988 = "10.1016/0021-9991(88)90081-2", "paired trial vectors for response equations";
