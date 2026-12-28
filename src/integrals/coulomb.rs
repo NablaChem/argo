@@ -292,8 +292,24 @@ impl Coulomb {
 
     /// J of a symmetric density, from contributions above `threshold`.
     pub fn build(&self, d: &faer::Mat<f64>, threshold: f64) -> faer::Mat<f64> {
+        self.build_many(&[d], threshold).pop().expect("one density")
+    }
+
+    /// J of several symmetric matrices in one pass over the pairs of primitive pairs, which computes their [p|q] once for
+    /// all; a pair is left out where it is negligible for all of them.
+    pub fn build_many(&self, ds: &[&faer::Mat<f64>], threshold: f64) -> Vec<faer::Mat<f64>> {
+        let nd = ds.len();
+        if nd == 0 {
+            return Vec::new();
+        }
         used(&[Paper::McMurchieDavidson1978, Paper::AhmadiAlmlof1995, Paper::WhiteHeadGordon1996]);
-        let (herm, dmax) = self.density(d);
+        // The densities one after the other, each as [`Class::start`] says.
+        let (mut herm, mut dmax) = (Vec::with_capacity(nd * self.size), vec![0.0f64; self.pairs.len()]);
+        for d in ds {
+            let (part, max) = self.density(d);
+            herm.extend(part);
+            dmax.iter_mut().zip(max).for_each(|(a, b)| *a = a.max(b));
+        }
         // Per group: largest density element of its shell pairs.
         let weight: Vec<Vec<f64>> = (self.classes.iter())
             .map(|c| {
@@ -314,7 +330,7 @@ impl Coulomb {
         }
         let (v, _) = crate::par::accumulate(
             tasks.len(),
-            || (vec![[0.0; LANES]; self.size], Work::default()),
+            || (vec![[0.0; LANES]; nd * self.size], Work::default()),
             |(v, w), i| {
                 let (ia, ib, groups) = tasks[i].clone();
                 let top = largest[ia].max(largest[ib]);
@@ -322,7 +338,7 @@ impl Coulomb {
             },
             |a, b| crate::par::add_into(a.0.as_flattened_mut(), b.0.as_flattened()),
         );
-        self.matrix(&v)
+        v.chunks_exact(self.size.max(1)).map(|v| self.matrix(v)).collect()
     }
 
     /// The density in Hermite functions, and its largest element per shell pair.
@@ -410,7 +426,8 @@ impl Coulomb {
     }
 
     /// The primitive pairs of `groups` of class `ia` with all of class `ib` (up to their own group
-    /// if it is the same class: that one adds to them only, as each of its pairs takes its turn).
+    /// if it is the same class: that one adds to them only, as each of its pairs takes its turn), for the densities `d`
+    /// one after the other and as many potentials `v`.
     #[allow(clippy::too_many_arguments)]
     fn task(
         &self,
@@ -428,6 +445,7 @@ impl Coulomb {
         let (na, nb) = (a.functions(), b.functions());
         let r = recurrence(a.l + b.l);
         let sums = sums(a.l, b.l);
+        let size_of_one = self.size;
         for g in groups {
             let last = if ia == ib { g + 1 } else { b.p.len() };
             let last = b.bound[..last].partition_point(|x| x * a.bound[g] * top >= cut);
@@ -436,8 +454,9 @@ impl Coulomb {
                     continue;
                 }
                 let bra = Bra { x: std::array::from_fn(|k| a.center[k][g][lane]), p: a.p[g][lane] };
-                w.double.start(&d[a.start + g * na..][..na], lane);
-                w.single.start(&d[a.start + g * na..][..na], lane);
+                let of_bra = || d.chunks_exact(size_of_one).map(|d| &d[a.start + g * na..][..na]);
+                w.double.start(of_bra(), lane);
+                w.single.start(of_bra(), lane);
                 for h in 0..last {
                     let size = a.bound[g] * b.bound[h] * weight[0][g].max(weight[1][h]);
                     if size < cut {
@@ -445,15 +464,26 @@ impl Coulomb {
                     }
                     let ket = Ket { x: [&b.center[0][h], &b.center[1][h], &b.center[2][h]], p: &b.p[h] };
                     let at = b.start + h * nb..b.start + (h + 1) * nb;
-                    let back = if ia == ib && h == g { None } else { Some(&mut v[at.clone()]) };
+                    let back = !(ia == ib && h == g);
                     if size < SINGLE * cut {
-                        w.single.add(r, sums, &bra, &ket, &d[at], back);
+                        w.single.interact(r, &bra, &ket);
                     } else {
-                        w.double.add(r, sums, &bra, &ket, &d[at], back);
+                        w.double.interact(r, &bra, &ket);
+                    }
+                    let each = d.chunks_exact(size_of_one).zip(v.chunks_exact_mut(size_of_one));
+                    for (x, (d, v)) in each.enumerate() {
+                        let back = back.then(|| &mut v[at.clone()]);
+                        if size < SINGLE * cut {
+                            w.single.add(x, na, sums, &d[at.clone()], back);
+                        } else {
+                            w.double.add(x, na, sums, &d[at.clone()], back);
+                        }
                     }
                 }
-                for (t, o) in v[a.start + g * na..][..na].iter_mut().enumerate() {
-                    o[lane] += w.double.sum(t) + w.single.sum(t);
+                for (x, v) in v.chunks_exact_mut(size_of_one).enumerate() {
+                    for (t, o) in v[a.start + g * na..][..na].iter_mut().enumerate() {
+                        o[lane] += w.double.sum(x * na + t) + w.single.sum(x * na + t);
+                    }
                 }
             }
         }
@@ -477,7 +507,7 @@ struct Work {
     single: Part<f32>,
 }
 
-/// The bra's density and potential in one precision.
+/// The bra's densities and potentials, one after the other, in one precision.
 #[derive(Default)]
 struct Part<T> {
     d: Vec<V<T>>,
@@ -534,41 +564,47 @@ pub(super) fn hermite<T: Real>(rec: &Recurrence, alpha: V<T>, mut scale: V<T>, x
 }
 
 impl<T: Real> Part<T> {
-    fn start(&mut self, d: &[Lanes], lane: usize) {
+    fn start<'a>(&mut self, ds: impl Iterator<Item = &'a [Lanes]>, lane: usize) {
         self.d.clear();
-        self.d.extend(d.iter().map(|x| V::splat(T::of(x[lane]))));
+        self.d.extend(ds.flatten().map(|x| V::splat(T::of(x[lane]))));
         self.v.clear();
-        self.v.resize(d.len(), V::default());
+        self.v.resize(self.d.len(), V::default());
         self.total.clear();
-        self.total.resize(d.len(), [0.0; LANES]);
+        self.total.resize(self.d.len(), [0.0; LANES]);
     }
 
     fn sum(&self, t: usize) -> f64 {
         self.total[t].iter().sum()
     }
 
-    /// Adds the interaction of the bra with a group of kets to its potential and, with `back`, to
-    /// theirs.
+    /// Makes R of the bra with a group of kets.
     #[inline(never)]
-    fn add(&mut self, rec: &Recurrence, sums: &[u32], bra: &Bra, ket: &Ket, d: &[Lanes], back: Option<&mut [Lanes]>) {
+    fn interact(&mut self, rec: &Recurrence, bra: &Bra, ket: &Ket) {
         // In double precision: centres may be close to each other and far from the origin.
         let x: [V<T>; 3] = std::array::from_fn(|k| V::from_fn(|i| T::of(bra.x[k] - ket.x[k][i])));
         let sum: V<f64> = V::from_fn(|i| bra.p + ket.p[i]);
         let alpha: V<T> = V::from_fn(|i| T::of(bra.p * ket.p[i] / sum.0[i]));
         let scale: V<T> = V::from_fn(|i| T::of(1.0 / sum.0[i].sqrt()));
         self.r.resize(self.r.len().max(rec.size), V::default());
-        let r = &mut self.r[..rec.size];
-        hermite(rec, alpha, scale, &x, r);
+        hermite(rec, alpha, scale, &x, &mut self.r[..rec.size]);
+    }
+
+    /// Adds the interaction of the bra, `na` functions, with the kets of [`Self::interact`] to its potential number `x` and,
+    /// with `back`, to theirs, for the density `d` of these.
+    #[inline(never)]
+    fn add(&mut self, x: usize, na: usize, sums: &[u32], d: &[Lanes], back: Option<&mut [Lanes]>) {
         // V_p = Σ_q (−1)^|q| R_{p+q} D_q and V_q = (−1)^|q| Σ_p R_{p+q} D_p.
         let t = tables();
-        let na = self.d.len();
+        let r = &self.r;
+        let of_x = x * na..(x + 1) * na;
+        let (mine, v) = (&self.d[of_x.clone()], &mut self.v[of_x.clone()]);
         match back {
             Some(back) => {
                 for (q, ((sums, dq), out)) in sums.chunks_exact(na).zip(d).zip(back).enumerate() {
                     let sign = V::splat(T::of(if t.level[q] % 2 == 1 { -1.0 } else { 1.0 }));
                     let dq = V::of(dq) * sign;
                     let mut vq = V::default();
-                    for ((&e, dp), vp) in sums.iter().zip(&self.d).zip(&mut self.v) {
+                    for ((&e, dp), vp) in sums.iter().zip(mine).zip(&mut *v) {
                         let r = r[e as usize];
                         *vp = r.fma(dq, *vp);
                         vq = r.fma(*dp, vq);
@@ -580,14 +616,14 @@ impl<T: Real> Part<T> {
                 for (q, (sums, dq)) in sums.chunks_exact(na).zip(d).enumerate() {
                     let dq = V::of(dq);
                     let dq = if odd(q) { dq * V::splat(T::of(-1.0)) } else { dq };
-                    for (&e, vp) in sums.iter().zip(&mut self.v) {
+                    for (&e, vp) in sums.iter().zip(&mut *v) {
                         *vp = r[e as usize].fma(dq, *vp);
                     }
                 }
             }
         }
         // Small terms are not lost in a long single-precision sum.
-        for (v, o) in self.v.iter_mut().zip(&mut self.total) {
+        for (v, o) in v.iter_mut().zip(&mut self.total[of_x]) {
             v.add_to(o);
             *v = V::default();
         }
@@ -635,10 +671,16 @@ mod tests {
                 let d = matrix(basis.nbf);
                 let (exact, _) = exact_jk(&basis, &d);
                 let j = Coulomb::new(&basis).build(&d, 1e-13);
-                let worst = (0..basis.nbf)
-                    .flat_map(|a| (0..basis.nbf).map(move |b| (a, b)))
-                    .map(|x| (j[x] - exact[x]).abs())
-                    .fold(0.0, f64::max);
+                let off = |a: &faer::Mat<f64>, b: &faer::Mat<f64>| (a - b).norm_max();
+                let worst = off(&j, &exact);
+                // Several at once, one of them small.
+                let more = [&d, &faer::Mat::from_fn(basis.nbf, basis.nbf, |i, j| 1e-7 * d[(j, i)] * d[(i, i)]), &d];
+                let more = more.map(|m| m + m.transpose());
+                let many = Coulomb::new(&basis).build_many(&more.each_ref(), 1e-13);
+                for (d, j) in more.iter().zip(&many) {
+                    let one = off(&Coulomb::new(&basis).build(d, 1e-13), j);
+                    assert!(one < 1e-11, "{name}: {one:e} among others");
+                }
                 println!("{name}: {worst:.1e}");
                 assert!(worst < 1e-10, "{name}: {worst:e}");
             }
