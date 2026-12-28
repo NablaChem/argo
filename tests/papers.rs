@@ -112,6 +112,10 @@ const EXPECTED: &[(&str, &[Paper])] = &[
     ("ks.xc.orbitals", XC),
     ("ks.scf", &[Pulay1980, Pulay1982, Roothaan1951, Hall1951, KohnSham1965]),
     ("ks.scf.df_refined", &[Pulay1980, Roothaan1951, KohnSham1965, Vahtras1993, Eichkorn1995, AhmadiAlmlof1995]),
+    ("ks.xc.grad.density", XC),
+    ("ks.xc.grad.orbitals", XC),
+    ("ks.grad.exact", &[Pulay1969, DupuisRysKing1976, GolubWelsch1969, KohnSham1965]),
+    ("ks.grad.df", &[Pulay1969, DupuisRysKing1976, KohnSham1965, Vahtras1993]),
     ("ks.free_energy", SOLVENT),
     ("ks.free_energy.df", SOLVENT),
 ];
@@ -203,6 +207,7 @@ fn every_route_cites_its_papers() {
             Kind::MagneticResponse => Kind::NmrShieldings,
             Kind::PolarizabilityDerivatives => Kind::RamanSpectrum,
             k @ Kind::SolvationFreeEnergy => k,
+            Kind::XcGradient => Kind::Gradient,
             k if id.starts_with("prop.") => k,
             _ => Kind::Scf,
         };
