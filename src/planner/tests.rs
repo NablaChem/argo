@@ -628,3 +628,202 @@ fn planning_takes_less_than_a_tenth_of_a_second() {
         }
     }
 }
+
+/// Planning everything at once takes less than 0.1 s as well, also in a solvent (issue #56).
+#[test]
+fn planning_all_properties_at_once_takes_less_than_a_tenth_of_a_second() {
+    let edges = crate::edges();
+    let everything = "forces = true\nhessian = true\npolarizability = true\nhyperpolarizability = true\n\
+                      raman_spectrum = true\noptical_rotation = true\nnmr = true\n\n\
+                      [excited_states]\nmethod = \"tdhf\"\ncount = 3\n";
+    for name in ["water/water-cc-pvtz-energy", "peptides/gly4-cc-pvdz-energy"] {
+        let input = std::fs::read_to_string(format!("tests/perf/{name}/argo.toml")).unwrap();
+        let input = input.replace("energy = true\n", everything);
+        for solvent in ["", "\n[environment]\nsolvent = \"water\"\n"] {
+            let request = crate::input::parse(&format!("{input}{solvent}")).unwrap();
+            let shapes: Vec<_> = request.given().unwrap().iter().map(|(k, v)| (*k, v.shape())).collect();
+            let mut best = f64::INFINITY;
+            // Other tests run at the same time: the best of a few.
+            for _ in 0..10 {
+                let planner =
+                    Planner::new(&edges, request.accuracy, 47 << 30, &request.steering).unwrap().with_cores(8);
+                let start = std::time::Instant::now();
+                planner.solve(&shapes, &request.targets()).unwrap();
+                best = best.min(start.elapsed().as_secs_f64());
+                if best < 0.1 {
+                    break;
+                }
+            }
+            println!("{name}{}: plan after {best:.4} s", solvent.replace('\n', " "));
+            assert!(best < 0.1, "{name} {solvent}: {best:.3} s");
+        }
+    }
+}
+
+/// An edge of a random network: its cost and output follow from its inputs' shapes in an arbitrary, but fixed way.
+struct Random {
+    id: &'static str,
+    inputs: &'static [Kind],
+    output: Kind,
+    seed: u64,
+}
+
+/// A number below `n` that looks random (splitmix64).
+fn draw(seed: u64, n: u64) -> u64 {
+    let z = seed.wrapping_mul(0x9e37_79b9_7f4a_7c15).wrapping_add(0x9e37_79b9_7f4a_7c15);
+    let z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    let z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    (z ^ (z >> 31)) % n
+}
+
+impl Edge for Random {
+    fn id(&self) -> &'static str {
+        self.id
+    }
+    fn inputs(&self) -> &'static [Kind] {
+        self.inputs
+    }
+    fn output(&self) -> Kind {
+        self.output
+    }
+    fn estimate(&self, i: &[&Shape], ctx: &mut PlanCtx) -> Option<(Estimate, Shape)> {
+        self.variants(i, ctx).into_iter().next()
+    }
+    fn variants(&self, inputs: &[&Shape], _: &mut PlanCtx) -> Vec<(Estimate, Shape)> {
+        let sizes = inputs.iter().fold(0, |sum, s| 5 * sum + s.bytes() / 24);
+        let seed = self.seed + 1000 * sizes;
+        // Its inputs' energy model, else one of its own; the planner has to refuse inputs of two.
+        let own = [Model::Exact, Model::Fitted][draw(self.seed, 2) as usize];
+        let model = inputs.iter().find_map(|s| s.model()).unwrap_or(own);
+        (0..draw(seed, 3))
+            .map(|v| {
+                let of = |what: u64, n: u64| draw(seed + 10 * v + what + 1, n);
+                // (Whole seconds: sums do not depend on their order.)
+                let cost = Estimate { time_s: of(0, 20) as f64, memory_bytes: of(1, 120), disk_bytes: of(2, 60) };
+                (cost, Shape::Gradient { natm: 1 + of(3, 3) as usize, model })
+            })
+            .collect()
+    }
+    fn run(&self, _: &[&Value], _: &mut RunCtx) -> Result<Value, String> {
+        unreachable!()
+    }
+}
+
+const RANDOM_KINDS: [Kind; 7] =
+    [Kind::Overlap, Kind::Hcore, Kind::Eri, Kind::Density, Kind::Scf, Kind::Gradient, Kind::Hessian];
+
+fn random_network(seed: u64) -> Vec<Box<dyn Edge>> {
+    let mut edges: Vec<Box<dyn Edge>> = Vec::new();
+    for (k, &output) in RANDOM_KINDS.iter().enumerate() {
+        for e in 0..1 + draw(seed + k as u64, 3) {
+            let seed = 1_000_000 * seed + 1000 * k as u64 + 100 * e;
+            let mut inputs: Vec<Kind> =
+                (0..k).filter(|&i| draw(seed + i as u64, 5) < 2).map(|i| RANDOM_KINDS[i]).collect();
+            if inputs.is_empty() {
+                inputs.push(Kind::Molecule);
+            }
+            let id: &'static str = Box::leak(format!("{output:?}.{e}").into_boxed_str());
+            edges.push(Box::new(Random { id, inputs: Box::leak(inputs.into_boxed_slice()), output, seed }));
+        }
+    }
+    edges
+}
+
+/// Every plan there is, by trying every edge for every kind that is missing: what the planner's search has to agree
+/// with.
+fn every_plan(p: &Planner, given: &[(Kind, Shape)], targets: &[Kind]) -> Vec<Plan> {
+    fn expand(p: &Planner, given: &[(Kind, Shape)], kind: Kind, steps: Vec<Step>) -> Vec<Vec<Step>> {
+        if given.iter().any(|g| g.0 == kind) || steps.iter().any(|s| s.kind == kind) {
+            return vec![steps];
+        }
+        let mut out = Vec::new();
+        for (i, e) in p.edges.iter().enumerate().filter(|(i, e)| e.output() == kind && p.allowed[*i]) {
+            let mut before = vec![steps.clone()];
+            for &input in e.inputs() {
+                before = before.into_iter().flat_map(|s| expand(p, given, input, s)).collect();
+            }
+            for steps in before {
+                let shape = |k: &Kind| {
+                    let made = steps.iter().find(|s| s.kind == *k).map(|s| &s.shape);
+                    made.unwrap_or_else(|| &given.iter().find(|g| g.0 == *k).unwrap().1)
+                };
+                let shapes: Vec<&Shape> = e.inputs().iter().map(shape).collect();
+                let models: Vec<Model> = shapes.iter().filter_map(|s| s.model()).collect();
+                if models.windows(2).any(|m| m[0] != m[1]) {
+                    continue;
+                }
+                for (estimate, shape) in p.made(i, e.inputs(), &shapes, vec![Vec::new(); shapes.len()]).variants {
+                    let mut steps = steps.clone();
+                    let (sub, inputs) = (Vec::new(), e.inputs());
+                    steps.push(Step { kind, id: e.id(), edge: i, inputs, estimate, shape, cores: 1, sub });
+                    out.push(steps);
+                }
+            }
+        }
+        out
+    }
+    let mut all = vec![Vec::new()];
+    for &t in targets {
+        all = all.into_iter().flat_map(|s| expand(p, given, t, s)).collect();
+    }
+    let order = p.order(given, targets);
+    let given_bytes = given.iter().map(|(_, s)| s.bytes()).sum();
+    let plan = |mut steps: Vec<Step>| {
+        // (The peak memory depends on the order of the steps.)
+        steps.sort_by_key(|s| order.iter().position(|k| *k == s.kind));
+        Plan { targets: targets.to_vec(), steps, given_bytes }
+    };
+    all.into_iter().map(plan).collect()
+}
+
+/// On random networks, the planner's plan is as good as the best of all plans, within any memory and disk and with
+/// forced edges.
+#[test]
+fn no_plan_is_better_than_the_one_found() {
+    let given = molecule();
+    let base = given[0].1.bytes();
+    let (mut found, mut refused, mut limited, mut forced) = (0, 0, 0, 0);
+    for seed in 0..400 {
+        let edges = random_network(seed);
+        let targets: Vec<Kind> = (4..7).filter(|&k| draw(seed + k, 3) > 0).map(|k| RANDOM_KINDS[k as usize]).collect();
+        let some = edges[draw(seed + 50, edges.len() as u64) as usize].id();
+        for force in [&[][..], &[some]] {
+            let steering = steer(force, &[]);
+            let unlimited = Planner::new(&edges, Accuracy::Chemical, u64::MAX, &steering).unwrap().with_disk(u64::MAX);
+            unlimited.disk_offered.store(true, std::sync::atomic::Ordering::Relaxed);
+            let all = every_plan(&unlimited, &given, &targets);
+            for memory in [base + 60, base + 100, base + 130, base + 200, u64::MAX] {
+                for disk in [30, u64::MAX] {
+                    let p = Planner::new(&edges, Accuracy::Chemical, memory, &steering).unwrap().with_disk(disk);
+                    p.disk_offered.store(true, std::sync::atomic::Ordering::Relaxed);
+                    let rank = |plan: &Plan| (p.missing(plan).len(), plan.cost().time_s);
+                    let fits = |plan: &&Plan| plan.cost().memory_bytes <= memory && plan.cost().disk_bytes <= disk;
+                    let least = |plans: &mut dyn Iterator<Item = &Plan>| {
+                        plans.map(rank).min_by(|a, b| a.partial_cmp(b).unwrap())
+                    };
+                    let expected = least(&mut all.iter().filter(fits));
+                    let plan = p.best(&given, &targets);
+                    let case = format!("network {seed}, {targets:?}, forced {force:?}, {memory} and {disk} bytes");
+                    assert_eq!(plan.as_ref().map(rank), expected, "{case}");
+                    let Some(plan) = plan else {
+                        refused += 1;
+                        continue;
+                    };
+                    assert!(fits(&&plan), "{case}");
+                    for (i, s) in plan.steps.iter().enumerate() {
+                        let made = |k: &Kind| *k == Kind::Molecule || plan.steps[..i].iter().any(|s| s.kind == *k);
+                        assert!(s.inputs.iter().all(made), "{case}: {} lacks an input", s.id);
+                        assert!(plan.needed_from(s.kind, i + 1), "{case}: nothing needs {}", s.id);
+                    }
+                    found += 1;
+                    limited += usize::from(expected != least(&mut all.iter()));
+                    forced += usize::from(!force.is_empty() && p.missing(&plan).is_empty());
+                }
+            }
+        }
+    }
+    println!(
+        "{found} plans, {limited} of them slower than without limits, {forced} with a forced edge; {refused} refusals"
+    );
+    assert!(found > 1000 && limited > 100 && forced > 100 && refused > 100);
+}

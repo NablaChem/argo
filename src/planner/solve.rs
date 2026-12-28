@@ -1,9 +1,5 @@
-//! Finding the cheapest plan.
-//!
-//! All plans for the target are enumerated by depth-first search over the producers of each
-//! missing kind. A kind is produced at most once per plan, so shared inputs count once. The graph
-//! is small, so exhaustive enumeration is affordable; best-first search can replace it behind the
-//! same interface.
+//! Plans, and asking for the cheapest: within memory, on the disk if need be, with the forced edges, and what to say if
+//! there is none. The search itself is in `search.rs`.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -159,10 +155,10 @@ pub struct Planner<'a> {
     /// Forced edges may be left out by a plan that has no use for them.
     partly: bool,
     pub(super) allowed: Vec<bool>,
-    forced: Vec<&'static str>,
+    pub(super) forced: Vec<&'static str>,
     /// When set, every cost estimate made while solving is recorded here.
     pub(super) trace: Mutex<Option<Vec<Trace>>>,
-    /// Inner plans found in the current search, by where and from what they were asked for (see [`Planner::inner`]).
+    /// Inner plans found in the current search, by what they were asked for (see [`Planner::inner`]).
     inner: Mutex<HashMap<String, Option<Plan>>>,
     /// Wall time of every step run, by path of edge ids (see [`Planner::timings`]).
     pub(super) timings: Mutex<Vec<(Vec<&'static str>, f64)>>,
@@ -198,13 +194,27 @@ pub struct PlanCtx<'p, 'a> {
     owner: usize,
     /// Kinds of its inputs.
     inputs: &'static [Kind],
-    /// Producers of the owner's inputs (for tracing inner estimates back to them).
-    via: Vec<&'static str>,
+    /// Producers of each of the owner's inputs (for tracing inner estimates back to them).
+    via: Vec<Vec<&'static str>>,
     sub: Vec<(Kind, Plan, usize)>,
     use_cores: Option<usize>,
 }
 
-impl PlanCtx<'_, '_> {
+impl<'p, 'a> PlanCtx<'p, 'a> {
+    pub(super) fn new(
+        planner: &'p Planner<'a>,
+        owner: usize,
+        inputs: &'static [Kind],
+        via: Vec<Vec<&'static str>>,
+    ) -> Self {
+        PlanCtx { planner, owner, inputs, via, sub: Vec::new(), use_cores: None }
+    }
+
+    /// The producers of the inputs, the inner plans and the cores of the step.
+    pub(super) fn done(self) -> (Vec<Vec<&'static str>>, Vec<(Kind, Plan, usize)>, usize) {
+        (self.via, self.sub, self.use_cores.unwrap_or(self.planner.cores))
+    }
+
     pub fn accuracy(&self) -> Accuracy {
         self.planner.accuracy
     }
@@ -281,11 +291,10 @@ impl PlanCtx<'_, '_> {
 }
 
 /// A composite edge whose inner sub-problem is being planned.
-#[derive(Debug)]
 struct Context {
     owner: &'static str,
     inputs: &'static [Kind],
-    via: Vec<&'static str>,
+    via: Vec<Vec<&'static str>>,
     /// The only energy model allowed inside, if any.
     model: Option<Model>,
     /// Inside there is no solvent, whatever is around the molecule.
@@ -297,28 +306,24 @@ thread_local! {
     static CONTEXT: RefCell<Vec<Context>> = const { RefCell::new(Vec::new()) };
 }
 
-/// Producer of a kind given to the current sub-problem: the producer of the composite's input of
-/// that kind, or "given" at the top level.
-fn outer_producer(k: Kind) -> &'static str {
+/// Producers of a kind given to the current sub-problem: those of the composite's input of that kind, or "given" at
+/// the top level.
+pub(super) fn outer_producers(k: Kind) -> Vec<&'static str> {
     CONTEXT.with(|c| {
-        c.borrow().last().and_then(|x| x.inputs.iter().position(|i| *i == k).map(|i| x.via[i])).unwrap_or("given")
+        let c = c.borrow();
+        let of = c.last().and_then(|x| x.inputs.iter().position(|i| *i == k).map(|i| x.via[i].clone()));
+        of.unwrap_or_else(|| vec!["given"])
     })
 }
 
 /// Inputs and output of an edge belong to one energy model (see [`super::Model`]): an edge never
 /// mixes models, nor turns one into another.
-fn consistent(inputs: &[&Shape], output: &Shape) -> bool {
+pub(super) fn consistent(inputs: &[&Shape], output: &Shape) -> bool {
     let mut models = inputs.iter().filter_map(|s| s.model()).chain(output.model());
     match models.next() {
         Some(m) => models.all(|x| x == m),
         None => true,
     }
-}
-
-#[derive(Clone)]
-struct Partial {
-    known: Vec<(Kind, Shape)>,
-    steps: Vec<Step>,
 }
 
 impl<'a> Planner<'a> {
@@ -329,9 +334,15 @@ impl<'a> Planner<'a> {
         steering: &Steering,
     ) -> Result<Self, String> {
         let find = |id: &String| edges.iter().find(|e| e.id() == id).ok_or_else(|| format!("unknown edge '{id}'"));
-        let mut forced = Vec::new();
+        let mut forced: Vec<&Box<dyn Edge>> = Vec::new();
         for id in &steering.force {
-            forced.push(find(id)?);
+            let edge = find(id)?;
+            if forced.iter().all(|f| f.id() != edge.id()) {
+                forced.push(edge);
+            }
+        }
+        if forced.len() > 128 {
+            return Err("more than 128 forced edges".into()); // the search keeps a bit for each
         }
         for id in &steering.forbid {
             find(id)?;
@@ -405,10 +416,9 @@ impl<'a> Planner<'a> {
         self
     }
 
-    /// Scratch space edges are offered on disk now (none on a disk found not to be writable).
+    /// Scratch space edges are offered on disk now: the same throughout a search.
     pub(super) fn disk(&self) -> u64 {
-        let offered = self.disk_offered.load(Ordering::Relaxed) && crate::machine::disk_unusable().is_none();
-        if offered { self.disk_bytes } else { 0 }
+        if self.disk_offered.load(Ordering::Relaxed) { self.disk_bytes } else { 0 }
     }
 
     /// Solve while recording every cost estimate.
@@ -435,14 +445,25 @@ impl<'a> Planner<'a> {
     }
 
     /// Whether what is planned now is in a solvent.
-    fn in_solvent(&self) -> bool {
+    pub(super) fn in_solvent(&self) -> bool {
         self.solvated.load(Ordering::Relaxed) && !CONTEXT.with(|c| c.borrow().iter().any(|x| x.gas))
     }
 
-    fn record(&self, (edge, inputs): (&'static str, &'static [Kind]), via: Vec<&'static str>, outcome: Outcome) {
+    /// Record an estimate for every combination of producers of its inputs.
+    pub(super) fn record(
+        &self,
+        (edge, inputs): (&'static str, &'static [Kind]),
+        via: &[Vec<&'static str>],
+        outcome: Outcome,
+    ) {
         if let Some(t) = self.trace.lock().unwrap().as_mut() {
             let inside = CONTEXT.with(|c| c.borrow().last().map(|x| x.owner));
-            t.push(Trace { edge, inputs, via, inside, outcome });
+            let mut combinations = vec![Vec::new()];
+            for producers in via {
+                combinations =
+                    combinations.iter().flat_map(|c| producers.iter().map(move |p| [&c[..], &[*p]].concat())).collect();
+            }
+            t.extend(combinations.into_iter().map(|via| Trace { edge, inputs, via, inside, outcome: outcome.clone() }));
         }
     }
 
@@ -453,9 +474,17 @@ impl<'a> Planner<'a> {
         self.disk_offered.store(false, Ordering::Relaxed);
         self.solvated.store(given.iter().any(|(k, _)| *k == Kind::Solvent), Ordering::Relaxed);
         let mut plan = self.best(given, targets);
-        if self.disk_bytes > 0 && plan.as_ref().is_none_or(|p| !self.missing(p).is_empty()) {
+        let wanting = plan.as_ref().is_none_or(|p| !self.missing(p).is_empty());
+        if self.disk_bytes > 0 && wanting && crate::machine::disk_unusable().is_none() {
             self.disk_offered.store(true, Ordering::Relaxed);
-            plan = self.best(given, targets).or(plan);
+            let with_disk = self.best(given, targets);
+            // The first edge to ask for the disk's speed may have found that it cannot be written.
+            let usable = crate::machine::disk_unusable().is_none();
+            if usable && with_disk.is_some() {
+                plan = with_disk;
+            } else if !usable || plan.is_some() {
+                self.disk_offered.store(false, Ordering::Relaxed);
+            }
         }
         let plan = plan.ok_or_else(|| {
             if let Some(why) = self.no_solvent(given, targets) {
@@ -541,24 +570,19 @@ impl<'a> Planner<'a> {
 
     /// Best plan: fewest unused forced edges first, then least time. Inner plans use this too, so a
     /// forced edge inside a loop is preferred there.
-    fn best(&self, given: &[(Kind, Shape)], targets: &[Kind]) -> Option<Plan> {
+    pub(super) fn best(&self, given: &[(Kind, Shape)], targets: &[Kind]) -> Option<Plan> {
         // Values given to an inner plan belong to the composite edge and are counted outside.
         let outer = CONTEXT.with(|c| c.borrow().is_empty());
         if outer {
             self.inner.lock().unwrap().clear(); // the disk may be offered now
         }
-        let mut partials = vec![Partial { known: given.to_vec(), steps: Vec::new() }];
-        let mut stack = Vec::new();
-        for &target in targets {
-            partials = partials.into_iter().flat_map(|p| self.expand(target, p, &mut stack)).collect();
-        }
         let given_bytes = if outer { given.iter().map(|(_, s)| s.bytes()).sum() } else { 0 };
-        let plans = partials.into_iter().map(|p| Plan { targets: targets.to_vec(), steps: p.steps, given_bytes });
-        plans.filter(|p| p.cost().memory_bytes <= self.memory_bytes && p.cost().disk_bytes <= self.disk()).min_by(
-            |a, b| {
-                (self.missing(a).len(), a.cost().time_s).partial_cmp(&(self.missing(b).len(), b.cost().time_s)).unwrap()
-            },
-        )
+        let fits = |p: &Plan| p.cost().memory_bytes <= self.memory_bytes && p.cost().disk_bytes <= self.disk();
+        let fastest = self.search(given, targets, given_bytes, false)?;
+        if fits(&fastest) {
+            return Some(fastest);
+        }
+        self.search(given, targets, given_bytes, true).filter(fits)
     }
 
     /// [`Self::best`] of an inner sub-problem. Many outer plans ask for the same one: it is searched for once,
@@ -567,7 +591,9 @@ impl<'a> Planner<'a> {
         if self.trace.lock().unwrap().is_some() {
             return self.best(given, &[target]);
         }
-        let key = CONTEXT.with(|c| format!("{target:?} {given:?} {:?}", c.borrow()));
+        // All that the search depends on besides the planner.
+        let models: Vec<Model> = CONTEXT.with(|c| c.borrow().iter().filter_map(|x| x.model).collect());
+        let key = format!("{target:?} {given:?} {models:?} {}", self.in_solvent());
         if let Some(plan) = self.inner.lock().unwrap().get(&key) {
             return plan.clone();
         }
@@ -576,7 +602,7 @@ impl<'a> Planner<'a> {
         plan
     }
 
-    fn allows(&self, shape: &Shape) -> bool {
+    pub(super) fn allows(&self, shape: &Shape) -> bool {
         let Some(model) = shape.model() else { return true };
         self.model.is_none_or(|m| m == model)
             && CONTEXT.with(|c| c.borrow().iter().all(|x| x.model.is_none_or(|m| m == model)))
@@ -586,78 +612,5 @@ impl<'a> Planner<'a> {
     pub(crate) fn missing(&self, plan: &Plan) -> Vec<&'static str> {
         let ids = plan.ids();
         self.forced.iter().copied().filter(|f| !ids.contains(f)).collect()
-    }
-
-    /// All ways to extend `partial` so that `kind` is known.
-    fn expand(&self, kind: Kind, partial: Partial, stack: &mut Vec<Kind>) -> Vec<Partial> {
-        if partial.known.iter().any(|(k, _)| *k == kind) {
-            return vec![partial];
-        }
-        if stack.contains(&kind) {
-            return Vec::new();
-        }
-        stack.push(kind);
-        let mut out = Vec::new();
-        for (idx, edge) in self.edges.iter().enumerate() {
-            if edge.output() != kind || !self.allowed[idx] {
-                continue;
-            }
-            let solvated = self.in_solvent();
-            let Some(inputs) = (if solvated { edge.inputs_in_solvent() } else { Some(edge.inputs()) }) else {
-                self.record((edge.id(), edge.inputs()), vec!["given"; edge.inputs().len()], Outcome::NotApplicable);
-                continue;
-            };
-            let mut partials = vec![partial.clone()];
-            for &input in inputs {
-                partials = partials.into_iter().flat_map(|p| self.expand(input, p, stack)).collect();
-            }
-            for p in partials {
-                let shapes: Vec<&Shape> =
-                    inputs.iter().map(|k| &p.known.iter().find(|(kk, _)| kk == k).unwrap().1).collect();
-                let via: Vec<&'static str> = inputs
-                    .iter()
-                    .map(|k| p.steps.iter().find(|s| s.kind == *k).map_or_else(|| outer_producer(*k), |s| s.id))
-                    .collect();
-                let mut ctx =
-                    PlanCtx { planner: self, owner: idx, inputs, via: via.clone(), sub: Vec::new(), use_cores: None };
-                let variants: Vec<(Estimate, Shape)> = edge
-                    .variants(&shapes, &mut ctx)
-                    .into_iter()
-                    .filter(|(_, out)| consistent(&shapes, out) && self.allows(out))
-                    .collect();
-                let once = |k: Kind| ctx.sub.iter().filter(|s| s.0 == k).count() == 1;
-                assert!(ctx.sub.iter().all(|s| once(s.0)), "edge {}: two inner plans for one kind", edge.id());
-                if variants.is_empty() {
-                    self.record((edge.id(), inputs), via.clone(), Outcome::NotApplicable);
-                }
-                let (sub, cores) = (ctx.sub, ctx.use_cores.unwrap_or(self.cores));
-                for (estimate, shape) in variants {
-                    if estimate.memory_bytes > self.memory_bytes {
-                        self.record((edge.id(), inputs), via.clone(), Outcome::OverMemory(estimate));
-                        continue;
-                    }
-                    if estimate.disk_bytes > self.disk() {
-                        self.record((edge.id(), inputs), via.clone(), Outcome::OverDisk(estimate));
-                        continue;
-                    }
-                    self.record((edge.id(), inputs), via.clone(), Outcome::Estimated(estimate));
-                    let mut p = p.clone();
-                    p.known.push((kind, shape.clone()));
-                    p.steps.push(Step {
-                        kind,
-                        id: edge.id(),
-                        edge: idx,
-                        inputs,
-                        estimate,
-                        shape,
-                        cores,
-                        sub: sub.clone(),
-                    });
-                    out.push(p);
-                }
-            }
-        }
-        stack.pop();
-        out
     }
 }

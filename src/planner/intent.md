@@ -56,10 +56,13 @@ to be without the solvent is planned with `PlanCtx::subplan_in_gas_phase`.
 earlier solutions (`src/hf/restart.rs`), whose shape promises fewer iterations: the planner then weighs the
 routes for a short SCF, where an expensive setup pays off less.
 
-**Search by enumeration.** The graph is small (tens of nodes, a few edges per node). The planner
-enumerates all plans for the target by depth-first search, evaluates the exact
-cost of each with shared nodes counted once, and keeps the cheapest that fits in memory. Should this
-become slow, best-first search replaces it behind the same interface.
+**Search over states.** The best plan is the cheapest set of edges that makes all targets, with shared nodes counted
+once, so not a shortest path. The search goes through the kinds, inputs before outputs. Of all ways to
+the same state, the shapes that later steps can still use, it keeps only the cheapest. The work grows with the number of
+kinds times the number of states, and few values (integrals, SCF, reaction field) are used by many steps, so there are few
+states: another property adds to the work instead of multiplying it. Energy models are parts of the shapes, so routes of
+different models never merge. An edge is estimated once for the same input shapes. Peak memory does not add up, so it is
+looked at in a second search, only if the fastest plan does not fit. See `search.rs`.
 
 **No cycles.** Iterative procedures (SCF, CC amplitude equations) are composite edges. Their cost
 is the cost of a sub-problem solved by the same planner (for SCF: J and K from the integrals and a

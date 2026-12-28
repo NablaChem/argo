@@ -1,12 +1,14 @@
 //! Planner: nodes are information, edges are algorithms. See `intent.md`.
 //!
 //! - this file: the vocabulary (kinds, shapes, values, estimates) and the `Edge` trait
-//! - `solve.rs`: finds the cheapest plan from shapes alone
+//! - `solve.rs`: plans, and what is asked of the planner
+//! - `search.rs`: finds the cheapest plan from shapes alone
 //! - `execute.rs`: runs a plan
 //! - `graph.rs`: the network and the estimated graph of a request, as Graphviz text
 
 mod execute;
 pub mod graph;
+mod search;
 mod solve;
 #[cfg(test)]
 mod tests;
