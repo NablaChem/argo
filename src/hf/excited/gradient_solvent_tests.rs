@@ -178,43 +178,47 @@ fn estimates_of_gradients_of_states_count_the_solvent() {
 /// equilibrium but for what the points of the surface do, of either sign (ω² up to 2e-7). It is no state, and no reason to
 /// refuse a gradient: the lowest state is the same one whatever the orientation, with a force along the bond.
 #[test]
+#[cfg_attr(not(feature = "slow-tests"), ignore = "slow")]
 fn a_hole_that_can_turn_is_no_state() {
     let not_converged = format!("second-order SCF did not converge in {} steps", crate::hf::second_order::NEWTON_STEPS);
     let (mut wrong, mut without) = (Vec::new(), 0);
-    for (heavy, length) in [("O", 0.97), ("S", 1.34)] {
+    let (water, hexane) = (("water", Accuracy::Screening), ("n-hexane", Accuracy::Spectroscopic));
+    let cases = [("O", 0.97, water), ("S", 1.34, water), ("C", 1.12, water), ("O", 0.97, hexane), ("C", 1.12, hexane)];
+    for (heavy, length, (solvent, accuracy)) in cases {
         let mut found: Vec<(f64, f64)> = Vec::new();
         for k in 0..8 {
             let (t, f) = (0.13 + 0.26 * k as f64, 0.7 * k as f64);
             let axis = [t.sin() * f.cos(), t.sin() * f.sin(), t.cos()];
             let [x, y, z] = axis.map(|x| length * x);
             let atoms = format!("{heavy} 0 0 0\nH {x} {y} {z}");
-            let request = request(&("uhf", "0 2", &atoms, "water", Method::Tdhf, Spins::Mixed));
-            let ground = crate::hf::Route { memory: 4 << 30, ..crate::hf::Route::at(Accuracy::Screening) };
+            let request = request(&("uhf", "0 2", &atoms, solvent, Method::Tdhf, Spins::Mixed));
+            let ground = crate::hf::Route { memory: 4 << 30, ..crate::hf::Route::at(accuracy) };
             let ground = ground.scf(&request).0.energy;
             for relaxed in ids(Kind::RelaxedState) {
-                let got = match try_state_gradient(&request, 1, Accuracy::Screening, &[relaxed]).expect("a plan") {
-                    Ok(got) => got,
-                    // (https://github.com/NablaChem/argo/issues/54: the grids stand the same along the bond, but the hole
-                    // starts from any angle about it. No other error is let through, and no result is judged more mildly.)
-                    Err(why) if why == not_converged => {
-                        println!("RESULT {heavy}H {k} {relaxed}: {why}");
+                let got = match try_state_gradient(&request, 1, accuracy, &[relaxed]) {
+                    // (Fitted integrals are refused at the highest level.)
+                    None => continue,
+                    Some(Ok(got)) => got,
+                    // (https://github.com/NablaChem/argo/issues/54. All are counted before the test fails.)
+                    Some(Err(why)) if why == not_converged => {
+                        println!("RESULT {heavy}H {solvent} {k} {relaxed}: {why}");
                         without += 1;
                         continue;
                     }
-                    Err(why) => panic!("{why}"),
+                    Some(Err(why)) => panic!("{why}"),
                 };
                 let along: f64 = (0..3).map(|x| axis[x] * got.gradient[3 + x]).sum();
                 let across = (0..3).fold(0.0f64, |m, x| m.max((got.gradient[3 + x] - along * axis[x]).abs()));
                 let energy = got.energy - ground;
-                println!("RESULT {heavy}H {k} {relaxed}: {energy:.6} {along:.5} {across:.1e}");
+                println!("RESULT {heavy}H {solvent} {k} {relaxed}: {energy:.6} {along:.5} {across:.1e}");
                 found.push((energy, along));
                 let (e, g) = found[0];
                 if (energy - e).abs() > 1e-4 || (along - g).abs() > 1e-4 || across > 1e-6 {
-                    wrong.push(format!("{heavy}H {k} {relaxed}: {energy} {along} {across}"));
+                    wrong.push(format!("{heavy}H {solvent} {k} {relaxed}: {energy} {along} {across}"));
                 }
             }
         }
     }
-    assert!(without <= 8, "{without} of 48 have no solution");
+    assert!(without == 0, "{without} have no solution");
     assert!(wrong.is_empty(), "{wrong:#?}");
 }

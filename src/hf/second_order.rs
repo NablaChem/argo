@@ -812,7 +812,9 @@ const DETERMINED: f64 = -UNSTABLE / 9.0;
 ///
 /// - The steps solve (A + μ) κ = −g. μ starts at the curvature below which the stability analysis
 ///   tells a mode from an instability (−[`UNSTABLE`]), and falls while the model holds.
-/// - Once the whole gradient is below `whole` (see [`Integrals::Seminumerical`]), only modes with a
+/// - Once the whole gradient is below `whole` (see [`Integrals::Seminumerical`]; with other integrals
+///   only in a solvent, whose surface has points and so such zero modes, and there what a soft
+///   minimum needs, as the slope along them is more than noise above it), only modes with a
 ///   curvature of their own ([`DETERMINED`]) are converged on to `conv`, and the others stay where
 ///   they are. With μ = −[`UNSTABLE`] again, the conjugate gradients span the space the modes are
 ///   found in ([`Path::determined`]). The step goes to the stationary point of the determined ones,
@@ -839,11 +841,11 @@ pub(super) fn newton(
     tests::NEWTON_RUNS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     used(&[Paper::Bacskay1981, Paper::Steihaug1983]);
     let ints = ints.on_fine_grid();
+    let by_changes = matches!(ints, Integrals::Seminumerical { .. });
     let whole = match ints {
         Integrals::Seminumerical { whole, .. } => Some(whole),
-        _ => None,
+        _ => det.around.field.map(|_| soft_convergence(ctx.scf_gradient())),
     };
-    let by_changes = whole.is_some();
     let mut shift = if by_changes { -UNSTABLE } else { 0.0 };
     let mut built = build_all(ctx, det, ints, det.densities(&cs), jk)?;
     let mut f = det.focks(&built.jk);
@@ -1098,7 +1100,11 @@ fn steihaug(
     // would start again from nothing at the next step.
     let most = (0..o.sets.len()).map(|s| o.pairs(s).count()).sum::<usize>().max(1);
     for it in 1..=most {
-        let ad = hessian(ctx, o, std::slice::from_ref(&d), ints, single, jk)?.pop().expect("one");
+        // Exact integrals are screened by absolute contributions: products of small d are not linear in it, and the
+        // residual stays above `enough`. So those of the last steps are of a d of size one.
+        let size = if enough > 0.0 { largest(&d) } else { 1.0 };
+        let ad = hessian(ctx, o, &[scaled(&d, 1.0 / size)], ints, single, jk)?.pop().expect("one");
+        let ad = scaled(&ad, size);
         let dad = dot(&d, &ad) + shift * dot(&d, &d);
         let alpha = ry / dad;
         let z1 = axpy(&z, alpha, &d);
