@@ -7,7 +7,7 @@ use crate::papers::{Paper, used};
 use faer::linalg::solvers::Solve;
 use faer::{Mat, Scale, Side};
 
-use super::ao_values::{Extents, Work as AoWork, derivatives, values};
+use super::ao_values::{COUNT, Extents, Work as AoWork, derivatives, values};
 use super::potential::Pair;
 use super::{Basis, DfDirect, SECONDS_PER_FLOP, SECONDS_PER_WORK3};
 use crate::grid::{Batch, Grid, Spec};
@@ -80,7 +80,7 @@ pub struct Values {
     pub shells: Vec<usize>,
     pub functions: Vec<usize>,
     pub x: Vec<f64>,
-    /// First derivatives along x, y and z, then second ones (xx, xy, xz, yy, yz, zz), as `x`.
+    /// First derivatives along x, y and z, then second ones (xx, xy, xz, yy, yz, zz) and third ones, as `x`.
     pub dx: Vec<Vec<f64>>,
     work: AoWork,
 }
@@ -106,7 +106,7 @@ impl Values {
         self.list(basis, extents, batch);
         let mut all = vec![std::mem::take(&mut self.x)];
         all.append(&mut self.dx);
-        all.resize_with([1, 4, 10][order], Vec::new);
+        all.resize_with(COUNT[order], Vec::new);
         derivatives(basis, &self.shells, batch, order, &mut self.work, &mut all);
         self.x = all.remove(0);
         self.dx = all;

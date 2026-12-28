@@ -1,6 +1,6 @@
 //! Values of the basis functions at batches of grid points.
 
-use super::recur::{ncart, ncum, sph, tables};
+use super::recur::{index, ncart, ncum, sph, tables};
 use super::{Basis, Shell};
 use crate::grid::Batch;
 
@@ -88,15 +88,31 @@ pub fn values(basis: &Basis, shells: &[usize], batch: &Batch, w: &mut Work, out:
     }
 }
 
+/// Arrays that [`derivatives`] up to an order fills, the values included.
+pub const COUNT: [usize; 4] = [1, 4, 10, 20];
+
+/// Place among them of the second derivative along two axes.
+pub fn second(k: usize, l: usize) -> usize {
+    [[4, 5, 6], [5, 7, 8], [6, 8, 9]][k][l]
+}
+
+/// Place of the third derivative along three axes.
+pub fn third(k: usize, l: usize, m: usize) -> usize {
+    // By how often y and z are among them.
+    let of = |axis: usize| [k, l, m].iter().filter(|&&x| x == axis).count();
+    let (y, z) = (of(1), of(2));
+    10 + (y + z) * (y + z + 1) / 2 + z
+}
+
 /// Values of the functions of `shells` as [`values`], then their first derivatives along x, y, z and,
-/// for `order` 2, the second ones xx, xy, xz, yy, yz, zz (with respect to the point), each replacing
-/// what is in its vector of `out`.
+/// for `order` 2 and 3, the second ones xx, xy, xz, yy, yz, zz and the third ones xxx, xxy, xxz, xyy, xyz,
+/// xzz, yyy, yyz, yzz, zzz (with respect to the point), each replacing what is in its vector of `out`.
 pub fn derivatives(basis: &Basis, shells: &[usize], batch: &Batch, order: usize, w: &mut Work, out: &mut [Vec<f64>]) {
     let (m, t) = (batch.len(), tables());
-    let count = [1, 4, 10][order];
+    let count = COUNT[order];
     out[..count].iter_mut().for_each(Vec::clear);
     let mut cart = vec![Vec::new(); count];
-    let (mut radial, mut powers) = (Vec::new(), Vec::new());
+    let (mut radial, mut powers, mut shifted) = (Vec::new(), Vec::new(), Vec::new());
     for &s in shells {
         let s = &basis.shells[s];
         for k in 0..3 {
@@ -119,11 +135,12 @@ pub fn derivatives(basis: &Basis, shells: &[usize], batch: &Batch, order: usize,
                 }
             }
         }
-        // Powers of x, y and z up to l: [axis][power][point].
+        // Powers of x, y and z up to l, or as far as third derivatives need them: [axis][power][point].
+        let top = if order == 3 { s.l + 3 } else { s.l };
         powers.clear();
         for d in &w.d {
             powers.resize(powers.len() + m, 1.0);
-            for _ in 0..s.l {
+            for _ in 0..top {
                 let last = powers.len() - m;
                 powers.extend_from_within(last..);
                 powers[last + m..].iter_mut().zip(d).for_each(|(p, d)| *p *= d);
@@ -134,14 +151,17 @@ pub fn derivatives(basis: &Basis, shells: &[usize], batch: &Batch, order: usize,
         let [dx, dy, dz] = &w.d;
         let d = [&dx[..m], &dy[..m], &dz[..m]];
         for c in 0..s.nctr {
-            let radial = &radial[c * (order + 1) * m..];
+            let radial = &radial[c * (order + 1) * m..][..(order + 1) * m];
+            if order == 3 {
+                third_derivatives(s.l, &powers, radial, m, &mut shifted, &mut cart[10..], c * nc * m);
+            }
             let r = |k: usize| &radial[k * m..][..m];
             for x in 0..nc {
                 let n = t.comp[ncum(s.l) + x].map(usize::from);
                 let place = (c * nc + x) * m;
                 // The monomial x^n, derived as often as `less` says along each axis: a factor and three powers.
                 let mono = |less: [usize; 3]| {
-                    let power = |k: usize| &powers[(k * (s.l + 1) + n[k].saturating_sub(less[k])) * m..][..m];
+                    let power = |k: usize| &powers[(k * (top + 1) + n[k].saturating_sub(less[k])) * m..][..m];
                     let factor = |k: usize| (0..less[k]).map(|i| n[k] as f64 - i as f64).product::<f64>();
                     (factor(0) * factor(1) * factor(2), [power(0), power(1), power(2)])
                 };
@@ -185,6 +205,67 @@ pub fn derivatives(basis: &Basis, shells: &[usize], batch: &Batch, order: usize,
     }
 }
 
+/// The third derivatives of the Cartesian functions x^n R₀(r²/2) of a contracted shell, from `place` on in `out`.
+///
+/// With R_{j+1} = R_j′ a derivative along x turns x^n R_j into n x^{n−1} R_j + x^{n+1} R_{j+1}. So the third ones are
+/// sums of at most 8 of the functions x^{n′} R_j of levels l − 3 + 2j, which all derivatives share.
+fn third_derivatives(
+    l: usize,
+    powers: &[f64],
+    radial: &[f64],
+    m: usize,
+    shifted: &mut Vec<f64>,
+    out: &mut [Vec<f64>],
+    place: usize,
+) {
+    let t = tables();
+    shifted.clear();
+    let mut start = [0; 4];
+    for (j, r) in radial.chunks_exact(m).enumerate() {
+        start[j] = shifted.len();
+        let Some(level) = (l + 2 * j).checked_sub(3) else { continue };
+        for n in &t.comp[ncum(level)..ncum(level + 1)] {
+            let [x, y, z]: [&[f64]; 3] = std::array::from_fn(|k| &powers[(k * (l + 4) + n[k] as usize) * m..][..m]);
+            shifted.extend((0..m).map(|g| x[g] * y[g] * z[g] * r[g]));
+        }
+    }
+    // The factor of x^{n−d+2i} R_i in the derivative of order d of x^n R₀ along x.
+    fn factor(n: usize, d: usize, i: usize) -> f64 {
+        match (d, i) {
+            (0, 0) => 1.0,
+            (0, _) => 0.0,
+            _ => {
+                let low = (n + 2 * i) as f64 - (d - 1) as f64;
+                low * factor(n, d - 1, i) + if i == 0 { 0.0 } else { factor(n, d - 1, i - 1) }
+            }
+        }
+    }
+    let triples = (0..3).flat_map(|a| (a..3).flat_map(move |b| (b..3).map(move |c| [a, b, c])));
+    for (axes, out) in triples.zip(out) {
+        let d: [usize; 3] = std::array::from_fn(|k| axes.iter().filter(|&&a| a == k).count());
+        for (x, n) in t.comp[ncum(l)..ncum(l + 1)].iter().enumerate() {
+            let n = n.map(usize::from);
+            let out = &mut out[place + x * m..][..m];
+            out.fill(0.0);
+            for i in 0..=d[0] {
+                for j in 0..=d[1] {
+                    for k in 0..=d[2] {
+                        let up = [i, j, k];
+                        let f: f64 = (0..3).map(|a| factor(n[a], d[a], up[a])).product();
+                        if f == 0.0 {
+                            continue;
+                        }
+                        let order = i + j + k;
+                        let from = index(std::array::from_fn(|a| n[a] + 2 * up[a] - d[a])) - ncum(l + 2 * order - 3);
+                        let from = &shifted[start[order] + from * m..][..m];
+                        out.iter_mut().zip(from).for_each(|(o, s)| *o += f * s);
+                    }
+                }
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -205,14 +286,20 @@ mod tests {
                 Batch { x, w: vec![1.0; 8], atom: vec![0; 8], lo: [-1.0; 3], hi: [1.0; 3] }
             };
             let all = |b: &Batch| {
-                let mut out = vec![Vec::new(); 10];
-                derivatives(&basis, &shells, b, 2, &mut Work::default(), &mut out);
+                let mut out = vec![Vec::new(); 20];
+                derivatives(&basis, &shells, b, 3, &mut Work::default(), &mut out);
                 out
             };
             let d = all(&at([0.0; 3]));
             let mut plain = Vec::new();
             values(&basis, &shells, &at([0.0; 3]), &mut Work::default(), &mut plain);
             assert!(plain.iter().zip(&d[0]).all(|(a, b)| (a - b).abs() < 1e-12));
+            // Lower orders do not depend on the highest one asked for.
+            for order in 0..3 {
+                let mut low = vec![Vec::new(); COUNT[order]];
+                derivatives(&basis, &shells, &at([0.0; 3]), order, &mut Work::default(), &mut low);
+                assert_eq!(low, d[..COUNT[order]]);
+            }
             let h = 1e-4;
             for k in 0..3 {
                 let [up, down] = [h, -h].map(|h| all(&at(std::array::from_fn(|i| if i == k { h } else { 0.0 }))));
@@ -224,8 +311,8 @@ mod tests {
                 };
                 check(0, 1 + k);
                 for l in 0..3 {
-                    let (a, b) = (k.min(l), k.max(l));
-                    check(1 + l, 4 + [0, 3, 5][a] + b - a);
+                    check(1 + l, second(k, l));
+                    (0..3).for_each(|n| check(second(l, n), third(k, l, n)));
                 }
             }
         }
