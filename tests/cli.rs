@@ -81,6 +81,15 @@ fn the_papers_used_are_written() {
     for p in [Roothaan1951, ObaraSaika1986, Hehre1969] {
         assert!(has(&energy, p), "{p:?}: {energy:?}");
     }
+    for p in [Pulay1980, Pulay1982] {
+        assert!(!has(&energy, p), "{p:?}: {energy:?}");
+    }
+    let (ok, _, archive) = run("papers-water", &input("hf", "sto-3g", "", (0, 1), WATER));
+    assert!(ok);
+    let water = papers(&archive);
+    for p in [Pulay1980, Pulay1982] {
+        assert!(has(&water, p), "{p:?}: {water:?}");
+    }
     let optimizer = [PulayFogarasi1992, Peng1996, FischerAlmlof1992, Broyden1970, MoreSorensen1983, Lanczos1950];
     let held = "[optimize]\nangles = [{ atoms = [1, 0, 2] }]\n";
     let (ok, _, archive) = run("papers-optimized", &input("hf", "sto-3g", held, (0, 1), WATER));
