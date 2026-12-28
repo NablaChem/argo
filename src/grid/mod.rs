@@ -64,7 +64,12 @@ impl Spec {
 
     /// Points of the grid of an atom that extends to `reach`, before the partition drops those deep in other atoms' cells.
     pub fn atom_points(&self, z: usize, reach: f64) -> usize {
-        stretched(self.radial_points(z), scale(z), reach).iter().map(|&(r, _)| self.directions(r, z)).sum()
+        self.spheres(z, reach).iter().map(|s| s.1).sum()
+    }
+
+    /// Radii of that grid, from the nucleus outwards, each with its number of directions.
+    pub fn spheres(&self, z: usize, reach: f64) -> Vec<(f64, usize)> {
+        stretched(self.radial_points(z), scale(z), reach).iter().map(|&(r, _)| (r, self.directions(r, z))).collect()
     }
 }
 
@@ -124,8 +129,9 @@ pub struct Grid {
 /// Position and weight of a point, and its atom.
 type Point = ([f64; 4], u32);
 
-/// Points with a smaller weight are left out.
-const WEIGHT_CUTOFF: f64 = 1e-14;
+/// Points of which their atom has a smaller share are left out. (Not those of small weight: the many
+/// points close to a nucleus have little volume, but the densities of heavy atoms are largest there.)
+const SHARE_CUTOFF: f64 = 1e-14;
 
 impl Grid {
     pub fn new(mol: &Molecule, spec: Spec) -> Grid {
@@ -139,8 +145,20 @@ impl Grid {
 
     /// The same for nuclei of `charges` at `atoms`.
     pub fn around(atoms: &[[f64; 3]], charges: &[u32], spec: Spec, reach: &[f64]) -> Grid {
+        Grid::of_cells(Neighbours::new(atoms), charges, spec, reach)
+    }
+
+    /// The same with larger cells for larger atoms, as by Treutler and Ahlrichs: next to hydrogen the grid of a heavy
+    /// atom ends where its density does, not half-way. With as many points errors for HCl and HBr are ten times
+    /// smaller (measured for functionals of the density).
+    pub fn sized(mol: &Molecule, spec: Spec, reach: &[f64]) -> Grid {
+        let charges = mol.charges();
+        Grid::of_cells(Neighbours::sized(&mol.coords_bohr, &charges), &charges, spec, reach)
+    }
+
+    fn of_cells(near: Neighbours, charges: &[u32], spec: Spec, reach: &[f64]) -> Grid {
         used(&[Paper::TreutlerAhlrichs1995, Paper::Lebedev1976, Paper::Stratmann1996]);
-        let near = Neighbours::new(atoms);
+        let atoms = &near.atoms;
         let mut points: Vec<Point> = crate::par::map(atoms.len(), |a| {
             let z = charges[a] as usize;
             let radial = stretched(spec.radial_points(z), scale(z), reach[a]);
@@ -148,9 +166,9 @@ impl Grid {
             for &(r, wr) in &radial {
                 for &(u, wu) in lebedev::rule(spec.directions(r, z)) {
                     let p: [f64; 3] = std::array::from_fn(|k| atoms[a][k] + r * u[k]);
-                    let w = 4.0 * PI * wr * wu * near.share(a, &p);
-                    if w > WEIGHT_CUTOFF {
-                        out.push(([p[0], p[1], p[2], w], a as u32));
+                    let share = near.share(a, &p);
+                    if share > SHARE_CUTOFF {
+                        out.push(([p[0], p[1], p[2], 4.0 * PI * wr * wu * share], a as u32));
                     }
                 }
             }
@@ -240,7 +258,21 @@ fn bragg(z: usize) -> f64 {
 /// The atoms around every atom, nearest first (itself left out).
 struct Neighbours {
     atoms: Vec<[f64; 3]>,
-    near: Vec<Vec<(f64, usize)>>,
+    /// Distance, atom, and the shift a_ab of the boundary to it, see [`shifted`].
+    near: Vec<Vec<(f64, usize, f64)>>,
+    /// The boundaries of all cells are within |μ| < `edge`.
+    edge: f64,
+}
+
+/// ν = μ + a (1 − μ²), which takes the place of μ between atoms of different size: the boundary moves towards the
+/// smaller one (Becke, JCP 88, 2547 (1988)).
+fn shifted(mu: f64, a: f64) -> f64 {
+    mu + a * (1.0 - mu * mu)
+}
+
+/// The shift for atoms of radii with the ratio `chi`, at most ½, up to which ν increases with μ.
+fn shift(chi: f64) -> f64 {
+    (0.25 * (1.0 / chi - chi)).clamp(-0.5, 0.5)
 }
 
 /// Width of the boundary between two cells: s(μ) = 1 for μ ≤ −A and 0 for μ ≥ A.
@@ -257,26 +289,43 @@ fn distance(a: &[f64; 3], b: &[f64; 3]) -> f64 {
 }
 
 impl Neighbours {
+    /// Boundaries half-way between atoms.
     fn new(atoms: &[[f64; 3]]) -> Self {
+        Neighbours::shifted_by(atoms, |_, _| 0.0)
+    }
+
+    /// Boundaries by the square roots of the atoms' Bragg radii.
+    fn sized(atoms: &[[f64; 3]], charges: &[u32]) -> Self {
+        let size = |a: usize| bragg(charges[a] as usize).sqrt();
+        Neighbours::shifted_by(atoms, |a, b| shift(size(a) / size(b)))
+    }
+
+    fn shifted_by(atoms: &[[f64; 3]], shift: impl Fn(usize, usize) -> f64 + Sync + Send) -> Self {
         let near = crate::par::map(atoms.len(), |a| {
-            let mut v: Vec<(f64, usize)> =
-                (0..atoms.len()).filter(|&b| b != a).map(|b| (distance(&atoms[a], &atoms[b]), b)).collect();
+            let mut v: Vec<(f64, usize, f64)> = (0..atoms.len())
+                .filter(|&b| b != a)
+                .map(|b| (distance(&atoms[a], &atoms[b]), b, shift(a, b)))
+                .collect();
             v.sort_by(|x, y| x.0.total_cmp(&y.0));
             v
         });
-        Neighbours { atoms: atoms.to_vec(), near }
+        // ν = A is furthest out for the most negative shift, where a μ² − μ + A − a = 0.
+        let most = near.iter().flatten().map(|n| n.2.abs()).fold(0.0, f64::max);
+        let edge = if most == 0.0 { A } else { ((1.0 + 4.0 * most * (A + most)).sqrt() - 1.0) / (2.0 * most) };
+        Neighbours { atoms: atoms.to_vec(), near, edge }
     }
 
-    /// Unnormalized cell function of atom `a` at `p`: Π_b s((r_a − r_b)/R_ab). An atom b takes
-    /// part only if (r_a − r_b)/R_ab > −A, for which R_ab < 2 r_a / (1 − A) (r_b ≥ R_ab − r_a).
+    /// Unnormalized cell function of atom `a` at `p`: Π_b s(ν_ab), with ν = μ = (r_a − r_b)/R_ab
+    /// for equal atoms. An atom b takes part only if μ > −`edge`, for which R_ab < 2 r_a / (1 − `edge`)
+    /// (r_b ≥ R_ab − r_a).
     fn cell(&self, a: usize, p: &[f64; 3]) -> f64 {
         let ra = distance(&self.atoms[a], p);
         let mut c = 1.0;
-        for &(rab, b) in &self.near[a] {
-            if rab * (1.0 - A) >= 2.0 * ra {
+        for &(rab, b, shift) in &self.near[a] {
+            if rab * (1.0 - self.edge) >= 2.0 * ra {
                 break;
             }
-            let mu = (ra - distance(&self.atoms[b], p)) / rab;
+            let mu = shifted((ra - distance(&self.atoms[b], p)) / rab, shift);
             if mu >= A {
                 return 0.0;
             }
@@ -288,15 +337,15 @@ impl Neighbours {
     }
 
     /// The share of atom `a` in point `p` of its grid. Other atoms b have a share only within
-    /// r_b < r_a (1 + A)/(1 − A) (else a itself excludes them), so R_ab < 2 r_a / (1 − A).
+    /// r_b < r_a (1 + e)/(1 − e) with e = `edge` (else a itself excludes them), so R_ab < 2 r_a / (1 − e).
     fn share(&self, a: usize, p: &[f64; 3]) -> f64 {
         let own = self.cell(a, p);
         if own == 0.0 || own == 1.0 {
             return own;
         }
         let ra = distance(&self.atoms[a], p);
-        let near = self.near[a].iter().take_while(|(rab, _)| rab * (1.0 - A) < 2.0 * ra);
-        own / (own + near.map(|&(_, b)| self.cell(b, p)).sum::<f64>())
+        let near = self.near[a].iter().take_while(|(rab, ..)| rab * (1.0 - self.edge) < 2.0 * ra);
+        own / (own + near.map(|&(_, b, _)| self.cell(b, p)).sum::<f64>())
     }
 }
 
@@ -354,17 +403,31 @@ mod tests {
         assert_eq!(Grid::reaching(&mol, spec, &[5.0; 3]).points, plain.points);
     }
 
+    /// The more points, the smaller their weights near the nucleus: tight functions, like those of heavy atoms, must
+    /// not lose them.
+    #[test]
+    fn fine_grids_keep_tight_functions() {
+        let grid = Grid::around(&[[0.0; 3]], &[35], Spec { radial: 200, angular: [590; 5] }, &[0.0]);
+        for a in [1e3, 1e5, 1e7] {
+            let value = |b: &Batch, i: usize| b.w[i] * (-a * (0..3).map(|k| b.x[k][i].powi(2)).sum::<f64>()).exp();
+            let sum: f64 = grid.batches.iter().flat_map(|b| (0..b.len()).map(move |i| value(b, i))).sum();
+            assert!((sum / (PI / a).powf(1.5) - 1.0).abs() < 1e-9, "exponent {a}");
+        }
+    }
+
     /// The shares of all atoms add up to one at any point, and the shortcuts (which atoms are
     /// looked at) change nothing.
     #[test]
     fn atom_shares_add_up_to_one() {
         let atoms: Vec<[f64; 3]> =
             (0..20).map(|i| [(i * 7 % 11) as f64, (i * 5 % 13) as f64, (i * 3 % 7) as f64 * 1.3]).collect();
-        let near = Neighbours::new(&atoms);
-        for i in 0..200 {
-            let p = [0.055 * i as f64, (0.7 * i as f64).sin() * 6.0 + 6.0, (0.3 * i as f64).cos() * 4.0 + 4.0];
-            let sum: f64 = (0..atoms.len()).map(|a| near.share(a, &p)).sum();
-            assert!((sum - 1.0).abs() < 1e-12, "{p:?}: {sum}");
+        let charges: Vec<u32> = (0..20).map(|i| [1, 6, 19, 35][i % 4]).collect();
+        for near in [Neighbours::new(&atoms), Neighbours::sized(&atoms, &charges)] {
+            for i in 0..200 {
+                let p = [0.055 * i as f64, (0.7 * i as f64).sin() * 6.0 + 6.0, (0.3 * i as f64).cos() * 4.0 + 4.0];
+                let sum: f64 = (0..atoms.len()).map(|a| near.share(a, &p)).sum();
+                assert!((sum - 1.0).abs() < 1e-12, "{p:?}: {sum}");
+            }
         }
     }
 
