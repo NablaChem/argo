@@ -176,7 +176,7 @@ fn run(
     cores: usize,
     memory: Memory,
 ) -> Option<(usize, usize)> {
-    let edges: Vec<Box<dyn Edge>> = argo::edges(argo::input::Theory::HartreeFock)
+    let edges: Vec<Box<dyn Edge>> = argo::edges(r.theory())
         .into_iter()
         .map(|e| if TESTED.contains(&e.output()) { Box::new(Measured(e)) as Box<dyn Edge> } else { e })
         .collect();
@@ -268,6 +268,27 @@ fn no_derivative_route_takes_more_memory_than_planned() {
         .filter(|e| [Kind::FieldResponse, target].contains(&e.output()))
     {
         check(&[edge.id()], [target, edge.output()], &cases, &mut failures);
+    }
+    assert!(failures.is_empty(), "{} failures:\n{}", failures.len(), failures.join("\n"));
+}
+
+/// The gradients of functionals, with either way to the density at the points.
+#[test]
+#[cfg_attr(not(feature = "slow-tests"), ignore = "slow")]
+fn no_gradient_of_a_functional_takes_more_memory_than_planned() {
+    let _alone = ALONE.lock().unwrap_or_else(|e| e.into_inner());
+    let mut failures = Vec::new();
+    let pbe = argo::xc::Functional::new(&argo::xc::Mix::Shorthand("pbe".into())).unwrap();
+    let functional = Some(&*Box::leak(Box::new(pbe)));
+    let cases = [
+        ("closed shell", Request { functional, ..alkane(4, "cc-pvdz", "rhf", false) }),
+        ("open shell", Request { functional, ..alkane(3, "cc-pvdz", "uhf", true) }),
+    ];
+    let ids = |kind| argo::edges(argo::input::Theory::KohnSham).into_iter().filter(move |e| e.output() == kind);
+    for edge in ids(Kind::Gradient) {
+        for points in ids(Kind::XcGradient) {
+            check(&[edge.id(), points.id()], [Kind::Gradient; 2], &cases, &mut failures);
+        }
     }
     assert!(failures.is_empty(), "{} failures:\n{}", failures.len(), failures.join("\n"));
 }

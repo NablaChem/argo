@@ -107,6 +107,11 @@ impl Values {
         let mut all = vec![std::mem::take(&mut self.x)];
         all.append(&mut self.dx);
         all.resize_with(COUNT[order], Vec::new);
+        for x in &mut all {
+            // No more than the largest batch takes: growing by doubling would.
+            x.clear();
+            x.reserve_exact(self.functions.len() * batch.len());
+        }
         derivatives(basis, &self.shells, batch, order, &mut self.work, &mut all);
         self.x = all.remove(0);
         self.dx = all;

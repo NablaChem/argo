@@ -171,6 +171,8 @@ pub(super) fn add_scaled(factor: &[f64], x: &[f64], out: &mut [f64]) {
 
 pub(super) fn zeros(out: &mut Vec<f64>, n: usize) {
     out.clear();
+    // No more than the largest batch takes: growing by doubling would.
+    out.reserve_exact(n);
     out.resize(n, 0.0);
 }
 
