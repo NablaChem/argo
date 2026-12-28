@@ -517,11 +517,10 @@ pub(super) fn estimate_builds(inputs: &[&Shape], ctx: &mut PlanCtx) -> Option<(E
     // (That of a fitted build is C Cᵀ of as many columns as there are occupied orbitals.)
     let nocc = z.nocc as usize;
     let rank = if eri.layout == EriLayout::DfDirect { nocc } else { 2 * nocc };
-    let iterations = if matches!(z.task, Task::Magnetic) {
+    let iterations = match z.task {
         // (All of them are on the fine grid.)
-        eri.fine_builds.max(1)
-    } else {
-        (eri.fine_builds as f64 * (products + fine) / fine.max(1.0)).round().max(1.0) as usize
+        Task::Light(_) | Task::Magnetic => eri.fine_builds.max(1),
+        Task::States(_) => (eri.fine_builds as f64 * (products + fine) / fine.max(1.0)).round().max(1.0) as usize,
     };
     let density = Shape::Density { nbf: eri.nbf, nocc, rank, scf_iterations: iterations };
     let given = [(Kind::Eri, Shape::Eri(eri.clone())), (Kind::Density, density)];

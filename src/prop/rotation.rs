@@ -323,6 +323,83 @@ mod tests {
         assert!(failures.is_empty(), "{} failures:\n{}", failures.len(), failures.join("\n"));
     }
 
+    /// Every edge to a response at frequencies or to a magnetic field makes all its builds on grids on the fine one: it is
+    /// planned as if there were no coarse grid (issue #50).
+    #[test]
+    fn responses_on_grids_are_planned_on_the_fine_one() {
+        use crate::planner::{Planner, Shape, Steering};
+        let edges = crate::edges();
+        let mut checked = Vec::new();
+        for (method, state, atoms) in [("rhf", (0, 1), PEROXIDE), ("uhf", (0, 2), RADICAL)] {
+            let request = request(method, state, "{ wavelengths_nm = [589.3] }", atoms);
+            let given: Vec<_> = request.given().unwrap().iter().map(|(k, v)| (*k, v.shape())).collect();
+            for kind in [Kind::DynamicResponse, Kind::MagneticResponse] {
+                for id in edges.iter().filter(|e| e.output() == kind).map(|e| e.id()) {
+                    let steering = Steering { force: vec![id.into(), "hf.jk.snk".into()], ..Steering::default() };
+                    let planner = Planner::new(&edges, Accuracy::Chemical, 4 << 30, &steering).unwrap().with_cores(1);
+                    let Ok(plan) = planner.solve(&given, &[kind]) else { continue };
+                    let step = plan.steps.iter().find(|s| s.kind == Kind::Eri).unwrap();
+                    let Shape::Eri(eri) = &step.shape else { panic!() };
+                    assert!(eri.points[0] < eri.points[1], "{id}: {:?}", eri.points);
+                    let time = |points: [usize; 2]| {
+                        let mut eri = eri.clone();
+                        eri.points = points;
+                        let mut given = given.clone();
+                        given.push((Kind::Eri, Shape::Eri(eri)));
+                        let plan = planner.solve(&given, &[kind]).unwrap();
+                        plan.steps.iter().find(|s| s.id == id).unwrap().estimate.time_s
+                    };
+                    let (planned, fine) = (time(eri.points), time([eri.points[1]; 2]));
+                    assert!((planned / fine - 1.0).abs() < 1e-9, "{id} {method}: planned {planned} s, fine {fine} s");
+                    checked.push(id);
+                }
+            }
+        }
+        assert!(checked.contains(&"hf.dynamic.jk") && checked.contains(&"hf.resp.magnetic.jk"), "{checked:?}");
+    }
+
+    /// Measurements, not a test: the response to light by `hf.dynamic.jk` on grids against its estimate. ARGO_LIGHT_CASES:
+    /// comma list of basis:file; ARGO_LIGHT_CORES.
+    #[test]
+    #[ignore]
+    fn light_on_grids() {
+        use crate::planner::{Planner, Shape, Steering};
+        let var = |name: &str, default: &str| std::env::var(name).unwrap_or(default.into());
+        let edges = crate::edges();
+        for case in var("ARGO_LIGHT_CASES", "").split(',') {
+            let (basis, file) = case.split_once(':').unwrap();
+            let text = std::fs::read_to_string(file).unwrap();
+            let atoms: String =
+                text.lines().filter(|l| l.split_whitespace().count() == 4).map(|l| format!("{l}\n")).collect();
+            let request = crate::input::request_of(&format!("hf/{basis}"), "0 1", &atoms);
+            let light = self::request("rhf", (0, 1), "{ wavelengths_nm = [589.3] }", PEROXIDE).light;
+            let steering = Steering { force: vec!["hf.dynamic.jk".into(), "hf.jk.snk".into()], ..Steering::default() };
+            let cores = var("ARGO_LIGHT_CORES", "6").parse().unwrap();
+            let planner =
+                Planner::new(&edges, Accuracy::Chemical, 40_000_000_000, &steering).unwrap().with_cores(cores);
+            let mut given = request.given().unwrap();
+            given.push((Kind::Light, Value::Light(light)));
+            let mut shapes: Vec<_> = given.iter().map(|(k, v)| (*k, v.shape())).collect();
+            let plan = planner.solve(&shapes, &[Kind::DynamicResponse]).unwrap();
+            planner.execute(&plan, given).unwrap();
+            let of = |plan: &crate::planner::Plan| {
+                plan.steps.iter().find(|s| s.id == "hf.dynamic.jk").unwrap().estimate.time_s
+            };
+            let expected = of(&plan);
+            let Shape::Eri(mut eri) = plan.steps.iter().find(|s| s.kind == Kind::Eri).unwrap().shape.clone() else {
+                panic!()
+            };
+            eri.points[1] = eri.points[0];
+            shapes.push((Kind::Eri, Shape::Eri(eri)));
+            let coarse = of(&planner.solve(&shapes, &[Kind::DynamicResponse]).unwrap());
+            let time = planner.timings().iter().find(|t| t.0 == ["hf.dynamic.jk"]).unwrap().1;
+            println!(
+                "LIGHT {case} {cores} cores: {time:.2} s, expected {expected:.2} s ({:.2}), on the coarse grid {coarse:.2} s",
+                time / expected
+            );
+        }
+    }
+
     /// Every edge to the field: moved, the rotation is the same; a mirror image has the opposite one; turned, too.
     #[test]
     fn rotation_does_not_depend_on_place_and_changes_sign_with_the_mirror() {
