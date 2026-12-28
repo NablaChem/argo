@@ -363,6 +363,32 @@ fn exact_energy_of_heavy_atoms_from_every_guess() {
     }
 }
 
+/// The iterations a worse first density takes are in the cost of every SCF.
+#[test]
+fn worse_first_densities_cost_more() {
+    let request = hydride("Sc", 1, "def2-svp");
+    let edges = crate::edges();
+    let mut compared = 0;
+    for route in routes_to(&[Kind::Scf]) {
+        for accuracy in [Accuracy::Spectroscopic, Accuracy::Chemical, Accuracy::Screening] {
+            let [sad, core] = ["hf.guess.sad", "hf.guess.core"].map(|guess| {
+                let steering =
+                    crate::planner::Steering { force: vec![route.into(), guess.into()], ..Default::default() };
+                let planner = crate::planner::Planner::new(&edges, accuracy, 16 << 30, &steering).unwrap();
+                let mut given = request.given().unwrap();
+                given.push((Kind::AuxBasis, Value::Basis(Basis::new(&request.molecule, JKFIT).unwrap())));
+                let shapes: Vec<_> = given.iter().map(|(k, v)| (*k, v.shape())).collect();
+                let plan = planner.solve(&shapes, &[Kind::Scf]).ok()?;
+                Some(plan.steps.iter().find(|s| s.kind == Kind::Scf).unwrap().estimate.time_s)
+            });
+            let (Some(sad), Some(core)) = (sad, core) else { continue };
+            compared += 1;
+            assert!(core > sad, "{route} {accuracy:?}: {core} s from the core guess, {sad} s from atomic densities");
+        }
+    }
+    assert!(compared > 0);
+}
+
 /// Rings in basis sets with nearly dependent functions, whose overlap the coarse grid misses unless it
 /// is refined (issue #19). Energies: PySCF, exact integrals. Takes minutes; that the grids fit is tested
 /// in `jk_snk.rs`.

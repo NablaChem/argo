@@ -292,8 +292,8 @@ impl Edge for GridRefined {
         let spins = if open { 2 } else { 1 };
         let shape = Shape::Density { nbf: *nbf, nocc, rank: nocc, scf_iterations: spins };
         let mut cost = ctx.subplan(Kind::Jk, &[(Kind::Eri, Shape::Eri(eri.clone())), (Kind::Density, shape)], spins)?;
-        // (Fewer from the solutions at other geometries.)
-        let guess = (scf_iterations as f64 / super::guess_sad::scf_iterations(ctx.accuracy()) as f64).min(1.0);
+        // Fewer from the solutions at other geometries, more from the core Hamiltonian's orbitals.
+        let guess = scf_iterations as f64 / super::guess_sad::scf_iterations(ctx.accuracy()) as f64;
         let more = if open { 1.5 } else { 1.0 } * guess;
         let builds = more * (COARSE_BUILDS + FINE_BUILDS) as f64;
         let likely = if open { 1.0 } else { second_order::likelihood(*natm) };
