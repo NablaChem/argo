@@ -33,7 +33,7 @@ use super::{snk_derivs, snk_fused, snk_fused_second, snk_points};
 use crate::input::Reference;
 use crate::integrals::eri_grid::{expected_points, grid_time, near};
 use crate::integrals::one_deriv;
-use crate::planner::{Edge, Eri, EriLayout, Estimate, Kind, Model, PlanCtx, RunCtx, Shape, Value};
+use crate::planner::{Edge, Eri, EriLayout, Estimate, Kind, PlanCtx, Repulsion, RunCtx, Shape, Value};
 
 /// Times relative to a K build of one density on the same grid (water to benzene, ZnCl₂; double and triple
 /// zeta): at fixed orbitals once per channel, again for every further pass over the atoms, and per
@@ -161,13 +161,13 @@ impl Edge for HessSnk {
         let [
             molecule @ Shape::Molecule { natm, .. },
             basis @ Shape::Basis { nbf, screened_pair_work: w, .. },
-            Shape::Scf { nmo, nocc, model: Model::HF_SEMINUMERICAL, reference, field, .. },
+            Shape::Scf { nmo, nocc, model, reference, field, .. },
             eri @ Shape::Eri(e),
         ] = inputs
         else {
             return None;
         };
-        if e.layout != EriLayout::DfGrid || !e.derivatives {
+        if model.repulsion != Repulsion::Seminumerical || e.layout != EriLayout::DfGrid || !e.derivatives {
             return None;
         }
         let ch = channels(*reference);
@@ -227,7 +227,7 @@ impl Edge for HessSnk {
             memory_bytes: hess_solvent::total(l.memory_bytes, eri.bytes(), &around, field, ctx.memory_bytes())?,
             disk_bytes: 0,
         };
-        Some((cost, Shape::Hessian { natm: *natm, model: Model::HF_SEMINUMERICAL }))
+        Some((cost, Shape::Hessian { natm: *natm, model: *model }))
     }
 
     fn run(&self, inputs: &[&Value], ctx: &mut RunCtx) -> Result<Value, String> {
@@ -260,7 +260,7 @@ impl Edge for HessSnk {
         let par = faer::get_global_parallelism();
         let start = std::time::Instant::now();
         let (d, w, _) = super::grad::all_densities(r);
-        let solvent = hess_solvent::at_fixed_density(&o, &d);
+        let fixed = hess_solvent::at_fixed_density(r, &o, &d)?;
         let (s1, h1) = one_deriv::first(mol, basis);
         // F_c^(x) = h^x + J^x − K^x[D_c] on the occupied columns of every channel.
         let mut f1: Vec<Vec<Mat<f64>>> =
@@ -269,7 +269,7 @@ impl Edge for HessSnk {
         let screen = super::grad::DERIV_SCREEN * ctx.accuracy().integral_threshold();
         let c = jk_snk::fit_densities(t, &[&d]);
         let mut hess = Mat::<f64>::zeros(nx, nx);
-        solvent.into_iter().for_each(|s| s.add_to(&mut hess, &mut f1));
+        fixed.into_iter().for_each(|s| s.add_to(&mut hess, &mut f1));
         let mut u = Mat::<f64>::zeros(t.df.naux, nx);
         for a0 in (0..natm).step_by(l.atoms) {
             let atoms = a0..(a0 + l.atoms).min(natm);
@@ -296,17 +296,23 @@ impl Edge for HessSnk {
 
         let start = std::time::Instant::now();
         let threshold = jk_snk::threshold(ctx.accuracy());
-        let Second { hessian, energy_weighted, fock } = if self.fused() {
-            snk_fused::Exchange::new(&t.k, threshold).second(&cs, &s1, l.atoms)
-        } else {
-            snk_derivs::Exchange::new(&t.k, threshold).second(&cs, &s1, l.atoms)
-        };
-        hess += hessian + super::grad::one_electron_hessian(mol, basis, &d, &(w + energy_weighted));
-        for (f1, k) in f1.iter_mut().zip(fock) {
-            for ((f1, k), (c, _)) in f1.iter_mut().zip(k).zip(&cs) {
-                *f1 -= c.transpose() * k;
+        let share = o.exchange();
+        let mut w = w;
+        if share != 0.0 {
+            let Second { hessian, energy_weighted, fock } = if self.fused() {
+                snk_fused::Exchange::new(&t.k, threshold).second(&cs, &s1, l.atoms)
+            } else {
+                snk_derivs::Exchange::new(&t.k, threshold).second(&cs, &s1, l.atoms)
+            };
+            hess += hessian * Scale(share);
+            w += energy_weighted * Scale(share);
+            for (f1, k) in f1.iter_mut().zip(fock) {
+                for ((f1, k), (c, _)) in f1.iter_mut().zip(k).zip(&cs) {
+                    *f1 -= c.transpose() * k * Scale(share);
+                }
             }
         }
+        hess += super::grad::one_electron_hessian(mol, basis, &d, &w);
         let s1: Vec<Vec<Mat<f64>>> = s1.into_iter().map(|s| o.overlap(&s)).collect();
         ctx.progress(&format!(
             "  exchange derivatives {:.2} s ({} atoms per pass)",
@@ -333,12 +339,12 @@ impl Edge for HessSnk {
             let mut out: Vec<Vec<Mat<f64>>> =
                 js.iter().map(|j| (0..cs.len()).map(|c| o.occupied_columns(c, j)).collect()).collect();
             drop((ds, js));
-            for (ic, &(c, no)) in cs.iter().enumerate() {
+            for (ic, &(c, no)) in cs.iter().enumerate().filter(|_| share != 0.0) {
                 let xs: Vec<Mat<f64>> = us.iter().map(|u| c * &u[ic]).collect();
                 let co = c.subcols(0, no).to_owned();
                 let columns = if self.block { snk_points::exchange_columns } else { jk_snk::exchange_columns };
                 let ks = columns(&t.k, grid, &co, &xs, threshold);
-                out.iter_mut().zip(ks).for_each(|(out, k)| out[ic] -= c.transpose() * k);
+                out.iter_mut().zip(ks).for_each(|(out, k)| out[ic] -= c.transpose() * k * Scale(share));
             }
             o.add_response(us, &mut out);
             Ok(out)
@@ -356,10 +362,10 @@ impl Edge for HessSnk {
             let totals: Vec<Mat<f64>> = us.iter().map(total).collect();
             let mut out = snk_points::coulomb_forms(t, &totals.iter().collect::<Vec<_>>());
             drop(totals);
-            for (ic, &(c, no)) in cs.iter().enumerate() {
+            for (ic, &(c, no)) in cs.iter().enumerate().filter(|_| share != 0.0) {
                 let xs: Vec<Mat<f64>> = us.iter().map(|u| c * &u[ic]).collect();
                 let co = c.subcols(0, no).to_owned();
-                out -= snk_points::exchange_forms(&t.k, last, &co, &xs, threshold) * Scale(o.weight);
+                out -= snk_points::exchange_forms(&t.k, last, &co, &xs, threshold) * Scale(o.weight * share);
             }
             if let Some(more) = o.forms_around(us) {
                 out += more;
@@ -391,7 +397,7 @@ impl Edge for HessSnk {
             l.coordinates
         ));
         let dipole = dipole_derivs::total(mol, basis, &d, &dipole);
-        Ok(Value::Hessian { energy: r.energy, hessian: hess, dipole, model: Model::HF_SEMINUMERICAL })
+        Ok(Value::Hessian { energy: r.energy, hessian: hess, dipole, model: r.model })
     }
 }
 

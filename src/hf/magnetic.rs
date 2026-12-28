@@ -504,7 +504,7 @@ impl Edge for FittedField {
 fn fitted(fit: &Fitting, basis: &Basis, origin: [f64; 3], r: &ScfResult, overlaps: &Overlaps) -> Vec<[Mat<f64>; 3]> {
     let (channels, naux) = (r.channels(), fit.naux);
     // Per channel V⁻¹ (P|qj) for all orbitals q and occupied j: column q n_o + j; and L⁻¹ (P|qj).
-    let halves: Vec<Vec<f64>> = fit.fitted(&channels, true, false).into_iter().map(|f| f.bpo).collect();
+    let halves: Vec<Vec<f64>> = fit.fitted(&channels, true, false, 1.0).into_iter().map(|f| f.bpo).collect();
     let solved: Vec<Vec<f64>> = halves
         .iter()
         .map(|b| {

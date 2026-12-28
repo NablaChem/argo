@@ -7,6 +7,9 @@
 //! derivative integrals contracted with Γ, quartet by quartet. Open shells (densities Dα, Dβ of
 //! the spins, D = Dα + Dβ) have the exchange of each spin instead:
 //! Γ = D_μν D_λσ − ½ Σ_σ (Dσ_μλ Dσ_νσ + Dσ_μσ Dσ_νλ).
+//!
+//! With a functional, only its share of exact exchange (`exchange`, all of it in Hartree-Fock) is in Γ; without any,
+//! nothing is made for K.
 
 use faer::Mat;
 
@@ -36,12 +39,14 @@ struct Loop<'a> {
     spins: Option<[Vec<f64>; 2]>,
     dmax: Vec<f64>,
     atom: Vec<usize>,
+    /// The share of exact exchange.
+    exchange: f64,
 }
 
 impl<'a> Loop<'a> {
     /// The loop for density `d`, with the exchange of the spin densities where given. The largest
     /// |D| of a block is that of D, or of 2 Dσ if larger, which bounds the exchange of either.
-    fn new(eri: &'a Direct, basis: &Basis, d: &Mat<f64>, spins: SpinDensities) -> Loop<'a> {
+    fn new(eri: &'a Direct, basis: &Basis, d: &Mat<f64>, spins: SpinDensities, exchange: f64) -> Loop<'a> {
         let n = eri.nbf();
         let shells = eri.shells();
         let ns = shells.len();
@@ -62,7 +67,16 @@ impl<'a> Loop<'a> {
         }
         let atom = basis.shells.iter().map(|s| s.atom).collect();
         let row_major = |d: &Mat<f64>| (0..n * n).map(|x| d[(x / n, x % n)]).collect::<Vec<f64>>();
-        Loop { eri, n, ns, d: row_major(d), spins: spins.map(|[a, b]| [row_major(a), row_major(b)]), dmax, atom }
+        Loop {
+            eri,
+            n,
+            ns,
+            d: row_major(d),
+            spins: spins.map(|[a, b]| [row_major(a), row_major(b)]),
+            dmax,
+            atom,
+            exchange,
+        }
     }
 
     /// Bound on |Γ| over the quartet, times its degeneracy.
@@ -70,7 +84,7 @@ impl<'a> Loop<'a> {
         let dm = |s: usize, t: usize| self.dmax[s * self.ns + t];
         let coul = dm(p.a, p.b) * dm(q.a, q.b);
         let exch = (dm(p.a, q.a) * dm(p.b, q.b)).max(dm(p.a, q.b) * dm(p.b, q.a));
-        4.0 * (coul + 0.5 * exch)
+        4.0 * (coul + 0.5 * self.exchange * exch)
     }
 
     /// Bound on the D blocks the J and K derivatives of quartet (p|q) contract with, times the
@@ -79,7 +93,7 @@ impl<'a> Loop<'a> {
         let dm = |s: usize, t: usize| self.dmax[s * self.ns + t];
         let j = dm(p.a, p.b).max(dm(q.a, q.b));
         let k = dm(p.a, q.a).max(dm(p.b, q.b)).max(dm(p.a, q.b)).max(dm(p.b, q.a));
-        4.0 * j.max(0.5 * k)
+        4.0 * j.max(0.5 * self.exchange * k)
     }
 
     /// Γ of quartet (p|q) times ½ · degeneracy, laid out like its integrals.
@@ -89,13 +103,23 @@ impl<'a> Loop<'a> {
         let s = 0.5 * deg;
         let (n, d) = (self.n, &self.d);
         out.clear();
+        if self.exchange == 0.0 {
+            for x in (p.start_a..p.start_a + p.nfa).flat_map(|i| (p.start_b..p.start_b + p.nfb).map(move |j| i * n + j))
+            {
+                for k in q.start_a..q.start_a + q.nfa {
+                    out.extend(d[k * n + q.start_b..][..q.nfb].iter().map(|y| s * d[x] * y));
+                }
+            }
+            return;
+        }
         let Some([a, b]) = &self.spins else {
+            let quarter = 0.25 * self.exchange;
             for i in p.start_a..p.start_a + p.nfa {
                 for j in p.start_b..p.start_b + p.nfb {
                     for k in q.start_a..q.start_a + q.nfa {
                         for l in q.start_b..q.start_b + q.nfb {
                             let g = d[i * n + j] * d[k * n + l]
-                                - 0.25 * (d[i * n + k] * d[j * n + l] + d[i * n + l] * d[j * n + k]);
+                                - quarter * (d[i * n + k] * d[j * n + l] + d[i * n + l] * d[j * n + k]);
                             out.push(s * g);
                         }
                     }
@@ -103,6 +127,7 @@ impl<'a> Loop<'a> {
             }
             return;
         };
+        let half = 0.5 * self.exchange;
         for i in p.start_a..p.start_a + p.nfa {
             for j in p.start_b..p.start_b + p.nfb {
                 for k in q.start_a..q.start_a + q.nfa {
@@ -111,7 +136,7 @@ impl<'a> Loop<'a> {
                             + a[i * n + l] * a[j * n + k]
                             + b[i * n + k] * b[j * n + l]
                             + b[i * n + l] * b[j * n + k];
-                        out.push(s * (d[i * n + j] * d[k * n + l] - 0.5 * x));
+                        out.push(s * (d[i * n + j] * d[k * n + l] - half * x));
                     }
                 }
             }
@@ -121,6 +146,11 @@ impl<'a> Loop<'a> {
     /// Exchange densities: 1, or 2 for the spins of an open shell.
     fn channels(&self) -> usize {
         if self.spins.is_some() { 2 } else { 1 }
+    }
+
+    /// Buffers for K per coordinate: none without exact exchange.
+    fn exchange_buffers(&self) -> usize {
+        if self.exchange == 0.0 { 0 } else { self.channels() }
     }
 
     /// Atoms of the four shells of quartet (p|q), in the order a, b, c, d.
@@ -172,9 +202,16 @@ fn four_centers(g3: &[f64; 9]) -> [[f64; 3]; 4] {
 }
 
 /// Two-electron part of the energy gradient, ½ Σ (μν|λσ)^x Γ_μνλσ, for x = 3·atom + dir.
-pub fn eri_gradient(basis: &Basis, d: &Mat<f64>, spins: SpinDensities, natm: usize, threshold: f64) -> Vec<f64> {
+pub fn eri_gradient(
+    basis: &Basis,
+    d: &Mat<f64>,
+    spins: SpinDensities,
+    exchange: f64,
+    natm: usize,
+    threshold: f64,
+) -> Vec<f64> {
     let eri = Direct::new(basis);
-    let lp = Loop::new(&eri, basis, d, spins);
+    let lp = Loop::new(&eri, basis, d, spins, exchange);
     let (grad, _, _) = lp.for_quartets(
         threshold,
         |p, q| lp.gamma_bound(p, q),
@@ -209,7 +246,7 @@ pub fn eri_gradient_of_forms(
     let of = |forms: &[(Mat<f64>, f64)]| -> Mat<f64> {
         Mat::from_fn(n, n, |i, j| forms.iter().map(|(m, f)| f.abs() * m[(i, j)].powi(2)).sum::<f64>().sqrt())
     };
-    let bounds = [of(coulomb), of(exchange)].map(|m| Loop::new(&eri, basis, &m, None));
+    let bounds = [of(coulomb), of(exchange)].map(|m| Loop::new(&eri, basis, &m, None, 1.0));
     let bound = |p: &PairInfo, q: &PairInfo| {
         let dm = |l: &Loop, s: usize, t: usize| l.dmax[s * l.ns + t];
         let [j, k] = &bounds;
@@ -288,7 +325,7 @@ pub fn eri_gradient_in_field(
     threshold: f64,
 ) -> Vec<Vec<f64>> {
     let eri = Direct::new(basis);
-    let lp = Loop::new(&eri, basis, &total[0], None);
+    let lp = Loop::new(&eri, basis, &total[0], None, 1.0);
     let (n, ns) = (lp.n, lp.ns);
     // The densities of all orders side by side, and their largest elements per block of shells: of the solution, the
     // first and the second order (twice those of a channel, as in `Loop::new`).
@@ -366,14 +403,15 @@ pub fn eri_hessian_and_fock(
     basis: &Basis,
     d: &Mat<f64>,
     spins: SpinDensities,
+    exchange: f64,
     natm: usize,
     threshold: f64,
 ) -> (Mat<f64>, Vec<Mat<f64>>) {
     let eri = Direct::new(basis);
-    let lp = Loop::new(&eri, basis, d, spins);
+    let lp = Loop::new(&eri, basis, d, spins, exchange);
     let n = lp.n;
     let m = 3 * natm;
-    let nk = lp.channels();
+    let nk = lp.exchange_buffers();
     let (h, jt, kt, _, _, _) = lp.for_quartets(
         threshold,
         |p, q| lp.gamma_bound(p, q).max(lp.fock_bound(p, q)),
@@ -393,13 +431,20 @@ pub fn eri_hessian_and_fock(
             crate::par::add_into(&mut a.2, &b.2);
         },
     );
-    (Mat::from_fn(m, m, |i, j| h[i * m + j]), fock_from(&jt, &kt, n, m, nk))
+    (Mat::from_fn(m, m, |i, j| h[i * m + j]), fock_from(&lp, &jt, &kt, m))
 }
 
 /// Two-electron part of the Hessian at fixed density, ½ Σ (μν|λσ)^{xy} Γ_μνλσ (3N × 3N), alone.
-pub fn eri_hessian(basis: &Basis, d: &Mat<f64>, spins: SpinDensities, natm: usize, threshold: f64) -> Mat<f64> {
+pub fn eri_hessian(
+    basis: &Basis,
+    d: &Mat<f64>,
+    spins: SpinDensities,
+    exchange: f64,
+    natm: usize,
+    threshold: f64,
+) -> Mat<f64> {
     let eri = Direct::new(basis);
-    let lp = Loop::new(&eri, basis, d, spins);
+    let lp = Loop::new(&eri, basis, d, spins, exchange);
     let m = 3 * natm;
     let (h, _, _) = lp.for_quartets(
         threshold,
@@ -424,14 +469,15 @@ pub fn eri_fock_derivatives(
     basis: &Basis,
     d: &Mat<f64>,
     spins: SpinDensities,
+    exchange: f64,
     atoms: std::ops::Range<usize>,
     threshold: f64,
 ) -> Vec<Mat<f64>> {
     let eri = Direct::new(basis);
-    let lp = Loop::new(&eri, basis, d, spins);
+    let lp = Loop::new(&eri, basis, d, spins, exchange);
     let n = lp.n;
     let m = 3 * atoms.len();
-    let nk = lp.channels();
+    let nk = lp.exchange_buffers();
     let (jt, kt, _, _) = lp.for_quartets(
         threshold,
         |p, q| lp.fock_bound(p, q),
@@ -451,7 +497,7 @@ pub fn eri_fock_derivatives(
             crate::par::add_into(&mut a.1, &b.1);
         },
     );
-    fock_from(&jt, &kt, n, m, nk)
+    fock_from(&lp, &jt, &kt, m)
 }
 
 /// Add a quartet's second derivatives over centers a, b, c ([X][Y]) to the Hessian, extended to d
@@ -525,6 +571,7 @@ fn digest_first(
             }
             let xo = (3 * (atoms[c] - range.start) + k) * n * n;
             match &lp.spins {
+                _ if lp.exchange == 0.0 => digest_coulomb(&lp.d, n, p, q, &v, &mut jt[xo..xo + n * n]),
                 None => digest(&lp.d, n, p, q, &v, &mut jt[xo..xo + n * n], &mut kt[xo..xo + n * n]),
                 // J is linear: that of Dα plus that of Dβ is that of D.
                 Some(spins) => {
@@ -539,15 +586,37 @@ fn digest_first(
 }
 
 /// G^x = J^x − ½ K^x from the digest buffers (J = (jt + jtᵀ)/4, K = (kt + ktᵀ)/8); for open
-/// shells (`nk` = 2 exchange buffers) G^x_σ = J^x − K^x_σ, α for all coordinates, then β.
-fn fock_from(jt: &[f64], kt: &[f64], n: usize, m: usize, nk: usize) -> Vec<Mat<f64>> {
-    let kscale = if nk == 1 { 0.0625 } else { 0.125 };
-    (0..nk * m)
+/// shells G^x_σ = J^x − K^x_σ, α for all coordinates, then β. Of K the share of exact exchange.
+fn fock_from(lp: &Loop, jt: &[f64], kt: &[f64], m: usize) -> Vec<Mat<f64>> {
+    let (n, channels) = (lp.n, lp.channels());
+    let kscale = lp.exchange * if channels == 1 { 0.0625 } else { 0.125 };
+    (0..channels * m)
         .map(|sx| {
-            let (j, k) = (&jt[(sx % m) * n * n..][..n * n], &kt[sx * n * n..][..n * n]);
+            let j = &jt[(sx % m) * n * n..][..n * n];
+            if lp.exchange == 0.0 {
+                return Mat::from_fn(n, n, |a, b| 0.25 * (j[a * n + b] + j[b * n + a]));
+            }
+            let k = &kt[sx * n * n..][..n * n];
             Mat::from_fn(n, n, |a, b| 0.25 * (j[a * n + b] + j[b * n + a]) - kscale * (k[a * n + b] + k[b * n + a]))
         })
         .collect()
+}
+
+/// [`digest`] of J alone.
+fn digest_coulomb(dense: &[f64], n: usize, p: &PairInfo, q: &PairInfo, v: &[f64], jt: &mut [f64]) {
+    let mut rows = v.chunks_exact(q.nfb);
+    for x in (p.start_a..p.start_a + p.nfa).flat_map(|i| (p.start_b..p.start_b + p.nfb).map(move |j| i * n + j)) {
+        let (d12, mut j12) = (dense[x], 0.0);
+        for k in q.start_a..q.start_a + q.nfa {
+            let row = rows.next().expect("a value per element");
+            let at = k * n + q.start_b;
+            for ((y, d34), j34) in row.iter().zip(&dense[at..]).zip(&mut jt[at..]) {
+                j12 += d34 * y;
+                *j34 += d12 * y;
+            }
+        }
+        jt[x] += j12;
+    }
 }
 
 /// Add the J and K contributions of one quartet's values v (already times the degeneracy) to the

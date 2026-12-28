@@ -22,3 +22,6 @@ and K are made is argo's.
   of excitations themselves, and almost every solution would be checked at the gap of Hartree-Fock.
 - **What has no functional yet refuses one** (`ScfResult::without_functional`): properties and excited states would
   otherwise be those of a mixture of methods.
+- **Derivatives are those of the energy on the grid of the SCF**, with the grid moving along, so a functional's gradient,
+  second derivatives and kernel come from the one `XcField` that the solution carries. The routes of `hf` for J, K and the
+  response take it from there; without exact exchange they make nothing for K.

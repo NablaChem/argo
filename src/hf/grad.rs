@@ -8,7 +8,9 @@
 //! | `hf.hess.df`     | Molecule, Basis, AuxBasis, Scf | Hessian  |
 //! | `hf.grad.snk`    | Molecule, Basis, Scf, Eri | Gradient |
 //!
-//! The gradients and Hessians take a solvent into account (`hess_solvent.rs`), which the solution carries ([`of_solvent`]).
+//! The gradients and Hessians take a solvent into account (`hess_solvent.rs`), which the solution carries
+//! ([`of_surroundings`]), and a functional as well: its gradient, second derivatives and kernel, and only its share of
+//! exact exchange. (Whoever makes a plan with one counts them.)
 //!
 //! The exact edges apply to the exact energy only, the fitted ones to the fitted energy only,
 //! `hf.grad.snk` to that of `hf.jk.snk` only (the
@@ -17,7 +19,7 @@
 //! energy-weighted density is W = Σ_σ Dσ Fσ Dσ: Σ_σ C_σ ε_σ C_σᵀ for UHF; for ROHF, whose spin Fock
 //! matrices are not diagonal in the orbitals, the Lagrangian of the occupied orbitals (as PySCF).
 
-use faer::Mat;
+use faer::{Mat, Scale};
 
 use super::derivs::{densities, eri_gradient, eri_hessian_and_fock};
 use super::df_derivs::Fitting;
@@ -28,8 +30,9 @@ use super::orbitals::Orbitals;
 use super::{ScfResult, mo_ints, response};
 use crate::input::{Molecule, Reference};
 use crate::integrals::{Basis, one_deriv};
-use crate::planner::{Edge, Eri, EriLayout, Estimate, Kind, Model, PlanCtx, RunCtx, Shape, Value};
+use crate::planner::{Edge, Eri, EriLayout, Estimate, Kind, Model, PlanCtx, Repulsion, RunCtx, Shape, Value};
 use crate::solvent::field::FieldShape;
+use crate::xc::matrices::Electrons;
 
 /// Derivative contributions below this share of the integral threshold are skipped.
 pub(super) const DERIV_SCREEN: f64 = 1e-2;
@@ -93,11 +96,14 @@ impl Edge for GradExact {
         let [
             Shape::Molecule { natm, .. },
             Shape::Basis { nbf, lmax, screened_pair_work: w, .. },
-            Shape::Scf { field, .. },
+            Shape::Scf { model, field, .. },
         ] = inputs
         else {
             return None;
         };
+        if model.repulsion != Repulsion::Exact {
+            return None;
+        }
         let serial = FIRST_FACTOR * crate::integrals::SECONDS_PER_WORK2 * w * w / 2.0;
         // The one-electron derivatives are kept while the integrals are made.
         let bytes = |c| solvent_bytes(field.as_ref()).max(one_electron_bytes(*natm, *nbf) + work_bytes(*lmax, 1, c));
@@ -109,7 +115,7 @@ impl Edge for GradExact {
                 + solvent_time(field.as_ref(), cores),
             memory_bytes,
         };
-        Some((cost, Shape::Gradient { natm: *natm, model: Model::HF_EXACT }))
+        Some((cost, Shape::Gradient { natm: *natm, model: *model }))
     }
 
     fn run(&self, inputs: &[&Value], ctx: &mut RunCtx) -> Result<Value, String> {
@@ -117,13 +123,14 @@ impl Edge for GradExact {
         let (mol, basis) = (mol.molecule(), basis.basis());
         let natm = mol.natm();
         let (d, w, spins) = all_densities(r);
-        let solvent = of_solvent(r, &d);
+        let around = of_surroundings(r, &d)?;
         let (s1, h1) = one_deriv::first(mol, basis);
         let spins = spins.as_ref().map(|[a, b]| [a, b]);
-        let mut two = eri_gradient(basis, &d, spins, natm, DERIV_SCREEN * ctx.accuracy().integral_threshold());
-        crate::par::add_into(&mut two, &solvent);
+        let threshold = DERIV_SCREEN * ctx.accuracy().integral_threshold();
+        let mut two = eri_gradient(basis, &d, spins, r.model.exact_exchange(), natm, threshold);
+        crate::par::add_into(&mut two, &around);
         let gradient = with_one_electron(mol, &d, &w, &s1, &h1, &two);
-        Ok(Value::Gradient { energy: r.energy, gradient, model: Model::HF_EXACT })
+        Ok(Value::Gradient { energy: r.energy, gradient, model: r.model })
     }
 }
 
@@ -151,11 +158,14 @@ impl Edge for HessExact {
         let [
             Shape::Molecule { natm, .. },
             Shape::Basis { nbf, lmax, screened_pair_work: w, .. },
-            Shape::Scf { nmo, nocc, reference: Reference::Restricted, field, .. },
+            Shape::Scf { nmo, nocc, model, reference: Reference::Restricted, field, .. },
         ] = inputs
         else {
             return None;
         };
+        if model.repulsion != Repulsion::Exact {
+            return None;
+        }
         let (n, no, nm) = (*nbf as f64, *nocc as f64, *nmo as f64);
         let nov = (nm - no) * no;
         let ints = (FIRST_FACTOR + SECOND_FACTOR + 2.0) * crate::integrals::SECONDS_PER_WORK2 * w * w / 2.0;
@@ -176,7 +186,7 @@ impl Edge for HessExact {
             time_s: SECONDS_SETUP[1] + crate::par::wall_time(serial, ctx.cores(), EFFICIENCY) + solvent,
             memory_bytes: memory,
         };
-        Some((cost, Shape::Hessian { natm: *natm, model: Model::HF_EXACT }))
+        Some((cost, Shape::Hessian { natm: *natm, model: *model }))
     }
 
     fn run(&self, inputs: &[&Value], ctx: &mut RunCtx) -> Result<Value, String> {
@@ -187,16 +197,16 @@ impl Edge for HessExact {
         let t = std::time::Instant::now();
         let (d, w) = densities(&r.mo_coeff, &r.mo_energy, r.nocc);
         let o = Orbitals::of(r)?;
-        let solvent = hess_solvent::at_fixed_density(&o, &d);
+        let around = hess_solvent::at_fixed_density(r, &o, &d)?;
         let mut hess = one_electron_hessian(mol, basis, &d, &w);
         let (s1, h1) = one_deriv::first(mol, basis);
         ctx.progress(&format!("  one-electron derivatives {:.2} s", t.elapsed().as_secs_f64()));
         let t = std::time::Instant::now();
-        let (h2, g1) = eri_hessian_and_fock(basis, &d, None, natm, threshold);
+        let (h2, g1) = eri_hessian_and_fock(basis, &d, None, o.exchange(), natm, threshold);
         hess += h2;
         let h1ao: Vec<Mat<f64>> = h1.iter().zip(&g1).map(|(a, b)| a + b).collect();
         let h1mo = response::to_mo(&r.mo_coeff, r.nocc, &h1ao);
-        let h1mo = with_solvent(solvent, &mut hess, h1mo);
+        let h1mo = with_surroundings(around, &mut hess, h1mo);
         ctx.progress(&format!("  derivative integrals {:.2} s", t.elapsed().as_secs_f64()));
         let t = std::time::Instant::now();
         let ints = mo_ints::exact(basis, &r.mo_coeff, r.nocc);
@@ -219,24 +229,24 @@ impl Edge for HessExact {
         hess += response.hessian;
         let dipole = dipole_derivs::total(mol, basis, &d, &response.dipole);
         ctx.progress(&format!("  response {:.2} s", t.elapsed().as_secs_f64()));
-        Ok(Value::Hessian { energy: r.energy, hessian: hess, dipole, model: Model::HF_EXACT })
+        Ok(Value::Hessian { energy: r.energy, hessian: hess, dipole, model: r.model })
     }
 }
 
 /// Rough cost of the fitted derivatives: three-index derivative integrals (first and, for the
 /// Hessian, second) and the dense algebra over auxiliary functions.
-fn fitted_cost(inputs: &[&Shape], hessian: bool, ctx: &mut PlanCtx) -> Option<(Estimate, usize)> {
+fn fitted_cost(inputs: &[&Shape], hessian: bool, ctx: &mut PlanCtx) -> Option<(Estimate, usize, Model)> {
     let [
         Shape::Molecule { natm, .. },
         Shape::Basis { nbf, screened_pair_work: w, .. },
         Shape::Basis { nbf: naux, work: aux_work, .. },
-        Shape::Scf { nmo, nocc, reference, field, .. },
+        Shape::Scf { nmo, nocc, model, reference, field, .. },
     ] = inputs
     else {
         return None;
     };
     let field = field.as_ref();
-    if hessian && *reference != Reference::Restricted {
+    if model.repulsion != Repulsion::Fitted || (hessian && *reference != Reference::Restricted) {
         return None;
     }
     let (n, na, no, nm, m) = (*nbf as f64, *naux as f64, *nocc as f64, *nmo as f64, 3.0 * *natm as f64);
@@ -286,6 +296,7 @@ fn fitted_cost(inputs: &[&Shape], hessian: bool, ctx: &mut PlanCtx) -> Option<(E
             memory_bytes: memory,
         },
         *natm,
+        *model,
     ))
 }
 
@@ -310,8 +321,8 @@ impl Edge for GradDf {
     }
 
     fn estimate(&self, inputs: &[&Shape], ctx: &mut PlanCtx) -> Option<(Estimate, Shape)> {
-        let (cost, natm) = fitted_cost(inputs, false, ctx)?;
-        Some((cost, Shape::Gradient { natm, model: Model::HF_FITTED }))
+        let (cost, natm, model) = fitted_cost(inputs, false, ctx)?;
+        Some((cost, Shape::Gradient { natm, model }))
     }
 
     fn run(&self, inputs: &[&Value], ctx: &mut RunCtx) -> Result<Value, String> {
@@ -320,16 +331,21 @@ impl Edge for GradDf {
         let natm = mol.natm();
         let threshold = ctx.accuracy().integral_threshold();
         let (d, w, _) = all_densities(r);
-        let solvent = of_solvent(r, &d);
+        let around = of_surroundings(r, &d)?;
         let (s1, h1) = one_deriv::first(mol, basis);
         let fit = Fitting::new(basis, aux, threshold);
-        let cs = r.channels();
-        let cmats: Vec<&Mat<f64>> = cs.iter().map(|c| c.0).collect();
-        let fs = fit.fitted(&cs, false, false);
-        let mut two = fit.gradient(&fs, &cmats, &d, natm, DERIV_SCREEN * threshold);
-        crate::par::add_into(&mut two, &solvent);
+        let screen = DERIV_SCREEN * threshold;
+        let mut two = match r.model.exact_exchange() {
+            0.0 => fit.coulomb_gradient(&fit.coulomb_fit(&d), &d, natm, screen),
+            share => {
+                let cs = r.channels();
+                let cmats: Vec<&Mat<f64>> = cs.iter().map(|c| c.0).collect();
+                fit.gradient(&fit.fitted(&cs, false, false, share), &cmats, &d, natm, screen)
+            }
+        };
+        crate::par::add_into(&mut two, &around);
         let gradient = with_one_electron(mol, &d, &w, &s1, &h1, &two);
-        Ok(Value::Gradient { energy: r.energy, gradient, model: Model::HF_FITTED })
+        Ok(Value::Gradient { energy: r.energy, gradient, model: r.model })
     }
 }
 
@@ -354,8 +370,8 @@ impl Edge for HessDf {
     }
 
     fn estimate(&self, inputs: &[&Shape], ctx: &mut PlanCtx) -> Option<(Estimate, Shape)> {
-        let (cost, natm) = fitted_cost(inputs, true, ctx)?;
-        Some((cost, Shape::Hessian { natm, model: Model::HF_FITTED }))
+        let (cost, natm, model) = fitted_cost(inputs, true, ctx)?;
+        Some((cost, Shape::Hessian { natm, model }))
     }
 
     fn run(&self, inputs: &[&Value], ctx: &mut RunCtx) -> Result<Value, String> {
@@ -367,13 +383,13 @@ impl Edge for HessDf {
         let t = std::time::Instant::now();
         let (d, w) = densities(c, &r.mo_energy, nocc);
         let o = Orbitals::of(r)?;
-        let solvent = hess_solvent::at_fixed_density(&o, &d);
+        let around = hess_solvent::at_fixed_density(r, &o, &d)?;
         let mut hess = one_electron_hessian(mol, basis, &d, &w);
         let (s1, h1) = one_deriv::first(mol, basis);
         ctx.progress(&format!("  one-electron derivatives {:.2} s", t.elapsed().as_secs_f64()));
         let t = std::time::Instant::now();
         let fit = Fitting::new(basis, aux, threshold);
-        let f = fit.fitted(&[(c, nocc)], true, true).pop().expect("one channel");
+        let f = fit.fitted(&[(c, nocc)], true, true, o.exchange()).pop().expect("one channel");
         ctx.progress(&format!("  fitted MO integrals {:.2} s", t.elapsed().as_secs_f64()));
         let t = std::time::Instant::now();
         let (h2, g2) = fit.hessian(&f, c, &d, natm, DERIV_SCREEN * threshold);
@@ -382,7 +398,7 @@ impl Edge for HessDf {
         for (a, b) in h1mo.iter_mut().zip(&g2) {
             *a += b;
         }
-        let h1mo = with_solvent(solvent, &mut hess, h1mo);
+        let h1mo = with_surroundings(around, &mut hess, h1mo);
         ctx.progress(&format!("  derivative integrals {:.2} s", t.elapsed().as_secs_f64()));
         let t = std::time::Instant::now();
         let (nmo, nvir, naux) = (f.nmo, f.nmo - nocc, aux.nbf);
@@ -397,7 +413,7 @@ impl Edge for HessDf {
         hess += response.hessian;
         let dipole = dipole_derivs::total(mol, basis, &d, &response.dipole);
         ctx.progress(&format!("  response {:.2} s", t.elapsed().as_secs_f64()));
-        Ok(Value::Hessian { energy: r.energy, hessian: hess, dipole, model: Model::HF_FITTED })
+        Ok(Value::Hessian { energy: r.energy, hessian: hess, dipole, model: r.model })
     }
 }
 
@@ -440,13 +456,13 @@ impl Edge for GradSnk {
         let [
             Shape::Molecule { natm, .. },
             Shape::Basis { nbf, screened_pair_work: w, .. },
-            Shape::Scf { model: Model::HF_SEMINUMERICAL, reference, field, .. },
+            Shape::Scf { model, reference, field, .. },
             Shape::Eri(e),
         ] = inputs
         else {
             return None;
         };
-        if e.layout != EriLayout::DfGrid || !e.derivatives {
+        if model.repulsion != Repulsion::Seminumerical || e.layout != EriLayout::DfGrid || !e.derivatives {
             return None;
         }
         let channels = if *reference == Reference::Restricted { 1 } else { 2 };
@@ -473,7 +489,7 @@ impl Edge for GradSnk {
                 + solvent_time(field.as_ref(), cores),
             memory_bytes,
         };
-        Some((cost, Shape::Gradient { natm: *natm, model: Model::HF_SEMINUMERICAL }))
+        Some((cost, Shape::Gradient { natm: *natm, model: *model }))
     }
 
     fn run(&self, inputs: &[&Value], ctx: &mut RunCtx) -> Result<Value, String> {
@@ -482,7 +498,7 @@ impl Edge for GradSnk {
         let natm = mol.natm();
         let start = std::time::Instant::now();
         let (d, w, _) = all_densities(r);
-        let solvent = of_solvent(r, &d);
+        let around = of_surroundings(r, &d)?;
         let (s1, h1) = one_deriv::first(mol, basis);
         let c = super::jk_snk::fit_densities(t, &[&d]);
         let threshold = DERIV_SCREEN * ctx.accuracy().integral_threshold();
@@ -490,29 +506,40 @@ impl Edge for GradSnk {
         ctx.progress(&format!("  one-electron and Coulomb derivatives {:.2} s", start.elapsed().as_secs_f64()));
         let start = std::time::Instant::now();
         let threshold = super::jk_snk::threshold(ctx.accuracy());
-        let k = if self.fused {
-            super::snk_fused::Exchange::new(&t.k, threshold).gradient(&r.channels(), natm)
-        } else {
-            super::snk_derivs::Exchange::new(&t.k, threshold).gradient(&r.channels(), natm)
-        };
-        crate::par::add_into(&mut two, &k.gradient);
-        crate::par::add_into(&mut two, &solvent);
+        let share = r.model.exact_exchange();
+        let mut w = w;
+        if share != 0.0 {
+            let k = if self.fused {
+                super::snk_fused::Exchange::new(&t.k, threshold).gradient(&r.channels(), natm)
+            } else {
+                super::snk_derivs::Exchange::new(&t.k, threshold).gradient(&r.channels(), natm)
+            };
+            two.iter_mut().zip(&k.gradient).for_each(|(g, k)| *g += share * k);
+            w += k.energy_weighted * Scale(share);
+        }
+        crate::par::add_into(&mut two, &around);
         ctx.progress(&format!("  exchange derivatives {:.2} s", start.elapsed().as_secs_f64()));
-        let gradient = with_one_electron(mol, &d, &(w + k.energy_weighted), &s1, &h1, &two);
-        Ok(Value::Gradient { energy: r.energy, gradient, model: Model::HF_SEMINUMERICAL })
+        let gradient = with_one_electron(mol, &d, &w, &s1, &h1, &two);
+        Ok(Value::Gradient { energy: r.energy, gradient, model: r.model })
     }
 }
 
-/// The derivatives (x = 3·atom + direction) of what a solvent adds to the energy of the solution `r`, at its density `d`: 0
-/// without one. Made before the other parts, so that its work space is not needed next to theirs.
-fn of_solvent(r: &ScfResult, d: &Mat<f64>) -> Vec<f64> {
-    match &r.solvent {
-        Some(s) => s.field.gradient(d).concat(),
-        None => Vec::new(),
-    }
+/// The derivatives (x = 3·atom + direction) of what a solvent and a functional add to the energy of the solution `r`, at
+/// its density `d`: none without both. Made before the other parts, so that their work space is not needed next to
+/// theirs.
+fn of_surroundings(r: &ScfResult, d: &Mat<f64>) -> Result<Vec<f64>, String> {
+    let solvent = r.solvent.as_ref().map(|s| s.field.gradient(d).concat());
+    let functional = r.xc.as_ref().map(|xc| xc.field.gradient(Electrons::Matrices(&r.densities()))).transpose()?;
+    Ok(match (solvent, functional) {
+        (Some(mut a), Some(b)) => {
+            crate::par::add_into(&mut a, &b);
+            a
+        }
+        (a, b) => a.or(b).unwrap_or_default(),
+    })
 }
 
-/// Seconds and bytes of [`of_solvent`].
+/// Seconds and bytes of the solvent's part of [`of_surroundings`].
 fn solvent_time(field: Option<&FieldShape>, cores: usize) -> f64 {
     field.map_or(0.0, |f| f.gradient(cores))
 }
@@ -536,11 +563,10 @@ fn of_solvent_dense(
     (f.hessian(natm, cores) + f.interactions(nocc, nmo, cores), bytes)
 }
 
-/// Adds the solvent at fixed orbitals to the Hessian and to the derivatives of the Fock matrix of closed shells.
-fn with_solvent(solvent: Option<AtFixedDensity>, hessian: &mut Mat<f64>, fock: Vec<Mat<f64>>) -> Vec<Mat<f64>> {
-    let Some(s) = solvent else { return fock };
+/// Adds solvent and functional at fixed orbitals to the Hessian and to the derivatives of the Fock matrix of closed shells.
+fn with_surroundings(around: Vec<AtFixedDensity>, hessian: &mut Mat<f64>, fock: Vec<Mat<f64>>) -> Vec<Mat<f64>> {
     let mut fock: Vec<_> = fock.into_iter().map(|f| vec![f]).collect();
-    s.add_to(hessian, &mut fock);
+    around.into_iter().for_each(|s| s.add_to(hessian, &mut fock));
     fock.into_iter().flatten().collect()
 }
 

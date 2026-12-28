@@ -44,6 +44,8 @@ pub struct Fitted {
     pub nocc: usize,
     /// Exchange weight κ: 2 for the doubly occupied orbitals of a closed shell, 1 for one spin.
     weight: f64,
+    /// The share of exact exchange: all of it in Hartree-Fock. Without any, there is no `zpo`.
+    share: f64,
     /// B = L⁻¹ (P|pq) for p all MOs (occupied only for the gradient), q occupied: naux × nmo·nocc
     /// column-major, column p·nocc + q.
     pub bpo: Vec<f64>,
@@ -150,8 +152,9 @@ impl Fitting {
 
     /// The MO quantities of the fitted energy for every channel: (P|pq) for p over all MOs with
     /// `all_rows` (else the occupied block only, all the gradient needs), the virtual–virtual block
-    /// only with `vv`.
-    pub fn fitted(&self, cs: &[Channel], all_rows: bool, vv: bool) -> Vec<Fitted> {
+    /// only with `vv`. `share` is that of exact exchange.
+    pub fn fitted(&self, cs: &[Channel], all_rows: bool, vv: bool, share: f64) -> Vec<Fitted> {
+        assert!(share >= 0.0, "a share of exact exchange below 0");
         let weight = super::orbitals::weight(cs.len());
         let (n, naux) = (self.basis.nbf, self.naux);
         let mut ts: Vec<(Vec<f64>, Vec<f64>)> = cs
@@ -234,14 +237,15 @@ impl Fitting {
                 let mut bpo = tpo;
                 solve_lower_triangular_in_place(self.l.as_ref(), view_mut(&mut bpo, naux, npo), par);
                 // Z is needed on the occupied block only (the first nocc² columns).
-                let mut zpo = bpo[..naux * nocc * nocc].to_vec();
-                solve_upper_triangular_in_place(self.l.transpose(), view_mut(&mut zpo, naux, nocc * nocc), par);
+                let mut zpo = if share == 0.0 { Vec::new() } else { bpo[..naux * nocc * nocc].to_vec() };
+                let noo = zpo.len() / naux;
+                solve_upper_triangular_in_place(self.l.transpose(), view_mut(&mut zpo, naux, noo), par);
                 let mut bvv = tvv;
                 if vv {
                     let nvv = bvv.len() / naux;
                     solve_lower_triangular_in_place(self.l.as_ref(), view_mut(&mut bvv, naux, nvv), par);
                 }
-                Fitted { nmo: cmat.ncols(), nocc, weight, bpo, zpo, bvv, c: c.clone() }
+                Fitted { nmo: cmat.ncols(), nocc, weight, share, bpo, zpo, bvv, c: c.clone() }
             })
             .collect()
     }
@@ -259,7 +263,7 @@ impl Fitting {
                     let z = Mat::from_fn(nocc, nocc, |i, j| f.zpo[(i * nocc + j) * naux + pf]);
                     let mut cz = Mat::<f64>::zeros(n, nocc);
                     matmul(cz.as_mut(), Accum::Replace, co, &z, 1.0, Par::Seq);
-                    matmul(g.as_mut(), Accum::Add, &cz, co.transpose(), -f.weight, Par::Seq);
+                    matmul(g.as_mut(), Accum::Add, &cz, co.transpose(), -f.weight * f.share, Par::Seq);
                 }
                 g
             })
@@ -292,7 +296,14 @@ impl Fitting {
         let mut g = Mat::from_fn(naux, naux, |p, q| -0.5 * fs[0].c[p] * fs[0].c[q]);
         for f in fs.iter().filter(|f| !f.zpo.is_empty()) {
             let zoo = view(&f.zpo[..naux * f.nocc * f.nocc], naux, f.nocc * f.nocc);
-            matmul(g.as_mut(), Accum::Add, zoo, zoo.transpose(), 0.5 * f.weight, faer::get_global_parallelism());
+            matmul(
+                g.as_mut(),
+                Accum::Add,
+                zoo,
+                zoo.transpose(),
+                0.5 * f.weight * f.share,
+                faer::get_global_parallelism(),
+            );
         }
         g
     }
@@ -313,6 +324,27 @@ impl Fitting {
     pub fn gradient(&self, fs: &[Fitted], cmats: &[&Mat<f64>], d: &Mat<f64>, natm: usize, threshold: f64) -> Vec<f64> {
         let gamma3 = |p: usize| vec![self.gamma3(p, fs, cmats, d)];
         self.gradient_with(natm, threshold, gamma3, self.blocks(), &[self.gamma2(fs)]).remove(0)
+    }
+
+    /// c = V⁻¹ d for the density `d`, from one pass over the integrals.
+    pub fn coulomb_fit(&self, d: &Mat<f64>) -> Vec<f64> {
+        let mut c = vec![0.0; self.naux];
+        {
+            let out = crate::par::Disjoint::new(&mut c);
+            crate::par::for_each_with(
+                self.ap.len(),
+                || (EriWork::default(), Vec::new()),
+                |(w, block), p| {
+                    for (k, m) in self.ao_blocks(p, w, block).iter().enumerate() {
+                        let sum = (0..d.ncols()).map(|j| m.col(j).transpose() * d.col(j)).sum();
+                        // SAFETY: the functions of p are this item's alone.
+                        unsafe { out.write(self.astart[p] + k, sum) };
+                    }
+                },
+            );
+        }
+        self.solve_metric(view_mut(&mut c, self.naux, 1));
+        c
     }
 
     /// The gradient of the fitted Coulomb energy ½ dᵀ V⁻¹ d alone, from c = V⁻¹ d.
@@ -740,6 +772,7 @@ impl Fitting {
             nmo: m.ncols(),
             nocc,
             weight,
+            share: 0.0,
             bpo: Vec::new(),
             zpo: Vec::new(),
             bvv: Vec::new(),
@@ -780,10 +813,11 @@ impl HessianBatch<'_> {
         solve_lower_triangular_in_place(fit.l.as_ref(), view_mut(&mut dx, naux, mb), par);
         solve_lower_triangular_in_place(fit.l.as_ref(), view_mut(&mut tx, naux, mb * np), par);
         self.add_fock(&mut g, view(&dx, naux, mb), &tx);
-        // The Hessian takes −Σ κ ŵᵀŵ: ŵ times √(κ/2) for the caller's −2 ŵᵀŵ.
+        // The Hessian takes −Σ κ ŵᵀŵ, with the share of exact exchange in κ: ŵ times √(κ/2) for the caller's −2 ŵᵀŵ.
         for (hc, f) in fs.iter().enumerate() {
-            if f.weight != 2.0 {
-                let s = (0.5 * f.weight).sqrt();
+            let kappa = f.weight * f.share;
+            if kappa != 2.0 {
+                let s = (0.5 * kappa).sqrt();
                 for x in 0..mb {
                     for v in
                         &mut tx[(x * np + self.off[hc]) * naux..(x * np + self.off[hc] + self.pks[hc].len()) * naux]
@@ -920,7 +954,7 @@ impl HessianBatch<'_> {
                 .map(|f| {
                     let nocc = f.nocc;
                     Mat::from_fn(nocc, nocc, |i, j| {
-                        let z = if f.zpo.is_empty() { 0.0 } else { f.zpo[(i * nocc + j) * naux + pg] };
+                        let z = if f.zpo.is_empty() { 0.0 } else { f.share * f.zpo[(i * nocc + j) * naux + pg] };
                         if i == j { c[pg] - z } else { -z }
                     })
                 })
@@ -1089,7 +1123,7 @@ impl HessianBatch<'_> {
         }
     }
 
-    /// G^x += Σ_P B_P,pi û^x_P − Σ_P,j B_P,pj ŵ^x_P,ij, per channel.
+    /// G^x += Σ_P B_P,pi û^x_P − a Σ_P,j B_P,pj ŵ^x_P,ij, per channel, a the share of exact exchange.
     fn add_fock(&self, g: &mut [Mat<f64>], u: MatRef<f64>, tx: &[f64]) {
         let (fs, naux, mb, np) = (self.fs, self.fit.naux, u.ncols(), Fitting::packed_pairs(self.fs));
         let par = faer::get_global_parallelism();
@@ -1113,6 +1147,9 @@ impl HessianBatch<'_> {
                         gx[(p, i)] += bu[(p * nocc + i, x)];
                     }
                 }
+                if pk.is_empty() {
+                    continue;
+                }
                 for col in 0..nocc * naux {
                     let (j, pg) = (col / naux, col % naux);
                     for i in 0..nocc {
@@ -1120,7 +1157,7 @@ impl HessianBatch<'_> {
                         wfull[(i, col)] = tx[(x * np + self.off[hc] + pos[i][j]) * naux + pg] / s;
                     }
                 }
-                matmul(gx.as_mut(), Accum::Add, brows, wfull.transpose(), -1.0, par);
+                matmul(gx.as_mut(), Accum::Add, brows, wfull.transpose(), -f.share, par);
             }
         }
     }

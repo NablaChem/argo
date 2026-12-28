@@ -33,6 +33,7 @@ const S: f64 = 2e-4;
 #[derive(Debug)]
 pub(super) struct Toy {
     functional: &'static Functional,
+    mol: Molecule,
     t: Mat<f64>,
 }
 
@@ -73,7 +74,7 @@ impl Toy {
 
     pub(super) fn of(mol: &Molecule, functional: &'static Functional) -> Toy {
         let t = kinetic(&Basis::new(mol, BASIS).unwrap());
-        Toy { functional, t }
+        Toy { functional, mol: mol.clone(), t }
     }
 
     /// Energy and potentials.
@@ -96,12 +97,60 @@ impl XcField for Toy {
         Ok(Arc::new(Kernel { second: [2.0 * G * t, S * m, S * t], t: self.t.clone() }))
     }
 
-    fn gradient(&self, _: Electrons) -> Result<Vec<f64>, String> {
-        unimplemented!()
+    fn gradient(&self, electrons: Electrons) -> Result<Vec<f64>, String> {
+        let d = densities(electrons);
+        let [dt, dm] = first(moments(&d, &self.t));
+        let of = |x: usize| {
+            let [t, m] = moments(&d, &self.derivative(x));
+            dt * t + dm * m
+        };
+        Ok((0..3 * self.mol.natm()).map(of).collect())
     }
 
-    fn second_derivatives(&self, _: Electrons, _: &mut dyn FnMut(usize, Vec<Mat<f64>>)) -> Result<Mat<f64>, String> {
-        unimplemented!()
+    fn second_derivatives(
+        &self,
+        electrons: Electrons,
+        fock: &mut dyn FnMut(usize, Vec<Mat<f64>>),
+    ) -> Result<Mat<f64>, String> {
+        let d = densities(electrons);
+        let [t, m] = moments(&d, &self.t);
+        let [dt, dm] = first([t, m]);
+        let [tt, tm, mm] = [2.0 * G * t, S * m, S * t];
+        let nx = 3 * self.mol.natm();
+        let firsts: Vec<Mat<f64>> = (0..nx).map(|x| self.derivative(x)).collect();
+        let along: Vec<[f64; 2]> = firsts.iter().map(|f| moments(&d, f)).collect();
+        for (x, (tx, [t, m])) in firsts.iter().zip(&along).enumerate() {
+            let of = |c: usize| {
+                tx * Scale(dt + sign(c) * dm) + &self.t * Scale(tt * t + tm * m + sign(c) * (tm * t + mm * m))
+            };
+            fock(x, (0..d.len()).map(of).collect());
+        }
+        let h = Mat::from_fn(nx, nx, |x, y| {
+            let ([tx, mx], [ty, my]) = (along[x], along[y]);
+            let [t, m] = moments(&d, &five_points(|h| self.displaced(x, h).derivative(y)));
+            dt * t + dm * m + tt * tx * ty + tm * (tx * my + mx * ty) + mm * mx * my
+        });
+        Ok(h)
+    }
+}
+
+/// The derivative of `of` at 0.
+fn five_points(of: impl Fn(f64) -> Mat<f64>) -> Mat<f64> {
+    let h = 1e-2;
+    ((of(h) - of(-h)) * Scale(8.0) - (of(2.0 * h) - of(-2.0 * h))) * Scale(1.0 / (12.0 * h))
+}
+
+impl Toy {
+    /// With coordinate x moved by h.
+    fn displaced(&self, x: usize, h: f64) -> Toy {
+        let mut mol = self.mol.clone();
+        mol.coords_bohr[x / 3][x % 3] += h;
+        Toy::of(&mol, self.functional)
+    }
+
+    /// ∂T/∂x.
+    fn derivative(&self, x: usize) -> Mat<f64> {
+        five_points(|h| self.displaced(x, h).t)
     }
 }
 
@@ -474,8 +523,106 @@ fn polarizabilities_contain_the_functional() {
     }
 }
 
+/// Derivatives are differences along a direction in which all atoms move, by every route: gradients of energies, Hessians
+/// of gradients. (`cases` of the share of exact exchange, a solvent and a method.)
+fn check_derivatives(cases: &[(f64, bool, (&str, &str))], routes: &[&'static str]) -> Vec<&'static str> {
+    let mut used = Vec::new();
+    let mut wrong = Vec::new();
+    for &(exchange, solvent, (method, state)) in cases {
+        let (f, request) = (functional(exchange), request(method, state, solvent, WATER));
+        let along: Vec<f64> = (0..9).map(|i| (1.3 * i as f64 + 0.4).sin()).collect();
+        let moved = |h: f64| {
+            let mut r = request.clone();
+            // (The grids on the cavity stand as they did.)
+            r.molecule.keep_frame();
+            let place = r.molecule.coords_bohr.iter_mut().flatten();
+            place.zip(&along).for_each(|(x, v)| *x += h * v);
+            r
+        };
+        let slope = |h: f64, of: &dyn Fn(&Request) -> Vec<f64>| -> Vec<f64> {
+            let [a, b, c, d] = [h, -h, 2.0 * h, -2.0 * h].map(|h| of(&moved(h)));
+            (0..a.len()).map(|i| (8.0 * (a[i] - b[i]) - (c[i] - d[i])) / (12.0 * h)).collect()
+        };
+        for &route in routes {
+            let hessian = route.starts_with("hf.hess");
+            let (jk, gradient, accuracy) = match route {
+                r if r.contains("snk") => ("hf.jk.snk", "hf.grad.snk", Accuracy::Chemical),
+                r if r.contains("df") => ("hf.jk.df", "hf.grad.df", Accuracy::Chemical),
+                _ => ("hf.jk.direct", "hf.grad.exact", Accuracy::Spectroscopic),
+            };
+            let energy = |r: &Request| vec![scf(r, f, accuracy, &["toy.scf", jk]).unwrap().energy];
+            let derivative = |r: &Request, id: &str| {
+                let kind = if id.starts_with("hf.hess") { Kind::Hessian } else { Kind::Gradient };
+                Some(match solve(r, f, accuracy, &["toy.scf", jk, id], kind)?.unwrap() {
+                    Value::Gradient { gradient, model, .. } => {
+                        assert_eq!(model.functional, Some(f));
+                        Mat::from_fn(1, 9, |_, i| gradient[i / 3][i % 3])
+                    }
+                    Value::Hessian { hessian, model, .. } => {
+                        assert_eq!(model.functional, Some(f));
+                        hessian
+                    }
+                    _ => unreachable!(),
+                })
+            };
+            let Some(found) = derivative(&request, route) else { continue };
+            used.push(route);
+            let found: Vec<f64> = found.row_iter().map(|r| r.iter().zip(&along).map(|(a, v)| a * v).sum()).collect();
+            let of_gradient = |r: &Request| {
+                let g = derivative(r, gradient).unwrap();
+                (0..9).map(|i| g[(0, i)]).collect()
+            };
+            // (Cavities change fast: exact gradients have the digits for small steps.)
+            let step = if hessian && accuracy == Accuracy::Spectroscopic { 1e-3 } else { 5e-3 };
+            let expected = if hessian { slope(step, &of_gradient) } else { slope(step, &energy) };
+            let off = super::solvent_tests::furthest(&found, &expected);
+            let allowed = match (accuracy, jk) {
+                (Accuracy::Spectroscopic, _) => 1e-6,
+                (_, "hf.jk.df") => 2e-5,
+                _ => 1e-4,
+            };
+            let line = format!("{route} {exchange} {solvent} {method} {state}: {off:.1e}");
+            println!("RESULT {line}");
+            if off > allowed {
+                wrong.push(line);
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    used
+}
+
+#[test]
+fn derivatives_contain_the_functional() {
+    check_derivatives(&[(0.3, false, CASES[2])], &["hf.grad.exact", "hf.grad.df", "hf.hess.df.cphf"]);
+    check_derivatives(&[(0.0, true, CASES[0])], &["hf.grad.df", "hf.grad.snk.fused", "hf.hess.exact"]);
+}
+#[test]
+#[cfg_attr(not(feature = "slow-tests"), ignore = "slow")]
+fn derivatives_contain_the_functional_on_every_route() {
+    let routes = super::routes::routes_to(&[Kind::Gradient, Kind::Hessian]);
+    let [closed, _, open, rohf] = CASES;
+    let cases = [(0.0, false, closed), (0.0, false, open), (0.3, true, closed), (0.3, true, rohf)];
+    let used = check_derivatives(&cases, &routes);
+    let never: Vec<_> = routes.iter().filter(|r| !used.contains(r)).collect();
+    assert!(never.is_empty(), "never used: {never:?}");
+}
+
 /// Edges for solutions that know functionals (tested above), or need no more than the density.
-const KNOW_FUNCTIONALS: [&str; 10] = [
+const KNOW_FUNCTIONALS: [&str; 23] = [
+    "hf.grad.exact",
+    "hf.grad.df",
+    "hf.grad.snk",
+    "hf.grad.snk.fused",
+    "hf.hess.exact",
+    "hf.hess.exact.cphf",
+    "hf.hess.exact.block",
+    "hf.hess.df",
+    "hf.hess.df.cphf",
+    "hf.hess.df.block",
+    "hf.hess.snk",
+    "hf.hess.snk.fused",
+    "hf.hess.snk.block",
     "hf.resp.field.jk",
     "hf.resp.field.direct",
     "hf.resp.field.df",

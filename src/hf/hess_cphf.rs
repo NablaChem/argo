@@ -23,7 +23,7 @@ use super::orbitals::Orbitals;
 use super::{ScfResult, hess_solvent};
 use crate::input::Reference;
 use crate::integrals::one_deriv;
-use crate::planner::{Accuracy, Edge, Eri, EriLayout, Estimate, Kind, Model, PlanCtx, RunCtx, Shape, Value};
+use crate::planner::{Accuracy, Edge, Eri, EriLayout, Estimate, Kind, PlanCtx, Repulsion, RunCtx, Shape, Value};
 use crate::solvent::field::FieldShape;
 
 /// J/K builds of the response, expected: the occupied block, the start and the iterations to the
@@ -167,13 +167,13 @@ impl Edge for HessExactCphf {
         let [
             Shape::Molecule { natm, .. },
             Shape::Basis { nbf, lmax, screened_pair_work: w, screened_pair_functions: spf, .. },
-            Shape::Scf { nmo, nocc, model: Model::HF_EXACT, reference, field, .. },
+            Shape::Scf { nmo, nocc, model, reference, field, .. },
             eri @ Shape::Eri(e),
         ] = inputs
         else {
             return None;
         };
-        if e.layout != EriLayout::Direct {
+        if model.repulsion != Repulsion::Exact || e.layout != EriLayout::Direct {
             return None;
         }
         // Open shells: more work (see [`OPEN_FACTOR`]).
@@ -220,7 +220,7 @@ impl Edge for HessExactCphf {
             memory_bytes,
             disk_bytes: 0,
         };
-        Some((cost, Shape::Hessian { natm: *natm, model: Model::HF_EXACT }))
+        Some((cost, Shape::Hessian { natm: *natm, model: *model }))
     }
 
     fn run(&self, inputs: &[&Value], ctx: &mut RunCtx) -> Result<Value, String> {
@@ -248,9 +248,9 @@ impl Edge for HessExactCphf {
         let o = Orbitals::of(r)?;
         let (d, w, spins) = super::grad::all_densities(r);
         let spins = spins.as_ref().map(|[a, b]| [a, b]);
-        let solvent = hess_solvent::at_fixed_density(&o, &d);
+        let fixed = hess_solvent::at_fixed_density(r, &o, &d)?;
         let (mut hess, s1, mut f1) = one_electron(mol, basis, &o, &d, &w);
-        solvent.into_iter().for_each(|s| s.add_to(&mut hess, &mut f1));
+        fixed.into_iter().for_each(|s| s.add_to(&mut hess, &mut f1));
         ctx.progress(&format!("  one-electron derivatives {:.2} s", t.elapsed().as_secs_f64()));
         // F_c^(x) = h^x + G_c^x on the occupied columns of every channel.
         let t = std::time::Instant::now();
@@ -263,13 +263,14 @@ impl Edge for HessExactCphf {
         };
         if l.atoms == natm {
             // All atoms at once: second derivatives and Fock derivatives in one pass.
-            let (h2, g) = eri_hessian_and_fock(basis, &d, spins, natm, screen);
+            let (h2, g) = eri_hessian_and_fock(basis, &d, spins, o.exchange(), natm, screen);
             hess += h2;
             add(0, g);
         } else {
-            hess += eri_hessian(basis, &d, spins, natm, screen);
+            hess += eri_hessian(basis, &d, spins, o.exchange(), natm, screen);
             for a0 in (0..natm).step_by(l.atoms) {
-                add(3 * a0, eri_fock_derivatives(basis, &d, spins, a0..(a0 + l.atoms).min(natm), screen));
+                let atoms = a0..(a0 + l.atoms).min(natm);
+                add(3 * a0, eri_fock_derivatives(basis, &d, spins, o.exchange(), atoms, screen));
             }
         }
         ctx.progress(&format!(
@@ -307,7 +308,7 @@ impl Edge for HessExactCphf {
             channels * batch
         ));
         let dipole = dipole_derivs::total(mol, basis, &d, &dipole);
-        Ok(Value::Hessian { energy: r.energy, hessian: hess, dipole, model: Model::HF_EXACT })
+        Ok(Value::Hessian { energy: r.energy, hessian: hess, dipole, model: r.model })
     }
 }
 
@@ -472,13 +473,13 @@ impl Edge for HessDfCphf {
             Shape::Molecule { natm, .. },
             Shape::Basis { nbf, screened_pair_work: w, .. },
             Shape::Basis { nbf: naux, work: aux_work, .. },
-            Shape::Scf { nmo, nocc, model: Model::HF_FITTED, reference, field, .. },
+            Shape::Scf { nmo, nocc, model, reference, field, .. },
             eri @ Shape::Eri(e),
         ] = inputs
         else {
             return None;
         };
-        if e.layout != EriLayout::Df || e.aux != *naux {
+        if model.repulsion != Repulsion::Fitted || e.layout != EriLayout::Df || e.aux != *naux {
             return None;
         }
         let open = *reference != Reference::Restricted;
@@ -530,7 +531,7 @@ impl Edge for HessDfCphf {
             memory_bytes: hess_solvent::total(l.memory_bytes, eri.bytes(), &around, field, ctx.memory_bytes())?,
             disk_bytes: l.disk_bytes,
         };
-        Some((cost, Shape::Hessian { natm: *natm, model: Model::HF_FITTED }))
+        Some((cost, Shape::Hessian { natm: *natm, model: *model }))
     }
 
     fn run(&self, inputs: &[&Value], ctx: &mut RunCtx) -> Result<Value, String> {
@@ -563,13 +564,13 @@ impl Edge for HessDfCphf {
         let t0 = std::time::Instant::now();
         let o = Orbitals::of(r)?;
         let (d, w, _) = super::grad::all_densities(r);
-        let solvent = hess_solvent::at_fixed_density(&o, &d);
+        let fixed = hess_solvent::at_fixed_density(r, &o, &d)?;
         let (mut hess, s1, mut f1) = one_electron(mol, basis, &o, &d, &w);
-        solvent.into_iter().for_each(|s| s.add_to(&mut hess, &mut f1));
+        fixed.into_iter().for_each(|s| s.add_to(&mut hess, &mut f1));
         let fit = super::df_derivs::Fitting::new(basis, aux, threshold);
         let cs = o.channels();
         let cmats: Vec<&Mat<f64>> = cs.iter().map(|x| x.0).collect();
-        let f = fit.fitted(&cs, true, false);
+        let f = fit.fitted(&cs, true, false, o.exchange());
         ctx.progress(&format!("  one-electron derivatives and MO integrals {:.2} s", t0.elapsed().as_secs_f64()));
 
         // Batches of atoms; ŵ of earlier batches on disk, or made again.
@@ -657,6 +658,6 @@ impl Edge for HessDfCphf {
             t0.elapsed().as_secs_f64()
         ));
         let dipole = dipole_derivs::total(mol, basis, &d, &dipole);
-        Ok(Value::Hessian { energy: r.energy, hessian: hess, dipole, model: Model::HF_FITTED })
+        Ok(Value::Hessian { energy: r.energy, hessian: hess, dipole, model: r.model })
     }
 }

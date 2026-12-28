@@ -1,28 +1,49 @@
-//! What a solvent adds to a Hessian, for every route: the second derivatives of its energy and the derivatives of its
-//! part of the Fock matrix at a fixed density (`solvent/hessian.rs`), which are ready before the route begins with its
-//! own, and its answer to the changes of the density in the coupled-perturbed equations. Solvers that iterate get it
-//! with every build ([`Orbitals::add_response`]). Those with a matrix over pairs of orbitals get
-//! Xᵀ Q X, of the rank of the surface's points at most, with X the potentials of the pairs' products and Q what turns
-//! potentials into charges.
+//! What a solvent and a functional add to a Hessian, for every route: the second derivatives of their energies and the
+//! derivatives of their parts of the Fock matrix at a fixed density (`solvent/hessian.rs`, [`crate::ks::XcField`]),
+//! which are ready before the route begins with its own, and their answers to the changes of the density in the
+//! coupled-perturbed equations. Solvers that iterate get these with every build ([`Orbitals::add_response`]). Those with
+//! a matrix over pairs of orbitals get, for the solvent, Xᵀ Q X, of the rank of the surface's points at most, with X the
+//! potentials of the pairs' products and Q what turns potentials into charges, and for the functional its kernel's
+//! answers to all pairs.
 
 use faer::linalg::matmul::matmul;
 use faer::{Accum, Mat};
 
+use super::ScfResult;
 use super::orbitals::Orbitals;
 use super::response::ResponseMatrices;
+use crate::ks::InFunctional;
 use crate::solvent::Speed;
 use crate::solvent::field::FieldShape;
 use crate::solvent::hessian::COORDINATES;
+use crate::xc::matrices::Electrons;
 
-/// The solvent's part of a Hessian and of the derivatives of the Fock matrix (per coordinate the occupied columns of
-/// every channel) at the density `d` of all electrons, which is that of the orbitals.
+/// What a solvent or a functional adds to a Hessian and to the derivatives of the Fock matrix (per coordinate the occupied
+/// columns of every channel) at the density of the orbitals.
 pub(super) struct AtFixedDensity {
     hessian: Mat<f64>,
     fock: Vec<Vec<Mat<f64>>>,
 }
 
-/// `None` without a solvent. Made before anything else, so that its work space is not needed next to the route's own.
-pub(super) fn at_fixed_density(o: &Orbitals, d: &Mat<f64>) -> Option<AtFixedDensity> {
+/// Of solvent and functional of the solution `r`, one after the other; none without both. Made before anything else, so
+/// that their work space is not needed next to the route's own.
+pub(super) fn at_fixed_density(r: &ScfResult, o: &Orbitals, d: &Mat<f64>) -> Result<Vec<AtFixedDensity>, String> {
+    let functional = r.xc.as_ref().map(|xc| of_functional(xc, r, o)).transpose()?;
+    Ok(of_solvent(o, d).into_iter().chain(functional).collect())
+}
+
+/// The second derivatives of E_xc and the first ones of the potentials, at fixed density matrices.
+fn of_functional(xc: &InFunctional, r: &ScfResult, o: &Orbitals) -> Result<AtFixedDensity, String> {
+    let mut fock = Vec::new();
+    let mut keep = |x: usize, v: Vec<Mat<f64>>| {
+        assert_eq!(x, fock.len(), "coordinates in order");
+        fock.push(v.iter().enumerate().map(|(c, v)| o.occupied_columns(c, v)).collect());
+    };
+    let hessian = xc.field.second_derivatives(Electrons::Matrices(&r.densities()), &mut keep)?;
+    Ok(AtFixedDensity { hessian, fock })
+}
+
+fn of_solvent(o: &Orbitals, d: &Mat<f64>) -> Option<AtFixedDensity> {
     let field = o.field()?;
     let at = field.second_derivatives(d);
     let mut fock = Vec::with_capacity(at.hessian.nrows());
@@ -31,7 +52,7 @@ pub(super) fn at_fixed_density(o: &Orbitals, d: &Mat<f64>) -> Option<AtFixedDens
 }
 
 impl AtFixedDensity {
-    /// Adds both to the Hessian and to the Fock matrix's derivatives without a solvent.
+    /// Adds both to the Hessian and to the Fock matrix's derivatives without them.
     pub(super) fn add_to(self, hessian: &mut Mat<f64>, fock: &mut [Vec<Mat<f64>>]) {
         *hessian += self.hessian;
         for (f, more) in fock.iter_mut().flatten().zip(self.fock.into_iter().flatten()) {
