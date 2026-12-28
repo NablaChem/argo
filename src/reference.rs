@@ -124,6 +124,21 @@ pub fn fitted_coulomb_tolerance(accuracy: crate::planner::Accuracy) -> f64 {
     if accuracy == crate::planner::Accuracy::Screening { 3e-4 } else { 1e-4 }
 }
 
+/// The same for the elements of gradients (hartree/bohr) as [`functional_tolerance`], the change of the grid counted.
+pub fn functional_gradient_tolerance(accuracy: crate::planner::Accuracy) -> f64 {
+    use crate::planner::Accuracy::*;
+    match accuracy {
+        Screening => 1.5e-4,
+        Chemical => 2e-5,
+        Spectroscopic => 1.5e-6,
+    }
+}
+
+/// How much fitted J may change an element of such a gradient.
+pub fn fitted_coulomb_gradient_tolerance(accuracy: crate::planner::Accuracy) -> f64 {
+    if accuracy == crate::planner::Accuracy::Screening { 4e-4 } else { 3e-4 }
+}
+
 /// How closely argo (and the reference codes among themselves) must agree, per property. Elements
 /// of a gradient or Hessian (`gradient_<x>`, `hessian_<x>_<y>`) share the tolerance of the whole.
 pub fn tolerance(property: &str, reference: f64) -> f64 {

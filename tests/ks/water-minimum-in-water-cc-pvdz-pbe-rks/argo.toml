@@ -1,0 +1,18 @@
+method = "rks"
+functional = "pbe"
+basis = "cc-pvdz"
+
+[properties]
+forces = true
+
+[environment]
+solvent = "water"
+
+[molecule]
+charge = 0
+multiplicity = 1
+xyz = """
+O -0.001441 0.052090 0.130704
+H 0.001318 0.828818 -0.464852
+H 0.050122 -0.680909 -0.515852
+"""

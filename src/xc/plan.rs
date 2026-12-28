@@ -41,6 +41,8 @@ pub struct Work {
     pub near: f64,
     pub near2: f64,
     pub near3: f64,
+    /// Atoms of the molecule.
+    pub atoms: usize,
 }
 
 /// Share of the points of the atomic grids that is left after the partition of space, if there is one.
@@ -71,7 +73,7 @@ impl Work {
         }
         let every = charges.len().div_ceil(ATOMS).max(1);
         let left = if charges.len() == 1 { 1.0 } else { POINTS_LEFT };
-        let mut sum = Work::default();
+        let mut sum = Work { atoms: charges.len(), ..Work::default() };
         for a in (0..charges.len()).step_by(every) {
             let count = every.min(charges.len() - a) as f64;
             let spheres = spec.spheres(charges[a] as usize, reach[a]);
@@ -199,10 +201,10 @@ impl Work {
     fn gradient_common(&self, channels: usize, gradient: bool) -> f64 {
         // Densities, potentials and what the moving functions change, function by function.
         let products = if gradient { 20.0 } else { 5.0 };
-        self.common(channels, gradient, Order::First)
+        self.functional(channels, gradient, Order::First)
             + self.near * if gradient { SECONDS_PER_SECOND } else { SECONDS_PER_DERIVATIVES }
             + channels as f64 * products * SECONDS_PER_PRODUCT * self.near
-            + self.points * SECONDS_PER_WEIGHT
+            + self.points * MOVING.min(self.atoms as f64) * SECONDS_PER_WEIGHT
     }
 
     /// Seconds on one core of the second derivatives of E at fixed density matrices and of the derivatives of the
@@ -271,9 +273,13 @@ impl Work {
 
     /// Values of the basis functions and of the functional.
     fn common(&self, channels: usize, gradient: bool, order: Order) -> f64 {
+        self.values(gradient) + self.functional(channels, gradient, order)
+    }
+
+    fn functional(&self, channels: usize, gradient: bool, order: Order) -> f64 {
         let results = if channels == 1 { order.closed() } else { order.open() };
         let each = SECONDS_PER_RESULT * if gradient { 4.0 } else { 1.0 };
-        self.values(gradient) + self.points * each * (4 + results) as f64
+        self.points * each * (4 + results) as f64
     }
 }
 
@@ -295,8 +301,10 @@ pub fn atoms_together(functions: usize, atoms: usize, channels: usize, memory: u
 
 // PROVISIONAL: calibrated for energies and first responses of four molecules (water/cc-pVQZ, hexane and Gly4/cc-pVDZ,
 // benzene/cc-pVTZ) on 1 and 6 cores, by `ks::tests::ks_times`: within 30%, and a factor of two for water. Open shells and
-// large molecules are not in that, nor is anything of second and third derivatives and of weights: those constants are
-// orders of magnitude, from single runs on a busy machine.
+// large molecules are not in that, nor is anything of second derivatives: those constants are orders of magnitude, from
+// single runs on a busy machine. Gradients of closed shells are, for these four and naphthalene/cc-pVDZ on 1 and 5 cores,
+// by `ks::grad_tests::gradient_times`: within 30% for GGAs, while the estimates of LDAs are up to 1.5 times the measured
+// times, and up to 1.7 times for water, where all of it is less than 0.1 s.
 
 /// Share of every further core a pass puts to use.
 const EFFICIENCY: f64 = 0.76;
@@ -312,11 +320,13 @@ const SECONDS_PER_VALUE: f64 = 1.2e-8;
 const SECONDS_PER_DERIVATIVES: f64 = 1.4e-8;
 
 /// The same with the second and the third derivatives.
-const SECONDS_PER_SECOND: f64 = 7e-8;
+const SECONDS_PER_SECOND: f64 = 4.7e-8;
 const SECONDS_PER_THIRD: f64 = 2e-7;
 
-/// Seconds per point of the derivatives of its weight, the first and the second ones: many points have none.
-const SECONDS_PER_WEIGHT: f64 = 5e-7;
+/// Seconds per point of the derivatives of its weight: of the first ones per neighbour of its atom, and how many of these
+/// count at most; and of the second ones. (Many points have none.)
+const SECONDS_PER_WEIGHT: f64 = 1.7e-7;
+const MOVING: f64 = 40.0;
 const SECONDS_PER_SECOND_WEIGHT: f64 = 5e-6;
 
 /// Seconds per point, near function and product of two values.

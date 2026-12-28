@@ -1,0 +1,14 @@
+method = "roks"
+functional = "svwn"
+basis = "cc-pvdz"
+
+[properties]
+forces = true
+
+[molecule]
+charge = 0
+multiplicity = 3
+xyz = """
+O -0.003870 -0.007741 -0.042575
+O 0.103870 0.207741 1.142575
+"""

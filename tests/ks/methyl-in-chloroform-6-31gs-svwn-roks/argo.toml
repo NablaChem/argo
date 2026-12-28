@@ -2,6 +2,9 @@ method = "roks"
 functional = "svwn"
 basis = "6-31g*"
 
+[properties]
+forces = true
+
 [environment]
 solvent = "chloroform"
 

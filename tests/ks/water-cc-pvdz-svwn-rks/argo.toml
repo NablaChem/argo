@@ -2,6 +2,9 @@ method = "rks"
 functional = "svwn"
 basis = "cc-pvdz"
 
+[properties]
+forces = true
+
 [molecule]
 charge = 0
 multiplicity = 1

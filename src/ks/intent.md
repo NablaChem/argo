@@ -40,3 +40,15 @@ and K are made is argo's.
 - **Fitted J alone refuses spectroscopic accuracy**; the refined SCF has no error of a fit, and takes part at every level.
 - **The grid is one per accuracy level and calculation**, an input like the integrals (`Kind::XcGrid`), so that every
   build and the kernel are those of one function of the density.
+
+## Gradients of pure functionals
+
+- **A gradient is that of the energy it comes with**: exact J has `ks.grad.exact`, whether the SCF got there with exact J
+  alone or by way of a fit (`ks.scf.df_refined`), and fitted J has `ks.grad.df`. The derivatives of the functional are
+  those of the sum over the grid of the SCF, with its weights, so that forces add up to zero and optimizations converge
+  on any grid.
+- **J and the functional are planned apart here, too.** The derivatives of the functional are an inner problem
+  (`Kind::XcGradient`), with the density at the points from its matrix or from the orbitals.
+- **Only what J needs.** Quartets are screened by J alone, fitted J takes one vector over the fitting basis and nothing
+  per pair of orbitals, and the one-electron part is contracted at once (`one_deriv::first_contracted`): no matrix for
+  every coordinate, which would be the largest thing in memory here.

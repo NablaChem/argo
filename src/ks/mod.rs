@@ -11,6 +11,9 @@
 //! | `ks.xc.density`, `ks.xc.orbitals` | Functional, XcGrid, Electrons    | Xc              | `xc.rs`            |
 //! | `ks.scf`             | Molecule, Overlap, Hcore, Eri, XcGrid, Orthogonalizer, Density, Functional | Scf | `scf.rs` |
 //! | `ks.scf.df_refined`  | the same, Basis, AuxBasis                     | Scf             | `scf.rs`           |
+//! | `ks.xc.grad.density`, `ks.xc.grad.orbitals` | Functional, XcGrid, Electrons | XcGradient | `grad.rs`  |
+//! | `ks.grad.exact`      | Molecule, Basis, XcGrid, Functional, Scf      | Gradient        | `grad.rs`          |
+//! | `ks.grad.df`         | the same, AuxBasis                            | Gradient        | `grad.rs`          |
 //! | `ks.free_energy`     | see `solvent/free_energy.rs`                  | SolvationFreeEnergy | |
 //!
 //! They are for functionals without exact exchange. In a solvent the SCFs take the ReactionField, too.
@@ -26,6 +29,9 @@ use crate::xc::Functional;
 use crate::xc::matrices::{Change, Electrons, Xc};
 
 mod coulomb;
+mod grad;
+#[cfg(test)]
+mod grad_tests;
 pub mod integrals;
 mod scf;
 #[cfg(test)]
@@ -48,6 +54,10 @@ pub fn edges() -> Vec<Box<dyn Edge>> {
         Box::new(xc::Potential { orbitals: true }),
         Box::new(scf::Scf),
         Box::new(scf::DfRefined),
+        Box::new(grad::Functional { orbitals: false }),
+        Box::new(grad::Functional { orbitals: true }),
+        Box::new(grad::Gradient { fitted: false }),
+        Box::new(grad::Gradient { fitted: true }),
     ]
 }
 

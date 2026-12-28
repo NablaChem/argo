@@ -2,6 +2,9 @@ method = "uks"
 functional = "pbe"
 basis = "cc-pvdz"
 
+[properties]
+forces = true
+
 [environment]
 solvent = "n-hexane"
 

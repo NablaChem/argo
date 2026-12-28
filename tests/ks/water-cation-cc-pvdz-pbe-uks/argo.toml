@@ -2,6 +2,9 @@ method = "uks"
 functional = "pbe"
 basis = "cc-pvdz"
 
+[properties]
+forces = true
+
 [molecule]
 charge = 1
 multiplicity = 2

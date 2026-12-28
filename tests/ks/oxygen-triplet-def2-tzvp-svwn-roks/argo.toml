@@ -2,6 +2,9 @@ method = "roks"
 functional = "svwn"
 basis = "def2-tzvp"
 
+[properties]
+forces = true
+
 [molecule]
 charge = 0
 multiplicity = 3

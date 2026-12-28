@@ -1,0 +1,16 @@
+method = "rks"
+functional = "svwn"
+basis = "6-31g*"
+
+[properties]
+forces = true
+
+[molecule]
+charge = 0
+multiplicity = 1
+xyz = """
+O -0.043533 0.709002 -0.042565
+O 0.097747 -0.719357 -0.047289
+H 0.776472 0.958575 0.439849
+H -0.680685 -0.968219 0.500005
+"""

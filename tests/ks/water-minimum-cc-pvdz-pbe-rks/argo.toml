@@ -1,0 +1,15 @@
+method = "rks"
+functional = "pbe"
+basis = "cc-pvdz"
+
+[properties]
+forces = true
+
+[molecule]
+charge = 0
+multiplicity = 1
+xyz = """
+O -0.001296 0.052217 0.127382
+H 0.001188 0.830546 -0.463124
+H 0.050108 -0.682762 -0.514258
+"""

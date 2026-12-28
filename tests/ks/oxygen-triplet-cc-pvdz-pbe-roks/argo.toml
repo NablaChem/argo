@@ -2,6 +2,9 @@ method = "roks"
 functional = "pbe"
 basis = "cc-pvdz"
 
+[properties]
+forces = true
+
 [molecule]
 charge = 0
 multiplicity = 3

@@ -1,0 +1,14 @@
+method = "uks"
+functional = "pbe"
+basis = "cc-pvdz"
+
+[properties]
+forces = true
+
+[molecule]
+charge = 0
+multiplicity = 3
+xyz = """
+O 0.003640 0.007279 0.047314
+O 0.096360 0.192721 1.252686
+"""

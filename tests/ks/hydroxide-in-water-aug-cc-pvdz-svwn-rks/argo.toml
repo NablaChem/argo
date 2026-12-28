@@ -2,6 +2,9 @@ method = "rks"
 functional = "svwn"
 basis = "aug-cc-pvdz"
 
+[properties]
+forces = true
+
 [environment]
 solvent = "water"
 

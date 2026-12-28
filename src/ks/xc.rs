@@ -78,9 +78,7 @@ impl Edge for Potential {
             let first = 1.0 / (*builds).max(1) as f64;
             first * from_matrices + (1.0 - first) * work.from_orbitals(occupied, gradient)
         } else {
-            // And the matrices of the orbitals.
-            let all: usize = occupied.iter().sum();
-            from_matrices + SECONDS_PER_FLOP * 2.0 * (nbf * nbf * all) as f64
+            from_matrices + matrices_time(*nbf, occupied)
         };
         let cost = Estimate {
             time_s: wall_time(serial, (channels * nbf * nbf) as f64, cores),
@@ -102,6 +100,11 @@ impl Edge for Potential {
         };
         Ok(Value::Xc(xc))
     }
+}
+
+/// Seconds of the density matrices of the orbitals of every channel.
+pub(super) fn matrices_time(nbf: usize, occupied: &[usize]) -> f64 {
+    SECONDS_PER_FLOP * 2.0 * (nbf * nbf * occupied.iter().sum::<usize>()) as f64
 }
 
 /// Energy and potentials for `electrons` as planned.
@@ -174,8 +177,9 @@ impl XcField for OnGrid {
         }))
     }
 
-    fn gradient(&self, _: Electrons) -> Result<Vec<f64>, String> {
-        Err(not_yet("forces", self.functional))
+    fn gradient(&self, electrons: Electrons) -> Result<Vec<f64>, String> {
+        used(&[Paper::KohnSham1965, Paper::Pople1992]);
+        Ok(self.points.gradient(self.functional, electrons))
     }
 
     fn second_derivatives(&self, _: Electrons, _: &mut dyn FnMut(usize, Vec<Mat<f64>>)) -> Result<Mat<f64>, String> {

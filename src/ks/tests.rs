@@ -14,15 +14,15 @@ use crate::reference::{Case, electrons_tolerance, fitted_coulomb_tolerance, func
 use crate::xc::matrices::{Change, Electrons, Points};
 use crate::xc::{Functional, Mix};
 
-const LEVELS: [Accuracy; 3] = [Accuracy::Screening, Accuracy::Chemical, Accuracy::Spectroscopic];
+pub(super) const LEVELS: [Accuracy; 3] = [Accuracy::Screening, Accuracy::Chemical, Accuracy::Spectroscopic];
 
-const WATER: &str = "O 0 0.02 0.1173\nH 0 0.7572 -0.4692\nH 0.1 -0.7572 -0.4692\n";
+pub(super) const WATER: &str = "O 0 0.02 0.1173\nH 0 0.7572 -0.4692\nH 0.1 -0.7572 -0.4692\n";
 
-fn functional(name: &str) -> &'static Functional {
+pub(super) fn functional(name: &str) -> &'static Functional {
     Box::leak(Box::new(Functional::new(&Mix::Shorthand(name.into())).unwrap()))
 }
 
-fn request(method: &str, functional: &str, state: &str, atoms: &str) -> Request {
+pub(super) fn request(method: &str, functional: &str, state: &str, atoms: &str) -> Request {
     let text = crate::input::text_of(&format!("{method}/6-31g"), state, atoms);
     crate::input::parse(&format!("functional = {functional}\n{text}")).unwrap()
 }
@@ -116,7 +116,7 @@ fn every_edge_of_the_functional_gives_the_same_potentials() {
 }
 
 /// The routes to a solution: every SCF with every J it can use.
-const ROUTES: [&[&str]; 4] = [
+pub(super) const ROUTES: [&[&str]; 4] = [
     &["ks.scf", "ks.j.exact"],
     &["ks.scf", "ks.j.df"],
     &["ks.scf", "ks.j.df.direct"],
@@ -236,7 +236,6 @@ fn kernels_are_derivatives_of_the_potentials() {
         let of_spin = field.kernel(Electrons::Orbitals(&closed), Change::Spin).unwrap();
         agree("triplet", &of_spin.of_matrices(&[vec![both]]).remove(0)[0], &slope(1.0, -1.0)[0]);
         assert!(field.kernel(Electrons::Orbitals(&open), Change::Spin).is_err());
-        assert!(field.gradient(Electrons::Orbitals(&closed)).unwrap_err().contains("not available yet"));
         assert!(field.second_derivatives(Electrons::Orbitals(&closed), &mut |_, _| {}).is_err());
     }
 }

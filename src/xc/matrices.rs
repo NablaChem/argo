@@ -575,9 +575,10 @@ impl Points {
             let shells = self.extents.shells(&self.basis, b);
             let near = shells.iter().map(|&s| self.basis.shells[s].nfunc()).sum::<usize>() as f64;
             let points = b.len() as f64;
-            Work { points, near: points * near, near2: points * near.powi(2), near3: points * near.powi(3) }
+            Work { points, near: points * near, near2: points * near.powi(2), near3: points * near.powi(3), atoms: 0 }
         };
-        self.grid.batches.iter().map(of).fold(Work::default(), |a, b| Work {
+        self.grid.batches.iter().map(of).fold(Work { atoms: self.grid.atoms(), ..Work::default() }, |a, b| Work {
+            atoms: a.atoms,
             points: a.points + b.points,
             near: a.near + b.near,
             near2: a.near2 + b.near2,

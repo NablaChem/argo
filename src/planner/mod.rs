@@ -54,6 +54,8 @@ pub enum Kind {
     Electrons,
     /// Energy and potentials of the functional for these electrons.
     Xc,
+    /// The derivatives of a functional's energy at a fixed density by the positions of the nuclei.
+    XcGradient,
     // What is made of these: see `src/prop/mod.rs`.
     Dipole,
     Quadrupole,
@@ -136,6 +138,7 @@ impl Kind {
             | Kind::XcGrid
             | Kind::Electrons
             | Kind::Xc
+            | Kind::XcGradient
             | Kind::Dipole
             | Kind::Quadrupole
             | Kind::MullikenCharges
@@ -381,6 +384,7 @@ pub enum Shape {
         nbf: usize,
         channels: usize,
     },
+    XcGradient,
     Solvent(Solvent),
     ReactionField(crate::solvent::field::FieldShape),
     /// So many.
@@ -442,6 +446,7 @@ impl Shape {
             Shape::Hessian { natm, .. } => mat(3 * natm, 3 * natm),
             Shape::Property { numbers, .. } => (*numbers * 8) as u64,
             Shape::Conditions => 16,
+            Shape::XcGradient => 0,
             Shape::Functional(_) | Shape::Solvent(_) => 0,
             Shape::XcGrid(work) => mat(4, work.points as usize),
             Shape::Electrons { nbf, occupied, .. } => mat(*nbf, occupied.iter().sum()),
@@ -562,6 +567,8 @@ pub enum Value {
     XcGrid(std::sync::Arc<crate::xc::matrices::Points>),
     Electrons(crate::xc::matrices::Held),
     Xc(crate::xc::matrices::Xc),
+    /// By every coordinate of the nuclei, 3·atom + direction.
+    XcGradient(Vec<f64>),
     Solvent(Solvent),
     ReactionField(std::sync::Arc<crate::solvent::field::ReactionField>),
     /// In bohr.
@@ -740,6 +747,7 @@ impl Value {
             Value::Electrons(e) => {
                 Shape::Electrons { nbf: e.functions(), occupied: e.occupied(), builds: crate::hf::RESTARTED_ITERATIONS }
             }
+            Value::XcGradient(_) => Shape::XcGradient,
             Value::Xc(xc) => Shape::Xc { nbf: xc.potentials[0].nrows(), channels: xc.potentials.len() },
             Value::Solvent(s) => Shape::Solvent(*s),
             Value::ReactionField(f) => Shape::ReactionField(f.shape()),
@@ -827,6 +835,7 @@ impl Value {
             Value::XcGrid(_) => "XcGrid",
             Value::Electrons(_) => "Electrons",
             Value::Xc(_) => "Xc",
+            Value::XcGradient(_) => "XcGradient",
             Value::Solvent(_) => "Solvent",
             Value::ReactionField(_) => "ReactionField",
             Value::StatesWanted(_) => "StatesWanted",
