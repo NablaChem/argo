@@ -5,7 +5,10 @@ use super::{Basis, Shell};
 use crate::grid::Batch;
 
 /// Distance from its centre beyond which every function of a shell stays below a cutoff.
-pub struct Extents(Vec<f64>);
+pub struct Extents {
+    cutoff: f64,
+    of: Vec<f64>,
+}
 
 impl Extents {
     pub fn new(basis: &Basis, cutoff: f64) -> Extents {
@@ -18,12 +21,21 @@ impl Extents {
             let far = ((60.0 / widest).sqrt() * 10.0).ceil() as usize;
             (0..=far).rev().map(|i| 0.1 * i as f64).find(|&r| bound(s, r) > cutoff).map_or(0.0, |r| r + 0.1)
         };
-        Extents(basis.shells.iter().map(extent).collect())
+        Extents { cutoff, of: basis.shells.iter().map(extent).collect() }
     }
 
     /// Shells with values above the cutoff somewhere in the batch.
     pub fn shells(&self, basis: &Basis, batch: &Batch) -> Vec<usize> {
-        (0..basis.shells.len()).filter(|&s| batch.distance(&basis.shells[s].center) < self.0[s]).collect()
+        (0..basis.shells.len()).filter(|&s| batch.distance(&basis.shells[s].center) < self.of[s]).collect()
+    }
+
+    /// The distance for shell `s`.
+    pub fn of(&self, s: usize) -> f64 {
+        self.of[s]
+    }
+
+    pub fn cutoff(&self) -> f64 {
+        self.cutoff
     }
 }
 
@@ -84,58 +96,84 @@ pub fn derivatives(basis: &Basis, shells: &[usize], batch: &Batch, order: usize,
     let count = [1, 4, 10][order];
     out[..count].iter_mut().for_each(Vec::clear);
     let mut cart = vec![Vec::new(); count];
-    let mut radial = [vec![0.0; m], vec![0.0; m], vec![0.0; m]];
+    let (mut radial, mut powers) = (Vec::new(), Vec::new());
     for &s in shells {
         let s = &basis.shells[s];
         for k in 0..3 {
             w.d[k].clear();
             w.d[k].extend(batch.x[k].iter().map(|x| x - s.center[k]));
         }
-        cart.iter_mut().for_each(Vec::clear);
-        for c in 0..s.nctr {
-            // The contracted Gaussian and its derivatives with respect to r²/2.
-            radial.iter_mut().for_each(|r| r.fill(0.0));
-            for (&a, &coef) in s.exps.iter().zip(s.coef(c)) {
-                for g in 0..m {
-                    let e = coef * (-a * (0..3).map(|k| w.d[k][g] * w.d[k][g]).sum::<f64>()).exp();
-                    radial[0][g] += e;
-                    radial[1][g] -= 2.0 * a * e;
-                    radial[2][g] += 4.0 * a * a * e;
+        // The contracted Gaussians and their derivatives with respect to r²/2: [c][derivative][point].
+        radial.clear();
+        radial.resize(s.nctr * (order + 1) * m, 0.0);
+        w.radial.resize(m, 0.0);
+        for (i, &a) in s.exps.iter().enumerate() {
+            for (g, e) in w.radial.iter_mut().enumerate() {
+                *e = (-a * (0..3).map(|k| w.d[k][g] * w.d[k][g]).sum::<f64>()).exp();
+            }
+            for c in (0..s.nctr).filter(|&c| s.coef(c)[i] != 0.0) {
+                let mut factor = s.coef(c)[i];
+                for r in radial[c * (order + 1) * m..].chunks_exact_mut(m).take(order + 1) {
+                    r.iter_mut().zip(&w.radial).for_each(|(r, e)| *r += factor * e);
+                    factor *= -2.0 * a;
                 }
             }
-            for x in 0..ncart(s.l) {
-                let n = t.comp[ncum(s.l) + x].map(i32::from);
-                for g in 0..m {
-                    let d: [f64; 3] = std::array::from_fn(|k| w.d[k][g]);
-                    let r = [radial[0][g], radial[1][g], radial[2][g]];
-                    // x^n and its derivatives along each axis.
-                    let power = |k: usize, less: i32| match n[k] - less {
-                        p if p < 0 => 0.0,
-                        p => (0..less).map(|i| (n[k] - i) as f64).product::<f64>() * d[k].powi(p),
-                    };
-                    let p: [[f64; 3]; 3] = std::array::from_fn(|k| std::array::from_fn(|less| power(k, less as i32)));
-                    let mono = |a: [usize; 3]| p[0][a[0]] * p[1][a[1]] * p[2][a[2]];
-                    let one = |k: usize| std::array::from_fn(|i| (i == k) as usize);
-                    let v = mono([0; 3]);
-                    cart[0].push(v * r[0]);
-                    let first: [f64; 3] = std::array::from_fn(|k| mono(one(k)));
-                    for k in 0..3 {
-                        cart[1 + k].push(first[k] * r[0] + v * d[k] * r[1]);
+        }
+        // Powers of x, y and z up to l: [axis][power][point].
+        powers.clear();
+        for d in &w.d {
+            powers.resize(powers.len() + m, 1.0);
+            for _ in 0..s.l {
+                let last = powers.len() - m;
+                powers.extend_from_within(last..);
+                powers[last + m..].iter_mut().zip(d).for_each(|(p, d)| *p *= d);
+            }
+        }
+        let nc = ncart(s.l);
+        cart.iter_mut().for_each(|c| c.resize(s.nctr * nc * m, 0.0));
+        let [dx, dy, dz] = &w.d;
+        let d = [&dx[..m], &dy[..m], &dz[..m]];
+        for c in 0..s.nctr {
+            let radial = &radial[c * (order + 1) * m..];
+            let r = |k: usize| &radial[k * m..][..m];
+            for x in 0..nc {
+                let n = t.comp[ncum(s.l) + x].map(usize::from);
+                let place = (c * nc + x) * m;
+                // The monomial x^n, derived as often as `less` says along each axis: a factor and three powers.
+                let mono = |less: [usize; 3]| {
+                    let power = |k: usize| &powers[(k * (s.l + 1) + n[k].saturating_sub(less[k])) * m..][..m];
+                    let factor = |k: usize| (0..less[k]).map(|i| n[k] as f64 - i as f64).product::<f64>();
+                    (factor(0) * factor(1) * factor(2), [power(0), power(1), power(2)])
+                };
+                let at = |(f, p): &(f64, [&[f64]; 3]), g: usize| f * p[0][g] * p[1][g] * p[2][g];
+                let one = |k: usize| std::array::from_fn(|i| (i == k) as usize);
+                let v = mono([0; 3]);
+                let r0 = r(0);
+                for (g, out) in cart[0][place..][..m].iter_mut().enumerate() {
+                    *out = at(&v, g) * r0[g];
+                }
+                if order == 0 {
+                    continue;
+                }
+                let (r1, first) = (r(1), [mono(one(0)), mono(one(1)), mono(one(2))]);
+                for k in 0..3 {
+                    for (g, out) in cart[1 + k][place..][..m].iter_mut().enumerate() {
+                        *out = at(&first[k], g) * r0[g] + at(&v, g) * d[k][g] * r1[g];
                     }
-                    if order == 2 {
-                        let mut at = 4;
-                        for k in 0..3 {
-                            for l in k..3 {
-                                let both: [usize; 3] = std::array::from_fn(|i| (i == k) as usize + (i == l) as usize);
-                                let same = if k == l { v } else { 0.0 };
-                                cart[at].push(
-                                    mono(both) * r[0]
-                                        + (first[k] * d[l] + first[l] * d[k] + same) * r[1]
-                                        + v * d[k] * d[l] * r[2],
-                                );
-                                at += 1;
-                            }
-                        }
+                }
+                if order == 1 {
+                    continue;
+                }
+                let r2 = r(2);
+                let pairs = (0..3).flat_map(|k| (k..3).map(move |l| (k, l)));
+                for ((k, l), cart) in pairs.zip(&mut cart[4..]) {
+                    let both = mono(std::array::from_fn(|i| (i == k) as usize + (i == l) as usize));
+                    let same = if k == l { 1.0 } else { 0.0 };
+                    for (g, out) in cart[place..][..m].iter_mut().enumerate() {
+                        let v = at(&v, g);
+                        *out = at(&both, g) * r0[g]
+                            + (at(&first[k], g) * d[l][g] + at(&first[l], g) * d[k][g] + same * v) * r1[g]
+                            + v * d[k][g] * d[l][g] * r2[g];
                     }
                 }
             }
