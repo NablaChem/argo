@@ -141,13 +141,12 @@ struct Costs {
     memory_bytes: u64,
 }
 
-fn costs(molecule: &Shape, basis: &Shape, ctx: &PlanCtx) -> Option<Costs> {
+fn costs(molecule: &Shape, basis: &Shape, cores: usize) -> Option<Costs> {
     let (Shape::Molecule { natm, .. }, Shape::Basis { nbf, lmax, screened_pair_work, hermite_work, .. }) =
         (molecule, basis)
     else {
         return None;
     };
-    let cores = ctx.cores();
     if *lmax > crate::integrals::coulomb::LMAX {
         return None;
     }
@@ -205,7 +204,7 @@ impl Edge for DfGridRefined {
 
     fn variants(&self, inputs: &[&Shape], ctx: &mut PlanCtx) -> Vec<(Estimate, Shape)> {
         let Some(mut variants) = scf_df_refined::variants(inputs, ctx, 1) else { return Vec::new() };
-        let Some(c) = costs(inputs[0], inputs[1], ctx) else { return Vec::new() };
+        let Some(c) = costs(inputs[0], inputs[1], ctx.cores()) else { return Vec::new() };
         for (cost, _) in &mut variants {
             // Every correction with the estimate of its error.
             cost.time_s += c.setup + CORRECTIONS * (c.j + (1.0 + TIGHT) * c.fine + c.coarse);
@@ -287,21 +286,28 @@ impl Edge for GridRefined {
         let spins = if open { 2 } else { 1 };
         let shape = Shape::Density { nbf: *nbf, nocc, rank: nocc, scf_iterations: spins };
         let mut cost = ctx.subplan(Kind::Jk, &[(Kind::Eri, Shape::Eri(eri.clone())), (Kind::Density, shape)], spins)?;
-        let c = costs(inputs[0], inputs[1], ctx)?;
         // (Fewer from the solutions at other geometries.)
         let guess = (scf_iterations as f64 / super::guess_sad::scf_iterations(ctx.accuracy()) as f64).min(1.0);
         let more = if open { 1.5 } else { 1.0 } * guess;
-        let builds =
-            CHANGE_SHARE * more * (COARSE_BUILDS as f64 * (c.j + c.coarse) + FINE_BUILDS as f64 * (c.j + c.fine));
+        let builds = more * (COARSE_BUILDS + FINE_BUILDS) as f64;
+        let likely = if open { 1.0 } else { second_order::likelihood(*natm) };
         let analysis = if open { second_order::BUILDS } else { second_order::expected_builds(*natm, eri.layout) };
-        let stability = analysis as f64 * (c.j + c.coarse);
-        let (cores, dense) = crate::par::best_cores(ctx.cores(), |cores| {
-            let builds = more * (COARSE_BUILDS + FINE_BUILDS) as f64;
-            let likely = if open { 1.0 } else { second_order::likelihood(*natm) };
-            builds * super::dense_time(*nbf, cores) + super::solvent_time(field, builds, likely, cores)
-        });
+        // The builds on grids run on this step's cores, as the dense algebra and the solvent do.
+        let time = |c: &Costs, cores: usize| {
+            let changes =
+                CHANGE_SHARE * more * (COARSE_BUILDS as f64 * (c.j + c.coarse) + FINE_BUILDS as f64 * (c.j + c.fine));
+            let stability = analysis as f64 * (c.j + c.coarse);
+            c.setup
+                + spins as f64 * (changes + stability + c.coarse + c.fine)
+                + builds * super::dense_time(*nbf, cores)
+                + super::solvent_time(field, builds, likely, cores)
+        };
+        let on = |cores: usize| costs(inputs[0], inputs[1], cores);
+        let (cores, time_s) =
+            crate::par::best_cores(ctx.cores(), |cores| on(cores).map_or(f64::INFINITY, |c| time(&c, cores)));
+        let c = on(cores)?;
         ctx.use_cores(cores);
-        cost.time_s += c.setup + spins as f64 * (builds + stability + c.coarse + c.fine) + dense;
+        cost.time_s += time_s;
         cost.memory_bytes += c.memory_bytes + scf::matrices_bytes(*nbf, spins);
         if analysis > 0 {
             cost.memory_bytes += second_order::Sizes { nbf: *nbf, nmo: *nmo, nocc, channels: spins }.vectors_bytes();
@@ -599,6 +605,23 @@ mod tests {
         let all = edges.iter().filter(|e| e.output() == Kind::Scf);
         let all = all.filter_map(|e| Some((e.id().to_string(), scf(vec![e.id().into()])?.1))).collect();
         (scf(vec![]).unwrap().0, all)
+    }
+
+    /// The step makes its grid builds itself: it takes the cores that make them fast, not only the dense
+    /// algebra (butane in the gas phase).
+    #[test]
+    fn grid_builds_run_on_the_cores_that_suit_them() {
+        let atoms = "C 0 0 0\nC 1.53 0 0\nC 2.04 1.44 0\nC 3.57 1.44 0\n\
+                     H -0.36 -1.03 0\nH -0.36 0.51 0.89\nH -0.36 0.51 -0.89\nH 1.89 -0.51 0.89\nH 1.89 -0.51 -0.89\n\
+                     H 1.68 1.95 0.89\nH 1.68 1.95 -0.89\nH 3.93 2.47 0\nH 3.93 0.93 0.89\nH 3.93 0.93 -0.89\n";
+        let given = crate::input::request_of("hf/cc-pvdz", "0 1", atoms).given().unwrap();
+        let shapes: Vec<_> = given.iter().map(|(k, v)| (*k, v.shape())).collect();
+        let edges = crate::edges();
+        let steering = Steering { force: vec!["hf.scf.grid_refined".into()], ..Steering::default() };
+        let planner = Planner::new(&edges, Accuracy::Screening, 40_000_000_000, &steering).unwrap().with_cores(8);
+        let plan = planner.solve(&shapes, &[Kind::Scf]).unwrap();
+        let step = plan.steps.iter().find(|s| s.id == "hf.scf.grid_refined").unwrap();
+        assert_eq!(step.cores, 8);
     }
 
     /// The planner takes the routes where they were measured to be clearly the fastest, and only there
