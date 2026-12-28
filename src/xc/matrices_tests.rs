@@ -374,6 +374,9 @@ const VARIOUS: &[(&str, &str, &str, &str)] = &[
     ("CuCl", "def2-tzvp", "0 1", "Cu 0 0 0\nCl 0.7 1 1.65"),
 ];
 
+/// Those of them for which errors of PySCF's grids set the tolerances.
+const TOLERANCES: [&str; 9] = ["H2O", "HF", "LiH", "H2O+", "O2", "HCl", "H2O2", "ScH", "HBr"];
+
 /// Basis, molecule and Hartree-Fock densities of one of [`VARIOUS`].
 fn hartree_fock((_, basis, state, atoms): (&str, &str, &str, &str)) -> (Molecule, Basis, Vec<Mat<f64>>) {
     use crate::hf::routes::Route;
@@ -394,9 +397,9 @@ fn hartree_fock((_, basis, state, atoms): (&str, &str, &str, &str)) -> (Molecule
     (request.molecule, basis, d)
 }
 
-/// Measurements, not a test: errors per atom of the energies of SVWN and PBE, and of the electrons, on some grids
-/// against a much finer one. ARGO_XC_GRIDS: radial:directions in five regions, separated by blanks;
-/// ARGO_XC_ONLY: molecules. `cargo test --release xc_grids -- --ignored --nocapture`.
+/// Measurements, not a test: errors per atom of the energies of SVWN and PBE on some grids
+/// against a much finer one, and of the number of electrons in all. ARGO_XC_GRIDS: radial:directions in five regions, separated by blanks;
+/// ARGO_XC_ONLY: molecules; ARGO_XC_PYSCF: those of PySCF, against its energies. `cargo test --release xc_grids -- --ignored --nocapture`.
 #[test]
 #[ignore]
 fn xc_grids() {
@@ -416,19 +419,21 @@ fn xc_grids() {
             for spec in &grids {
                 on_cores(2, || {
                     let points = Points::on(&c.mol, &c.basis, *spec, 1e-11);
-                    let off: Vec<f64> = c
-                        .expected
-                        .iter()
-                        .map(|e| points.energy(&functional(&e.functional), Electrons::Matrices(&d)).energy - e.energy)
-                        .collect();
-                    println!("{:17} {:3} {:?} {:+.1e} {:+.1e}", c.name, spec.radial, spec.angular, off[0], off[1]);
+                    let (mut e, mut n) = (Vec::new(), 0.0);
+                    for want in &c.expected {
+                        let xc = points.energy(&functional(&want.functional), Electrons::Matrices(&d));
+                        e.push((xc.energy - want.energy) / c.mol.natm() as f64);
+                        n = xc.electrons.iter().sum::<f64>() - want.electrons.iter().sum::<f64>().round();
+                    }
+                    let (radial, angular) = (spec.radial, spec.angular);
+                    println!("{:17} {radial:3} {angular:?} {:+.1e} {:+.1e} {n:+.1e}", c.name, e[0], e[1]);
                 });
             }
         }
         return;
     }
     let only = std::env::var("ARGO_XC_ONLY").unwrap_or_default();
-    let mut worst = vec![[0.0f64; 3]; grids.len()];
+    let mut worst = vec![[[0.0f64; 3]; 2]; grids.len()];
     for &m in VARIOUS.iter().filter(|m| only.is_empty() || only.split(',').any(|o| o == m.0)) {
         let (mol, basis, d) = hartree_fock(m);
         let na = mol.natm() as f64;
@@ -441,7 +446,9 @@ fn xc_grids() {
             let (_, exact) = at(Spec { radial: 200, angular: [770; 5] });
             for (spec, worst) in grids.iter().zip(&mut worst) {
                 let (points, e) = at(*spec);
-                let off: [f64; 3] = std::array::from_fn(|k| (e[k] - exact[k]) / na);
+                let electrons = mol.charges().iter().sum::<u32>() as f64 - mol.charge as f64;
+                let off = [(e[0] - exact[0]) / na, (e[1] - exact[1]) / na, e[2] - electrons];
+                let worst = &mut worst[!TOLERANCES.contains(&m.0) as usize];
                 (0..3).for_each(|k| worst[k] = worst[k].max(off[k].abs()));
                 println!(
                     "{:6} {:11} {:3} {:?} {:6.0} {:+.1e} {:+.1e} {:+.1e}",
@@ -458,7 +465,8 @@ fn xc_grids() {
         });
     }
     for (spec, worst) in grids.iter().zip(&worst) {
-        println!("worst {:3} {:?} {:.1e} {:.1e} {:.1e}", spec.radial, spec.angular, worst[0], worst[1], worst[2]);
+        let [a, b] = worst.map(|w| w.map(|e| format!("{e:.1e}")).join(" "));
+        println!("worst {:3} {:?} {a}, others {b}", spec.radial, spec.angular);
     }
 }
 
@@ -577,22 +585,25 @@ fn expected_work_is_that_of_the_grid() {
     });
 }
 
-/// Errors of the grids and cutoffs of all levels, per atom.
+/// Errors of the grids and cutoffs of all levels: energies per atom and electrons in all, the worst of PySCF's grids
+/// (issue #61; for the electrons of the finest one the limit proposed there, three times the worst).
 #[test]
 fn levels_keep_their_errors() {
     on_cores(2, || {
         for c in cases() {
             let na = c.mol.natm() as f64;
-            for (accuracy, within) in
-                [(Accuracy::Screening, 5e-5), (Accuracy::Chemical, 1.2e-6), (Accuracy::Spectroscopic, 6e-8)]
-            {
+            for (accuracy, within, electrons) in [
+                (Accuracy::Screening, 5.1e-5, 1.5e-5),
+                (Accuracy::Chemical, 7.6e-7, 2.6e-6),
+                (Accuracy::Spectroscopic, 9.1e-8, 1e-7),
+            ] {
                 let points = Points::new(&c.mol, &c.basis, accuracy);
                 for e in &c.expected {
                     let xc = points.energy(&functional(&e.functional), Electrons::Orbitals(&c.c));
                     let off = (xc.energy - e.energy) / na;
                     assert!(off.abs() < within, "{} {} {accuracy:?}: {off:e}", c.name, e.functional);
-                    let n: f64 = xc.electrons.iter().zip(&e.electrons).map(|(a, b)| a - b).sum::<f64>() / na;
-                    assert!(n.abs() < 3.0 * within, "{} {} {accuracy:?}: {n:e} electrons", c.name, e.functional);
+                    let n: f64 = xc.electrons.iter().zip(&e.electrons).map(|(a, b)| a - b).sum::<f64>();
+                    assert!(n.abs() < electrons, "{} {} {accuracy:?}: {n:e} electrons", c.name, e.functional);
                 }
             }
         }

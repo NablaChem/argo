@@ -7,15 +7,18 @@ use crate::integrals::ao_values::Extents;
 use crate::integrals::{Basis, SECONDS_PER_FLOP};
 use crate::planner::Accuracy;
 
-/// The grid of an accuracy level, for [`Grid::sized`](crate::grid::Grid::sized). Errors of the energy at given densities
-/// are at most 4.5e-5, 1.1e-6 and 6e-8 hartree per atom (`xc_grids` in `matrices_tests.rs`: H to Kr, ions, diffuse
-/// functions, SVWN and PBE), where 50, 75 and 99 radial points with 194, 302 and 590 directions everywhere reach 5e-5,
-/// 6e-6 and 6e-7 in PySCF, with twice the points. Few directions do near the nuclei; those that count are between atoms.
+/// The grid of an accuracy level, for [`Grid::sized`](crate::grid::Grid::sized). It is to be as good as 50, 75 and 99
+/// radial points with 194, 302 and 590 directions everywhere are in PySCF (issue #61: at worst 5.1e-5, 7.6e-7 and 9.1e-8
+/// hartree per atom, and 1.5e-5, 2.6e-6 and 2.8e-8 electrons, for nine small molecules). For the same molecules errors at
+/// given densities are at most 2.7e-6, 3.8e-7 and 3.5e-8 hartree per atom and 5.7e-6, 1.2e-6 and 9.0e-8 electrons
+/// (`xc_grids` in `matrices_tests.rs`). The last one misses its aim, as does every grid tried with up to 140 radial points
+/// and 770 directions (4.1e-8). For others, up to benzene, ZnCl₂ and Kr, energies are within 3.7e-6, 9.5e-7 and 2.2e-7.
+/// Few directions do near the nuclei; those that count are between atoms.
 pub fn spec(accuracy: Accuracy) -> Spec {
     match accuracy {
-        Accuracy::Screening => Spec { radial: 50, angular: [26, 50, 110, 194, 110] },
-        Accuracy::Chemical => Spec { radial: 75, angular: [26, 50, 194, 434, 194] },
-        Accuracy::Spectroscopic => Spec { radial: 99, angular: [50, 194, 434, 770, 434] },
+        Accuracy::Screening => Spec { radial: 50, angular: [26, 50, 194, 302, 194] },
+        Accuracy::Chemical => Spec { radial: 75, angular: [26, 110, 302, 434, 302] },
+        Accuracy::Spectroscopic => Spec { radial: 99, angular: [50, 194, 590, 590, 590] },
     }
 }
 
