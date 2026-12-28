@@ -20,7 +20,7 @@ fn water(method: &str, state: &str, accuracy: Accuracy) -> Request {
 /// Energy, bond lengths and angle (bohr, radian) at the minimum; `None` if there is no plan with `force`.
 fn minimum(mut request: Request, force: &[&str]) -> Option<Result<[f64; 4], String>> {
     request.steering.force = force.iter().map(|s| s.to_string()).collect();
-    let edges = crate::edges(crate::input::Theory::HartreeFock);
+    let edges = crate::edges(request.theory());
     let plans = || Planner::new(&edges, request.accuracy, 4 << 30, &request.steering);
     model(&request, &plans).ok()?;
     let geometry = request.geometry.clone().unwrap();
@@ -236,7 +236,7 @@ fn of_state(head: &str, state: usize, states: &str, atoms: &str) -> Request {
 fn optimized(request: &Request, force: &[&str]) -> Option<Result<Optimized, String>> {
     let mut request = request.clone();
     request.steering.force = force.iter().map(|s| s.to_string()).collect();
-    let edges = crate::edges(crate::input::Theory::HartreeFock);
+    let edges = crate::edges(request.theory());
     let plans = || Ok(Planner::new(&edges, request.accuracy, 4 << 30, &request.steering)?.with_cores(2));
     model(&request, &plans).ok()?;
     let geometry = request.geometry.clone().unwrap();
@@ -468,4 +468,108 @@ fn optimize_states(solvent: &str, levels: &[Accuracy]) {
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// A molecule to optimize with a functional.
+fn of_functional(method: &str, functional: &str, basis: &str, state: &str, atoms: &str) -> Request {
+    let text = crate::input::text_of(&format!("{method}/{basis}"), state, atoms);
+    let mut r = crate::input::parse(&format!("functional = \"{functional}\"\n{text}")).unwrap();
+    r.properties.extend(crate::input::PROPERTIES.iter().filter(|p| p.name == "forces"));
+    r.geometry = Some(Geometry { convergence: Convergence::Tight, constraints: vec![], state: None });
+    r
+}
+
+/// The distances between all atoms.
+fn distances(x: &[f64]) -> Vec<f64> {
+    let n = x.len() / 3;
+    let of = |i: usize, j: usize| (0..3).map(|k| (x[3 * i + k] - x[3 * j + k]).powi(2)).sum::<f64>().sqrt();
+    (0..n).flat_map(|i| (0..i).map(move |j| (i, j))).map(|(i, j)| of(i, j)).collect()
+}
+
+/// Every route to a gradient of a functional ends at the same minimum, for every reference, and starts its SCFs from the
+/// solutions before.
+#[test]
+#[cfg_attr(not(feature = "slow-tests"), ignore = "slow")]
+fn every_route_of_a_functional_optimizes_a_small_molecule() {
+    let theory = crate::input::Theory::KohnSham;
+    let kinds = [Kind::Scf, Kind::Coulomb, Kind::Xc, Kind::Gradient, Kind::XcGradient];
+    let atoms = "O 0 0.05 0.10\nH 0 0.85 -0.45\nH 0.05 -0.70 -0.50";
+    let mut wrong = Vec::new();
+    for (method, functional, state) in [("rks", "pbe", "0 1"), ("uks", "svwn", "1 2"), ("roks", "pbe", "1 2")] {
+        let request = of_functional(method, functional, "6-31g", state, atoms);
+        let of = |accuracy| Request { accuracy, ..request.clone() };
+        let exact = minimum(of(Accuracy::Spectroscopic), &["ks.grad.exact"]).unwrap().unwrap();
+        for id in crate::hf::routes::routes_of(theory, &kinds) {
+            for accuracy in [Accuracy::Chemical, Accuracy::Screening] {
+                let found = minimum(of(accuracy), &[id]);
+                let line = format!("{id} {method} {accuracy:?}: {found:?}");
+                println!("RESULT {line}");
+                let fine =
+                    |f: &[f64; 4]| (f[0] - exact[0]).abs() < 4e-4 && (1..4).all(|k| (f[k] - exact[k]).abs() < 3e-3);
+                if !matches!(&found, Some(Ok(f)) if fine(f)) {
+                    wrong.push(line);
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// Molecules from elsewhere end where the forces of PySCF vanish: these cases of `tests/ks` are such minima.
+#[test]
+fn the_minimum_of_a_functional_is_that_of_pyscf() {
+    ends_at_the_minima_of_pyscf(&["water-minimum-cc-pvdz"]);
+}
+
+#[test]
+#[cfg_attr(not(feature = "slow-tests"), ignore = "slow")]
+fn minima_of_functionals_are_those_of_pyscf() {
+    ends_at_the_minima_of_pyscf(&["in-water", "peroxide", "oxygen"]);
+}
+
+/// For the cases whose names have one of `words`.
+fn ends_at_the_minima_of_pyscf(words: &[&str]) {
+    let peroxide = "O 0.05 0.70 -0.05\nO 0 -0.72 -0.05\nH 0.70 0.95 0.45\nH -0.60 -0.95 0.50";
+    let starts = [
+        ("water-minimum-cc-pvdz-pbe-rks", "O 0 0.05 0.10\nH 0 0.85 -0.45\nH 0.05 -0.70 -0.50"),
+        ("hydrogen-peroxide-minimum-6-31gs-svwn-rks", peroxide),
+        ("oxygen-triplet-minimum-cc-pvdz-pbe-uks", "O 0 0 0\nO 0.1 0.2 1.3"),
+        ("oxygen-triplet-minimum-cc-pvdz-svwn-roks", "O 0 0 0\nO 0.1 0.2 1.1"),
+        ("water-minimum-in-water-cc-pvdz-pbe-rks", "O 0 0.05 0.10\nH 0 0.85 -0.45\nH 0.05 -0.70 -0.50"),
+    ];
+    for (name, start) in starts.into_iter().filter(|s| words.iter().any(|w| s.0.contains(w))) {
+        let case = crate::reference::load("ks").into_iter().find(|c| c.name == name);
+        let given = case.as_ref().map(|c| c.request());
+        let given = given.unwrap_or_else(|| panic!("{name}: no such case"));
+        let functional = given.functional_given.as_ref().unwrap();
+        let crate::xc::Mix::Shorthand(functional) = functional else { panic!("a shorthand") };
+        let m = &given.molecule;
+        let (state, method) = (format!("{} {}", m.charge, m.multiplicity), m.reference.name(given.theory()));
+        let request = of_functional(method, functional, &given.basis, &state, start);
+        let mut request = Request { solvent: given.solvent, accuracy: Accuracy::Spectroscopic, ..request };
+        let convergence = Convergence::VeryTight;
+        request.geometry.as_mut().unwrap().convergence = convergence;
+        // (The points on the cavity do not turn in PySCF: here that shifts the forces by up to 4e-5.)
+        request.molecule.frame = given.molecule.frame.clone();
+        let found = optimized(&request, &[]).unwrap().unwrap();
+        let o = &found.outcome;
+        assert!(o.failure.is_none(), "{name}: {:?}", o.failure);
+        assert_eq!(o.minimum.unwrap().nature, opt::Nature::Minimum, "{name}");
+        for (s, x) in m.symbols.iter().zip(o.x.chunks(3)) {
+            println!("GEOMETRY {name} {s} {}", [0, 1, 2].map(|k| format!("{:.6}", x[k] * 0.529177210903)).join(" "));
+        }
+        let case = case.unwrap();
+        let property = if given.solvent.is_some() { "energy_in_solvent" } else { "energy" };
+        let forces = (0..o.x.len()).map(|x| case.value(&format!("gradient_{x}"), "pyscf").abs()).fold(0.0, f64::max);
+        let (at, expected) = (distances(&o.x), distances(&m.coords_bohr.concat()));
+        let off = at.iter().zip(&expected).map(|(a, b)| (a - b).abs()).fold(0.0, f64::max);
+        let energy = o.energy - case.value(property, "pyscf");
+        let (first, later) = (found.scf_iterations[0], &found.scf_iterations[1..]);
+        println!("RESULT {name}: {energy:+.1e}, distances {off:.1e}, there {forces:.1e}, {:?}", found.scf_iterations);
+        assert!(energy.abs() < m.natm() as f64 * crate::reference::functional_tolerance(request.accuracy), "{name}");
+        // By PySCF's forces the optimization would have ended there, too.
+        assert!(off < 1e-4 && forces < convergence.thresholds().max_gradient, "{name}: {off:e} {forces:e}");
+        assert!(later.iter().sum::<usize>() < first * later.len(), "{name}: {first}, {later:?}");
+        assert!(found.values.iter().all(|(_, v)| v.model().is_none_or(|m| m.functional == request.functional)));
+    }
 }

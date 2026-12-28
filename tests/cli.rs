@@ -525,10 +525,10 @@ fn a_failed_optimization_reports_why_and_keeps_its_best_geometry() {
     assert_eq!(json!(numbers(&archive, "trajectory_energies").0[0]), summary["optimization"]["geometries"]);
 }
 
-/// Energies of functionals, alone and in a solvent; that there is no algorithm for their derivatives yet is said, by every
-/// command.
+/// Energies, forces and optimizations of functionals, alone and in a solvent; that there is no algorithm for their second
+/// derivatives yet is said, by every command.
 #[test]
-fn functionals_give_energies_and_no_derivatives_yet() {
+fn functionals_give_energies_and_forces_but_no_vibrations_yet() {
     let ks = |functional: &str, sections: &str| {
         input("ks", "sto-3g", sections, (0, 1), H2).replacen("basis", &format!("functional = {functional}\nbasis"), 1)
     };
@@ -543,7 +543,20 @@ fn functionals_give_energies_and_no_derivatives_yet() {
     let (ok, summary, _) = run("pbe-solvent", &ks("\"pbe\"", wet));
     assert!(ok && summary["properties"]["solvation_free_energy"]["value"].is_f64(), "{summary}");
     let why = "not available with density functionals yet";
-    let text = ks("\"pbe\"", "properties.forces = true");
+    // Forces along the bond, equal and opposite; and an optimization ends where there are none.
+    for around in ["", "environment.solvent = \"water\"\n"] {
+        let (ok, summary, arrays) = run("pbe-forces", &ks("\"pbe\"", &format!("properties.forces = true\n{around}")));
+        assert!(ok, "{summary}");
+        let forces = numbers(&arrays, "forces").1;
+        let sum: Vec<f64> = (0..3).map(|k| forces[k] + forces[3 + k]).collect();
+        assert!(forces.len() == 6 && forces.iter().any(|f| f.abs() > 1e-3), "{forces:?}");
+        assert!(sum.iter().all(|f| f.abs() < 1e-7), "{sum:?}");
+        let text = ks("\"svwn\"", &format!("properties.forces = true\noptimize = {{}}\n{around}"));
+        let (ok, summary, arrays) = run("svwn-opt", &text);
+        assert!(ok && summary["status"] == "converged", "{summary}");
+        assert!(numbers(&arrays, "forces").1.iter().all(|f| f.abs() < 1e-3), "{summary}");
+    }
+    let text = ks("\"pbe\"", "properties.ir_frequencies = true");
     let (ok, summary, _) = run("pbe", &text);
     assert!(!ok);
     let said = summary.to_string();
@@ -559,7 +572,8 @@ fn functionals_give_energies_and_no_derivatives_yet() {
         assert!(!out.status.success() && said.contains(why), "{command}: {said}");
     }
     // An optimization ends in the same way.
-    let (ok, summary, _) = run("pbe-opt", &ks("{ lda_x = 0.5 }", "optimize = {}"));
+    let text = ks("{ lda_x = 0.5 }", "properties.ir_frequencies = true\noptimize = {}");
+    let (ok, summary, _) = run("pbe-opt", &text);
     assert!(!ok && summary.to_string().contains(why), "{summary}");
     assert_eq!(summary["input"]["functional"], json!({ "lda_x": 0.5 }));
 }

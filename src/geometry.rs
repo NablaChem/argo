@@ -250,17 +250,17 @@ fn model(request: &Request, plans: Plans) -> Result<Model, String> {
     restarted.push((Kind::Density, density.clone()));
     let mut later = first.clone();
     later.push((Kind::Density, density));
-    let (mut best, mut why, mut unused) = (None, String::new(), None);
+    let (mut best, mut why, mut unused) = (None, (false, String::new()), None);
     for repulsion in [Repulsion::Exact, Repulsion::Fitted, Repulsion::Seminumerical] {
         let model = Model { functional: request.functional, repulsion };
         // (Not every plan has a use for every forced edge: a gradient of a state only those on the way.)
         let planner = plans()?.with_model(model).with_forced_where_possible();
         let walk = walk(state.is_some());
-        let total = || -> Result<(f64, Vec<&'static str>), crate::planner::NoPlan> {
+        let total = || -> Result<(f64, Vec<&'static str>), (bool, crate::planner::NoPlan)> {
             let plans = [
-                (planner.solve(&first, walk)?, 1.0),
-                (planner.solve(&later, walk)?, EXPECTED as f64),
-                (planner.solve(&restarted, &request.targets())?, 1.0),
+                (planner.solve(&first, walk).map_err(|e| (false, e))?, 1.0),
+                (planner.solve(&later, walk).map_err(|e| (true, e))?, EXPECTED as f64),
+                (planner.solve(&restarted, &request.targets()).map_err(|e| (true, e))?, 1.0),
             ];
             let mut missing = planner.missing(&plans[0].0);
             missing.retain(|m| plans.iter().all(|(p, _)| !p.ids().contains(m)));
@@ -272,10 +272,12 @@ fn model(request: &Request, plans: Plans) -> Result<Model, String> {
             }
             Ok((t, _)) if best.is_none_or(|(b, _)| t < b) => best = Some((t, model)),
             Ok(_) => {}
-            Err(e) => why = e.to_string(),
+            // (What is missing at the end tells more than that there is no such model.)
+            Err((walks, e)) if walks || !why.0 => why = (walks, e.to_string()),
+            Err(_) => {}
         }
     }
-    best.map(|b| b.1).ok_or(unused.unwrap_or(why))
+    best.map(|b| b.1).ok_or(unused.unwrap_or(why.1))
 }
 
 impl<'a, 'e> Scf<'a, 'e> {

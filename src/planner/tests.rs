@@ -885,7 +885,7 @@ fn energies_of_other_functionals_are_never_used() {
 #[test]
 fn what_functionals_lack_is_named() {
     let r = crate::input::parse(
-        "method = \"ks\"\nfunctional = \"pbe\"\nbasis = \"sto-3g\"\nproperties.forces = true\n\
+        "method = \"ks\"\nfunctional = \"pbe\"\nbasis = \"sto-3g\"\nproperties.ir_frequencies = true\n\
          [molecule]\nxyz = \"H 0 0 0\\nH 0 0 0.74\"\n",
     )
     .unwrap();
@@ -895,7 +895,7 @@ fn what_functionals_lack_is_named() {
     let p = Planner::new(&edges, r.accuracy, u64::MAX, &Steering::default()).unwrap();
     let why = p.solve(&shapes, &r.targets()).unwrap_err().to_string();
     assert!(
-        why.contains("density functionals") && why.contains("makes Gradient of") && why.contains("gga_x_pbe"),
+        why.contains("density functionals") && why.contains("makes Hessian of") && why.contains("gga_x_pbe"),
         "{why}"
     );
     // Whichever edges it has, those of Hartree-Fock do not serve.
