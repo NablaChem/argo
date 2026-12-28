@@ -38,7 +38,7 @@ use super::scf::Analysis;
 use super::second_order::{Integrals, Start};
 use super::{ScfResult, jk_snk, scf, scf_df_refined, second_order};
 use crate::input::Reference;
-use crate::integrals::coulomb::Coulomb;
+use crate::integrals::coulomb::{self, Coulomb};
 use crate::integrals::eri_grid::{self, ExchangeGrid};
 use crate::ks::KohnSham;
 use crate::planner::{Accuracy, Edge, Estimate, Kept, Kind, PlanCtx, RunCtx, Shape, Value};
@@ -120,21 +120,11 @@ fn grids(mol: &crate::input::Molecule, basis: &crate::integrals::Basis) -> Resul
     Ok(CoulombGrid { j: Coulomb::new(basis), k: ExchangeGrid::new(mol, basis, GRID, true, false)? })
 }
 
-/// Seconds of J on one core per (`Basis::hermite_work`)^[`J_POWER`]: single builds with converged
-/// densities on 1 and 6 threads (`grid_builds`; benzene to icosane, double and triple zeta; Ryzen 5
-/// 3600), all within 25%.
-const SECONDS_PER_HERMITE_WORK: f64 = 8e-9;
-const J_POWER: f64 = 1.8;
-
 /// Time of K with [`CORRECTION_SCREEN`] against that with the threshold of [`GRID`].
 const TIGHT: f64 = 1.65;
 
 /// Share of every further core a build puts to use.
 const EFFICIENCY: f64 = 0.9;
-
-/// Seconds of the Hermite expansions per unit of pair work, and their values.
-const SECONDS_PER_PAIR_WORK: f64 = 2e-6;
-const VALUES_PER_PAIR_WORK: f64 = 15.0;
 
 /// Expected time of the builds of a molecule on `cores`, for a whole density.
 struct Costs {
@@ -158,19 +148,18 @@ fn costs(molecule: &Shape, basis: &Shape, cores: usize) -> Option<Costs> {
     // Per core and batch of points the functions near it, times weights, densities and potentials.
     let near = n * eri_grid::near(natm) / natm;
     let batch = (8.0 * crate::grid::BATCH as f64 * near * 6.0) as u64 + 1_000_000;
+    let (hermite, values) = coulomb::setup(*screened_pair_work);
     let (points, setup) = eri_grid::expected_points(GRID, false, molecule, basis)?;
     let [coarse, fine] = points.map(|p| {
         crate::par::wall_time(jk_snk::exchange_time(p as f64, n, natm, *screened_pair_work), cores, EFFICIENCY)
     });
     Some(Costs {
-        setup: SECONDS_PER_PAIR_WORK * screened_pair_work
-            + crate::par::wall_time(eri_grid::grid_time(setup, n, natm), cores, 0.7),
-        j: crate::par::wall_time(SECONDS_PER_HERMITE_WORK * hermite_work.powf(J_POWER), cores, EFFICIENCY),
+        setup: hermite + crate::par::wall_time(eri_grid::grid_time(setup, n, natm), cores, 0.7),
+        j: coulomb::build_time(*hermite_work, cores),
         coarse,
         fine,
         // J adds up in Hermite functions, at most twice as many as the pair work, per core; K has the values of a batch.
-        memory_bytes: 8
-            * ((cores as f64 + 8.0) * n * n + (2.0 * cores as f64 + VALUES_PER_PAIR_WORK) * screened_pair_work) as u64
+        memory_bytes: 8 * ((cores as f64 + 8.0) * n * n + 2.0 * cores as f64 * screened_pair_work + values) as u64
             + cores as u64 * batch,
     })
 }

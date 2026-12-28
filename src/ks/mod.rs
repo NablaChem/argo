@@ -1,20 +1,82 @@
 //! Kohn-Sham: the edges that take the place of those of `hf` where the energy has a functional of the density, and what
 //! the code they share with Hartree-Fock asks of a functional ([`XcField`], [`XcKernel`]).
 //!
-//! There are no edges yet: every calculation with a functional has no plan and says so.
+//! | edge                 | inputs                                        | output          | file               |
+//! |----------------------|-----------------------------------------------|-----------------|--------------------|
+//! | `ks.orth.canonical`, `ks.guess.core`, `ks.guess.sad` | those of `hf` | Orthogonalizer, Density | `hf` |
+//! | `ks.ints.hermite`    | Basis                                         | Eri             | `integrals.rs`     |
+//! | `ks.ints.df`         | Basis, AuxBasis                               | Eri             | `integrals.rs`     |
+//! | `ks.j.exact`, `ks.j.df`, `ks.j.df.direct` | Eri, Density             | Coulomb         | `coulomb.rs`       |
+//! | `ks.grid`            | Molecule, Basis                               | XcGrid          | `xc.rs`            |
+//! | `ks.xc.density`, `ks.xc.orbitals` | Functional, XcGrid, Electrons    | Xc              | `xc.rs`            |
+//! | `ks.scf`             | Molecule, Overlap, Hcore, Eri, XcGrid, Orthogonalizer, Density, Functional | Scf | `scf.rs` |
+//! | `ks.scf.df_refined`  | the same, Basis, AuxBasis                     | Scf             | `scf.rs`           |
+//! | `ks.free_energy`     | see `solvent/free_energy.rs`                  | SolvationFreeEnergy | |
+//!
+//! They are for functionals without exact exchange. In a solvent the SCFs take the ReactionField, too.
 
 use std::fmt::Debug;
 use std::sync::Arc;
 
 use faer::Mat;
 
-use crate::planner::{Edge, RunCtx};
+use crate::hf::{guess_core, guess_sad, orthogonalize};
+use crate::planner::{Edge, Estimate, Kind, PlanCtx, RunCtx, Shape, Value};
 use crate::xc::Functional;
-use crate::xc::matrices::{Electrons, Xc};
+use crate::xc::matrices::{Change, Electrons, Xc};
+
+mod coulomb;
+pub mod integrals;
+mod scf;
+#[cfg(test)]
+mod tests;
+mod xc;
 
 /// Every edge of Kohn-Sham alone.
 pub fn edges() -> Vec<Box<dyn Edge>> {
-    Vec::new()
+    vec![
+        Box::new(Shared { id: "ks.orth.canonical", edge: &orthogonalize::Canonical }),
+        Box::new(Shared { id: "ks.guess.core", edge: &guess_core::CoreGuess }),
+        Box::new(Shared { id: "ks.guess.sad", edge: &guess_sad::SadGuess }),
+        Box::new(integrals::Hermite),
+        Box::new(integrals::Fitted),
+        Box::new(coulomb::Exact),
+        Box::new(coulomb::Fitted { stored: true }),
+        Box::new(coulomb::Fitted { stored: false }),
+        Box::new(xc::Grid),
+        Box::new(xc::Potential { orbitals: false }),
+        Box::new(xc::Potential { orbitals: true }),
+        Box::new(scf::Scf),
+        Box::new(scf::DfRefined),
+    ]
+}
+
+/// An edge of `hf` that knows nothing of exchange.
+struct Shared {
+    id: &'static str,
+    edge: &'static dyn Edge,
+}
+
+impl Edge for Shared {
+    fn id(&self) -> &'static str {
+        self.id
+    }
+
+    fn inputs(&self) -> &'static [Kind] {
+        self.edge.inputs()
+    }
+
+    fn output(&self) -> Kind {
+        self.edge.output()
+    }
+
+    fn estimate(&self, inputs: &[&Shape], ctx: &mut PlanCtx) -> Option<(Estimate, Shape)> {
+        self.edge.estimate(inputs, ctx)
+    }
+
+    fn run(&self, inputs: &[&Value], ctx: &mut RunCtx) -> Result<Value, String> {
+        self.edge.run(inputs, ctx)
+    }
 }
 
 /// A functional of the density for a molecule and its basis set, without the exact exchange it may have a share of.
@@ -24,8 +86,9 @@ pub fn edges() -> Vec<Box<dyn Edge>> {
 pub trait XcField: Debug + Send + Sync {
     fn functional(&self) -> &'static Functional;
 
-    /// How the potentials change with the density, at the density of `electrons`.
-    fn kernel(&self, electrons: Electrons) -> Result<Arc<dyn XcKernel>, String>;
+    /// How the potentials change with the density, at the density of `electrons`; for a closed shell also with a difference
+    /// of its spins ([`Change::Spin`]), as triplets have it.
+    fn kernel(&self, electrons: Electrons, change: Change) -> Result<Arc<dyn XcKernel>, String>;
 
     /// ∂E_xc/∂x at fixed density matrices, for every coordinate x of the nuclei: what the functions and the grid that
     /// move with them change.

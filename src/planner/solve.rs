@@ -518,6 +518,11 @@ impl<'a> Planner<'a> {
     /// What to say if `targets` are asked for with a functional and need something that no algorithm makes.
     fn no_functional(&self, given: &[(Kind, Shape)], targets: &[Kind]) -> Option<NoPlan> {
         let functional = (*self.functional.lock().unwrap())?;
+        if functional.exact_exchange != 0.0 {
+            return Some(NoPlan(format!(
+                "not available yet in this version of argo: functionals with exact exchange, as {functional}"
+            )));
+        }
         // What every way to a kind lacks: itself if there is no way at all.
         // (`above`: what is being made of it, which it cannot itself be made of.)
         fn lacks(

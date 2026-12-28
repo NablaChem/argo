@@ -317,7 +317,7 @@ fn responses_of_orbitals_are_columns_of_those_of_matrices() {
                 }
             }
         }
-        assert_eq!(kernel_bytes(10, 1, &functional("svwn")), 80);
+        assert_eq!(kernel_bytes(10.0, 1, &functional("svwn")), 80);
     });
 }
 

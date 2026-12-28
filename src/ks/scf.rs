@@ -1,0 +1,382 @@
+//! The SCFs of functionals without exact exchange. They are the iteration of `hf/scf.rs`; what is planned here is how J
+//! and the functional are built in it, each by the algorithm that is the fastest for it.
+
+use std::sync::Arc;
+
+use faer::Mat;
+
+use super::coulomb;
+use super::integrals::{Costs, fitted};
+use super::xc::{OnGrid, evaluate, responses};
+use super::{KohnSham, XcFn};
+use crate::hf::determinant::{Jk, Jks, Known, Surroundings};
+use crate::hf::scf::{Analysis, First, iterate, matrices_bytes};
+use crate::hf::second_order::{self, Integrals, Sizes, soft_convergence};
+use crate::hf::{ScfResult, dense_time, solvent_time, split_field, split_reaction};
+use crate::input::{Molecule, Reference};
+use crate::planner::{Edge, Estimate, Kept, Kind, Model, PlanCtx, Repulsion, RunCtx, Shape, Value};
+use crate::solvent::field::{FieldShape, ReactionField};
+use crate::xc::Functional;
+use crate::xc::plan::Work;
+
+/// `ks.scf`: J from changes of the density, exact or fitted, the functional always from the whole density.
+pub struct Scf;
+
+const INPUTS: &[Kind] = &[
+    Kind::Molecule,
+    Kind::Overlap,
+    Kind::Hcore,
+    Kind::Eri,
+    Kind::XcGrid,
+    Kind::Orthogonalizer,
+    Kind::Density,
+    Kind::Functional,
+    Kind::ReactionField,
+];
+
+/// The same with the two basis sets of a fit in front.
+const REFINED: &[Kind] = &[
+    Kind::Basis,
+    Kind::AuxBasis,
+    Kind::Molecule,
+    Kind::Overlap,
+    Kind::Hcore,
+    Kind::Eri,
+    Kind::XcGrid,
+    Kind::Orthogonalizer,
+    Kind::Density,
+    Kind::Functional,
+    Kind::ReactionField,
+];
+
+fn in_gas_phase(kinds: &'static [Kind]) -> &'static [Kind] {
+    &kinds[..kinds.len() - 1]
+}
+
+const INNER: &[Kind] = &[Kind::Coulomb, Kind::Xc];
+
+impl Edge for Scf {
+    fn id(&self) -> &'static str {
+        "ks.scf"
+    }
+
+    fn inputs(&self) -> &'static [Kind] {
+        in_gas_phase(INPUTS)
+    }
+
+    fn inputs_in_solvent(&self) -> Option<&'static [Kind]> {
+        Some(INPUTS)
+    }
+
+    fn output(&self) -> Kind {
+        Kind::Scf
+    }
+
+    fn inner(&self) -> &'static [Kind] {
+        INNER
+    }
+
+    fn estimate(&self, inputs: &[&Shape], ctx: &mut PlanCtx) -> Option<(Estimate, Shape)> {
+        let p = Problem::of(inputs)?;
+        let products = (p.likely() * second_order::BUILDS as f64).round() as usize;
+        let j = p.coulomb(p.iterations + products, ctx)?;
+        let xc = p.potentials(p.iterations, ctx)?;
+        let own = |c: usize| p.own(p.iterations, ctx.memory_bytes(), c);
+        let (cores, _) = crate::par::best_cores(ctx.cores(), |c| own(c).time_s);
+        let mut cost = own(cores);
+        ctx.use_cores(cores);
+        cost.memory_bytes += j.memory_bytes.max(xc.memory_bytes);
+        cost.time_s += j.time_s + xc.time_s;
+        Some((cost, p.solution(p.eri.layout.repulsion())))
+    }
+
+    fn run(&self, inputs: &[&Value], ctx: &mut RunCtx) -> Result<Value, String> {
+        let s = Setting::of(inputs, ctx);
+        let first = First::of(s.guess);
+        let analysis = first.analysis(Some(s.functional));
+        let conv = ctx.scf_gradient();
+        let mut r = s.iterate(ctx, &first, conv, Integrals::Exact, analysis, |ctx, d| s.coulomb(ctx, d))?;
+        let Shape::Eri(shape) = s.eri.shape() else { unreachable!() };
+        r.model.repulsion = shape.layout.repulsion();
+        Ok(Value::Scf(Box::new(r)))
+    }
+}
+
+/// `ks.scf.df_refined`: the solution with exact J by way of that with fitted J. J is linear in the density and the fit
+/// is good to a few parts in a thousand, so of the exact J at the fitted solution on, fitted J of the change is enough:
+/// the energy has only an error of second order in it (`Determinant::energy`). An exact build at the end, of that small
+/// change, tells whether it was, or starts the next round.
+pub struct DfRefined;
+
+/// The first solution, with fitted J alone, is converged to this commutator: it is off by the error of the fit anyway.
+const FIRST: f64 = 1e-5;
+/// Exact builds to expect, and iterations with fitted J after the first solution.
+const EXACT_BUILDS: usize = 3;
+const FURTHER: usize = 7;
+/// Exact builds at most.
+const ROUNDS: usize = 12;
+/// Share of the plan's memory for three-index integrals.
+const MEMORY_SHARE: f64 = 0.3;
+
+impl Edge for DfRefined {
+    fn id(&self) -> &'static str {
+        "ks.scf.df_refined"
+    }
+
+    fn inputs(&self) -> &'static [Kind] {
+        in_gas_phase(REFINED)
+    }
+
+    fn inputs_in_solvent(&self) -> Option<&'static [Kind]> {
+        Some(REFINED)
+    }
+
+    fn output(&self) -> Kind {
+        Kind::Scf
+    }
+
+    fn inner(&self) -> &'static [Kind] {
+        INNER
+    }
+
+    fn estimate(&self, inputs: &[&Shape], ctx: &mut PlanCtx) -> Option<(Estimate, Shape)> {
+        let [basis, aux, others @ ..] = inputs else { return None };
+        let p = Problem::of(others)?;
+        if p.eri.layout.repulsion() != Repulsion::Exact {
+            return None;
+        }
+        let iterations = p.iterations + FURTHER;
+        let products = p.likely() * second_order::BUILDS as f64;
+        let j = p.coulomb(EXACT_BUILDS, ctx)?;
+        let xc = p.potentials(iterations, ctx)?;
+        let fit = Costs::of(basis, aux, MEMORY_SHARE * ctx.memory_bytes() as f64)?;
+        // Fitted J is built on this step's cores.
+        let own = |c: usize| {
+            let builds = coulomb::fitted(&fit.shape, c);
+            let mut own = p.own(iterations, ctx.memory_bytes(), c);
+            own.time_s += fit.setup(c).time_s + (iterations as f64 + products) * builds.time_s;
+            own.memory_bytes += fit.setup(c).memory_bytes;
+            (own, builds.memory_bytes)
+        };
+        let (cores, _) = crate::par::best_cores(ctx.cores(), |c| own(c).0.time_s);
+        let (mut cost, build) = own(cores);
+        ctx.use_cores(cores);
+        cost.memory_bytes += j.memory_bytes.max(xc.memory_bytes).max(build);
+        cost.time_s += j.time_s + xc.time_s;
+        Some((cost, p.solution(Repulsion::Exact)))
+    }
+
+    fn run(&self, inputs: &[&Value], ctx: &mut RunCtx) -> Result<Value, String> {
+        let [basis, aux, others @ ..] = inputs else { unreachable!() };
+        let s = Setting::of(others, ctx);
+        let stored = (MEMORY_SHARE * ctx.memory_bytes() as f64 / 8.0) as usize;
+        let t = fitted(basis.basis(), aux.basis(), stored, ctx);
+        let approximate = |_: &mut RunCtx, d: &Mat<f64>| Ok(coulomb::build(&t, d));
+        let first = First::of(s.guess);
+        let analysis = first.analysis(Some(s.functional));
+        let mut conv = ctx.scf_gradient();
+        let mut r = s.iterate(ctx, &first, conv.max(FIRST), Integrals::Exact, analysis, approximate)?;
+        // (Whether it is a minimum is known now. A soft one has to be converged further, as in `hf/scf.rs`.)
+        let soft = r.soft;
+        if soft {
+            conv = soft_convergence(conv);
+        }
+        let n = r.mo_coeff.nrows();
+        let mut iterations = r.iterations;
+        let mut exact = Known::nothing(n, r.channels().len());
+        for round in 1..=ROUNDS {
+            let d = r.densities();
+            let total = d.iter().zip(&exact.d).fold(Mat::zeros(n, n), |sum, (d, d0)| sum + (d - d0));
+            let mut change = Known::nothing(n, d.len()).jk;
+            change.channels[0].0 = s.coulomb(ctx, &total)?;
+            exact.advance(d, Jks { solvent: s.solvent(&total), ..change }, None);
+            ctx.progress(&format!("  exact J {round}"));
+            let known = Arc::new(exact);
+            r = s.iterate(ctx, &first, conv, Integrals::Changes(&known), Analysis::Skip, approximate)?;
+            iterations += r.iterations;
+            // The first iteration was with exact J alone.
+            if r.iterations == 1 {
+                (r.soft, r.iterations) = (soft, iterations);
+                return Ok(Value::Scf(Box::new(r)));
+            }
+            exact = Arc::unwrap_or_clone(known);
+        }
+        Err(format!("refined SCF did not converge in {ROUNDS} exact builds"))
+    }
+}
+
+/// What an SCF is planned for.
+struct Problem<'a> {
+    natm: usize,
+    reference: Reference,
+    eri: &'a crate::planner::EriShape,
+    work: &'a Work,
+    nmo: usize,
+    nbf: usize,
+    density: &'a Shape,
+    functional: &'static Functional,
+    field: Option<&'a FieldShape>,
+    /// Occupied orbitals of every channel.
+    occupied: Vec<usize>,
+    /// SCF iterations to expect.
+    iterations: usize,
+}
+
+impl<'a> Problem<'a> {
+    fn of(inputs: &[&'a Shape]) -> Option<Problem<'a>> {
+        let (inputs, field, functional) = split_field(inputs);
+        let [
+            Shape::Molecule { natm, nelec, reference, .. },
+            _,
+            _,
+            Shape::Eri(eri),
+            Shape::XcGrid(work),
+            Shape::Orthogonalizer { nbf, nmo },
+            density @ Shape::Density { nocc, scf_iterations, .. },
+        ] = inputs
+        else {
+            return None;
+        };
+        let functional = functional.filter(|f| f.exact_exchange == 0.0)?;
+        // Open shells take about half as many iterations again.
+        let open = *reference != Reference::Restricted;
+        Some(Problem {
+            natm: *natm,
+            reference: *reference,
+            eri,
+            work,
+            nmo: *nmo,
+            nbf: *nbf,
+            density,
+            functional,
+            field,
+            occupied: if open { vec![*nocc, nelec - nocc] } else { vec![*nocc] },
+            iterations: if open { scf_iterations * 3 / 2 } else { *scf_iterations },
+        })
+    }
+
+    /// How likely the stability is analysed: of open shells always, of closed ones where the gap is small.
+    fn likely(&self) -> f64 {
+        if self.occupied.len() > 1 { 1.0 } else { second_order::likelihood_pure(self.natm) }
+    }
+
+    /// So many builds of J.
+    fn coulomb(&self, builds: usize, ctx: &mut PlanCtx) -> Option<Estimate> {
+        let given = [(Kind::Eri, Shape::Eri(self.eri.clone())), (Kind::Density, self.density.clone())];
+        ctx.subplan(Kind::Coulomb, &given, builds)
+    }
+
+    /// So many evaluations of the functional.
+    fn potentials(&self, builds: usize, ctx: &mut PlanCtx) -> Option<Estimate> {
+        let electrons = Shape::Electrons { nbf: self.nbf, occupied: self.occupied.clone(), builds };
+        let given = [
+            (Kind::Functional, Shape::Functional(self.functional)),
+            (Kind::XcGrid, Shape::XcGrid(*self.work)),
+            (Kind::Electrons, electrons),
+        ];
+        ctx.subplan(Kind::Xc, &given, builds)
+    }
+
+    /// All but J and the functional's potentials: dense linear algebra, the solvent, and what the functional does in the
+    /// stability analysis. `memory`: that of the plan.
+    fn own(&self, iterations: usize, memory: u64, cores: usize) -> Estimate {
+        let (likely, channels) = (self.likely(), self.occupied.len());
+        let products = [second_order::BUILDS, TOGETHER];
+        let analysis = responses(self.work, self.functional, self.nbf, &self.occupied, products, memory, cores);
+        let sizes = Sizes { nbf: self.nbf, nmo: self.nmo, nocc: self.occupied[0], channels };
+        Estimate {
+            time_s: iterations as f64 * dense_time(self.nbf, cores)
+                + solvent_time(self.field, iterations as f64, likely, cores)
+                + likely * analysis.time_s,
+            memory_bytes: matrices_bytes(self.nbf, channels)
+                + sizes.vectors_bytes()
+                + analysis.memory_bytes
+                + cores as u64 * 2_000_000,
+            disk_bytes: 0,
+        }
+    }
+
+    fn solution(&self, repulsion: Repulsion) -> Shape {
+        Shape::Scf {
+            nbf: self.nbf,
+            nmo: self.nmo,
+            nocc: self.occupied[0],
+            model: Model { functional: Some(self.functional), repulsion },
+            reference: self.reference,
+            kept: Kept::Nothing,
+            field: self.field.copied(),
+        }
+    }
+}
+
+/// Products of the stability analysis in a pass over the grid.
+const TOGETHER: usize = 3;
+
+/// What an SCF is run for.
+struct Setting<'a> {
+    mol: &'a Molecule,
+    s: &'a Mat<f64>,
+    h: &'a Mat<f64>,
+    eri: &'a Value,
+    grid: &'a Value,
+    x: &'a Mat<f64>,
+    guess: &'a Value,
+    functional: &'static Functional,
+    field: Option<&'a Arc<ReactionField>>,
+    xc: Arc<dyn super::XcField>,
+}
+
+impl<'a> Setting<'a> {
+    fn of(inputs: &[&'a Value], ctx: &mut RunCtx) -> Setting<'a> {
+        let (inputs, field, functional) = split_reaction(inputs);
+        let [mol, s, h, eri, grid, x, guess] = inputs else { unreachable!() };
+        let (x, functional) = (x.mat(), functional.expect("a functional"));
+        if x.ncols() < x.nrows() {
+            ctx.warn(&format!("removed {} near-linearly dependent functions", x.nrows() - x.ncols()));
+        }
+        Setting {
+            mol: mol.molecule(),
+            s: s.mat(),
+            h: h.mat(),
+            eri,
+            grid,
+            x,
+            guess,
+            functional,
+            field,
+            xc: OnGrid::new(functional, grid, ctx.memory_bytes()),
+        }
+    }
+
+    /// J of `d` by the planned algorithm.
+    fn coulomb(&self, ctx: &mut RunCtx, d: &Mat<f64>) -> Result<Mat<f64>, String> {
+        match ctx.run_sub(Kind::Coulomb, &[(Kind::Eri, self.eri), (Kind::Density, &Value::Mat(d.clone()))])? {
+            Value::Mat(j) => Ok(j),
+            _ => unreachable!(),
+        }
+    }
+
+    /// The part of the solvent in the potential of the density `d` of all electrons.
+    fn solvent(&self, d: &Mat<f64>) -> Option<Mat<f64>> {
+        self.field.map(|f| f.response(&[d], crate::solvent::Speed::Static).remove(0))
+    }
+
+    fn iterate(
+        &self,
+        ctx: &mut RunCtx,
+        first: &First,
+        conv: f64,
+        ints: Integrals,
+        analysis: Analysis,
+        j: impl Fn(&mut RunCtx, &Mat<f64>) -> Result<Mat<f64>, String>,
+    ) -> Result<ScfResult, String> {
+        let build: &XcFn = &|ctx, electrons| evaluate(ctx, self.functional, self.grid, electrons);
+        let around = Surroundings::new(self.h, self.field, Some(KohnSham { field: &self.xc, build }));
+        // (The first change from a known density is none.)
+        let jk = |ctx: &mut RunCtx, d: &Mat<f64>| -> Result<Jk, String> {
+            let none = d.col_iter().all(|c| c.iter().all(|x| *x == 0.0));
+            Ok((if none { d.clone() } else { j(ctx, d)? }, None))
+        };
+        iterate(ctx, self.mol, self.s, &around, self.x, first, conv, ints, analysis, jk)
+    }
+}

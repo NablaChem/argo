@@ -161,12 +161,20 @@ impl<'a> Determinant<'a> {
     }
 
     /// J and K of the densities (or their changes) `d`, from the builds `jk` of the electrons' own; channels without
-    /// electrons take no build. (No K is asked for without exact exchange.)
+    /// electrons take no build. Without exact exchange there is a single build, of J of all electrons.
     pub fn build(&self, d: &[Mat<f64>], mut jk: impl FnMut(&Mat<f64>) -> Result<Jk, String>) -> Result<Jks, String> {
         let zero = || Mat::zeros(d[0].nrows(), d[0].nrows());
         let exchange = self.around.exchange() != 0.0;
-        let build = |(d, &n): (&Mat<f64>, &usize)| if n > 0 { jk(d) } else { Ok((zero(), exchange.then(zero))) };
-        let channels = d.iter().zip(self.nocc).map(build).collect::<Result<_, String>>()?;
+        let build = |(d, &n): (&Mat<f64>, &usize)| if n > 0 { jk(d) } else { Ok((zero(), Some(zero()))) };
+        let channels = if exchange {
+            d.iter().zip(self.nocc).map(build).collect::<Result<_, String>>()?
+        } else {
+            // J is linear, and that of all electrons is all there is: it goes with the first channel.
+            let total = d[1..].iter().fold(d[0].clone(), |sum, d| sum + d);
+            let mut of_all = vec![(jk(&total)?.0, None)];
+            of_all.resize_with(d.len(), || (zero(), None));
+            of_all
+        };
         let solvent = self.around.field.map(|f| {
             let total = d.iter().fold(zero(), |sum, d| sum + d);
             f.response(&[&total], Speed::Static).remove(0)

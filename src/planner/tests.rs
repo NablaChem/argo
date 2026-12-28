@@ -586,20 +586,26 @@ fn quantities_are_printed_in_readable_units() {
 }
 
 /// Planning takes less than 0.1 s from the input file to the plan, also for a large molecule, for every
-/// property (a Hessian considers the disk, too) and accuracy level (issue #28).
+/// property (a Hessian considers the disk, too) and accuracy level (issue #28), and with a functional.
 #[test]
 fn planning_takes_less_than_a_tenth_of_a_second() {
-    let edges = crate::edges(crate::input::Theory::HartreeFock);
     let case = |name: &str| std::fs::read_to_string(format!("tests/perf/{name}/argo.toml")).unwrap();
     for (name, properties) in [
-        ("water/water-cc-pvtz-energy", &["energy", "forces", "hessian"][..]),
-        ("peptides/gly16-cc-pvdz-energy", &["energy", "forces", "hessian"]),
-        ("orca-large/vancomycin-def2-tzvpp-energy", &["energy", "forces", "hessian"]),
+        ("water/water-cc-pvtz-energy", &["energy", "forces", "hessian", "ks"][..]),
+        ("peptides/gly16-cc-pvdz-energy", &["energy", "forces", "hessian", "ks"]),
+        ("orca-large/vancomycin-def2-tzvpp-energy", &["energy", "forces", "hessian", "ks"]),
     ] {
         let input = case(name);
         for property in properties {
             for accuracy in [Accuracy::Spectroscopic, Accuracy::Chemical, Accuracy::Screening] {
-                let input = input.replace("energy = true", &format!("{property} = true"));
+                let input = match *property {
+                    "ks" => {
+                        let of_hf = input.lines().filter(|l| l.starts_with("method"));
+                        input.replacen(of_hf.last().unwrap(), "method = \"ks\"\nfunctional = \"pbe\"", 1)
+                    }
+                    _ => input.replace("energy = true", &format!("{property} = true")),
+                };
+                let edges = crate::edges(crate::input::parse(&input).unwrap().theory());
                 let mut best = [f64::INFINITY; 3];
                 // Other tests run at the same time: the best of a few.
                 for _ in 0..10 {
@@ -888,7 +894,10 @@ fn what_functionals_lack_is_named() {
     let shapes: Vec<_> = given.iter().map(|(k, v)| (*k, v.shape())).collect();
     let p = Planner::new(&edges, r.accuracy, u64::MAX, &Steering::default()).unwrap();
     let why = p.solve(&shapes, &r.targets()).unwrap_err().to_string();
-    assert!(why.contains("density functionals") && why.contains("Scf, Gradient") && why.contains("gga_x_pbe"), "{why}");
+    assert!(
+        why.contains("density functionals") && why.contains("makes Gradient of") && why.contains("gga_x_pbe"),
+        "{why}"
+    );
     // Whichever edges it has, those of Hartree-Fock do not serve.
     let edges = crate::edges(crate::input::Theory::HartreeFock);
     let p = Planner::new(&edges, r.accuracy, u64::MAX, &Steering::default()).unwrap();

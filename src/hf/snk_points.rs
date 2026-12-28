@@ -23,7 +23,7 @@ use faer::linalg::matmul::matmul;
 use faer::linalg::matmul::triangular::{BlockStructure, matmul as triangular_matmul};
 use faer::{Accum, Mat, MatMut, MatRef, Par, Scale};
 
-use super::jk_snk::{Blocks, OnBatch, fit_densities, functions, largest_rows, points, reach};
+use super::jk_snk::{Blocks, OnBatch, functions, largest_rows, points, reach};
 use crate::grid::{BATCH, Batch};
 use crate::integrals::eri_grid::{DfGrid, ExchangeGrid, Fitted, Values, weighted};
 use crate::integrals::potential::NOWHERE;
@@ -38,7 +38,7 @@ pub fn bytes_per_density(n: u64, no: u64) -> u64 {
 /// ⟨D_a|J|D_b⟩ of symmetric densities, in one pass over the integrals: with V = L Lᵀ and V⁻¹ d the fit of
 /// a density, it is the product of the Lᵀ V⁻¹ d.
 pub fn coulomb_forms(t: &DfGrid, ds: &[&Mat<f64>]) -> Mat<f64> {
-    let (c, par) = (fit_densities(t, ds), faer::get_global_parallelism());
+    let (c, par) = (crate::integrals::fit_densities(&t.df, ds), faer::get_global_parallelism());
     let mut y = Mat::<f64>::zeros(c.nrows(), c.ncols());
     let (upper, full) = (BlockStructure::TriangularUpper, BlockStructure::Rectangular);
     triangular_matmul(y.as_mut(), full, Accum::Replace, t.df.l.transpose(), upper, &c, full, 1.0, par);
@@ -438,7 +438,7 @@ fn rows(t: &ExchangeGrid, f: &OnBatch, places: impl Iterator<Item = [usize; 2]>)
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::hf::jk_snk::{self, fitted_coulomb};
+    use crate::hf::jk_snk;
     use crate::integrals::{Basis, JKFIT};
     use crate::planner::Accuracy;
 
@@ -470,7 +470,7 @@ mod tests {
             }
         }
         let refs: Vec<&Mat<f64>> = ds.iter().collect();
-        let js = fitted_coulomb(&t, &fit_densities(&t, &refs));
+        let js = crate::integrals::fitted_coulomb(&t.df, &crate::integrals::fit_densities(&t.df, &refs));
         let off = worst(coulomb_forms(&t, &refs), &|a, b| crate::hf::linalg::dot(&ds[a], &js[b]));
         assert!(off < 1e-11, "J {off:e}");
     }

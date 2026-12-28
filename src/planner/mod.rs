@@ -46,6 +46,14 @@ pub enum Kind {
     Hessian,
     /// Which exchange-correlation functional the energy has (given, for Kohn-Sham).
     Functional,
+    /// J alone, where there is no exact exchange.
+    Coulomb,
+    /// The grid a functional is integrated on.
+    XcGrid,
+    /// The electrons a functional is evaluated for: density matrices or occupied orbitals of every channel.
+    Electrons,
+    /// Energy and potentials of the functional for these electrons.
+    Xc,
     // What is made of these: see `src/prop/mod.rs`.
     Dipole,
     Quadrupole,
@@ -124,6 +132,10 @@ impl Kind {
             | Kind::Density
             | Kind::Jk
             | Kind::Functional
+            | Kind::Coulomb
+            | Kind::XcGrid
+            | Kind::Electrons
+            | Kind::Xc
             | Kind::Dipole
             | Kind::Quadrupole
             | Kind::MullikenCharges
@@ -213,14 +225,18 @@ pub enum EriLayout {
     /// Density fitting for J (`cached_fraction` of the three-index integrals kept) and grids for
     /// seminumerical K.
     DfGrid,
+    /// Hermite expansions of the shell pairs, for exact J without four-index integrals.
+    Hermite,
+    /// Density fitting for J alone: the metric, and `cached_fraction` of the three-index integrals as they are.
+    DfCoulomb,
 }
 
 impl EriLayout {
     /// What J and K from such integrals are.
     pub fn repulsion(self) -> Repulsion {
         match self {
-            EriLayout::S8Packed | EriLayout::Direct => Repulsion::Exact,
-            EriLayout::Df | EriLayout::DfDirect => Repulsion::Fitted,
+            EriLayout::S8Packed | EriLayout::Direct | EriLayout::Hermite => Repulsion::Exact,
+            EriLayout::Df | EriLayout::DfDirect | EriLayout::DfCoulomb => Repulsion::Fitted,
             EriLayout::DfGrid => Repulsion::Seminumerical,
         }
     }
@@ -253,6 +269,8 @@ pub struct EriShape {
     pub derivatives: bool,
     /// Atoms of the molecule (layout DfGrid), else 0.
     pub natm: usize,
+    /// Work of exact J (layout Hermite, `PairSums::hermite`), else 0.
+    pub hermite_work: f64,
 }
 
 /// What an SCF keeps, besides kept fitted integrals, for the many products of the orbital Hessian
@@ -308,6 +326,8 @@ pub enum Shape {
         reach: Vec<f64>,
         /// Per atom: its smallest exponent.
         widest: Vec<f64>,
+        /// For what these sums do not tell.
+        functions: crate::integrals::Functions,
     },
     Mat {
         n: usize,
@@ -349,6 +369,18 @@ pub enum Shape {
     },
     Conditions,
     Functional(&'static Functional),
+    XcGrid(crate::xc::plan::Work),
+    /// `occupied`: orbitals of every channel; `builds`: evaluations to expect in an SCF, the first of them from a
+    /// density matrix.
+    Electrons {
+        nbf: usize,
+        occupied: Vec<usize>,
+        builds: usize,
+    },
+    Xc {
+        nbf: usize,
+        channels: usize,
+    },
     Solvent(Solvent),
     ReactionField(crate::solvent::field::FieldShape),
     /// So many.
@@ -411,6 +443,9 @@ impl Shape {
             Shape::Property { numbers, .. } => (*numbers * 8) as u64,
             Shape::Conditions => 16,
             Shape::Functional(_) | Shape::Solvent(_) => 0,
+            Shape::XcGrid(work) => mat(4, work.points as usize),
+            Shape::Electrons { nbf, occupied, .. } => mat(*nbf, occupied.iter().sum()),
+            Shape::Xc { nbf, channels } => mat(channels * nbf, *nbf),
             Shape::ReactionField(f) => f.bytes(),
             Shape::StatesWanted(_) | Shape::Followed => 0,
             // Its matrices over functions, and factors of them; the orbitals over orthogonalized functions.
@@ -475,6 +510,8 @@ pub enum Eri {
     Df(crate::integrals::DfTensor),
     DfDirect(crate::integrals::DfDirect),
     DfGrid(Box<crate::integrals::eri_grid::DfGrid>),
+    Hermite(Box<crate::integrals::coulomb::Coulomb>),
+    DfCoulomb(crate::integrals::DfDirect),
 }
 
 /// The antisymmetric matrix U Wᵀ − W Uᵀ, in place of a density: it has no J, and an antisymmetric K.
@@ -522,6 +559,9 @@ pub enum Value {
     Property(Property, Model),
     Conditions(Conditions),
     Functional(&'static Functional),
+    XcGrid(std::sync::Arc<crate::xc::matrices::Points>),
+    Electrons(crate::xc::matrices::Held),
+    Xc(crate::xc::matrices::Xc),
     Solvent(Solvent),
     ReactionField(std::sync::Arc<crate::solvent::field::ReactionField>),
     /// In bohr.
@@ -583,8 +623,8 @@ impl Value {
     /// See [`Shape::repulsion`].
     pub fn repulsion(&self) -> Option<Repulsion> {
         match self {
-            Value::Eri(Eri::S8Packed(_) | Eri::Direct(_)) => Some(Repulsion::Exact),
-            Value::Eri(Eri::Df(_) | Eri::DfDirect(_)) => Some(Repulsion::Fitted),
+            Value::Eri(Eri::S8Packed(_) | Eri::Direct(_) | Eri::Hermite(_)) => Some(Repulsion::Exact),
+            Value::Eri(Eri::Df(_) | Eri::DfDirect(_) | Eri::DfCoulomb(_)) => Some(Repulsion::Fitted),
             Value::Eri(Eri::DfGrid(_)) => Some(Repulsion::Seminumerical),
             _ => self.model().map(|m| m.repulsion),
         }
@@ -614,6 +654,7 @@ impl Value {
                     screened_pair_work: pairs.work,
                     screened_pair_functions: pairs.functions,
                     hermite_work: pairs.hermite,
+                    functions: b.clone().into(),
                 }
             }
             Value::Mat(m) => Shape::Mat { n: m.nrows() },
@@ -633,6 +674,7 @@ impl Value {
                     fine_builds: 0,
                     derivatives: false,
                     natm: 0,
+                    hermite_work: 0.0,
                 })
             }
             Value::Eri(Eri::Direct(d)) => Shape::Eri(EriShape {
@@ -648,15 +690,20 @@ impl Value {
                 fine_builds: 0,
                 derivatives: false,
                 natm: 0,
+                hermite_work: 0.0,
             }),
             Value::Eri(Eri::DfGrid(t)) => Shape::Eri(EriShape {
                 layout: EriLayout::DfGrid,
-                values: t.stored_values() + t.df.naux * t.df.naux + 2 * t.df.basis.nbf * t.df.basis.nbf,
+                values: t.df.stored_values() + t.df.naux * t.df.naux + 2 * t.df.basis.nbf * t.df.basis.nbf,
                 points: t.k.points(),
                 fine_builds: t.k.fine_builds,
                 derivatives: t.k.derivatives,
                 ..crate::integrals::eri_df_direct_shape(t.df.basis.nbf, t.df.naux, 0.0, 0.0)
             }),
+            Value::Eri(Eri::Hermite(t)) => Shape::Eri(crate::ks::integrals::hermite_shape(t.functions(), 0.0, 0.0)),
+            Value::Eri(Eri::DfCoulomb(t)) => {
+                Shape::Eri(crate::ks::integrals::fitted_shape(t.basis.nbf, t.naux, [0.0; 2], t.stored_values(), 1.0))
+            }
             Value::Eri(Eri::DfDirect(t)) => {
                 Shape::Eri(crate::integrals::eri_df_direct_shape(t.basis.nbf, t.naux, 0.0, 0.0))
             }
@@ -689,6 +736,11 @@ impl Value {
             Value::Hessian { hessian, model, .. } => Shape::Hessian { natm: hessian.nrows() / 3, model: *model },
             Value::Conditions(_) => Shape::Conditions,
             Value::Functional(f) => Shape::Functional(f),
+            Value::XcGrid(p) => Shape::XcGrid(p.work()),
+            Value::Electrons(e) => {
+                Shape::Electrons { nbf: e.functions(), occupied: e.occupied(), builds: crate::hf::RESTARTED_ITERATIONS }
+            }
+            Value::Xc(xc) => Shape::Xc { nbf: xc.potentials[0].nrows(), channels: xc.potentials.len() },
             Value::Solvent(s) => Shape::Solvent(*s),
             Value::ReactionField(f) => Shape::ReactionField(f.shape()),
             Value::StatesWanted(w) => Shape::StatesWanted(*w),
@@ -772,6 +824,9 @@ impl Value {
             Value::Property(..) => "Property",
             Value::Conditions(_) => "Conditions",
             Value::Functional(_) => "Functional",
+            Value::XcGrid(_) => "XcGrid",
+            Value::Electrons(_) => "Electrons",
+            Value::Xc(_) => "Xc",
             Value::Solvent(_) => "Solvent",
             Value::ReactionField(_) => "ReactionField",
             Value::StatesWanted(_) => "StatesWanted",

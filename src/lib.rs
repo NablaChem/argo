@@ -53,7 +53,7 @@ pub fn edges(theory: Theory) -> Vec<Box<dyn Edge>> {
         Theory::HartreeFock => hf::edges(),
         Theory::KohnSham => ks::edges(),
     });
-    all.extend(solvent::edges());
+    all.extend(solvent::edges(theory));
     all.extend(prop::edges());
     all
 }

@@ -23,6 +23,8 @@ pub struct DfDirect {
     pub(crate) l: Mat<f64>,
     /// Integrals left out of the fitted energy (as `ints.eri.df` does).
     pub(crate) threshold: f64,
+    /// Three-index integrals of the first auxiliary shells, as [`DfDirect::three_index`] gives them.
+    stored: Vec<Vec<f64>>,
 }
 
 impl DfDirect {
@@ -39,7 +41,60 @@ impl DfDirect {
             naux: aux.nbf,
             l,
             threshold,
+            stored: Vec::new(),
         }
+    }
+
+    /// Keeps up to so many values of the three-index integrals: those of the auxiliary shells that fit, from the first on.
+    pub fn store(&mut self, values: usize) {
+        let mut left = values;
+        let kept = (0..self.ap.len())
+            .take_while(|&p| {
+                let size: usize = self.kept(p).map(|ib| self.pair_functions(ib)).sum::<usize>() * self.nf(p);
+                let fits = size <= left;
+                left = left.saturating_sub(size);
+                fits
+            })
+            .count();
+        self.stored = crate::par::map(kept, |p| {
+            let mut out = Vec::new();
+            self.compute(p, &mut EriWork::default(), &mut Vec::new(), &mut out);
+            out
+        });
+    }
+
+    pub fn stored_values(&self) -> usize {
+        self.stored.iter().map(Vec::len).sum()
+    }
+
+    /// Function pairs of orbital shell pair `ib`.
+    fn pair_functions(&self, ib: usize) -> usize {
+        let p = &self.orbital.pairs()[ib];
+        p.nfa * p.nfb
+    }
+
+    fn compute(&self, p: usize, w: &mut EriWork, block: &mut Vec<f64>, out: &mut Vec<f64>) {
+        out.clear();
+        for ib in self.kept(p) {
+            quartet(self.orbital.pair(ib), &self.ap[p], w, block);
+            out.extend_from_slice(block);
+        }
+    }
+
+    /// (μν|P) for auxiliary shell p, over its kept orbital pairs one after the other, each
+    /// [function of a][function of b][function of p]; from memory, else computed into `out`.
+    pub fn three_index<'a>(
+        &'a self,
+        p: usize,
+        w: &mut EriWork,
+        block: &mut Vec<f64>,
+        out: &'a mut Vec<f64>,
+    ) -> &'a [f64] {
+        if let Some(t) = self.stored.get(p) {
+            return t;
+        }
+        self.compute(p, w, block, out);
+        out
     }
 
     /// x ← V⁻¹ x over the auxiliary index (rows).
@@ -138,5 +193,6 @@ pub fn shape(nbf: usize, naux: usize, screened_pair_work: f64, aux_work: f64) ->
         fine_builds: 0,
         derivatives: false,
         natm: 0,
+        hermite_work: 0.0,
     }
 }

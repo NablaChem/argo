@@ -619,7 +619,7 @@ impl Edge for GridField {
         let (mol, basis) = (mol.molecule(), basis.basis());
         let origin = crate::prop::charge_centre(mol);
         let overlaps = Overlaps::new(basis, origin, r);
-        let c = jk_snk::fit_densities(t, &[&r.density()]);
+        let c = crate::integrals::fit_densities(&t.df, &[&r.density()]);
         let n = basis.nbf;
         let j = over_fitted(
             &t.df,

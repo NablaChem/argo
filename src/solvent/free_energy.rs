@@ -1,4 +1,4 @@
-//! `solvent.free_energy`: what it takes to bring the molecule from the gas phase into the solvent, its energy in the
+//! `solvent.free_energy`, `ks.free_energy`: what it takes to bring the molecule from the gas phase into the solvent, its energy in the
 //! solvent less that of a second SCF without one, at the same geometry and of the same energy model.
 //!
 //! SMD is made for this number: from a gas to a solution of the same concentration (1 mol/L), CDS holding all that is not
@@ -6,6 +6,7 @@
 
 use super::field::ReactionField;
 use crate::hf::{RESTARTED_ITERATIONS, Restart};
+use crate::input::Theory;
 use crate::planner::{Edge, Estimate, Kind, PlanCtx, RunCtx, Shape, Value};
 use crate::prop::Property;
 
@@ -22,6 +23,7 @@ pub struct Solvation {
 /// The second SCF takes over the integrals of the first and starts from its density. `fitting`: it may use a fitting
 /// basis (exact SCFs that are refined from fitted ones).
 pub struct FreeEnergy {
+    pub theory: Theory,
     pub fitting: bool,
 }
 
@@ -36,16 +38,38 @@ const INPUTS: &[Kind] = &[
     Kind::Eri,
     Kind::AuxBasis,
 ];
+const INPUTS_KS: &[Kind] = &[
+    Kind::Solvent,
+    Kind::Scf,
+    Kind::Molecule,
+    Kind::Basis,
+    Kind::Overlap,
+    Kind::Hcore,
+    Kind::Orthogonalizer,
+    Kind::Eri,
+    Kind::Functional,
+    Kind::XcGrid,
+    Kind::AuxBasis,
+];
 /// Of these, those of no use without a solvent.
 const OWN: usize = 2;
 
 impl Edge for FreeEnergy {
     fn id(&self) -> &'static str {
-        if self.fitting { "solvent.free_energy.df" } else { "solvent.free_energy" }
+        match (self.theory, self.fitting) {
+            (Theory::HartreeFock, false) => "solvent.free_energy",
+            (Theory::HartreeFock, true) => "solvent.free_energy.df",
+            (Theory::KohnSham, false) => "ks.free_energy",
+            (Theory::KohnSham, true) => "ks.free_energy.df",
+        }
     }
 
     fn inputs(&self) -> &'static [Kind] {
-        if self.fitting { INPUTS } else { &INPUTS[..INPUTS.len() - 1] }
+        let all = match self.theory {
+            Theory::HartreeFock => INPUTS,
+            Theory::KohnSham => INPUTS_KS,
+        };
+        if self.fitting { all } else { &all[..all.len() - 1] }
     }
 
     fn inputs_in_solvent(&self) -> Option<&'static [Kind]> {

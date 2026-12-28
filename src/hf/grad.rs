@@ -500,7 +500,7 @@ impl Edge for GradSnk {
         let (d, w, _) = all_densities(r);
         let around = of_surroundings(r, &d)?;
         let (s1, h1) = one_deriv::first(mol, basis);
-        let c = super::jk_snk::fit_densities(t, &[&d]);
+        let c = crate::integrals::fit_densities(&t.df, &[&d]);
         let threshold = DERIV_SCREEN * ctx.accuracy().integral_threshold();
         let mut two = t.df.coulomb_gradient(c.col_as_slice(0), &d, natm, threshold);
         ctx.progress(&format!("  one-electron and Coulomb derivatives {:.2} s", start.elapsed().as_secs_f64()));

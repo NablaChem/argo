@@ -14,9 +14,10 @@
 use faer::linalg::matmul::matmul;
 use faer::{Accum, Mat, MatMut, MatRef, Par, Scale};
 
-use crate::integrals::eri_grid::{DfGrid, ExchangeGrid, Fitted, Values, near, weighted};
+use crate::integrals::eri_grid::{ExchangeGrid, Fitted, Values, near, weighted};
+use crate::integrals::fitted_coulomb::coulomb;
 use crate::integrals::potential::{BlockWork, Lanes, NOWHERE, Work, from_primitives, lanes, primitives, to_primitives};
-use crate::integrals::{Basis, EriWork, SECONDS_PER_FLOP, SECONDS_PER_WORK3};
+use crate::integrals::{Basis, SECONDS_PER_FLOP, SECONDS_PER_WORK3};
 use crate::planner::{Accuracy, Edge, Eri, EriLayout, Estimate, Kind, PlanCtx, RunCtx, Shape, Value};
 
 /// Tolerance from which on the coarse grid is used.
@@ -103,7 +104,7 @@ impl Edge for JkSnk {
             let k = exchange_antisymmetric(&t.k, grid, &d, threshold(ctx.accuracy()));
             return Ok(Value::Jk { j: Mat::zeros(d.nrows(), d.nrows()), k });
         }
-        Ok(Value::Jk { j: coulomb(t, d.mat()), k: build(&t.k, d.mat(), ctx, threshold(ctx.accuracy())) })
+        Ok(Value::Jk { j: coulomb(&t.df, d.mat()), k: build(&t.k, d.mat(), ctx, threshold(ctx.accuracy())) })
     }
 }
 
@@ -128,103 +129,6 @@ pub fn build(t: &ExchangeGrid, d: &Mat<f64>, ctx: &RunCtx, full: f64) -> Mat<f64
 /// that nearly dependent functions enlarge in the commutator, and DIIS stalled there (issue #22).
 fn share(d: &Mat<f64>) -> f64 {
     super::linalg::max_abs(d).min(1.0)
-}
-
-/// J of a symmetric density: d_P = Σ (P|μν) D_μν, J_μν = Σ_P (μν|P) (V⁻¹ d)_P, over the
-/// significant shell pairs.
-pub fn coulomb(t: &DfGrid, d: &Mat<f64>) -> Mat<f64> {
-    fitted_coulomb(t, &fit_densities(t, &[d])).remove(0)
-}
-
-/// Where the functions of every kept orbital shell pair start, one pair after the other.
-fn pair_starts(t: &DfGrid) -> Vec<usize> {
-    let sizes = t.df.orbital.pairs().iter().scan(0, |at, p| {
-        *at += p.nfa * p.nfb;
-        Some(*at)
-    });
-    std::iter::once(0).chain(sizes).collect()
-}
-
-/// V⁻¹ d (auxiliary functions × densities) of symmetric densities, in one pass over the integrals.
-pub fn fit_densities(t: &DfGrid, ds: &[&Mat<f64>]) -> Mat<f64> {
-    let (df, start) = (&t.df, pair_starts(t));
-    // Every pair's functions one after the other, D doubled for pairs of different shells.
-    let dps: Vec<Vec<f64>> = crate::par::map(ds.len(), |x| {
-        let mut dp = Vec::with_capacity(start[start.len() - 1]);
-        for p in df.orbital.pairs() {
-            let f = if p.a == p.b { 1.0 } else { 2.0 };
-            for i in 0..p.nfa {
-                dp.extend((0..p.nfb).map(|j| f * ds[x][(p.start_a + i, p.start_b + j)]));
-            }
-        }
-        dp
-    });
-    let parts = crate::par::map(df.ap.len(), |p| {
-        let (mut w, mut block, mut out) = (EriWork::default(), Vec::new(), Vec::new());
-        let ints = t.three_index(p, &mut w, &mut block, &mut out);
-        let fp = df.nf(p);
-        let mut dvs = vec![0.0; fp * ds.len()];
-        for (dv, dp) in dvs.chunks_exact_mut(fp).zip(&dps) {
-            let mut at = 0;
-            for ib in df.kept(p) {
-                for &x in &dp[start[ib]..start[ib + 1]] {
-                    for (s, v) in dv.iter_mut().zip(&ints[at..at + fp]) {
-                        *s = x.mul_add(*v, *s);
-                    }
-                    at += fp;
-                }
-            }
-        }
-        dvs
-    });
-    let mut c = Mat::zeros(df.naux, ds.len());
-    for (p, dvs) in parts.iter().enumerate() {
-        let fp = df.nf(p);
-        for (x, dv) in dvs.chunks_exact(fp).enumerate() {
-            c.col_as_slice_mut(x)[df.astart[p]..][..fp].copy_from_slice(dv);
-        }
-    }
-    df.solve_metric(c.as_mut());
-    c
-}
-
-/// Σ_P (μν|P) c_P for every column c, in one pass over the integrals.
-pub fn fitted_coulomb(t: &DfGrid, c: &Mat<f64>) -> Vec<Mat<f64>> {
-    let (df, start) = (&t.df, pair_starts(t));
-    let (size, nd) = (start[start.len() - 1], c.ncols());
-    let (jp, ..) = crate::par::accumulate(
-        df.ap.len(),
-        || (vec![0.0; size * nd], EriWork::default(), Vec::new(), Vec::new()),
-        |(jp, w, block, out), p| {
-            let ints = t.three_index(p, w, block, out);
-            for (x, jp) in jp.chunks_exact_mut(size).enumerate() {
-                let c = &c.col_as_slice(x)[df.astart[p]..][..df.nf(p)];
-                let mut at = 0;
-                for ib in df.kept(p) {
-                    for j in &mut jp[start[ib]..start[ib + 1]] {
-                        *j += c.iter().zip(&ints[at..]).map(|(c, v)| c * v).sum::<f64>();
-                        at += c.len();
-                    }
-                }
-            }
-        },
-        |a, b| crate::par::add_into(&mut a.0, &b.0),
-    );
-    let n = t.k.basis.nbf;
-    let matrix = |jp: &[f64]| {
-        let mut j = Mat::zeros(n, n);
-        for (ib, p) in df.orbital.pairs().iter().enumerate() {
-            for i in 0..p.nfa {
-                for k in 0..p.nfb {
-                    let v = jp[start[ib] + i * p.nfb + k];
-                    j[(p.start_a + i, p.start_b + k)] = v;
-                    j[(p.start_b + k, p.start_a + i)] = v;
-                }
-            }
-        }
-        j
-    };
-    crate::par::map(nd, |x| matrix(&jp[x * size..][..size]))
 }
 
 /// Values of the functions of some shells at the points of a batch: each shell's functions together,
@@ -786,7 +690,7 @@ pub(super) fn add_exchange(
 mod tests {
     use super::*;
     use crate::grid::Spec;
-    use crate::integrals::eri_grid::{specs, value_cutoff};
+    use crate::integrals::eri_grid::{DfGrid, specs, value_cutoff};
     use crate::integrals::{DfDirect, JKFIT};
 
     const WATER: &str = "O 0 0 0.1173\nH 0 0.7572 -0.4692\nH 0 -0.7572 -0.4692\n";
@@ -1014,7 +918,7 @@ mod tests {
         let (exact, _) = super::super::jk_df_direct::jk_df_direct(&DfDirect::new(&basis, &aux, 1e-11), &d, 1 << 30);
         for store in [0, 20_000, usize::MAX] {
             let t = DfGrid::new(&mol, &basis, &aux, Accuracy::Chemical, store, false, false).unwrap();
-            assert!(super::super::linalg::max_abs(&(coulomb(&t, &d) - &exact)) < 1e-8, "{store}");
+            assert!(super::super::linalg::max_abs(&(coulomb(&t.df, &d) - &exact)) < 1e-8, "{store}");
         }
     }
 
@@ -1076,14 +980,14 @@ mod tests {
                 );
                 continue;
             }
-            let j = timed(&mut || drop(coulomb(&t, &d)));
+            let j = timed(&mut || drop(coulomb(&t.df, &d)));
             drop(t);
             let mut t = None;
             let kept = timed(&mut || {
                 t = Some(DfGrid::new(&mol, &basis, &aux, Accuracy::Chemical, 2_500_000_000, true, false).unwrap())
             }) - setup;
             let t = t.unwrap();
-            let j2 = timed(&mut || drop(coulomb(&t, &d)));
+            let j2 = timed(&mut || drop(coulomb(&t.df, &d)));
             println!(
                 "BUILD {name} {} atoms {} n {} naux {} work {:.3e} auxwork {:.3e} pairs {:.3e} points {} {} | setup {setup:.3} K {:.3} {:.3} J direct {j:.3} | keep {:.3e} in {kept:.3} J {j2:.3}",
                 file.split('/').rev().nth(1).unwrap(),
@@ -1097,7 +1001,7 @@ mod tests {
                 t.k.grids[1].grid.points,
                 k[0],
                 k[1],
-                t.stored_values() as f64
+                t.df.stored_values() as f64
             );
         }
     }

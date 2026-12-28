@@ -53,7 +53,7 @@ const RESIDUAL: f64 = 1e-4;
 pub(super) const SOFT: f64 = 1e-3;
 
 /// The threshold soft minima are converged to (see [`SOFT`]).
-pub(super) fn soft_convergence(conv: f64) -> f64 {
+pub(crate) fn soft_convergence(conv: f64) -> f64 {
     0.01 * conv
 }
 
@@ -102,12 +102,20 @@ pub(super) fn likelihood(natm: usize) -> f64 {
     n2 / (n2 + HALF_CHECKED * HALF_CHECKED)
 }
 
+/// The same without exact exchange: how likely the gap is below [`CLOSED_GAP_PURE`]. PROVISIONAL.
+pub(crate) fn likelihood_pure(natm: usize) -> f64 {
+    let n2 = (natm * natm) as f64;
+    n2 / (n2 + HALF_CHECKED_PURE * HALF_CHECKED_PURE)
+}
+
+const HALF_CHECKED_PURE: f64 = 300.0;
+
 /// Trial vectors a stability analysis is expected to hold at most, for the planner's estimates.
 const VECTORS: usize = 40;
 
 /// The sizes of an SCF with kept fitted integrals or others, for the planner's estimates.
 #[derive(Clone, Copy, Debug)]
-pub(super) struct Sizes {
+pub(crate) struct Sizes {
     pub nbf: usize,
     pub nmo: usize,
     /// Occupied orbitals of the channel with the most.
@@ -117,7 +125,7 @@ pub(super) struct Sizes {
 
 impl Sizes {
     /// Bytes of the trial vectors of a stability analysis and their products.
-    pub(super) fn vectors_bytes(self) -> u64 {
+    pub(crate) fn vectors_bytes(self) -> u64 {
         (2 * VECTORS * self.channels * self.nmo * self.nocc * 8) as u64
     }
 
@@ -189,8 +197,11 @@ pub(super) type Rotation = Vec<Mat<f64>>;
 /// over them, [`super::jk_df::response_df`]), or fitted and made again by every J/K build.
 /// Fitted J/K need positive semidefinite densities and are not built incrementally.
 #[derive(Clone, Copy)]
-pub(super) enum Integrals<'a> {
+pub(crate) enum Integrals<'a> {
     Exact,
+    /// Changes of the density from one near the solution whose J and K are exact, with approximate builds that are
+    /// linear.
+    Changes(&'a Arc<Known>),
     Fitted {
         t: &'a crate::integrals::DfTensor,
         /// What the plan keeps for the responses (see [`Sizes::ways`]).
@@ -218,7 +229,7 @@ pub(super) enum Integrals<'a> {
 
 /// What an SCF with K on grids starts from.
 #[derive(Clone, Copy)]
-pub(super) enum Start<'a> {
+pub(crate) enum Start<'a> {
     /// Nothing: J and K of the density are all from the grid.
     Nothing,
     /// Exact J and K at a density near the solution: the grid only serves changes from it.
@@ -228,7 +239,7 @@ pub(super) enum Start<'a> {
 impl<'a> Integrals<'a> {
     pub(super) fn known(self) -> Option<&'a Arc<Known>> {
         match self {
-            Integrals::Seminumerical { start: Start::Exact(known), .. } => Some(known),
+            Integrals::Seminumerical { start: Start::Exact(known), .. } | Integrals::Changes(known) => Some(known),
             _ => None,
         }
     }
@@ -314,6 +325,11 @@ pub(super) fn potentials(
     ints: Integrals,
     jk: &mut JkFn,
 ) -> Result<Vec<Vec<Mat<f64>>>, String> {
+    if coulomb_alone(o, ints) {
+        let mut all = us.iter().map(|u| of_all_electrons(ctx, o, o.densities(u), jk)).collect::<Result<Vec<_>, _>>()?;
+        Orbitals::add_around(&mut all, o.around(us));
+        return Ok(all);
+    }
     let mut of_channel = |(c, n): Channel, u: &Mat<f64>| -> Result<Jk, String> {
         let (x, co) = (c * u, c.subcols(0, n));
         if matches!(ints, Integrals::FittedDirect) {
@@ -351,10 +367,18 @@ pub(super) fn potentials_of(
     ints: Integrals,
     jk: &mut JkFn,
 ) -> Result<Vec<Vec<Mat<f64>>>, String> {
+    let change = |[a, b]: &[Mat<f64>; 2]| a * a.transpose() - b * b.transpose();
+    let changes = |d: &Vec<Option<_>>| d.iter().map(|d| d.as_ref().map(change)).collect::<Vec<_>>();
+    if coulomb_alone(o, ints) {
+        let mut all =
+            densities.iter().map(|d| of_all_electrons(ctx, o, changes(d), jk)).collect::<Result<Vec<_>, _>>()?;
+        Orbitals::add_around(&mut all, o.around_of(densities.iter().map(changes)));
+        return Ok(all);
+    }
     let mut of_channel = |[a, b]: &[Mat<f64>; 2]| -> Result<Jk, String> {
         let (plus, minus) = (a * a.transpose(), b * b.transpose());
         match ints {
-            Integrals::Exact => jk(ctx, &(plus - minus)),
+            Integrals::Exact | Integrals::Changes(_) => jk(ctx, &(plus - minus)),
             Integrals::Seminumerical { fine, .. } => change_on_grid(ctx, &(plus - minus), fine, jk),
             // (Fitted J and K factorize the density.)
             _ => {
@@ -370,10 +394,29 @@ pub(super) fn potentials_of(
             Ok(o.potentials(jks?))
         })
         .collect::<Result<Vec<_>, String>>()?;
-    let of_channel = |[a, b]: &[Mat<f64>; 2]| a * a.transpose() - b * b.transpose();
-    let around = o.around_of(densities.iter().map(|d| d.iter().map(|d| d.as_ref().map(of_channel)).collect()));
+    let around = o.around_of(densities.iter().map(changes));
     Orbitals::add_around(&mut all, around);
     Ok(all)
+}
+
+/// Whether the change of the density of all electrons is all that J and K are to be built of: without exact exchange, by
+/// builds that take any density.
+fn coulomb_alone(o: &Orbitals, ints: Integrals) -> bool {
+    o.exchange() == 0.0 && matches!(ints, Integrals::Exact | Integrals::Changes(_))
+}
+
+/// The potentials of all channels from one build, for the changes `ds` of their densities.
+fn of_all_electrons(
+    ctx: &mut RunCtx,
+    o: &Orbitals,
+    ds: Vec<Option<Mat<f64>>>,
+    jk: &mut JkFn,
+) -> Result<Vec<Mat<f64>>, String> {
+    let mut all: Vec<Option<Jk>> = ds.iter().map(|_| None).collect();
+    if let Some(total) = ds.into_iter().flatten().reduce(|a, b| a + b) {
+        all[0] = Some((jk(ctx, &total)?.0, None));
+    }
+    Ok(o.potentials(all))
 }
 
 /// Seminumerical J and K of a change of the density, on the fine or the coarse grid. The change is
@@ -840,7 +883,7 @@ const DETERMINED: f64 = -UNSTABLE / 9.0;
 /// - The steps solve (A + μ) κ = −g. μ starts at the curvature below which the stability analysis
 ///   tells a mode from an instability (−[`UNSTABLE`]), and falls while the model holds.
 /// - Once the whole gradient is below `whole` (see [`Integrals::Seminumerical`]; with other integrals
-///   only in a solvent, whose surface has points and so such zero modes, and there what a soft
+///   only in a solvent or with a functional, whose points make such zero modes, and there what a soft
 ///   minimum needs, as the slope along them is more than noise above it), only modes with a
 ///   curvature of their own ([`DETERMINED`]) are converged on to `conv`, and the others stay where
 ///   they are. With μ = −[`UNSTABLE`] again, the conjugate gradients span the space the modes are
@@ -871,9 +914,14 @@ pub(super) fn newton(
     let by_changes = matches!(ints, Integrals::Seminumerical { .. });
     let whole = match ints {
         Integrals::Seminumerical { whole, .. } => Some(whole),
-        _ => det.around.field.map(|_| soft_convergence(ctx.scf_gradient())),
+        _ => {
+            let points = det.around.field.is_some() || det.around.xc.is_some();
+            points.then(|| soft_convergence(ctx.scf_gradient()))
+        }
     };
-    let mut shift = if by_changes { -UNSTABLE } else { 0.0 };
+    // Zero modes have a curvature that is an error of the grids.
+    let on_grids = by_changes || det.around.xc.is_some();
+    let mut shift = if on_grids { -UNSTABLE } else { 0.0 };
     let mut built = build_all(ctx, det, ints, &cs, jk)?;
     let mut f = det.focks(&built);
     let mut e = det.total(&built, &f);
@@ -961,7 +1009,7 @@ pub(super) fn newton(
             }
             if ratio < 0.25 {
                 radius = 0.25 * start.length;
-                if by_changes {
+                if on_grids {
                     shift = (4.0 * shift).min(-UNSTABLE);
                 }
             } else if ratio > 0.75 && start.length > 0.9 * radius {
@@ -982,7 +1030,7 @@ pub(super) fn newton(
         } else if ratio > 0.75 && length > 0.9 * radius {
             radius = (2.0 * radius).min(1.0);
         }
-        if by_changes && !last {
+        if on_grids && !last {
             if ratio < 0.25 {
                 shift = (4.0 * shift).min(-UNSTABLE);
             } else if ratio > 0.75 && inside {

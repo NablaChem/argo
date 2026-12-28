@@ -25,3 +25,18 @@ and K are made is argo's.
 - **Derivatives are those of the energy on the grid of the SCF**, with the grid moving along, so a functional's gradient,
   second derivatives and kernel come from the one `XcField` that the solution carries. The routes of `hf` for J, K and the
   response take it from there; without exact exchange they make nothing for K.
+
+## Pure functionals
+
+- **J and the functional are planned apart.** Without K nothing ties them together: an SCF has two inner problems, J
+  (`Kind::Coulomb`) and the potentials of the functional (`Kind::Xc`), and each gets the edge that is the fastest for it
+  with the molecule, the cores and the memory at hand.
+- **J is built once for all electrons**, whatever the reference, and from changes of the density, fitted or not: without K
+  no density has to be factorized, so a fit takes changes of any sign. That is why `ks.ints.df` keeps the three-index
+  integrals as they are: the factor of the metric that K needs takes most of the time of `ints.eri.df`, and J nothing of it.
+- **The refined SCF goes on from exact J with fitted changes.** Of the exact J of a density near the solution on, the
+  error of the energy is of second order in that of the fit (`Determinant::energy`), and so small that a second exact
+  build confirms the solution. The functional is never approximated on the way: its cost is that of a few more iterations.
+- **Fitted J alone refuses spectroscopic accuracy**; the refined SCF has no error of a fit, and takes part at every level.
+- **The grid is one per accuracy level and calculation**, an input like the integrals (`Kind::XcGrid`), so that every
+  build and the kernel are those of one function of the density.

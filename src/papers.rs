@@ -50,6 +50,8 @@ papers! {
     Kolafa2004 = "10.1002/jcc.10385", "extrapolated densities applied to occupied orbitals";
 
     // Exchange-correlation functionals.
+    KohnSham1965 = "10.1103/physrev.140.a1133", "density functional theory with orbitals";
+    Pople1992 = "10.1016/0009-2614(92)85009-y", "Kohn-Sham equations in a basis set, with gradients of the density";
     Dirac1930 = "10.1017/s0305004100016108", "exchange energy of the electron gas";
     Bloch1929 = "10.1007/bf01340281", "exchange energy of the electron gas";
     Vosko1980 = "10.1139/p80-159", "VWN correlation of the electron gas";
@@ -107,6 +109,7 @@ papers! {
     // Density fitting.
     Whitten1973 = "10.1063/1.1679012", "density fitting, Coulomb metric";
     Dunlap1979 = "10.1063/1.438728", "robust density fitting";
+    Eichkorn1995 = "10.1016/0009-2614(95)00621-a", "fitted Coulomb energies of Kohn-Sham";
     Vahtras1993 = "10.1016/0009-2614(93)89151-7", "density fitting in the SCF";
     Weigend2002 = "10.1039/b204199p", "fitted exchange from occupied orbitals";
     Aquilante2006 = "10.1063/1.2360264", "local orbitals from the Cholesky factor of the density";

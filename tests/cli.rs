@@ -349,7 +349,7 @@ fn everything_documented_is_written_and_nothing_else() {
     let (_, summary, _) = run("lithium", &input("hf", "sto-3g", "environment.solvent = \"DMSO\"\n", (0, 1), hydride));
     assert!(summary["warnings"][0].as_str().unwrap().contains("no parameters for Li:"), "{summary}");
     paths("", &summary, &mut fields);
-    // The functional is written also where there is no algorithm for it yet: by its name, and as a table of libxc's names.
+    // The functional is written by its name, and as a table of libxc's names.
     for functional in ["\"pbe\"", "{ gga_x_pbe = 0.5 }"] {
         let text = input("ks", "sto-3g", "", (0, 1), H2);
         let (_, summary, _) = run("pbe", &text.replacen("basis", &format!("functional = {functional}\nbasis"), 1));
@@ -360,8 +360,6 @@ fn everything_documented_is_written_and_nothing_else() {
     assert!(fields.iter().any(of) && fields.remove("input.functional.gga_x_pbe"), "{fields:?}");
     fields.retain(|f| !of(f));
     fields.insert("input.functional_components.*".into());
-    // (Until there is an algorithm.)
-    fields.insert("properties.energy.exchange_correlation".into());
     let declared: BTreeSet<String> = FIELDS.iter().map(|f| f.0.to_string()).collect();
     assert_eq!(fields, declared);
     let declared: BTreeSet<String> = ARRAYS.iter().map(|a| a.0.to_string()).collect();
@@ -527,12 +525,23 @@ fn a_failed_optimization_reports_why_and_keeps_its_best_geometry() {
     assert_eq!(json!(numbers(&archive, "trajectory_energies").0[0]), summary["optimization"]["geometries"]);
 }
 
-/// Kohn-Sham is read and understood; that there is no algorithm for it yet is said, by every command.
+/// Energies of functionals, alone and in a solvent; that there is no algorithm for their derivatives yet is said, by every
+/// command.
 #[test]
-fn functionals_are_understood_and_have_no_plan_yet() {
+fn functionals_give_energies_and_no_derivatives_yet() {
     let ks = |functional: &str, sections: &str| {
         input("ks", "sto-3g", sections, (0, 1), H2).replacen("basis", &format!("functional = {functional}\nbasis"), 1)
     };
+    let (ok, summary, _) = run("pbe-energy", &ks("\"pbe\"", ""));
+    assert!(ok, "{summary}");
+    let energy = &summary["properties"]["energy"];
+    let [total, one, two, xc] = ["value", "one_electron", "two_electron", "exchange_correlation"]
+        .map(|part| energy[part].as_f64().unwrap_or_else(|| panic!("{part}: {energy}")));
+    let nuclei = energy["nuclear_repulsion"].as_f64().unwrap();
+    assert!((total - one - two - xc - nuclei).abs() < 1e-9 && xc < -0.5, "{energy}");
+    let wet = "properties.solvation_free_energy = true\nenvironment.solvent = \"water\"";
+    let (ok, summary, _) = run("pbe-solvent", &ks("\"pbe\"", wet));
+    assert!(ok && summary["properties"]["solvation_free_energy"]["value"].is_f64(), "{summary}");
     let why = "not available with density functionals yet";
     let text = ks("\"pbe\"", "properties.forces = true");
     let (ok, summary, _) = run("pbe", &text);

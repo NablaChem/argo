@@ -1,0 +1,11 @@
+method = "rks"
+functional = "pbe"
+basis = "aug-cc-pvdz"
+
+[molecule]
+charge = -1
+multiplicity = 1
+xyz = """
+O 0.000000 0.000000 0.000000
+H 0.000000 0.000000 0.964000
+"""

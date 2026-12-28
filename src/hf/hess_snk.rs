@@ -267,7 +267,7 @@ impl Edge for HessSnk {
             h1.into_iter().map(|h| (0..cs.len()).map(|c| o.occupied_columns(c, &h)).collect()).collect();
 
         let screen = super::grad::DERIV_SCREEN * ctx.accuracy().integral_threshold();
-        let c = jk_snk::fit_densities(t, &[&d]);
+        let c = crate::integrals::fit_densities(&t.df, &[&d]);
         let mut hess = Mat::<f64>::zeros(nx, nx);
         fixed.into_iter().for_each(|s| s.add_to(&mut hess, &mut f1));
         let mut u = Mat::<f64>::zeros(t.df.naux, nx);
@@ -285,7 +285,7 @@ impl Edge for HessSnk {
         solve_upper_triangular_in_place(t.df.l.transpose(), u.as_mut(), par);
         for x0 in (0..nx).step_by(l.coordinates) {
             let part = u.subcols(x0, l.coordinates.min(nx - x0)).to_owned();
-            for (x, j) in jk_snk::fitted_coulomb(t, &part).iter().enumerate() {
+            for (x, j) in crate::integrals::fitted_coulomb(&t.df, &part).iter().enumerate() {
                 for (c, f1) in f1[x0 + x].iter_mut().enumerate() {
                     *f1 += o.occupied_columns(c, j);
                 }
@@ -333,9 +333,9 @@ impl Edge for HessSnk {
                 d
             };
             let totals: Vec<Mat<f64>> = ds.iter().map(total).collect();
-            let c = jk_snk::fit_densities(t, &totals.iter().collect::<Vec<_>>());
+            let c = crate::integrals::fit_densities(&t.df, &totals.iter().collect::<Vec<_>>());
             drop(totals);
-            let js = jk_snk::fitted_coulomb(t, &c);
+            let js = crate::integrals::fitted_coulomb(&t.df, &c);
             let mut out: Vec<Vec<Mat<f64>>> =
                 js.iter().map(|j| (0..cs.len()).map(|c| o.occupied_columns(c, j)).collect()).collect();
             drop((ds, js));

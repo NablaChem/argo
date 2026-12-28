@@ -67,7 +67,7 @@ mod dependent_tests;
 #[cfg(test)]
 mod deriv_tests;
 mod derivs;
-mod determinant;
+pub(crate) mod determinant;
 mod df_derivs;
 mod diis;
 mod dipole_derivs;
@@ -76,8 +76,8 @@ pub(crate) mod field;
 #[cfg(test)]
 mod functional_tests;
 mod grad;
-mod guess_core;
-mod guess_sad;
+pub(crate) mod guess_core;
+pub(crate) mod guess_sad;
 mod hess_cphf;
 mod hess_snk;
 mod hess_solvent;
@@ -94,7 +94,7 @@ pub mod magnetic;
 mod magnetic_solvent_tests;
 mod mo_ints;
 mod orbitals;
-mod orthogonalize;
+pub(crate) mod orthogonalize;
 mod polarizability_derivs;
 mod reference;
 #[cfg(test)]
@@ -105,10 +105,10 @@ mod restart;
 mod restart_tests;
 #[cfg(test)]
 pub(crate) mod routes;
-mod scf;
+pub(crate) mod scf;
 mod scf_df_refined;
 mod scf_grid_refined;
-mod second_order;
+pub(crate) mod second_order;
 mod snk_derivs;
 mod snk_field;
 mod snk_fused;
@@ -209,6 +209,17 @@ pub fn edges() -> Vec<Box<dyn Edge>> {
 #[cfg(test)]
 pub(crate) fn exact_jk(basis: &crate::integrals::Basis, d: &Mat<f64>) -> (Mat<f64>, Mat<f64>) {
     jk_direct::jk_direct(&crate::integrals::Direct::new(basis), d, 1e-14)
+}
+
+/// J and K of `d` from fitted integrals in memory, for tests.
+#[cfg(test)]
+pub(crate) fn fitted_jk(t: &crate::integrals::DfTensor, d: &Mat<f64>) -> (Mat<f64>, Mat<f64>) {
+    jk_df::jk_df(t, d, false).unwrap()
+}
+
+/// The density matrix of a channel's occupied orbitals, if there are this many channels.
+pub(crate) fn density_of(occupied: &Mat<f64>, channels: usize) -> Mat<f64> {
+    density(occupied, occupied.ncols(), weight(channels))
 }
 
 /// The densities of the free neutral atoms, a block for each.
@@ -357,7 +368,7 @@ impl ScfResult {
     }
 
     /// The density of every channel: the total one of a closed shell or those of both spins.
-    fn densities(&self) -> Vec<Mat<f64>> {
+    pub(crate) fn densities(&self) -> Vec<Mat<f64>> {
         let channels = self.channels();
         channels.iter().map(|&(c, n)| density(c, n, weight(channels.len()))).collect()
     }
@@ -425,7 +436,7 @@ pub(crate) fn dense_time(n: usize, cores: usize) -> f64 {
 
 /// Seconds that the solvent adds to an SCF of so many builds and an analysis of the stability that is `likely`: what
 /// it does to the core Hamiltonian, and its response to one density at a time.
-fn solvent_time(field: Option<&FieldShape>, builds: f64, likely: f64, cores: usize) -> f64 {
+pub(crate) fn solvent_time(field: Option<&FieldShape>, builds: f64, likely: f64, cores: usize) -> f64 {
     let products = second_order::BUILDS as f64 * likely;
     field.map_or(0.0, |f| f.contraction(1, cores) + (builds + products) * f.response(1, cores))
 }

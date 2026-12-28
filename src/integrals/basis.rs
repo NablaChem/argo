@@ -206,6 +206,38 @@ pub struct Basis {
     pub papers: Vec<Paper>,
 }
 
+/// The functions of a basis set as a planner's shape has them: cheap to copy, and by name in what is printed.
+#[derive(Clone)]
+pub struct Functions(std::sync::Arc<Basis>);
+
+impl From<Basis> for Functions {
+    fn from(basis: Basis) -> Functions {
+        Functions(basis.into())
+    }
+}
+
+impl std::ops::Deref for Functions {
+    type Target = Basis;
+
+    fn deref(&self) -> &Basis {
+        &self.0
+    }
+}
+
+impl std::fmt::Debug for Functions {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(f, "{}", self.0.name)
+    }
+}
+
+impl PartialEq for Functions {
+    fn eq(&self, other: &Functions) -> bool {
+        let alike = |(a, b): (&Shell, &Shell)| a.center == b.center && a.same(b);
+        std::sync::Arc::ptr_eq(&self.0, &other.0)
+            || self.shells.len() == other.shells.len() && self.shells.iter().zip(&other.shells).all(alike)
+    }
+}
+
 impl Basis {
     /// The same functions with the atoms at `coords` (bohr).
     pub fn moved(&self, coords: &[[f64; 3]]) -> Basis {

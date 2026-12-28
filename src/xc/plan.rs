@@ -97,6 +97,27 @@ impl Work {
         sum
     }
 
+    /// Bytes that evaluations of `channels` channels on `cores` need for `nbf` functions: every core adds up matrices of
+    /// its own, and has values, densities and matrices of the functions near a batch.
+    pub fn memory_bytes(&self, nbf: usize, channels: usize, gradient: bool, cores: usize) -> u64 {
+        let n = nbf as f64;
+        // (Some batches have more functions near than most.)
+        let near = (NEAR_AT_MOST * self.near / self.points.max(1.0)).min(n);
+        let values = if gradient { 7.0 } else { 4.0 };
+        let batch = BATCH as f64 * (values * near + 60.0) + 2.0 * near * near;
+        (8.0 * ((cores + 1) as f64 * channels as f64 * n * n + cores as f64 * batch)) as u64
+    }
+
+    /// Bytes of the grid itself.
+    pub fn grid_bytes(&self) -> u64 {
+        32 * self.points as u64
+    }
+
+    /// Seconds on one core of making the grid, for so many atoms.
+    pub fn setup(&self, natm: usize) -> f64 {
+        SECONDS_PER_SHARE * self.points * NEIGHBOURS.min(natm as f64)
+    }
+
     /// Seconds on one core of the energy and the potentials from density matrices.
     pub fn from_matrices(&self, channels: usize, gradient: bool) -> f64 {
         self.common(channels, gradient, Order::First)
@@ -166,7 +187,23 @@ impl Work {
     }
 }
 
+/// Wall time of a pass over the grid that takes `serial` seconds on one core and adds up matrices of so many `elements`.
+pub fn wall_time(serial: f64, elements: f64, cores: usize) -> f64 {
+    crate::par::wall_time(serial, cores, EFFICIENCY)
+        + (cores - 1) as f64 * crate::par::SECONDS_PER_ACCUMULATED * elements
+}
+
+/// Functions near a batch at most, for the mean.
+const NEAR_AT_MOST: f64 = 2.0;
+
 // PROVISIONAL: orders of magnitude, from single runs on a busy machine. To be calibrated on a quiet one.
+
+/// Share of every further core a pass puts to use.
+const EFFICIENCY: f64 = 0.85;
+
+/// Seconds per point and neighbour of its atom, of dividing space among them, and how many of them count at most.
+const SECONDS_PER_SHARE: f64 = 2e-8;
+const NEIGHBOURS: f64 = 60.0;
 
 /// Seconds per point and function near it: its value, and its value with the first derivatives.
 const SECONDS_PER_VALUE: f64 = 1.2e-8;

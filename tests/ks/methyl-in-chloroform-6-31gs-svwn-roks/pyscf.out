@@ -1,0 +1,5 @@
+# PySCF 2.15.1
+energy -39.417536001454124
+exchange_correlation -6.070541823090373
+nuclear_repulsion 9.66043660527142
+energy_in_solvent -39.41613770657921

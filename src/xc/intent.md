@@ -36,7 +36,7 @@ of the kernels first; the generator refuses it.
 
 **Two ways to the density, one way on from there.** From density matrices (points × near functions²) or from occupied
 orbitals (points × near functions × occupied): which one is cheaper depends on the molecule and the basis set, so they
-are separate edges' work, and `Work` tells what each will take. What follows is shared: every functional, its potential
+are separate edges (`ks.xc.*`), and `Work` tells what each will take. What follows is shared: every functional, its potential
 as well as its kernel, ends in a field that acts on ρ and ∇ρ, and there is one routine for the matrix of a field. The
 response has the same two ways; that from orbitals gives only the columns of V an orbital response needs, and forms
 nothing that is quadratic in the near functions.

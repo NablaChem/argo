@@ -32,7 +32,7 @@ pub(super) const REBUILD: usize = 8;
 pub(super) const DIIS_SPACE: usize = 8;
 
 /// Bytes of the matrices an SCF of `channels` channels holds: DIIS's and those of an iteration.
-pub(super) fn matrices_bytes(nbf: usize, channels: usize) -> u64 {
+pub(crate) fn matrices_bytes(nbf: usize, channels: usize) -> u64 {
     ((2 * DIIS_SPACE + 8) * channels * nbf * nbf * 8) as u64
 }
 
@@ -59,7 +59,7 @@ struct Build {
 
 /// Which builds an SCF makes from full densities, and how accurately:
 ///
-/// - exact integrals: changes of the density, with a full build every [`REBUILD`] iterations;
+/// - exact integrals, and all linear builds: changes of the density, with a full build every [`REBUILD`] iterations;
 /// - fitted integrals: full builds, less accurate far from convergence (J/K errors well below the
 ///   current commutator do not slow convergence; such builds are not accumulated);
 /// - seminumerical K: changes of the density, on the coarse grid as long as what they add up to
@@ -84,7 +84,7 @@ enum BuildKind {
 impl Builds {
     fn new(ints: Integrals) -> Builds {
         let kind = match ints {
-            Integrals::Exact => BuildKind::Exact,
+            Integrals::Exact | Integrals::Changes(_) => BuildKind::Exact,
             Integrals::Seminumerical { change, .. } => BuildKind::Seminumerical { change },
             _ => BuildKind::Fitted,
         };
@@ -151,7 +151,7 @@ enum Leave {
 
 /// Whether an SCF analyses the stability of its solution.
 #[derive(Clone, Copy)]
-pub(super) enum Analysis {
+pub(crate) enum Analysis {
     /// It starts at an analysed solution, or another SCF goes on from its own.
     Skip,
     Run,
@@ -244,7 +244,7 @@ impl Control {
 }
 
 /// What an SCF starts from.
-pub(super) enum First<'a> {
+pub(crate) enum First<'a> {
     /// A total density, shared evenly by the channels.
     Total(&'a Mat<f64>),
     /// The densities of a solution at another geometry.
@@ -279,7 +279,7 @@ impl<'a> First<'a> {
 /// The SCF iteration from the densities `first` until the largest commutator element is below `conv`. `jk` builds J and K for the density of a channel (the total
 /// one of a closed shell) or, with exact integrals, for its change since the previous build.
 #[allow(clippy::too_many_arguments)]
-pub(super) fn iterate(
+pub(crate) fn iterate(
     ctx: &mut RunCtx,
     mol: &Molecule,
     s: &Mat<f64>,
@@ -318,6 +318,11 @@ pub(super) fn iterate(
         let c = natural_orbitals(&(&d[0] + &d[1]), s, x);
         d = det.densities(std::slice::from_ref(&c));
         orbitals = Some(vec![c]);
+    }
+    // Near a solution that may be this one already.
+    let near = matches!(ints, Integrals::Changes(_));
+    if let (true, Reference::RestrictedOpen) = (near, mol.reference) {
+        orbitals = Some(vec![natural_orbitals(&(&d[0] + &d[1]), s, x)]);
     }
     // The orbitals of a density that is (almost) a solution. Hartree-Fock's are the lowest ones of its Fock matrices.
     let solution = |effective: &[Mat<f64>], f: &[Mat<f64>], d: &[Mat<f64>]| match around.xc {
@@ -362,7 +367,7 @@ pub(super) fn iterate(
         let mut newton = None;
         // The gradient they converge to.
         let mut goal = 0.1 * control.conv;
-        if iter > 1 && (err_max < control.conv || settled) && build.accurate {
+        if (iter > 1 || near) && (err_max < control.conv || settled) && build.accurate {
             let solved = solution(&effective, &f, &d);
             if control.in_doubt(occupation.gap(&solved)) {
                 if control.checks == MAX_STABILITY_CHECKS {
@@ -416,6 +421,11 @@ pub(super) fn iterate(
         if restart.is_none() && newton.is_none() {
             match control.next(err_max, e, det.enuc) {
                 Step::GiveUp => break,
+                // (Not the lowest orbitals of a solution with an empty one among them.)
+                Step::Extrapolate if near && iter == 1 && around.xc.is_some() => {
+                    let solved = solution(&effective, &f, &d);
+                    newton = occupation.has_holes(&solved).then(|| solved.into_iter().map(|(_, c)| c).collect());
+                }
                 Step::Extrapolate => {}
                 Step::Newton => {
                     ctx.decide("  DIIS stalled: second-order steps");

@@ -98,6 +98,32 @@ pub fn parse_output(text: &str) -> Result<(String, Vec<(String, f64)>), String> 
     Ok((version, values))
 }
 
+/// How closely energies of a functional must agree with those on a grid without an error of its own, per atom: the errors
+/// PySCF has with 50, 75 and 99 radial points and 194, 302 and 590 directions, up to a factor of 4.
+pub fn functional_tolerance(accuracy: crate::planner::Accuracy) -> f64 {
+    use crate::planner::Accuracy::*;
+    match accuracy {
+        Screening => 2e-4,
+        Chemical => 3e-6,
+        Spectroscopic => 3e-7,
+    }
+}
+
+/// The same for the electrons on the grid, of the whole molecule.
+pub fn electrons_tolerance(accuracy: crate::planner::Accuracy) -> f64 {
+    use crate::planner::Accuracy::*;
+    match accuracy {
+        Screening => 5e-5,
+        Chemical => 1e-5,
+        Spectroscopic => 1e-7,
+    }
+}
+
+/// How much fitted J may change the energy of a functional without exact exchange, per atom.
+pub fn fitted_coulomb_tolerance(accuracy: crate::planner::Accuracy) -> f64 {
+    if accuracy == crate::planner::Accuracy::Screening { 3e-4 } else { 1e-4 }
+}
+
 /// How closely argo (and the reference codes among themselves) must agree, per property. Elements
 /// of a gradient or Hessian (`gradient_<x>`, `hessian_<x>_<y>`) share the tolerance of the whole.
 pub fn tolerance(property: &str, reference: f64) -> f64 {

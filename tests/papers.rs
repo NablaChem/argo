@@ -99,7 +99,24 @@ const EXPECTED: &[(&str, &[Paper])] = &[
     ("solvent.iterative.direct", &[Marenich2009, Cances1997, LangeHerbert2010, HestenesStiefel1952, SaadSchultz1986]),
     ("solvent.free_energy", SOLVENT),
     ("solvent.free_energy.df", SOLVENT),
+    ("ks.orth.canonical", &[Lowdin1970]),
+    ("ks.guess.core", &[]),
+    ("ks.guess.sad", &[VanLenthe2006, Almlof1982]),
+    ("ks.ints.hermite", &[McMurchieDavidson1978, AhmadiAlmlof1995]),
+    ("ks.ints.df", FIT),
+    ("ks.j.exact", &[McMurchieDavidson1978, AhmadiAlmlof1995, WhiteHeadGordon1996]),
+    ("ks.j.df", &[Whitten1973, Dunlap1979, Vahtras1993, Eichkorn1995]),
+    ("ks.j.df.direct", &[Whitten1973, Dunlap1979, Vahtras1993, Eichkorn1995]),
+    ("ks.grid", XC_GRID),
+    ("ks.xc.density", XC),
+    ("ks.xc.orbitals", XC),
+    ("ks.scf", &[Pulay1980, Pulay1982, Roothaan1951, Hall1951, KohnSham1965]),
+    ("ks.scf.df_refined", &[Pulay1980, Roothaan1951, KohnSham1965, Vahtras1993, Eichkorn1995, AhmadiAlmlof1995]),
+    ("ks.free_energy", SOLVENT),
+    ("ks.free_energy.df", SOLVENT),
 ];
+const XC: &[Paper] = &[KohnSham1965, Pople1992, PerdewBurke1996];
+const XC_GRID: &[Paper] = &[TreutlerAhlrichs1995, Lebedev1976, Stratmann1996];
 const SOLVENT: &[Paper] = &[Marenich2009, Cances1997, LangeHerbert2010, YorkKarplus1999, Lebedev1976];
 const FIT: &[Paper] = &[Whitten1973, Dunlap1979, Vahtras1993, Weigend2008];
 const GRID: &[Paper] =
@@ -126,16 +143,17 @@ fn cited(
 ) -> Option<(BTreeSet<Paper>, Vec<&'static str>)> {
     let states = [Kind::ExcitedStates, Kind::RelaxedState, Kind::StateGradient].contains(&target);
     let states = if states { "[excited_states]\nmethod = \"cis\"\ncount = 1\n" } else { "" };
-    let solvated = force.iter().any(|id| id.starts_with("solvent."));
+    let solvated = force.iter().any(|id| id.starts_with("solvent.") || id.contains("free_energy"));
+    let functional = if method.contains("ks") { "functional = \"pbe\"\n" } else { "" };
     let environment = if solvated { "[environment]\nsolvent = \"water\"\n" } else { "" };
     let text = format!(
-        "method = \"{method}\"\nbasis = \"{basis}\"\n{environment}{states}[molecule]\ncharge = {}\nmultiplicity = {}\n\
+        "method = \"{method}\"\n{functional}basis = \"{basis}\"\n{environment}{states}[molecule]\ncharge = {}\nmultiplicity = {}\n\
          xyz = \"\"\"\n{atoms}\n\"\"\"\n",
         state.0, state.1
     );
     let request = argo::input::parse(&text).unwrap_or_else(|_| panic!("invalid:\n{text}"));
     papers::clear();
-    let edges = argo::edges(argo::input::Theory::HartreeFock);
+    let edges = argo::edges(request.theory());
     let steering = Steering { force: force.iter().map(|s| s.to_string()).collect(), forbid: Vec::new() };
     let planner = Planner::new(&edges, accuracy, 8 << 30, &steering).unwrap().with_cores(2).with_quiet();
     let mut given = request.given().unwrap();
@@ -167,7 +185,11 @@ fn cited(
 fn every_route_cites_its_papers() {
     let _alone = alone();
     let mut failures = Vec::new();
-    for edge in argo::edges(argo::input::Theory::HartreeFock) {
+    let all = |method, theory| argo::edges(theory).into_iter().map(move |e| (method, e));
+    let hf = all("hf", argo::input::Theory::HartreeFock);
+    // (Of Kohn-Sham those that Hartree-Fock has not.)
+    let ks = all("ks", argo::input::Theory::KohnSham).filter(|(_, e)| e.id().starts_with("ks."));
+    for (method, edge) in hf.chain(ks) {
         let id = edge.id();
         let Some((_, expected)) = EXPECTED.iter().find(|e| e.0 == id) else {
             failures.push(format!("{id}: list its papers here (none, if it needs none)"));
@@ -185,7 +207,7 @@ fn every_route_cites_its_papers() {
             _ => Kind::Scf,
         };
         let levels = [Accuracy::Chemical, Accuracy::Spectroscopic, Accuracy::Screening];
-        let found = levels.iter().find_map(|&a| cited("hf", "sto-3g", (0, 1), WATER, a, &[id], target));
+        let found = levels.iter().find_map(|&a| cited(method, "sto-3g", (0, 1), WATER, a, &[id], target));
         let Some((found, ids)) = found else {
             failures.push(format!("{id}: no plan"));
             continue;

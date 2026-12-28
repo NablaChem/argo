@@ -8,9 +8,8 @@ use faer::linalg::solvers::Solve;
 use faer::{Mat, Scale, Side};
 
 use super::ao_values::{Extents, Work as AoWork, derivatives, values};
-use super::eri::quartet;
 use super::potential::Pair;
-use super::{Basis, DfDirect, EriWork, SECONDS_PER_FLOP, SECONDS_PER_WORK3};
+use super::{Basis, DfDirect, SECONDS_PER_FLOP, SECONDS_PER_WORK3};
 use crate::grid::{Batch, Grid, Spec};
 use crate::planner::{Accuracy, Edge, Eri, EriLayout, EriShape, Estimate, Kind, PlanCtx, RunCtx, Shape, Value};
 
@@ -115,9 +114,8 @@ impl Values {
 }
 
 pub struct DfGrid {
+    /// With as many of its integrals stored as the plan says.
     pub df: DfDirect,
-    /// Three-index integrals of the first auxiliary shells, as [`DfGrid::three_index`] gives them.
-    stored: Vec<Vec<f64>>,
     pub k: ExchangeGrid,
 }
 
@@ -153,57 +151,9 @@ impl DfGrid {
     ) -> Result<DfGrid, String> {
         let df = DfDirect::new(basis, aux, accuracy.integral_threshold());
         let k = ExchangeGrid::new(mol, basis, accuracy, two_grids, derivatives)?;
-        let mut t = DfGrid { df, stored: Vec::new(), k };
-        // The shells that fit, from the first on.
-        let mut left = store_values;
-        let kept = (0..t.df.ap.len())
-            .take_while(|&p| {
-                let size: usize = t.df.kept(p).map(|ib| t.pair_functions(ib)).sum::<usize>() * t.df.nf(p);
-                let fits = size <= left;
-                left = left.saturating_sub(size);
-                fits
-            })
-            .count();
-        t.stored = crate::par::map(kept, |p| {
-            let mut out = Vec::new();
-            t.compute(p, &mut EriWork::default(), &mut Vec::new(), &mut out);
-            out
-        });
+        let mut t = DfGrid { df, k };
+        t.df.store(store_values);
         Ok(t)
-    }
-
-    /// Function pairs of orbital shell pair `ib`.
-    pub fn pair_functions(&self, ib: usize) -> usize {
-        let p = &self.df.orbital.pairs()[ib];
-        p.nfa * p.nfb
-    }
-
-    fn compute(&self, p: usize, w: &mut EriWork, block: &mut Vec<f64>, out: &mut Vec<f64>) {
-        out.clear();
-        for ib in self.df.kept(p) {
-            quartet(self.df.orbital.pair(ib), &self.df.ap[p], w, block);
-            out.extend_from_slice(block);
-        }
-    }
-
-    /// (μν|P) for auxiliary shell p, over its kept orbital pairs one after the other, each
-    /// [function of a][function of b][function of p]; from memory, else computed into `out`.
-    pub fn three_index<'a>(
-        &'a self,
-        p: usize,
-        w: &mut EriWork,
-        block: &mut Vec<f64>,
-        out: &'a mut Vec<f64>,
-    ) -> &'a [f64] {
-        if let Some(t) = self.stored.get(p) {
-            return t;
-        }
-        self.compute(p, w, block, out);
-        out
-    }
-
-    pub fn stored_values(&self) -> usize {
-        self.stored.iter().map(Vec::len).sum()
     }
 }
 
@@ -577,6 +527,7 @@ impl Edge for EriDfGrid {
                     fine_builds: fine_builds(charges),
                     derivatives,
                     natm: *natm,
+                    hermite_work: 0.0,
                 };
                 out.push((cost, Shape::Eri(shape)));
             }
@@ -594,7 +545,7 @@ impl Edge for EriDfGrid {
         ctx.progress(&format!(
             "  {} auxiliary functions, {:.2} GB three-index integrals in memory, K on {} and {} points",
             t.df.naux,
-            t.stored_values() as f64 * 8e-9,
+            t.df.stored_values() as f64 * 8e-9,
             t.k.points()[0],
             t.k.points()[1]
         ));

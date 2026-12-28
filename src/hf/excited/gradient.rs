@@ -420,7 +420,7 @@ impl Edge for StateGradient {
             (Integrals::Seminumerical { fused }, Some(Value::Eri(Eri::DfGrid(t)))) => {
                 let forms = relaxed.forms();
                 let coulomb: Vec<(&Mat<f64>, f64)> = forms.coulomb.iter().map(|(a, f)| (a, *f)).collect();
-                let c = jk_snk::fit_densities(t, &coulomb.iter().map(|f| f.0).collect::<Vec<_>>());
+                let c = crate::integrals::fit_densities(&t.df, &coulomb.iter().map(|f| f.0).collect::<Vec<_>>());
                 let mut two = t.df.coulomb_gradient_of_forms(&c, &coulomb, natm, DERIV_SCREEN * threshold);
                 let threshold = jk_snk::threshold(ctx.accuracy());
                 let k = if fused {

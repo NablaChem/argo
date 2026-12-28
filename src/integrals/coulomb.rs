@@ -31,6 +31,29 @@ pub const LMAX: usize = 4;
 /// Seconds per unit of screened pair work for the potential at a point, single core.
 pub const SECONDS_PER_POINT: f64 = 2.4e-9;
 
+/// Seconds of J on one core per (`Basis::hermite_work`)^[`POWER`]: single builds with converged
+/// densities on 1 and 6 threads (`grid_builds` in `hf/scf_grid_refined.rs`; benzene to icosane, double and triple zeta;
+/// Ryzen 5 3600), all within 25%.
+const SECONDS_PER_HERMITE_WORK: f64 = 8e-9;
+const POWER: f64 = 1.8;
+
+/// Seconds of the Hermite expansions per unit of pair work, and their values.
+const SECONDS_PER_PAIR_WORK: f64 = 2e-6;
+const VALUES_PER_PAIR_WORK: f64 = 15.0;
+
+/// Share of every further core a build puts to use.
+const EFFICIENCY: f64 = 0.9;
+
+/// Wall time of J of a whole density.
+pub fn build_time(hermite_work: f64, cores: usize) -> f64 {
+    crate::par::wall_time(SECONDS_PER_HERMITE_WORK * hermite_work.powf(POWER), cores, EFFICIENCY)
+}
+
+/// Seconds of [`Coulomb::new`], and about how many values it holds.
+pub fn setup(screened_pair_work: f64) -> (f64, f64) {
+    (SECONDS_PER_PAIR_WORK * screened_pair_work, VALUES_PER_PAIR_WORK * screened_pair_work)
+}
+
 /// Contributions to J below this times the threshold are left out: many of them add up.
 const SCREEN: f64 = 0.1;
 
@@ -253,6 +276,11 @@ impl Coulomb {
             e.prims.retain(|_| keep.next().unwrap());
         }
         Coulomb { nbf: basis.nbf, classes, pairs, size }
+    }
+
+    /// Basis functions.
+    pub fn functions(&self) -> usize {
+        self.nbf
     }
 
     /// Values held.

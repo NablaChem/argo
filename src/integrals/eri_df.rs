@@ -25,7 +25,7 @@ use crate::scratch::Scratch;
 pub const SECONDS_PER_WORK3: f64 = 1.45e-8;
 
 /// Fixed cost of a fitted build: setting up the high angular momenta of the fitting basis.
-pub(super) const SECONDS_SETUP: f64 = 5.5e-2;
+pub(crate) const SECONDS_SETUP: f64 = 5.5e-2;
 
 /// Seconds per floating-point operation of dense matrix products (single core).
 pub const SECONDS_PER_FLOP: f64 = 1.9e-11;
@@ -293,6 +293,7 @@ pub fn shape(nbf: usize, naux: usize, pairs: usize, screened_pair_work: f64, aux
         fine_builds: 0,
         derivatives: false,
         natm: 0,
+        hermite_work: 0.0,
     }
 }
 

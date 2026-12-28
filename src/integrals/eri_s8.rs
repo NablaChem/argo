@@ -50,6 +50,7 @@ impl Edge for EriS8 {
                 fine_builds: 0,
                 derivatives: false,
                 natm: 0,
+                hermite_work: 0.0,
             }),
         ))
     }

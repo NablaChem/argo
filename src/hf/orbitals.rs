@@ -21,7 +21,7 @@ use crate::ks::{XcField, XcKernel};
 use crate::solvent::Speed;
 use crate::solvent::field::ReactionField;
 use crate::solvent::hessian::COORDINATES;
-use crate::xc::matrices::Electrons;
+use crate::xc::matrices::{Change, Electrons};
 
 /// Orbitals (columns) of an exchange channel and how many, the first ones, are occupied.
 pub type Channel<'a> = (&'a Mat<f64>, usize);
@@ -84,7 +84,7 @@ impl<'a> Orbitals<'a> {
         field: Option<&'a Arc<ReactionField>>,
         xc: Option<&Arc<dyn XcField>>,
     ) -> Result<Orbitals<'a>, String> {
-        let kernel = xc.map(|xc| xc.kernel(Electrons::Orbitals(&self.occupied()))).transpose()?;
+        let kernel = xc.map(|xc| xc.kernel(Electrons::Orbitals(&self.occupied()), Change::Density)).transpose()?;
         let exchange = Some(xc.map_or(1.0, |xc| xc.functional().exact_exchange));
         Ok(Orbitals { field: field.map(|f| &**f), kernel, exchange, ..self })
     }

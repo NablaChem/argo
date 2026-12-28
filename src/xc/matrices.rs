@@ -12,6 +12,7 @@
 //! changes of occupied orbitals only the columns that an orbital response needs, without a step that is quadratic in
 //! the near functions.
 
+use std::borrow::Cow;
 use std::ops::Range;
 
 use faer::linalg::matmul::{matmul, triangular};
@@ -40,6 +41,47 @@ pub enum Electrons<'a> {
     Matrices(&'a [Mat<f64>]),
     /// Occupied orbitals, functions × orbitals: with two electrons each in a closed shell, one in an open one.
     Orbitals(&'a [Mat<f64>]),
+}
+
+/// [`Electrons`] that own their matrices.
+#[derive(Clone, Debug)]
+pub enum Held {
+    Matrices(Vec<Mat<f64>>),
+    Orbitals(Vec<Mat<f64>>),
+}
+
+impl From<Electrons<'_>> for Held {
+    fn from(electrons: Electrons) -> Held {
+        match electrons {
+            Electrons::Matrices(d) => Held::Matrices(d.to_vec()),
+            Electrons::Orbitals(c) => Held::Orbitals(c.to_vec()),
+        }
+    }
+}
+
+impl Held {
+    pub fn electrons(&self) -> Electrons<'_> {
+        match self {
+            Held::Matrices(d) => Electrons::Matrices(d),
+            Held::Orbitals(c) => Electrons::Orbitals(c),
+        }
+    }
+
+    fn matrices(&self) -> &[Mat<f64>] {
+        match self {
+            Held::Matrices(m) | Held::Orbitals(m) => m,
+        }
+    }
+
+    /// Basis functions.
+    pub fn functions(&self) -> usize {
+        self.matrices()[0].nrows()
+    }
+
+    /// Orbitals of every channel (of a density matrix: at most).
+    pub fn occupied(&self) -> Vec<usize> {
+        self.matrices().iter().map(|m| m.ncols()).collect()
+    }
 }
 
 /// What a functional gives for a density.
@@ -477,6 +519,12 @@ fn add(a: &mut [Mat<f64>], b: &[Mat<f64>]) {
     a.iter_mut().zip(b).for_each(|(a, b)| *a += b);
 }
 
+impl std::fmt::Debug for Points {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(f, "{} points for {}", self.grid.points, self.basis.name)
+    }
+}
+
 impl Points {
     /// The grid of an accuracy level.
     pub fn new(mol: &Molecule, basis: &Basis, accuracy: Accuracy) -> Points {
@@ -565,12 +613,12 @@ pub struct Response<'a> {
     electrons: Electrons<'a>,
     change: Change,
     /// [`kernel`] of every batch, unless every pass evaluates it again.
-    kept: Option<Vec<Vec<f64>>>,
+    kept: Option<Cow<'a, [Vec<f64>]>>,
 }
 
 /// Bytes of a kept kernel.
-pub fn kernel_bytes(points: usize, channels: usize, functional: &Functional) -> u64 {
-    (points * kernel_values(channels, functional.gradient()) * 8) as u64
+pub fn kernel_bytes(points: f64, channels: usize, functional: &Functional) -> u64 {
+    points as u64 * kernel_values(channels, functional.gradient()) as u64 * 8
 }
 
 impl<'a> Response<'a> {
@@ -600,9 +648,19 @@ impl<'a> Response<'a> {
                 }
                 w.values = v;
             });
-            r.kept = Some(kept);
+            r.kept = Some(kept.into());
         }
         r
+    }
+
+    /// The kernel kept, for [`Response::with`].
+    pub fn into_kept(self) -> Option<Vec<Vec<f64>>> {
+        self.kept.map(Cow::into_owned)
+    }
+
+    /// With the kernel that an earlier one for the same points, functional and electrons has kept.
+    pub fn with(self, kept: &'a [Vec<f64>]) -> Response<'a> {
+        Response { kept: Some(kept.into()), ..self }
     }
 
     fn evaluate(&self, i: usize, v: &Values, w: &mut Scratch) {

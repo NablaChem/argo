@@ -32,13 +32,14 @@ pub use free_energy::Solvation;
 
 use std::sync::OnceLock;
 
+use crate::input::Theory;
 use crate::planner::Edge;
 
 /// Every edge that is about the solvent itself.
-pub fn edges() -> Vec<Box<dyn Edge>> {
+pub fn edges(theory: Theory) -> Vec<Box<dyn Edge>> {
     let mut all = field::edges();
-    all.push(Box::new(free_energy::FreeEnergy { fitting: false }));
-    all.push(Box::new(free_energy::FreeEnergy { fitting: true }));
+    all.push(Box::new(free_energy::FreeEnergy { theory, fitting: false }));
+    all.push(Box::new(free_energy::FreeEnergy { theory, fitting: true }));
     all
 }
 

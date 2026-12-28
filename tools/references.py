@@ -42,6 +42,7 @@ CODES = {
     "integrals": ["PySCF", "Psi4"],
     "hf": ["PySCF", "Psi4"],
     "scf": ["PySCF"],
+    "ks": ["PySCF"],
     "prop": ["PySCF", "Psi4"],
     "exc": ["PySCF", "Psi4"],
     "rotation": ["PySCF"],
@@ -67,6 +68,10 @@ DOC = {
     "energies ({orbitals}), and as requested the energy gradient (gradient_<x>, x = 3 atom + direction,\n"
     "hartree/bohr) and the Hessian (hessian_<x>_<y>, x <= y, hartree/bohr^2). Then the energy and the\n"
     "same derivatives with density fitting (suffix _df).{hessian_note}\n",
+    "ks": "Kohn-Sham ({method}): total energy, the functional's part in it and nuclear repulsion (hartree), with exact J on a\n"
+    "grid that leaves no error of its own: 200 radial points and 1454 directions around every atom. With a solvent in\n"
+    "argo.toml the total energy in it (SMD, 590 points per atom) besides; what makes PySCF run is that of the module\n"
+    "solvent. The solution is a minimum: where DIIS does not lead to one, or not at all, second-order steps do.\n",
     "prop": "Properties of a Hartree-Fock ({method}) solution, as argo.toml asks for them, in argo's units and\n"
     "conventions; responses also with density fitting (suffix _df). See tools/references.py.\n",
     "exc": "Excited states of a Hartree-Fock ({method}) solution by TD-HF (tdhf) and CIS (cis), singlets and\n"
@@ -440,6 +445,73 @@ for fitted, suffix in ((False, ""), (True, "_df")):
         for x in range(h.shape[0]):
             for y in range(x, h.shape[0]):
                 show(f"hessian{{suffix}}_{{x}}_{{y}}", h[x, y])
+''',
+    "ks": '''import numpy as np
+import pyscf
+from pyscf import dft, gto
+from pyscf.solvent import smd, smd_experiment
+
+BASIS = {pyscf_basis}
+METHOD = {method!r}
+FUNCTIONAL = {functional!r}
+# n, n (not used), alpha, beta, gamma, epsilon, phi, psi
+SOLVENT, DESCRIPTORS = {solvent!r}, {descriptors!r}
+
+basis = {{symbol: gto.basis.parse(text) for symbol, text in BASIS.items()}}
+mol = gto.M(atom={atom!r}, unit="Bohr", basis=basis, charge={charge}, spin={spin}, cart={cart}, verbose=0)
+
+
+def show(name, value):
+    print(name, repr(float(value)))
+
+
+def largest(mf):
+    return np.abs(mf.get_grad(mf.mo_coeff, mf.mo_occ)).max()
+
+
+def newton(mf, c, occupied):
+    # Without DIIS after it, which fills the lowest levels: a minimum may have an empty one among the occupied.
+    so = mf.newton()
+    so.max_cycle = 200
+    so.kernel(c, occupied)
+    mf.mo_coeff, mf.mo_occ, mf.mo_energy, mf.e_tot, mf.converged = (
+        so.mo_coeff, so.mo_occ, so.mo_energy, so.e_tot, so.converged)
+
+
+def minimum(mf, dm=None):
+    mf.conv_tol, mf.conv_tol_grad, mf.direct_scf_tol, mf.max_cycle = 1e-11, 1e-7, 1e-14, 100
+    mf.kernel(dm)
+    for _ in range(6):
+        if not mf.converged:
+            newton(mf, mf.mo_coeff, mf.mo_occ)
+        assert mf.converged or largest(mf) < 1e-6, "not converged: orbital gradient %.1e" % largest(mf)
+        status = mf.stability(return_status=True)
+        if status[2]:
+            return mf
+        newton(mf, status[0], mf.mo_occ)
+    raise RuntimeError("still unstable after six rotations")
+
+
+mf = {{"rhf": dft.RKS, "uhf": dft.UKS, "rohf": dft.ROKS}}[METHOD](mol)
+mf.xc = FUNCTIONAL
+mf.grids.atom_grid = (200, 1454)
+mf.grids.prune = None
+mf.small_rho_cutoff = 0
+minimum(mf)
+print(f"# PySCF {{pyscf.__version__}}")
+show("energy", mf.e_tot)
+show("exchange_correlation", mf.get_veff(mol, mf.make_rdm1()).exc)
+show("nuclear_repulsion", mol.energy_nuc())
+if SOLVENT:
+    smd.SMD._solvent = property(lambda self: self.solvent)
+    smd.get_cds_legacy = lambda self: (smd_experiment.get_cds(self), None)
+    wet = smd.smd_for_scf(mf)
+    wet.with_solvent.solvent_descriptors = DESCRIPTORS
+    wet.with_solvent.solvent = "water" if SOLVENT == "water" else "toluene"  # (any other than water)
+    wet.conv_tol, wet.conv_tol_grad, wet.max_cycle = 1e-11, 1e-7, 200
+    wet.kernel(mf.make_rdm1())
+    assert wet.converged or largest(wet) < 1e-6
+    show("energy_in_solvent", wet.e_tot)
 ''',
     "prop": '''import numpy as np
 import pyscf
@@ -1187,6 +1259,7 @@ def mass(label):
 def reference(method, mult):
     """The SCF reference argo solves for a method and multiplicity: `hf` is restricted for closed
     shells and unrestricted for open ones; `rhf` is restricted open-shell for open shells."""
+    method = {"ks": "hf", "rks": "rhf", "roks": "rohf", "uks": "uhf"}.get(method, method)
     if method == "hf":
         return "rhf" if mult == 1 else "uhf"
     if method in ("rhf", "rohf"):
@@ -1264,7 +1337,7 @@ def write_inputs(module, case_dir):
     symbols = list(dict.fromkeys(s for s, _ in atoms))
     shells = read_basis(basis, symbols)
     case = case_dir.name
-    doc = DOC[module].format(method=method.upper(), orbitals=ORBITALS[method], hessian_note=HESSIAN_NOTE.get(method, ""))
+    doc = DOC[module].format(method=method.upper().replace("HF", "KS") if module == "ks" else method.upper(), orbitals=ORBITALS[method], hessian_note=HESSIAN_NOTE.get(method, ""))
     for code in CODES[module]:
         body = PYSCF[module] if code == "PySCF" else PSI4["common"] + PSI4[module]
         head = HEADER.format(code=code, code_lower=code.lower(), module=module, case=case, doc=doc)
@@ -1290,6 +1363,7 @@ def write_inputs(module, case_dir):
             masses=masses,
             points=points,
             solvent=solvent,
+            functional=tomllib.loads((case_dir / "argo.toml").read_text()).get("functional"),
             descriptors=descriptors(solvent) if solvent else None,
             temperature=thermochemistry.get("temperature", 298.15),
             pressure=thermochemistry.get("pressure", 1.0),

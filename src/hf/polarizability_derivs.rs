@@ -419,7 +419,7 @@ impl Edge for Seminumerical {
         let start = std::time::Instant::now();
         let d = Densities::of(r, response);
         let solvent = d.of_solvent(r, ctx);
-        let c = super::jk_snk::fit_densities(t, &d.total.iter().collect::<Vec<_>>());
+        let c = crate::integrals::fit_densities(&t.df, &d.total.iter().collect::<Vec<_>>());
         let threshold = DERIV_SCREEN * ctx.accuracy().integral_threshold();
         let mut two = t.df.coulomb_gradient_in_field(&c, &d.total, natm, threshold);
         add(&mut two, &solvent);

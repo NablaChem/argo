@@ -21,7 +21,7 @@ use crate::integrals::{Basis, kinetic};
 use crate::ks::{KohnSham, XcField, XcKernel};
 use crate::planner::{Accuracy, Edge, Estimate, Kind, PlanCtx, Planner, RunCtx, Shape, Steering, Value};
 use crate::prop::Property;
-use crate::xc::matrices::{Electrons, Xc};
+use crate::xc::matrices::{Change, Electrons, Xc};
 use crate::xc::{Functional, Mix};
 
 /// All tests here are in this basis set.
@@ -92,9 +92,13 @@ impl XcField for Toy {
         self.functional
     }
 
-    fn kernel(&self, electrons: Electrons) -> Result<Arc<dyn XcKernel>, String> {
+    fn kernel(&self, electrons: Electrons, change: Change) -> Result<Arc<dyn XcKernel>, String> {
         let [t, m] = moments(&densities(electrons), &self.t);
-        Ok(Arc::new(Kernel { second: [2.0 * G * t, S * m, S * t], t: self.t.clone() }))
+        let second = match change {
+            Change::Density => [2.0 * G * t, S * m, S * t],
+            Change::Spin => [S * t, 0.0, 0.0],
+        };
+        Ok(Arc::new(Kernel { second, t: self.t.clone() }))
     }
 
     fn gradient(&self, electrons: Electrons) -> Result<Vec<f64>, String> {
