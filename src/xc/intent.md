@@ -32,7 +32,7 @@ x86-64 and ARM, with plain loops for the rest. There is no parallel loop in here
 `tests/xc/run_pyscf.py`; the tests loop over all there are. A density threshold other than 10⁻¹⁵ has to become an argument
 of the kernels first; the generator refuses it.
 
-## On a grid (`matrices.rs`, `plan.rs`)
+## On a grid (`matrices.rs`, `derivs.rs`, `plan.rs`)
 
 **Two ways to the density, one way on from there.** From density matrices (points × near functions²) or from occupied
 orbitals (points × near functions × occupied): which one is cheaper depends on the molecule and the basis set, so they
@@ -53,3 +53,16 @@ bonds of hydrogen to heavy atoms need several times the points.
 of several cores do everywhere in argo.
 
 **Kernels are evaluated once for many changes**, kept in memory or again in every pass, as the caller says.
+
+**Derivatives by the nuclei are those of the sum over the grid, not of the integral** (`derivs.rs`). Points move with
+their atoms and weights change, so gradients and second derivatives match finite differences to rounding on any grid, and
+add up to zero over the atoms. Cutoffs are those of the energy.
+
+**Moving functions first, moving points from them.** A point that moves is all functions moving the other way: what
+functions change is worked out point by point, and the atom of the points gets the negative sum. Atoms without functions
+or cells near a batch cost nothing.
+
+**The potentials' derivatives are most of the work of second derivatives**: a matrix for every coordinate of every atom
+near a batch. All else is made to cost no more than a few of them, which is why there is one way for matrices and
+orbitals. They come coordinate by coordinate, as many in a pass as the memory allows; cores add to shared sums, so that
+memory does not grow with the cores. Fields too weak to change an element by a hundredth of the cutoff are left out.

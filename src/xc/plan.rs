@@ -37,9 +37,10 @@ pub fn cutoff(accuracy: Accuracy) -> f64 {
 pub struct Work {
     /// Grid points.
     pub points: f64,
-    /// Σ over the points of the functions near their batch, and of the square of that number.
+    /// Σ over the points of the functions near their batch, and of the square and the cube of that number.
     pub near: f64,
     pub near2: f64,
+    pub near3: f64,
 }
 
 /// Share of the points of the atomic grids that is left after the partition of space, if there is one.
@@ -91,7 +92,8 @@ impl Work {
                 let points = left * count * points as f64;
                 sum.points += points;
                 sum.near += points * near;
-                sum.near2 += points * near * near;
+                sum.near2 += points * near.powi(2);
+                sum.near3 += points * near.powi(3);
             }
         }
         sum
@@ -101,11 +103,42 @@ impl Work {
     /// its own, and has values, densities and matrices of the functions near a batch.
     pub fn memory_bytes(&self, nbf: usize, channels: usize, gradient: bool, cores: usize) -> u64 {
         let n = nbf as f64;
-        // (Some batches have more functions near than most.)
-        let near = (NEAR_AT_MOST * self.near / self.points.max(1.0)).min(n);
+        let near = self.near_at_most(nbf);
         let values = if gradient { 7.0 } else { 4.0 };
         let batch = BATCH as f64 * (values * near + 60.0) + 2.0 * near * near;
         (8.0 * ((cores + 1) as f64 * channels as f64 * n * n + cores as f64 * batch)) as u64
+    }
+
+    /// Functions near a batch at most: some have more than others.
+    fn near_at_most(&self, nbf: usize) -> f64 {
+        (NEAR_AT_MOST * self.near / self.points.max(1.0)).min(nbf as f64)
+    }
+
+    /// Bytes that the gradient needs for `nbf` functions, all of them on every core.
+    pub fn gradient_bytes(&self, nbf: usize, channels: usize, gradient: bool, cores: usize) -> u64 {
+        let near = self.near_at_most(nbf);
+        // Values, products with the density matrix, changes of the energy.
+        let values = if gradient { 10.0 } else { 4.0 } + channels as f64 + 3.0;
+        (8.0 * cores as f64 * (near * near + BATCH as f64 * (values * near + 60.0))) as u64
+    }
+
+    /// Bytes that the second derivatives need for `nbf` functions of `atoms` atoms, with the potentials' derivatives for
+    /// so many of these `together` ([`atoms_together`]), which all cores add to.
+    pub fn second_derivative_bytes(
+        &self,
+        (nbf, atoms): (usize, usize),
+        channels: usize,
+        gradient: bool,
+        (together, cores): (usize, usize),
+    ) -> u64 {
+        let (n, c, near) = (nbf as f64, channels as f64, self.near_at_most(nbf));
+        let g = if gradient { 1.0 } else { 0.0 };
+        let (all, close) = (3.0 * atoms as f64, 3.0 * atoms as f64 * near / n);
+        // Values, products with the density matrix and with the potential; changes of densities and fields, twice.
+        let points = near * (10.0 + 10.0 * g + c + 12.0) + close * 4.0 * c * (1.0 + 3.0 * g);
+        // Matrices over the near functions, and second derivatives.
+        let batch = BATCH as f64 * points + (c + 4.0) * near * near + 2.0 * close * close + all * all;
+        (8.0 * (3.0 * together as f64 * c * n * n + cores as f64 * batch)) as u64
     }
 
     /// Bytes of the grid itself.
@@ -148,6 +181,63 @@ impl Work {
         self.values(gradient)
             + SECONDS_PER_FLOP * 2.0 * self.near * (n * products) as f64
             + (count * occupied.len()) as f64 * self.pointwise(gradient)
+    }
+
+    /// Seconds on one core of the gradient at fixed density matrices, from these: a product of all near functions with
+    /// the density matrix, and for the slopes of densities a second one.
+    pub fn gradient_from_matrices(&self, channels: usize, gradient: bool) -> f64 {
+        self.gradient_common(channels, gradient) + channels as f64 * if gradient { 2.0 } else { 1.0 } * self.product()
+    }
+
+    /// The same from occupied orbitals, so many in each channel: two smaller products for each of those.
+    pub fn gradient_from_orbitals(&self, occupied: &[usize], gradient: bool) -> f64 {
+        let n: usize = occupied.iter().sum();
+        self.gradient_common(occupied.len(), gradient)
+            + SECONDS_PER_FLOP * 2.0 * if gradient { 4.0 } else { 2.0 } * self.near * n as f64
+    }
+
+    fn gradient_common(&self, channels: usize, gradient: bool) -> f64 {
+        // Densities, potentials and what the moving functions change, function by function.
+        let products = if gradient { 20.0 } else { 5.0 };
+        self.common(channels, gradient, Order::First)
+            + self.near * if gradient { SECONDS_PER_SECOND } else { SECONDS_PER_DERIVATIVES }
+            + channels as f64 * products * SECONDS_PER_PRODUCT * self.near
+            + self.points * SECONDS_PER_WEIGHT
+    }
+
+    /// Seconds on one core of the second derivatives of E at fixed density matrices and of the derivatives of the
+    /// potentials by the coordinates of all `atoms`, which have `functions` functions together, in so many `passes`
+    /// ([`atoms_together`]). Nearly all of it is one matrix over the near functions for every coordinate of an atom near.
+    pub fn second_derivatives(
+        &self,
+        channels: usize,
+        gradient: bool,
+        (atoms, functions): (usize, usize),
+        passes: usize,
+    ) -> f64 {
+        let g = if gradient { 1.0 } else { 0.0 };
+        // Atoms near a point for each function near it.
+        let share = atoms as f64 / functions as f64;
+        let coordinates = 3.0 * share;
+        let near = |per_near: f64, per_near2: f64| per_near * self.near + per_near2 * self.near2;
+        // In every pass densities with their first changes, for these the kernel; once the second changes.
+        let each = near(SECONDS_PER_PRODUCT * (5.0 + 20.0 * g), 0.0) + (1.0 + 3.0 * g) * self.product();
+        let kernel = near(coordinates * SECONDS_PER_RESULT * (2.0 + 20.0 * g), 0.0);
+        let once = near(SECONDS_PER_PRODUCT * (18.0 + 60.0 * g), SECONDS_PER_PRODUCT * 9.0 * share)
+            + (1.0 - g) * 3.0 * self.product();
+        let of_field = SECONDS_PER_FLOP * (1.0 + g) + SECONDS_PER_MOVED / BATCH as f64;
+        let potentials = coordinates * (of_field * self.near3 + SECONDS_PER_PRODUCT * (1.0 + 3.0 * g) * self.near2)
+            + 3.0 * (1.0 + g) * self.product();
+        let values = if gradient { SECONDS_PER_THIRD } else { SECONDS_PER_SECOND } * self.near;
+        self.common(channels, gradient, Order::Second)
+            + self.points * SECONDS_PER_SECOND_WEIGHT
+            + channels as f64 * (once + potentials)
+            + passes as f64 * (values + channels as f64 * (each + kernel))
+    }
+
+    /// The product of all near functions with a full matrix over them.
+    fn product(&self) -> f64 {
+        (SECONDS_PER_FLOP * 2.0 + SECONDS_PER_MOVED / BATCH as f64) * self.near2
     }
 
     /// Seconds of the density of a channel from its matrix, and from `occupied` orbitals.
@@ -196,6 +286,13 @@ pub fn wall_time(serial: f64, elements: f64, cores: usize) -> f64 {
 /// Functions near a batch at most, for the mean.
 const NEAR_AT_MOST: f64 = 2.0;
 
+/// Atoms for whose coordinates the derivatives of the potentials of all channels fit into `memory` bytes: all that a
+/// pass over the grid makes. One at least.
+pub fn atoms_together(functions: usize, atoms: usize, channels: usize, memory: u64) -> usize {
+    let one = (3 * 8 * functions * functions * channels) as u64;
+    ((memory / one.max(1)) as usize).clamp(1, atoms.max(1))
+}
+
 // PROVISIONAL: orders of magnitude, from single runs on a busy machine. To be calibrated on a quiet one.
 
 /// Share of every further core a pass puts to use.
@@ -208,6 +305,14 @@ const NEIGHBOURS: f64 = 60.0;
 /// Seconds per point and function near it: its value, and its value with the first derivatives.
 const SECONDS_PER_VALUE: f64 = 1.2e-8;
 const SECONDS_PER_DERIVATIVES: f64 = 3e-8;
+
+/// The same with the second and the third derivatives.
+const SECONDS_PER_SECOND: f64 = 7e-8;
+const SECONDS_PER_THIRD: f64 = 2e-7;
+
+/// Seconds per point of the derivatives of its weight, the first and the second ones: many points have none.
+const SECONDS_PER_WEIGHT: f64 = 5e-7;
+const SECONDS_PER_SECOND_WEIGHT: f64 = 5e-6;
 
 /// Seconds per point, near function and product of two values.
 const SECONDS_PER_PRODUCT: f64 = 3e-10;

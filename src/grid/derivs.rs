@@ -42,6 +42,11 @@ fn length(v: [f64; 3]) -> ([f64; 3], f64, M3) {
 }
 
 impl Grid {
+    /// Atoms the grid is for.
+    pub fn atoms(&self) -> usize {
+        self.cells.atoms.len()
+    }
+
     /// The derivatives of the weight of point `i` of batch `b`, the second ones if `second`.
     pub fn weight_derivatives(&self, b: &super::Batch, i: usize, second: bool, out: &mut WeightDerivatives) {
         used(&[Paper::Johnson1993]);

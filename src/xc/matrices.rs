@@ -31,7 +31,7 @@ use crate::planner::Accuracy;
 pub struct Points {
     pub basis: Basis,
     pub grid: Grid,
-    extents: Extents,
+    pub(super) extents: Extents,
 }
 
 /// The electrons of every channel: one for a closed shell, α and β for an open one.
@@ -108,16 +108,16 @@ pub enum Change {
 
 /// Density of a channel on a batch, and its gradient.
 #[derive(Default)]
-struct Density {
-    rho: Vec<f64>,
-    gradient: [Vec<f64>; 3],
+pub(super) struct Density {
+    pub(super) rho: Vec<f64>,
+    pub(super) gradient: [Vec<f64>; 3],
 }
 
 /// What acts on a density and its gradient, with the weights of the points: Σ_g a ρ + b·∇ρ.
 #[derive(Default)]
-struct Field {
-    a: Vec<f64>,
-    b: [Vec<f64>; 3],
+pub(super) struct Field {
+    pub(super) a: Vec<f64>,
+    pub(super) b: [Vec<f64>; 3],
 }
 
 /// Space of a core.
@@ -138,19 +138,19 @@ struct Scratch {
     kernel: Vec<f64>,
 }
 
-fn view(x: &[f64], rows: usize) -> MatRef<'_, f64> {
+pub(super) fn view(x: &[f64], rows: usize) -> MatRef<'_, f64> {
     MatRef::from_column_major_slice(x, rows, x.len() / rows.max(1))
 }
 
 /// a b, into `out`.
-fn multiply(a: MatRef<f64>, b: MatRef<f64>, out: &mut Vec<f64>) {
+pub(super) fn multiply(a: MatRef<f64>, b: MatRef<f64>, out: &mut Vec<f64>) {
     out.resize(a.nrows() * b.ncols(), 0.0);
     let to = MatMut::from_column_major_slice_mut(out, a.nrows(), b.ncols());
     matmul(to, Accum::Replace, a, b, 1.0, Par::Seq);
 }
 
 /// `out`_p = `factor` Σ_k x_pk y_pk (added to it) over the columns of `x` and `y`, each of as many values as `out`.
-fn add_products(factor: f64, x: &[f64], y: &[f64], out: &mut [f64]) {
+pub(super) fn add_products(factor: f64, x: &[f64], y: &[f64], out: &mut [f64]) {
     let m = out.len().max(1);
     for (x, y) in x.chunks_exact(m).zip(y.chunks_exact(m)) {
         for ((o, x), y) in out.iter_mut().zip(x).zip(y) {
@@ -160,7 +160,7 @@ fn add_products(factor: f64, x: &[f64], y: &[f64], out: &mut [f64]) {
 }
 
 /// `out` += every column of `x` times `factor`, point by point.
-fn add_scaled(factor: &[f64], x: &[f64], out: &mut [f64]) {
+pub(super) fn add_scaled(factor: &[f64], x: &[f64], out: &mut [f64]) {
     let m = factor.len();
     for (x, o) in x.chunks_exact(m).zip(out.chunks_exact_mut(m)) {
         for ((o, x), f) in o.iter_mut().zip(x).zip(factor) {
@@ -169,7 +169,7 @@ fn add_scaled(factor: &[f64], x: &[f64], out: &mut [f64]) {
     }
 }
 
-fn zeros(out: &mut Vec<f64>, n: usize) {
+pub(super) fn zeros(out: &mut Vec<f64>, n: usize) {
     out.clear();
     out.resize(n, 0.0);
 }
@@ -186,8 +186,24 @@ fn gather(c: &Mat<f64>, functions: &[usize], keep: impl Fn(&[f64]) -> bool, out:
     }
 }
 
+/// The rows and columns `functions` of `d`.
+pub(super) fn gather_block(d: &Mat<f64>, functions: &[usize], out: &mut Vec<f64>) {
+    out.clear();
+    for &j in functions {
+        let column = d.col_as_slice(j);
+        out.extend(functions.iter().map(|&i| column[i]));
+    }
+}
+
+/// The coefficients of the orbitals `c` in the functions near a batch, without orbitals that stay below `least` on it.
+pub(super) fn gather_orbitals(v: &Values, m: usize, c: &Mat<f64>, least: f64, out: &mut Vec<f64>) {
+    let largest: Vec<f64> = v.x.chunks_exact(m).map(|x| x.iter().fold(0.0, |a, x| x.abs().max(a))).collect();
+    let bound = |c: &[f64]| c.iter().zip(&largest).map(|(c, x)| c.abs() * x).sum::<f64>();
+    gather(c, &v.functions, |c| bound(c) > least, out);
+}
+
 impl Density {
-    fn clear(&mut self, m: usize, gradient: bool) {
+    pub(super) fn clear(&mut self, m: usize, gradient: bool) {
         zeros(&mut self.rho, m);
         self.gradient.iter_mut().for_each(|g| zeros(g, if gradient { m } else { 0 }));
     }
@@ -204,11 +220,7 @@ impl Density {
     ) {
         self.clear(m, gradient);
         let (nf, x) = (v.functions.len(), view(&v.x, m));
-        local.clear();
-        for &j in &v.functions {
-            let column = d.col_as_slice(j);
-            local.extend(v.functions.iter().map(|&i| column[i]));
-        }
+        gather_block(d, &v.functions, local);
         if gradient {
             multiply(x, view(local, nf), y);
             add_products(1.0, &v.x, y, &mut self.rho);
@@ -245,9 +257,7 @@ impl Density {
     ) {
         self.clear(m, gradient);
         let nf = v.functions.len();
-        let largest: Vec<f64> = v.x.chunks_exact(m).map(|x| x.iter().fold(0.0, |a, x| x.abs().max(a))).collect();
-        let bound = |c: &[f64]| c.iter().zip(&largest).map(|(c, x)| c.abs() * x).sum::<f64>();
-        gather(c, &v.functions, |c| bound(c) > least, local);
+        gather_orbitals(v, m, c, least, local);
         if local.is_empty() {
             return;
         }
@@ -256,6 +266,15 @@ impl Density {
         if gradient {
             multiply(view(psi, m), view(local, nf).transpose(), y);
             y.iter_mut().for_each(|y| *y *= electrons);
+            self.slope(v, y);
+        }
+    }
+
+    /// Those of Y = X D.
+    pub(super) fn of_products(&mut self, v: &Values, m: usize, y: &[f64], gradient: bool) {
+        self.clear(m, gradient);
+        add_products(1.0, &v.x, y, &mut self.rho);
+        if gradient {
             self.slope(v, y);
         }
     }
@@ -276,7 +295,7 @@ fn dot(a: &[Vec<f64>; 3], b: &[Vec<f64>; 3], out: &mut Vec<f64>) {
 
 /// Results of the functional for the densities of all channels, [`Order::closed`] or [`Order::open`] of them, or the
 /// kernel of triplets.
-fn evaluate(
+pub(super) fn evaluate(
     f: &Functional,
     order: Order,
     change: Change,
@@ -307,13 +326,19 @@ fn evaluate(
 }
 
 impl Field {
-    fn clear(&mut self, m: usize, gradient: bool) {
+    pub(super) fn clear(&mut self, m: usize, gradient: bool) {
         zeros(&mut self.a, m);
         self.b.iter_mut().for_each(|b| zeros(b, if gradient { m } else { 0 }));
     }
 
     /// Σ_g a φ_μ φ_ν + b·∇(φ_μ φ_ν), added to the lower triangle of `sum`.
     fn add_matrix(&self, v: &Values, z: &mut Vec<f64>, out: &mut Vec<f64>, sum: &mut Mat<f64>) {
+        self.matrix(v, z, out);
+        self.scatter(v, out, sum);
+    }
+
+    /// That matrix over the near functions, into `out`, the way [`Field::scatter`] takes it.
+    pub(super) fn matrix(&self, v: &Values, z: &mut Vec<f64>, out: &mut Vec<f64>) {
         let (m, nf) = (self.a.len(), v.functions.len());
         zeros(z, m * nf);
         add_scaled(&self.a, &v.x, z);
@@ -337,6 +362,10 @@ impl Field {
                 Par::Seq,
             );
         }
+    }
+
+    pub(super) fn scatter(&self, v: &Values, out: &[f64], sum: &mut Mat<f64>) {
+        let (nf, gradient) = (v.functions.len(), !self.b[0].is_empty());
         // The functions are in ascending order.
         for (j, &nu) in v.functions.iter().enumerate() {
             let column = sum.col_as_slice_mut(nu);
@@ -348,7 +377,7 @@ impl Field {
 }
 
 /// The matrix whose lower triangle this is.
-fn mirrored(mut a: Mat<f64>) -> Mat<f64> {
+pub(super) fn mirrored(mut a: Mat<f64>) -> Mat<f64> {
     for j in 0..a.ncols() {
         for i in 0..j {
             a[(i, j)] = a[(j, i)];
@@ -387,7 +416,7 @@ const SECOND: [[usize; 5]; 5] = {
 
 /// The kernel at the points of a batch, [`kernel_values`] arrays: for gradients those of the density of each channel
 /// and the first derivatives by σ, then the second derivatives.
-fn kernel(densities: &[Density], results: &[f64], w: &[f64], out: &mut Vec<f64>) {
+pub(super) fn kernel(densities: &[Density], results: &[f64], w: &[f64], out: &mut Vec<f64>) {
     let m = w.len();
     out.clear();
     let gradient = !densities[0].gradient[0].is_empty();
@@ -410,7 +439,7 @@ fn kernel(densities: &[Density], results: &[f64], w: &[f64], out: &mut Vec<f64>)
 }
 
 /// What the kernel makes of changes of the densities of all channels.
-fn respond(kernel: &[f64], changes: &[Density], fields: &mut [Field]) {
+pub(super) fn respond(kernel: &[f64], changes: &[Density], fields: &mut [Field]) {
     let m = changes[0].rho.len();
     let gradient = !changes[0].gradient[0].is_empty();
     fields.iter_mut().for_each(|f| f.clear(m, gradient));
@@ -460,7 +489,7 @@ fn respond(kernel: &[f64], changes: &[Density], fields: &mut [Field]) {
 }
 
 /// The potential of the functional from its first derivatives.
-fn potential(results: &[f64], densities: &[Density], w: &[f64], fields: &mut [Field]) {
+pub(super) fn potential(results: &[f64], densities: &[Density], w: &[f64], fields: &mut [Field]) {
     let m = w.len();
     let gradient = !densities[0].gradient[0].is_empty();
     fields.iter_mut().for_each(|f| f.clear(m, gradient));
@@ -546,12 +575,13 @@ impl Points {
             let shells = self.extents.shells(&self.basis, b);
             let near = shells.iter().map(|&s| self.basis.shells[s].nfunc()).sum::<usize>() as f64;
             let points = b.len() as f64;
-            Work { points, near: points * near, near2: points * near * near }
+            Work { points, near: points * near, near2: points * near.powi(2), near3: points * near.powi(3) }
         };
         self.grid.batches.iter().map(of).fold(Work::default(), |a, b| Work {
             points: a.points + b.points,
             near: a.near + b.near,
             near2: a.near2 + b.near2,
+            near3: a.near3 + b.near3,
         })
     }
 

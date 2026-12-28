@@ -4,7 +4,7 @@ use faer::Mat;
 
 use super::matrices::{Change, Electrons, Points, Response, Xc};
 use super::names::Mix;
-use super::plan::{Work, cutoff, spec};
+use super::plan::{Work, atoms_together, cutoff, spec};
 use super::{Functional, matrices::kernel_bytes};
 use crate::grid::Spec;
 use crate::hf::linalg::{dot, max_abs};
@@ -22,17 +22,17 @@ struct Expected {
     potentials: Vec<Vec<f64>>,
 }
 
-struct Case {
-    name: String,
-    mol: Molecule,
-    basis: Basis,
+pub(super) struct Case {
+    pub name: String,
+    pub mol: Molecule,
+    pub basis: Basis,
     /// Occupied orbitals of every channel.
-    c: Vec<Mat<f64>>,
+    pub c: Vec<Mat<f64>>,
     expected: Vec<Expected>,
 }
 
 impl Case {
-    fn densities(&self) -> Vec<Mat<f64>> {
+    pub fn densities(&self) -> Vec<Mat<f64>> {
         let w = if self.c.len() == 1 { 2.0 } else { 1.0 };
         self.c.iter().map(|c| c * c.transpose() * faer::Scale(w)).collect()
     }
@@ -92,21 +92,21 @@ fn case(text: &str) -> Case {
     Case { name, mol, basis, c, expected }
 }
 
-fn functional(name: &str) -> Functional {
+pub(super) fn functional(name: &str) -> Functional {
     Functional::new(&Mix::Shorthand(name.into())).unwrap()
 }
 
-fn small(name: &str) -> Case {
+pub(super) fn small(name: &str) -> Case {
     REFERENCE.split("molecule ").find(|t| t.starts_with(&format!("{name}\n"))).map(case).unwrap()
 }
 
 /// Loops run inside a pool, as those of a plan do.
-fn on_cores<T: Send>(cores: usize, f: impl FnOnce() -> T + Send) -> T {
+pub(super) fn on_cores<T: Send>(cores: usize, f: impl FnOnce() -> T + Send) -> T {
     rayon::ThreadPoolBuilder::new().num_threads(cores).build().unwrap().install(f)
 }
 
 /// A coarse grid, on which everything has to agree with itself.
-const COARSE: Spec = Spec { radial: 25, angular: [14, 26, 50, 50, 26] };
+pub(super) const COARSE: Spec = Spec { radial: 25, angular: [14, 26, 50, 50, 26] };
 
 /// Matrices of no special form, the same ones every time.
 fn some(rows: usize, cols: usize, seed: usize) -> Mat<f64> {
@@ -118,7 +118,7 @@ fn symmetric(n: usize, seed: usize) -> Mat<f64> {
     &a + a.transpose()
 }
 
-fn differ(a: &[Mat<f64>], b: &[Mat<f64>]) -> f64 {
+pub(super) fn differ(a: &[Mat<f64>], b: &[Mat<f64>]) -> f64 {
     assert_eq!(a.len(), b.len());
     a.iter().zip(b).map(|(a, b)| max_abs(&(a - b))).fold(0.0, f64::max)
 }
@@ -550,6 +550,17 @@ fn xc_times() {
                 time("orbitals", work.from_orbitals(&[no], g), &|| {
                     points.energy(&f, Electrons::Orbitals(&c));
                 });
+                time("gradient of matrices", work.gradient_from_matrices(1, g), &|| {
+                    points.gradient(&f, Electrons::Matrices(&d));
+                });
+                time("gradient of orbitals", work.gradient_from_orbitals(&[no], g), &|| {
+                    points.gradient(&f, Electrons::Orbitals(&c));
+                });
+                let (natoms, memory) = (mol.natm(), 8 << 30);
+                let passes = natoms.div_ceil(atoms_together(basis.nbf, natoms, 1, memory));
+                time("second derivatives", work.second_derivatives(1, g, (natoms, basis.nbf), passes), &|| {
+                    points.second_derivatives(&f, Electrons::Matrices(&d), memory, &mut |_, _| ());
+                });
                 let r = Response::new(&points, &f, Electrons::Matrices(&d), Change::Density, true);
                 time("response of matrices", work.response_of_matrices(1, g, 4), &|| {
                     r.of_matrices(&vec![d.to_vec(); 4], u64::MAX);
@@ -579,6 +590,8 @@ fn expected_work_is_that_of_the_grid() {
                 let built = Points::new(mol, basis, accuracy).work();
                 let expected = Work::expected(basis, &mol.charges(), spec(accuracy), cutoff(accuracy));
                 let ratios = [expected.points / built.points, expected.near / built.near, expected.near2 / built.near2];
+                let cubes = expected.near3 / built.near3;
+                assert!((0.7..1.4).contains(&cubes), "{name} {accuracy:?}: {cubes}");
                 assert!(ratios.iter().all(|r| (0.75..1.3).contains(r)), "{name} {accuracy:?}: {ratios:?}");
             }
         }
