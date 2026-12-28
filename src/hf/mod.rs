@@ -344,12 +344,12 @@ impl ScfResult {
         iterations: usize,
     ) -> ScfResult {
         let s2 = occupation.s2(&solved, s);
-        let (all, solvent) = (det.energy(&known.d, &focks), det.of_solvent(known));
+        let (all, solvent) = (det.energy(known, &focks), det.of_solvent(known));
         let (nalpha, nbeta) = (occupation.nocc[0], *occupation.nocc.last().expect("a channel"));
         let mut solved = solved.into_iter();
         let (mo_energy, mo_coeff) = solved.next().expect("a set of orbitals");
         ScfResult {
-            energy: det.total(&known.d, &focks),
+            energy: det.total(known, &focks),
             e_one: all.one - solvent.one,
             e_two: all.two - solvent.two,
             enuc: det.enuc,

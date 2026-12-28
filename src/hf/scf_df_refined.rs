@@ -13,6 +13,8 @@
 //! integrals throughout (defect correction; compare the DF guess of Psi4's direct SCF, which
 //! continues with plain exact iterations).
 
+use std::sync::Arc;
+
 use faer::Mat;
 
 use super::determinant::{Determinant, Known, Surroundings};
@@ -216,6 +218,10 @@ pub(super) fn refine(inputs: &[&Value], ctx: &mut RunCtx, grid: Option<&CoulombG
             if error <= conv * GRID_SHARE {
                 grid_error = error;
                 corrected = Some(scf_grid_refined::correction(ctx, t, &change));
+                // All builds up to the first on the grid were exact.
+                if built.exact.is_none() {
+                    built = Known::from_exact(&Arc::new(built));
+                }
             }
         }
         let change = det.build(&[change], |change| match corrected.take() {
@@ -225,7 +231,7 @@ pub(super) fn refine(inputs: &[&Value], ctx: &mut RunCtx, grid: Option<&CoulombG
         built.advance(vec![d.clone()], change);
         let f = det.focks(&built.jk);
         let err = max_abs(&commutator(&f[0], &d, s, x));
-        ctx.progress(&format!("  exact build {:>2}  E={:.12}  err={err:.2e}", build + 1, det.total(&built.d, &f)));
+        ctx.progress(&format!("  exact build {:>2}  E={:.12}  err={err:.2e}", build + 1, det.total(&built, &f)));
         if err < conv {
             let solved = occupation.orbitals(x, &f, &f);
             let mut result = ScfResult::new(&occupation, &det, &built, solved, f, s, build + 1);

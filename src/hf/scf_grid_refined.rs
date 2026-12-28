@@ -14,7 +14,8 @@
 //!   where the fitted K (n⁴) is the bottleneck, for open shells, and without an auxiliary basis.
 //!
 //! The error of the grid is estimated in the commutator ([`grid_error`]); where it could add up to
-//! more than the SCF's threshold, another four-index build is made.
+//! more than the SCF's threshold, another four-index build is made. In the energy it is of second order
+//! in the change (`Determinant::energy`).
 //!
 //! Whole SCFs, spectroscopic, 6 cores of a Ryzen 5 3600, 40 GB, in seconds (`snk_scf`):
 //!
@@ -24,6 +25,8 @@
 //! | anthracene, cc-pVTZ | > 600 | 90 | **75** | |
 //! | glycine 8, cc-pVDZ | 81 | 100 | 102 | **77** |
 //! | glycine 16, cc-pVDZ | > 312 | > 312 | > 312 | **313** |
+
+use std::sync::Arc;
 
 use faer::{Mat, Scale};
 
@@ -385,7 +388,7 @@ fn on_grids(
         let d = r.densities();
         ctx.progress("  four-index build");
         let jk = det.build(&d, |d| four_index(ctx, eri, d.clone()))?;
-        let known = Known { d, jk };
+        let known = Arc::new(Known { d, jk, exact: None });
         let start = Start::Exact(&known);
         // The first refinement can go far, to another minimum. There the grid gives a zero mode a slope
         // above `conv` (1e-7 for stretched N₂, ROHF), and second-order steps would follow it without

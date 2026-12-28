@@ -302,7 +302,7 @@ pub(super) fn iterate(
     let mut builds = Builds::new(ints);
     let mut diis = Diis::new(DIIS_SPACE);
     // What builds of the whole density start from.
-    let start = || ints.known().cloned().unwrap_or_else(|| Known::nothing(s.nrows(), nocc.len()));
+    let start = || ints.known().map(Known::from_exact).unwrap_or_else(|| Known::nothing(s.nrows(), nocc.len()));
     let mut built = start();
     let mut d = match ints.known() {
         Some(known) => known.d.clone(),
@@ -332,7 +332,7 @@ pub(super) fn iterate(
         built.advance(d.clone(), change);
 
         let f = det.focks(&built.jk);
-        let e = det.total(&d, &f);
+        let e = det.total(&built, &f);
         // The matrices DIIS extrapolates, side by side, and their commutators.
         let effective = occupation.effective(orbitals.as_ref().map(|c| &c[0]), &f, s);
         let commuting = occupation.commuting(&d);

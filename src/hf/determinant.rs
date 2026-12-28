@@ -2,7 +2,9 @@
 //! `orbitals.rs`): the density of a channel is that of all its electrons, D_c = w C_o C_oᵀ, so a
 //! closed shell's one is the total density, and
 //!
-//! F_c = h + Σ J[D_c'] − K[D_c] / w,  E = ½ Σ_c tr D_c (h + F_c) + E_nuc.
+//! F_c = h + Σ J[D_c'] − K[D_c] / w,  E = ½ Σ_c tr D_c (h + F_c) + E_nuc
+//!
+//! (with changes of J and K from grids: [`Determinant::energy`]).
 //!
 //! In a solvent h has the matrix of the charges that the nuclei induce, J that of those that all electrons do, and
 //! E_nuc the solvent's constant (`solvent/field.rs`). J and K of the electrons themselves stay as they are built.
@@ -31,6 +33,8 @@ pub(super) struct Jks {
 pub(super) struct Known {
     pub d: Vec<Mat<f64>>,
     pub jk: Jks,
+    /// The exact ones that these differ from by changes built on grids, if they do ([`Determinant::energy`]).
+    pub exact: Option<Arc<Known>>,
 }
 
 impl Known {
@@ -38,7 +42,12 @@ impl Known {
     pub fn nothing(n: usize, channels: usize) -> Known {
         let zero = || Mat::zeros(n, n);
         let jk = Jks { channels: (0..channels).map(|_| (zero(), zero())).collect(), solvent: None };
-        Known { d: (0..channels).map(|_| zero()).collect(), jk }
+        Known { d: (0..channels).map(|_| zero()).collect(), jk, exact: None }
+    }
+
+    /// What changes on grids start from: these exact J and K.
+    pub fn from_exact(exact: &Arc<Known>) -> Known {
+        Known { exact: Some(exact.clone()), ..Known::clone(exact) }
     }
 
     /// Adds J and K of the change that leads to the densities `d`.
@@ -136,10 +145,21 @@ impl<'a> Determinant<'a> {
         jks.channels.iter().map(|(_, k)| &hj - k * share).collect()
     }
 
-    pub fn energy(&self, d: &[Mat<f64>], f: &[Mat<f64>]) -> Energy {
+    /// The energy of `known` with its Fock matrices `f`.
+    ///
+    /// If it differs from exact J and K, G₀ = F₀ − h of the density D₀, by a change δ built on a grid, G = G₀ + G'[δ],
+    /// then ½ tr D G has the grid's error in first order, from ½ tr D₀ G'[δ]. The exact G is symmetric, so the latter
+    /// is ½ tr δ G₀, which is known. With that in its place, E₂ = ½ tr D₀ G₀ + tr δ G₀ + ½ tr δ G'[δ]: the error is of
+    /// second order, and h + G is the gradient of this energy.
+    pub fn energy(&self, known: &Known, f: &[Mat<f64>]) -> Energy {
         let h = self.around.h.as_ref();
-        let one = d.iter().map(|d| dot(d, h)).sum::<f64>();
-        let two = 0.5 * d.iter().zip(f).map(|(d, f)| dot(d, &(f - h))).sum::<f64>();
+        let one = known.d.iter().map(|d| dot(d, h)).sum::<f64>();
+        let mut two = 0.5 * known.d.iter().zip(f).map(|(d, f)| dot(d, &(f - h))).sum::<f64>();
+        if let Some(exact) = &known.exact {
+            for (((d, d0), f), f0) in known.d.iter().zip(&exact.d).zip(f).zip(self.focks(&exact.jk)) {
+                two += 0.5 * (dot(&(d - d0), &(&f0 - h)) - dot(d0, &(f - &f0)));
+            }
+        }
         Energy { one, two }
     }
 
@@ -158,8 +178,8 @@ impl<'a> Determinant<'a> {
         }
     }
 
-    pub fn total(&self, d: &[Mat<f64>], f: &[Mat<f64>]) -> f64 {
-        let e = self.energy(d, f);
+    pub fn total(&self, known: &Known, f: &[Mat<f64>]) -> f64 {
+        let e = self.energy(known, f);
         e.one + e.two + self.constant()
     }
 

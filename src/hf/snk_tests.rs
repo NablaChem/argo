@@ -284,6 +284,85 @@ fn heavy_atoms_by_every_route() {
     errors.finish();
 }
 
+/// The largest error of an energy whose density is not quite converged, hartree in all.
+fn converged(accuracy: Accuracy) -> f64 {
+    match accuracy {
+        Accuracy::Spectroscopic => 1e-10,
+        Accuracy::Chemical => 1e-9,
+        Accuracy::Screening => 5e-9,
+    }
+}
+
+/// Every SCF with exact integrals, from every first density, gives the four-index energy of `request`: the errors of
+/// changes on grids are of second order in them, not of first (issue #36).
+fn exact_from_every_guess(name: &str, request: &Request, tolerance: impl Fn(Accuracy) -> f64) {
+    let levels = [Accuracy::Spectroscopic, Accuracy::Chemical, Accuracy::Screening];
+    // At each level, whose surface a solvent has.
+    let exact = levels.map(|a| Route { force: &["hf.scf", "hf.jk.s8"], ..Route::at(a) }.scf(request).0);
+    // What is not of the electrons and the solvent's charges: the constant part of a solvent.
+    let rest =
+        |r: &ScfResult| r.energy - r.e_one - r.e_two - r.enuc - r.solvent.as_ref().map_or(0.0, |s| s.electrostatic);
+    let mut wrong = Vec::new();
+    for route in routes_to(&[Kind::Scf]) {
+        for guess in routes_to(&[Kind::Density]) {
+            for (accuracy, exact) in levels.into_iter().zip(&exact) {
+                let steps = Route { force: &[route, guess], fitting: true, ..Route::at(accuracy) };
+                // (A route without fitting has no plan for some; nor has a guess that has to be given.)
+                let Some(solution) = steps.solve(request, Kind::Scf) else { continue };
+                let Value::Scf(r) = solution.unwrap().value else { panic!("not an SCF result") };
+                if r.model != Model::Exact {
+                    continue;
+                }
+                let error = r.energy - exact.energy;
+                let parts = rest(&r) - rest(exact);
+                println!("{name} {route} {guess} {accuracy:?}: {error:+.1e}");
+                if error.abs() > tolerance(accuracy) || parts.abs() > 1e-9 {
+                    wrong.push(format!("{route} {guess} {accuracy:?}: {error:+.1e}, parts {parts:+.1e}"));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{name}: {wrong:#?}");
+}
+
+const WATER: &str = "O 0 0 0.117\nH 0 0.757 -0.471\nH 0 -0.757 -0.471";
+
+#[test]
+fn exact_energy_from_every_guess() {
+    exact_from_every_guess("water", &crate::input::request_of("hf/6-31g", "0 1", WATER), converged);
+}
+
+#[test]
+#[cfg_attr(not(feature = "slow-tests"), ignore = "slow")]
+fn exact_energy_of_more_molecules_from_every_guess() {
+    for (method, state, atoms) in [
+        ("uhf/6-31g*", "1 2", WATER),
+        ("rohf/6-31g*", "0 3", "C 0 0 0\nH 0 0.99 0.42\nH 0 -0.99 0.42"),
+        ("hf/def2-svp", "0 1", "Na 0 0 0\nCl 0 0 2.36"),
+    ] {
+        let request = crate::input::request_of(method, state, atoms);
+        exact_from_every_guess(&format!("{method} {state}"), &request, converged);
+    }
+    exact_from_every_guess("wet", &super::solvent_tests::wet("hf/6-31g*", "0 1", WATER, "water"), converged);
+}
+
+/// The draft on grids ends at a saddle point 2.4e-4 hartree above the minimum: the change from the density of the
+/// four-index build is large, and so is what the grid's error leaves in second order (6e-8 at most).
+#[test]
+#[cfg_attr(not(feature = "slow-tests"), ignore = "slow")]
+fn exact_energy_far_from_the_draft() {
+    let oxygen = crate::input::request_of("rohf/6-31g*", "0 3", "O 0 0 0\nO 0 0 1.21");
+    exact_from_every_guess("oxygen", &oxygen, |accuracy| converged(accuracy).max(1e-7));
+}
+
+#[test]
+#[cfg_attr(not(feature = "slow-tests"), ignore = "slow")]
+fn exact_energy_of_heavy_atoms_from_every_guess() {
+    for (element, multiplicity) in [("Sc", 1), ("Br", 1), ("Zn", 2)] {
+        exact_from_every_guess(element, &hydride(element, multiplicity, "def2-svp"), converged);
+    }
+}
+
 /// Rings in basis sets with nearly dependent functions, whose overlap the coarse grid misses unless it
 /// is refined (issue #19). Energies: PySCF, exact integrals. Takes minutes; that the grids fit is tested
 /// in `jk_snk.rs`.

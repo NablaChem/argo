@@ -30,6 +30,8 @@
 //! trust-region Newton steps on the same orbital Hessian ([`newton`]) until converged, and hands
 //! back to DIIS, which confirms the solution and checks its stability.
 
+use std::sync::Arc;
+
 use crate::papers::{Paper, used};
 use faer::Mat;
 
@@ -207,11 +209,11 @@ pub(super) enum Start<'a> {
     /// Nothing: J and K of the density are all from the grid.
     Nothing,
     /// Exact J and K at a density near the solution: the grid only serves changes from it.
-    Exact(&'a Known),
+    Exact(&'a Arc<Known>),
 }
 
 impl<'a> Integrals<'a> {
-    pub(super) fn known(self) -> Option<&'a Known> {
+    pub(super) fn known(self) -> Option<&'a Arc<Known>> {
         match self {
             Integrals::Seminumerical { start: Start::Exact(known), .. } => Some(known),
             _ => None,
@@ -589,7 +591,9 @@ pub(super) fn descend(
         while t <= MAX_STEP {
             let (c, _) = det.step(&cs, &scaled(k, side * t));
             let d = det.densities(&c);
-            let e = det.total(&d, &det.focks(&det.build(&d, |d| jk(ctx, d))?));
+            let jks = det.build(&d, |d| jk(ctx, d))?;
+            let built = Known { d, jk: jks, exact: None };
+            let e = det.total(&built, &det.focks(&built.jk));
             if best.as_ref().is_none_or(|b| e < b.0) {
                 best = Some((e, side * t, c));
             }
@@ -764,7 +768,7 @@ fn build_all(
     d: Vec<Mat<f64>>,
     jk: &mut JkFn,
 ) -> Result<Known, String> {
-    let mut built = ints.known().cloned().unwrap_or_else(|| Known::nothing(d[0].nrows(), d.len()));
+    let mut built = ints.known().map(Known::from_exact).unwrap_or_else(|| Known::nothing(d[0].nrows(), d.len()));
     let change = det.build(&minus(&d, &built.d), |d| jk(ctx, d))?;
     built.advance(d, change);
     Ok(built)
@@ -849,7 +853,7 @@ pub(super) fn newton(
     let mut shift = if by_changes { -UNSTABLE } else { 0.0 };
     let mut built = build_all(ctx, det, ints, det.densities(&cs), jk)?;
     let mut f = det.focks(&built.jk);
-    let mut e = det.total(&built.d, &f);
+    let mut e = det.total(&built, &f);
     let mut radius = RADIUS;
     let mut watch: Option<Watch> = None;
     // The conjugate gradients' path from these orbitals, after a step along it that failed.
