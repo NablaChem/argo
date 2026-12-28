@@ -124,6 +124,7 @@ papers! {
     TreutlerAhlrichs1995 = "10.1063/1.469408", "radial grid";
     Lebedev1976 = "10.1016/0041-5553(76)90100-2", "quadrature on the sphere";
     Stratmann1996 = "10.1016/0009-2614(96)00600-8", "partition of space among the atoms";
+    Becke1988Cells = "10.1063/1.454033", "smooth partition of space among atoms of different size";
     Johnson1993 = "10.1063/1.464906", "derivatives of the grid's weights";
 
     // Derivatives of the energy.

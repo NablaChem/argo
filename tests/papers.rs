@@ -116,7 +116,7 @@ const EXPECTED: &[(&str, &[Paper])] = &[
     ("ks.free_energy.df", SOLVENT),
 ];
 const XC: &[Paper] = &[KohnSham1965, Pople1992, PerdewBurke1996];
-const XC_GRID: &[Paper] = &[TreutlerAhlrichs1995, Lebedev1976, Stratmann1996];
+const XC_GRID: &[Paper] = &[TreutlerAhlrichs1995, Lebedev1976, Becke1988Cells];
 const SOLVENT: &[Paper] = &[Marenich2009, Cances1997, LangeHerbert2010, YorkKarplus1999, Lebedev1976];
 const FIT: &[Paper] = &[Whitten1973, Dunlap1979, Vahtras1993, Weigend2008];
 const GRID: &[Paper] =

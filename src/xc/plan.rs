@@ -10,10 +10,10 @@ use crate::planner::Accuracy;
 /// The grid of an accuracy level, for [`Grid::sized`](crate::grid::Grid::sized). It is to be as good as 50, 75 and 99
 /// radial points with 194, 302 and 590 directions everywhere are in PySCF (issue #61: at worst 5.1e-5, 7.6e-7 and 9.1e-8
 /// hartree per atom, and 1.5e-5, 2.6e-6 and 2.8e-8 electrons, for nine small molecules). For the same molecules errors at
-/// given densities are at most 2.7e-6, 3.8e-7 and 3.5e-8 hartree per atom and 5.7e-6, 1.2e-6 and 9.0e-8 electrons
-/// (`xc_grids` in `matrices_tests.rs`). The last one misses its aim, as does every grid tried with up to 140 radial points
-/// and 770 directions (4.1e-8). For others, up to benzene, ZnCl₂ and Kr, energies are within 3.7e-6, 9.5e-7 and 2.2e-7.
-/// Few directions do near the nuclei; those that count are between atoms.
+/// given densities are at most 1.0e-6, 3.4e-7 and 2.7e-9 hartree per atom and 2.7e-6, 3.8e-7 and 9.1e-9 electrons
+/// (`xc_grids` in `matrices_tests.rs`). For others, up to benzene, ZnCl₂ and Kr, energies are within 2.6e-6, 7.7e-7 and
+/// 1.4e-7, electrons within 5.7e-5, 9.1e-6 and 6.8e-6 (at chemical accuracy that is NH₄⁺, the next has 1.1e-6).
+/// Few directions do near the nuclei; those that count are between atoms, in the fourth region.
 pub fn spec(accuracy: Accuracy) -> Spec {
     match accuracy {
         Accuracy::Screening => Spec { radial: 50, angular: [26, 50, 194, 302, 194] },
@@ -45,7 +45,8 @@ pub struct Work {
     pub atoms: usize,
 }
 
-/// Share of the points of the atomic grids that is left after the partition of space, if there is one.
+/// Share of the points of the atomic grids that is left after the partition of space, if there is one: 0.97 for water,
+/// 0.93 for ethane, 0.84 to 0.90 for 20 to 152 atoms.
 const POINTS_LEFT: f64 = 0.9;
 
 /// Atoms and radii looked at, at most: the others are like them.
@@ -150,7 +151,7 @@ impl Work {
 
     /// Wall time of making the grid, for so many atoms.
     pub fn setup(&self, natm: usize, cores: usize) -> f64 {
-        crate::par::wall_time(SECONDS_PER_SHARE * self.points * NEIGHBOURS.min(natm as f64), cores, EFFICIENCY_SETUP)
+        crate::par::wall_time(SECONDS_PER_SHARE * self.points * neighbours(natm as f64), cores, EFFICIENCY_SETUP)
     }
 
     /// Seconds on one core of the energy and the potentials from density matrices.
@@ -204,7 +205,7 @@ impl Work {
         self.functional(channels, gradient, Order::First)
             + self.near * if gradient { SECONDS_PER_SECOND } else { SECONDS_PER_DERIVATIVES }
             + channels as f64 * products * SECONDS_PER_PRODUCT * self.near
-            + self.points * MOVING.min(self.atoms as f64) * SECONDS_PER_WEIGHT
+            + self.points * SECONDS_PER_WEIGHT * neighbours(self.atoms as f64)
     }
 
     /// Seconds on one core of the second derivatives of E at fixed density matrices and of the derivatives of the
@@ -232,7 +233,7 @@ impl Work {
             + 3.0 * (1.0 + g) * self.product();
         let values = if gradient { SECONDS_PER_THIRD } else { SECONDS_PER_SECOND } * self.near;
         self.common(channels, gradient, Order::Second)
-            + self.points * SECONDS_PER_SECOND_WEIGHT
+            + self.points * SECONDS_PER_SECOND_WEIGHT * (self.atoms as f64).min(NEAR_ATOMS).powi(2)
             + channels as f64 * (once + potentials)
             + passes as f64 * (values + channels as f64 * (each + kernel))
     }
@@ -309,10 +310,17 @@ pub fn atoms_together(functions: usize, atoms: usize, channels: usize, memory: u
 /// Share of every further core a pass puts to use.
 const EFFICIENCY: f64 = 0.76;
 
-/// Seconds per point and neighbour of its atom, of dividing space among them, and how many of them count at most.
-const SECONDS_PER_SHARE: f64 = 5.6e-8;
-const NEIGHBOURS: f64 = 60.0;
+/// Seconds of dividing space among so many atoms, per point and [`neighbours`]. Within 20% for 3 to 74 atoms (alkanes,
+/// clusters of water, cholesterol) on one core, 1.5 times too much for a chain of 152.
+const SECONDS_PER_SHARE: f64 = 2.6e-8;
 const EFFICIENCY_SETUP: f64 = 0.55;
+
+/// How the work per point grows with the atoms: more cells share it, and each has more boundaries, until all further
+/// atoms are too far away. (That is where the cells of `Grid::sized` end; the number is a guess, beyond the molecules
+/// measured.)
+fn neighbours(atoms: f64) -> f64 {
+    atoms.min(240.0).powf(1.4)
+}
 
 /// Seconds per point and function near it: its value, and its value with the first derivatives (exponentials take most of
 /// both).
@@ -323,11 +331,12 @@ const SECONDS_PER_DERIVATIVES: f64 = 1.4e-8;
 const SECONDS_PER_SECOND: f64 = 4.7e-8;
 const SECONDS_PER_THIRD: f64 = 2e-7;
 
-/// Seconds per point of the derivatives of its weight: of the first ones per neighbour of its atom, and how many of these
-/// count at most; and of the second ones. (Many points have none.)
-const SECONDS_PER_WEIGHT: f64 = 1.7e-7;
-const MOVING: f64 = 40.0;
-const SECONDS_PER_SECOND_WEIGHT: f64 = 5e-6;
+/// Seconds of the derivatives of the weights, per point and [`neighbours`] (within 20% for 3 to 24 atoms, 1.5 times too much
+/// for 62), and of the second ones, per point and pair of atoms (3 to 24 atoms, within a factor of two), of which so many
+/// are near a point at most.
+const SECONDS_PER_WEIGHT: f64 = 1.1e-7;
+const SECONDS_PER_SECOND_WEIGHT: f64 = 1.6e-7;
+const NEAR_ATOMS: f64 = 60.0;
 
 /// Seconds per point, near function and product of two values.
 const SECONDS_PER_PRODUCT: f64 = 3e-10;

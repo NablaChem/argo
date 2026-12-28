@@ -49,6 +49,29 @@ levels were measured, not tuned: far below the error of the grid for every molec
 directions are enough; between atoms they decide the error. Cells are sized by the atoms (`Grid::sized`), without which
 bonds of hydrogen to heavy atoms need several times the points.
 
+**Smooth cells, so that grids can stay fixed in space.** Grids do not turn with the molecule, so results depend a little
+on its orientation, mostly through the derivatives of the weights. `Grid::sized` therefore has Becke's boundaries,
+squeezed to |ν| < 0.9 so that cells still end (`grid::Boundary`), not Stratmann's as the exchange grids of Hartree-Fock.
+Changes of the torsion's frequency over seven orientations (cm⁻¹; PBE, def2-SVP), at chemical accuracy and at
+spectroscopic:
+
+| boundary | H₂O₂ | CH₃OH | H₂O₂, spectroscopic | CH₃OH, spectroscopic |
+|---|---|---|---|---|
+| Stratmann, 0.64 | 1.8 | 2.0 | 0.18 | 0.56 |
+| Stratmann, 0.8 | 3.3 | 4.0 | | |
+| Becke, 0.7 | 1.0 | 6.8 | | |
+| Becke, 0.8 | 0.4 | 2.3 | | |
+| Becke, 0.85 | 0.2 | 1.2 | | |
+| **Becke, 0.9** | 0.2 | 0.8 | 0.02 | 0.30 |
+| Becke, 1 (never ends) | 0.5 | 0.9 | 0.20 | 0.31 |
+
+So 0.9 was chosen by one frequency of two molecules. The errors of energies and electrons are an independent check. For
+the nine molecules of the limits all are smaller than with Stratmann's boundaries, at the finest level ten times. For
+the others energies are, too, but the electrons got worse: from 2.1e-5, 5.1e-6 and 3.1e-6 to 5.7e-5, 9.1e-6 and 6.8e-6
+at the three levels. With Becke's own width of 1 energies of these are worse. The price: a tenth more points; over twice
+the time for dividing space for 60 atoms (once per geometry); and derivatives of the weights that take two to four times as
+long, which are most of the gradient of a functional.
+
 **E and the number of electrons do not depend on the cores to the last bit; V does to rounding**, as sums of matrices
 of several cores do everywhere in argo.
 

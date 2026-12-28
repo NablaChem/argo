@@ -8,7 +8,7 @@
 //! (ln w)^x = L_a^x − Z^x/Z, (ln w)^xy = L_a^xy − Z^xy/Z + Z^x Z^y/Z²,
 //! Z^x = Σ P_b L_b^x, Z^xy = Σ P_b (L_b^x L_b^y + L_b^xy).
 
-use super::{A, Grid, Neighbours, boundary, distance, shifted};
+use super::{Distances, Grid, Neighbours, shifted};
 use crate::papers::{Paper, used};
 
 /// Derivatives of a weight w: those of ln w with respect to the atoms it depends on.
@@ -21,6 +21,7 @@ pub struct WeightDerivatives {
     /// w^xy / w, all pairs of x and y (if asked for).
     pub second: Vec<f64>,
     cells: Vec<Cell>,
+    distances: Distances,
 }
 
 /// ln P_b of a cell, over the coordinates of `WeightDerivatives::atoms`.
@@ -33,12 +34,21 @@ struct Cell {
 
 type M3 = [[f64; 3]; 3];
 
-/// Unit vector along `v`, its length and the second derivatives of the length.
-fn length(v: [f64; 3]) -> ([f64; 3], f64, M3) {
-    let r = v.iter().map(|x| x * x).sum::<f64>().sqrt();
-    let u = v.map(|x| x / r);
-    let h = std::array::from_fn(|i| std::array::from_fn(|j| (if i == j { 1.0 } else { 0.0 } - u[i] * u[j]) / r));
-    (u, r, h)
+/// A boundary of a cell b at a point.
+#[derive(Clone, Copy)]
+struct At {
+    /// The atom c on the other side.
+    c: usize,
+    mu: f64,
+    shift: f64,
+    /// Distances of the point from c and of b from c.
+    rc: f64,
+    rbc: f64,
+}
+
+/// The second derivatives of the length `r` of a vector along the unit vector `u`.
+fn bend((u, r): ([f64; 3], f64)) -> M3 {
+    std::array::from_fn(|i| std::array::from_fn(|j| (if i == j { 1.0 } else { 0.0 } - u[i] * u[j]) / r))
 }
 
 impl Grid {
@@ -57,87 +67,100 @@ impl Grid {
 
 impl Neighbours {
     fn weight_derivatives(&self, a: usize, p: &[f64; 3], second: bool, out: &mut WeightDerivatives) {
-        let WeightDerivatives { atoms, first, second: hess, cells } = out;
+        let WeightDerivatives { atoms, first, second: hess, cells, distances: r } = out;
         atoms.clear();
         first.clear();
         hess.clear();
-        cells.clear();
-        let own = self.cell(a, p);
+        r.start(p, self.atoms.len());
+        let own = self.cell(a, r, 0.0);
         if own == 0.0 || own == 1.0 {
             return;
         }
         // The cells that share the point, and the atoms at whose boundaries it is.
-        let ra = distance(&self.atoms[a], p);
+        // (For the derivatives, too, the cells left out are as good as nothing: they are smooth at their ends.)
+        let (ra, least) = (r.to(&self.atoms, a), self.boundary.negligible() * own);
         let near = self.near[a].iter().take_while(|(rab, ..)| rab * (1.0 - self.edge) < 2.0 * ra);
         let shares: Vec<(usize, f64)> = std::iter::once((a, own))
-            .chain(near.map(|&(_, b, _)| (b, self.cell(b, p))))
+            .chain(near.map(|&(_, b, _)| (b, self.cell(b, r, least))))
             .filter(|s| s.1 > 0.0)
             .collect();
-        let boundaries: Vec<Vec<(usize, f64, f64)>> = shares.iter().map(|&(b, _)| self.boundaries(b, p)).collect();
+        let boundaries: Vec<Vec<At>> = shares.iter().map(|&(b, _)| self.boundaries(b, r)).collect();
         atoms.extend(shares.iter().map(|s| s.0));
-        for &(c, ..) in boundaries.iter().flatten() {
+        for &At { c, .. } in boundaries.iter().flatten() {
             if !atoms.contains(&c) {
                 atoms.push(c);
             }
         }
         let n = 3 * atoms.len();
         let at = |c: usize| 3 * atoms.iter().position(|&x| x == c).expect("listed above");
-        for (&(b, pb), boundaries) in shares.iter().zip(&boundaries) {
-            let mut cell = Cell { p: pb, first: vec![0.0; n], second: vec![0.0; if second { n * n } else { 0 }] };
-            for &(c, mu, shift) in boundaries {
-                self.add_boundary(p, [a, b, c], (mu, shift), [at(a), at(b), at(c)], n, &mut cell);
+        cells.resize_with(shares.len().max(cells.len()), Cell::default);
+        let cells = &mut cells[..shares.len()];
+        for (place, ((&(b, pb), boundaries), cell)) in shares.iter().zip(&boundaries).zip(cells.iter_mut()).enumerate()
+        {
+            cell.p = pb;
+            for (v, n) in [(&mut cell.first, n), (&mut cell.second, if second { n * n } else { 0 })] {
+                v.clear();
+                v.resize(n, 0.0);
             }
-            cells.push(cell);
+            // (The atoms begin with those of the shares.)
+            let (at_a, at_b, rb) = (0, 3 * place, r.to(&self.atoms, b));
+            for boundary in boundaries {
+                self.add_boundary(p, (b, rb), boundary, [at_a, at_b, at(boundary.c)], n, cell);
+            }
         }
         let z: f64 = cells.iter().map(|c| c.p).sum();
         let zx: Vec<f64> = (0..n).map(|x| cells.iter().map(|c| c.p * c.first[x]).sum::<f64>() / z).collect();
         first.extend((0..n).map(|x| cells[0].first[x] - zx[x]));
         if second {
-            for x in 0..n {
-                for y in 0..n {
-                    let xy = x * n + y;
-                    let zxy: f64 =
-                        cells.iter().map(|c| c.p * (c.first[x] * c.first[y] + c.second[xy])).sum::<f64>() / z;
-                    hess.push(first[x] * first[y] + cells[0].second[xy] - zxy + zx[x] * zx[y]);
+            // Z^xy/Z first, cell by cell.
+            hess.resize(n * n, 0.0);
+            for c in cells.iter() {
+                for ((zxy, second), fx) in hess.chunks_exact_mut(n).zip(c.second.chunks_exact(n)).zip(&c.first) {
+                    for ((zxy, s), fy) in zxy.iter_mut().zip(second).zip(&c.first) {
+                        *zxy += c.p * (fx * fy + s);
+                    }
+                }
+            }
+            for (x, (h, own)) in hess.chunks_exact_mut(n).zip(cells[0].second.chunks_exact(n)).enumerate() {
+                for (y, (h, own)) in h.iter_mut().zip(own).enumerate() {
+                    *h = first[x] * first[y] + own - *h / z + zx[x] * zx[y];
                 }
             }
         }
     }
 
-    /// The atoms c with −A < ν_bc < A at `p`, μ_bc and the shift of the boundary.
-    fn boundaries(&self, b: usize, p: &[f64; 3]) -> Vec<(usize, f64, f64)> {
-        let rb = distance(&self.atoms[b], p);
+    /// The boundaries of cell b with −A < ν_bc < A at the point of `r`.
+    fn boundaries(&self, b: usize, r: &mut Distances) -> Vec<At> {
+        let rb = r.to(&self.atoms, b);
         (self.near[b].iter())
             .take_while(|(rbc, ..)| rbc * (1.0 - self.edge) < 2.0 * rb)
-            .map(|&(rbc, c, shift)| (c, (rb - distance(&self.atoms[c], p)) / rbc, shift))
-            .filter(|&(_, mu, shift)| shifted(mu, shift).abs() < A)
+            .map(|&(rbc, c, shift)| {
+                let rc = r.to(&self.atoms, c);
+                At { c, mu: (rb - rc) / rbc, shift, rc, rbc }
+            })
+            .filter(|b| shifted(b.mu, b.shift).abs() < self.boundary.width())
             .collect()
     }
 
-    /// Adds the derivatives of ln s(ν_bc) at `p`, a point of atom a, to those of cell b; the three
+    /// Adds the derivatives of ln s(ν_bc) at `p`, a point of atom a, to those of cell b, `rb` away; the three
     /// atoms' coordinates start at `at`.
     fn add_boundary(
         &self,
         p: &[f64; 3],
-        [_, b, c]: [usize; 3],
-        (mu, shift): (f64, f64),
+        (b, rb): (usize, f64),
+        &At { c, mu, shift, rc, rbc: r }: &At,
         at: [usize; 3],
         n: usize,
         cell: &mut Cell,
     ) {
-        let m = shifted(mu, shift) / A;
-        let q = 1.0 - m * m;
-        let s = boundary(m);
-        // s′/s and (ln s)″.
-        let g = -35.0 / 32.0 * q.powi(3) / A / s;
-        let h = 105.0 / 16.0 * m * q * q / (A * A) / s - g * g;
+        let (g, h) = self.boundary.logarithmic_derivatives(shifted(mu, shift) / self.boundary.width());
         // From those by ν to those by μ.
         let slope = 1.0 - 2.0 * shift * mu;
         let (g, h) = (g * slope, h * slope * slope - 2.0 * shift * g);
-        let (rb, rc) = (&self.atoms[b], &self.atoms[c]);
-        let (ub, _, hb) = length(std::array::from_fn(|k| p[k] - rb[k]));
-        let (uc, _, hc) = length(std::array::from_fn(|k| p[k] - rc[k]));
-        let (v, r, hr) = length(std::array::from_fn(|k| rb[k] - rc[k]));
+        let (xb, xc) = (&self.atoms[b], &self.atoms[c]);
+        let ub: [f64; 3] = std::array::from_fn(|k| (p[k] - xb[k]) / rb);
+        let uc: [f64; 3] = std::array::from_fn(|k| (p[k] - xc[k]) / rc);
+        let v: [f64; 3] = std::array::from_fn(|k| (xb[k] - xc[k]) / r);
         // Of N = r_b − r_c and R = R_bc with respect to p, b and c; μ = N/R.
         let nd: [[f64; 3]; 3] = [std::array::from_fn(|k| ub[k] - uc[k]), ub.map(|x| -x), uc];
         let rd = [[0.0; 3], v, v.map(|x| -x)];
@@ -150,6 +173,7 @@ impl Neighbours {
         if cell.second.is_empty() {
             return;
         }
+        let [hb, hc, hr] = [(ub, rb), (uc, rc), (v, r)].map(bend);
         // Shares of the second derivatives of r_b, r_c and R_bc in those of N and R.
         const NB: M3 = [[1.0, -1.0, 0.0], [-1.0, 1.0, 0.0], [0.0; 3]];
         const NC: M3 = [[-1.0, 0.0, 1.0], [0.0; 3], [1.0, 0.0, -1.0]];
@@ -176,13 +200,14 @@ mod tests {
     /// At the very edge of a cell, where its share of a point nearly vanishes, the derivatives stay finite.
     #[test]
     fn weight_derivatives_are_finite_at_the_edge_of_a_cell() {
-        let near = Neighbours::new(&[[0.0; 3], [0.0, 0.0, 2.6]]);
-        for i in 0..20_000 {
-            // Points of atom 0 beyond the middle: μ from 0.63 up to the edge at 0.64.
-            let p = [0.0, 0.0, 1.3 * (1.0 + A - 1e-2 * 0.9988f64.powi(i))];
+        let atoms = [[0.0; 3], [0.0, 0.0, 2.6]];
+        let (equal, sized) = (Neighbours::new(&atoms), Neighbours::sized(&atoms, &[1, 1]));
+        for (i, near) in (0..40_000).map(|i| (i / 2, if i % 2 == 0 { &equal } else { &sized })) {
+            // Points of atom 0 beyond the middle: ν from 0.01 before the edge up to it.
+            let p = [0.0, 0.0, 1.3 * (1.0 + near.edge - 1e-2 * 0.9988f64.powi(i))];
             let mut d = WeightDerivatives::default();
             near.weight_derivatives(0, &p, true, &mut d);
-            let w = near.share(0, &p);
+            let w = near.share(0, &p, &mut Distances::default());
             assert!(w >= 0.0, "{w}");
             let of = |v: &[f64]| v.iter().all(|x| (w * x).is_finite() && (w * x).abs() < 1.0);
             assert!(of(&d.first) && of(&d.second), "{i}: {w:e} {:?}", d.first);
@@ -205,7 +230,7 @@ mod tests {
                 let p: [f64; 3] = std::array::from_fn(|k| atoms[a][k] + r[k]);
                 let mut d = WeightDerivatives::default();
                 near.weight_derivatives(a, &p, true, &mut d);
-                let w = near.share(a, &p);
+                let w = near.share(a, &p, &mut Distances::default());
                 if d.atoms.is_empty() || w < 1e-6 {
                     continue;
                 }
@@ -217,9 +242,10 @@ mod tests {
                     let p = std::array::from_fn(|k| atoms[a][k] + r[k]);
                     (cells(&atoms), p)
                 };
+                let share = |cells: &Neighbours, p: &[f64; 3]| cells.share(a, p, &mut Distances::default());
                 for x in 0..n {
                     let [(up, pu), (down, pd)] = [h, -h].map(|h| moved(x, h));
-                    let (wu, wd) = (up.share(a, &pu), down.share(a, &pd));
+                    let (wu, wd) = (share(&up, &pu), share(&down, &pd));
                     let fd = (wu - wd) / (2.0 * h);
                     assert!((fd - w * d.first[x]).abs() < 1e-6, "point {i}, {x}: {fd} {}", w * d.first[x]);
                     let gradient = |cells: &Neighbours, p: &[f64; 3], w: f64| {

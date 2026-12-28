@@ -599,7 +599,7 @@ fn expected_work_is_that_of_the_grid() {
 }
 
 /// Errors of the grids and cutoffs of all levels: energies per atom and electrons in all, the worst of PySCF's grids
-/// (issue #61; for the electrons of the finest one the limit proposed there, three times the worst).
+/// (issue #61).
 #[test]
 fn levels_keep_their_errors() {
     on_cores(2, || {
@@ -608,7 +608,7 @@ fn levels_keep_their_errors() {
             for (accuracy, within, electrons) in [
                 (Accuracy::Screening, 5.1e-5, 1.5e-5),
                 (Accuracy::Chemical, 7.6e-7, 2.6e-6),
-                (Accuracy::Spectroscopic, 9.1e-8, 1e-7),
+                (Accuracy::Spectroscopic, 9.1e-8, 2.8e-8),
             ] {
                 let points = Points::new(&c.mol, &c.basis, accuracy);
                 for e in &c.expected {

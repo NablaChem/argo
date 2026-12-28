@@ -271,9 +271,10 @@ fn energies_match_pyscf_everywhere() {
     assert_eq!(failures, Vec::<String>::new());
 }
 
-/// The electrons on the finest grid. Formaldehyde and hydrogen peroxide are off by 1.0e-7 to 1.8e-7.
+/// The electrons on the finest grid. (With Stratmann's boundaries of the cells formaldehyde and hydrogen peroxide were off
+/// by up to 1.8e-7.)
 #[test]
-#[ignore = "issue #64: the cells of the grid miss the limit, whatever the number of points that is affordable"]
+#[cfg_attr(not(feature = "slow-tests"), ignore = "slow")]
 fn electrons_at_the_finest_level() {
     let accuracy = Accuracy::Spectroscopic;
     let wrong = |c: &Case| miscounted(c, &scf(&c.request(), accuracy, ROUTES[0])?, accuracy);
@@ -283,6 +284,24 @@ fn electrons_at_the_finest_level() {
 /// Energies of these methods, all at chemical accuracy with exact J.
 fn energy(request: &Request, force: &[&str]) -> f64 {
     scf(request, Accuracy::Chemical, force).expect("a plan").energy
+}
+
+/// The grid stays where it is when the molecule turns, so energies change: by up to 4e-7 hartree with the cells of
+/// `Grid::sized`, and by 1e-6 with Stratmann's boundaries (16 orientations, of which these are far apart). Small as that
+/// is, curvatures feel it: the frequency of the torsion changes by 0.2 cm⁻¹, and by 1.8.
+#[test]
+fn turned_molecules_have_the_same_energy() {
+    use crate::solvent::orientation_tests::{rotation, turned};
+    let atoms =
+        [[-0.0071, 0.7279, -0.0692], [0.0071, -0.7279, -0.0692], [0.8245, 0.9004, 0.4192], [-0.8245, -0.9004, 0.4192]];
+    let energies = [5, 6, 12].map(|seed| {
+        let at = turned(&rotation(seed), &atoms);
+        let text: String = at.iter().zip("OOHH".chars()).map(|([x, y, z], s)| format!("{s} {x} {y} {z}\n")).collect();
+        let text = crate::input::text_of("rks/def2-svp", "0 1", &text);
+        energy(&crate::input::parse(&format!("functional = \"pbe\"\n{text}")).unwrap(), &["ks.j.exact"])
+    });
+    let spread = energies.iter().fold(f64::MIN, |a, &b| a.max(b)) - energies.iter().fold(f64::MAX, |a, &b| a.min(b));
+    assert!(spread < 5e-7, "{spread:e}");
 }
 
 /// A shorthand and the table it stands for are one functional, and other weights another one.

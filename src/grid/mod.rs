@@ -4,8 +4,8 @@
 //!
 //! - radial: Gauss–Chebyshev of the second kind with the map M4 of Treutler, Ahlrichs, JCP 102,
 //!   346 (1995);
-//! - partition: Stratmann, Scuseria, Frisch, Chem. Phys. Lett. 257, 213 (1996), whose cell
-//!   functions are exactly 0 or 1 away from the boundary, so only atoms near a point matter.
+//! - partition: cell functions that are exactly 0 or 1 away from the boundary, so only atoms near a point matter:
+//!   those of Stratmann, Scuseria, Frisch, Chem. Phys. Lett. 257, 213 (1996), or Becke's (see [`Boundary`]).
 
 mod derivs;
 pub(crate) mod lebedev;
@@ -150,23 +150,23 @@ impl Grid {
 
     /// The same with larger cells for larger atoms, as by Treutler and Ahlrichs: next to hydrogen the grid of a heavy
     /// atom ends where its density does, not half-way. With as many points errors for HCl and HBr are ten times
-    /// smaller (measured for functionals of the density).
+    /// smaller (measured for functionals of the density). Their boundaries are Becke's, see [`Boundary`].
     pub fn sized(mol: &Molecule, spec: Spec, reach: &[f64]) -> Grid {
         let charges = mol.charges();
         Grid::of_cells(Neighbours::sized(&mol.coords_bohr, &charges), &charges, spec, reach)
     }
 
     fn of_cells(near: Neighbours, charges: &[u32], spec: Spec, reach: &[f64]) -> Grid {
-        used(&[Paper::TreutlerAhlrichs1995, Paper::Lebedev1976, Paper::Stratmann1996]);
+        used(&[Paper::TreutlerAhlrichs1995, Paper::Lebedev1976, near.boundary.paper()]);
         let atoms = &near.atoms;
         let mut points: Vec<Point> = crate::par::map(atoms.len(), |a| {
             let z = charges[a] as usize;
             let radial = stretched(spec.radial_points(z), scale(z), reach[a]);
-            let mut out = Vec::new();
+            let (mut out, mut distances) = (Vec::new(), Distances::default());
             for &(r, wr) in &radial {
                 for &(u, wu) in lebedev::rule(spec.directions(r, z)) {
                     let p: [f64; 3] = std::array::from_fn(|k| atoms[a][k] + r * u[k]);
-                    let share = near.share(a, &p);
+                    let share = near.share(a, &p, &mut distances);
                     if share > SHARE_CUTOFF {
                         out.push(([p[0], p[1], p[2], 4.0 * PI * wr * wu * share], a as u32));
                     }
@@ -260,6 +260,7 @@ struct Neighbours {
     atoms: Vec<[f64; 3]>,
     /// Distance, atom, and the shift a_ab of the boundary to it, see [`shifted`].
     near: Vec<Vec<(f64, usize, f64)>>,
+    boundary: Boundary,
     /// The boundaries of all cells are within |μ| < `edge`.
     edge: f64,
 }
@@ -275,13 +276,104 @@ fn shift(chi: f64) -> f64 {
     (0.25 * (1.0 / chi - chi)).clamp(-0.5, 0.5)
 }
 
-/// Width of the boundary between two cells: s(μ) = 1 for μ ≤ −A and 0 for μ ≥ A.
-const A: f64 = 0.64;
+/// How a cell ends: s(ν) falls from 1 at ν = −A to 0 at ν = A, and is exactly that beyond.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Boundary {
+    /// Stratmann's polynomial of 7th degree.
+    Stratmann,
+    /// Becke's polynomial p(x) = x (3 − x²)/2 applied three times, JCP 88, 2547 (1988), but with ν/A for ν: his cells
+    /// never end. Steepest in the middle nearly as Stratmann's, but higher derivatives are smaller. That makes the
+    /// weights easier to integrate: frequencies on a grid of functionals change by a tenth to half as much when the
+    /// molecule turns, energies and electrons are more accurate. It takes a tenth more points (fewer are in a single
+    /// cell), and more atoms share each.
+    Becke,
+}
 
-/// s at m = μ/A within the boundary, ½ (1 − m (35 − 35m² + 21m⁴ − 5m⁶)/16), factored: it stays positive
-/// up to the edge m = 1, where its derivatives divide by it.
-fn boundary(m: f64) -> f64 {
-    (1.0 - m).powi(4) * (16.0 + m * (29.0 + m * (20.0 + m * 5.0))) / 32.0
+impl Boundary {
+    /// A. For Becke's: the width that left the least dependence on the orientation, among 0.7, 0.8, 0.85, 0.9 and 1, for
+    /// H₂O₂ and CH₃OH (`xc/intent.md`).
+    const fn width(self) -> f64 {
+        match self {
+            Boundary::Stratmann => 0.64,
+            Boundary::Becke => 0.9,
+        }
+    }
+
+    fn paper(self) -> Paper {
+        match self {
+            Boundary::Stratmann => Paper::Stratmann1996,
+            Boundary::Becke => Paper::Becke1988Cells,
+        }
+    }
+
+    /// A cell this much smaller than the point's own is left out of its shares, which it changes by less than rounding does.
+    /// The many cells that reach far into others need only a few of their neighbours to be found so small. (Stratmann's
+    /// end earlier, and gain less: they are summed whole.)
+    const fn negligible(self) -> f64 {
+        match self {
+            Boundary::Stratmann => 0.0,
+            Boundary::Becke => 1e-17,
+        }
+    }
+
+    /// s at m = ν/A within the boundary, factored: it stays positive up to the edge m = 1, where its derivatives divide
+    /// by it.
+    fn value(self, m: f64) -> f64 {
+        match self {
+            // ½ (1 − m (35 − 35m² + 21m⁴ − 5m⁶)/16)
+            Boundary::Stratmann => (1.0 - m).powi(4) * (16.0 + m * (29.0 + m * (20.0 + m * 5.0))) / 32.0,
+            // ½ (1 − p(p(p(m)))), and 1 − p(x) = t² (3 − t)/2 with t = 1 − x.
+            Boundary::Becke => 0.5 * (0..3).fold(1.0 - m, |t, _| 0.5 * t * t * (3.0 - t)),
+        }
+    }
+
+    /// s′/s and (ln s)″, by ν, at m = ν/A.
+    fn logarithmic_derivatives(self, m: f64) -> (f64, f64) {
+        let a = self.width();
+        match self {
+            Boundary::Stratmann => {
+                let q = 1.0 - m * m;
+                let s = self.value(m);
+                let g = -35.0 / 32.0 * q.powi(3) / a / s;
+                (g, 105.0 / 16.0 * m * q * q / (a * a) / s - g * g)
+            }
+            Boundary::Becke => {
+                // t of `value` and its first two derivatives.
+                let (t, d, h) = (0..3).fold((1.0 - m, -1.0 / a, 0.0), |(t, d, h), _| {
+                    let slope = 1.5 * t * (2.0 - t);
+                    (0.5 * t * t * (3.0 - t), slope * d, slope * h + 3.0 * (1.0 - t) * d * d)
+                });
+                let g = d / t;
+                (g, h / t - g * g)
+            }
+        }
+    }
+}
+
+/// Distances of a point from atoms, each worked out once: the cells of a point's neighbours ask for the same ones.
+#[derive(Default)]
+struct Distances {
+    p: [f64; 3],
+    /// Of the atoms with the mark of this point.
+    r: Vec<(u64, f64)>,
+    mark: u64,
+}
+
+impl Distances {
+    /// Those from another point.
+    fn start(&mut self, p: &[f64; 3], atoms: usize) {
+        self.p = *p;
+        self.mark += 1;
+        self.r.resize(atoms, (0, 0.0));
+    }
+
+    fn to(&mut self, atoms: &[[f64; 3]], a: usize) -> f64 {
+        let r = &mut self.r[a];
+        if r.0 != self.mark {
+            *r = (self.mark, distance(&atoms[a], &self.p));
+        }
+        r.1
+    }
 }
 
 fn distance(a: &[f64; 3], b: &[f64; 3]) -> f64 {
@@ -291,16 +383,17 @@ fn distance(a: &[f64; 3], b: &[f64; 3]) -> f64 {
 impl Neighbours {
     /// Boundaries half-way between atoms.
     fn new(atoms: &[[f64; 3]]) -> Self {
-        Neighbours::shifted_by(atoms, |_, _| 0.0)
+        Neighbours::shifted_by(atoms, Boundary::Stratmann, |_, _| 0.0)
     }
 
     /// Boundaries by the square roots of the atoms' Bragg radii.
     fn sized(atoms: &[[f64; 3]], charges: &[u32]) -> Self {
         let size = |a: usize| bragg(charges[a] as usize).sqrt();
-        Neighbours::shifted_by(atoms, |a, b| shift(size(a) / size(b)))
+        Neighbours::shifted_by(atoms, Boundary::Becke, |a, b| shift(size(a) / size(b)))
     }
 
-    fn shifted_by(atoms: &[[f64; 3]], shift: impl Fn(usize, usize) -> f64 + Sync + Send) -> Self {
+    fn shifted_by(atoms: &[[f64; 3]], boundary: Boundary, shift: impl Fn(usize, usize) -> f64 + Sync + Send) -> Self {
+        let width = boundary.width();
         let near = crate::par::map(atoms.len(), |a| {
             let mut v: Vec<(f64, usize, f64)> = (0..atoms.len())
                 .filter(|&b| b != a)
@@ -311,26 +404,29 @@ impl Neighbours {
         });
         // ν = A is furthest out for the most negative shift, where a μ² − μ + A − a = 0.
         let most = near.iter().flatten().map(|n| n.2.abs()).fold(0.0, f64::max);
-        let edge = if most == 0.0 { A } else { ((1.0 + 4.0 * most * (A + most)).sqrt() - 1.0) / (2.0 * most) };
-        Neighbours { atoms: atoms.to_vec(), near, edge }
+        let edge = if most == 0.0 { width } else { ((1.0 + 4.0 * most * (width + most)).sqrt() - 1.0) / (2.0 * most) };
+        Neighbours { atoms: atoms.to_vec(), near, boundary, edge }
     }
 
-    /// Unnormalized cell function of atom `a` at `p`: Π_b s(ν_ab), with ν = μ = (r_a − r_b)/R_ab
+    /// Unnormalized cell function of atom `a` at the point of `r`: Π_b s(ν_ab), with ν = μ = (r_a − r_b)/R_ab
     /// for equal atoms. An atom b takes part only if μ > −`edge`, for which R_ab < 2 r_a / (1 − `edge`)
-    /// (r_b ≥ R_ab − r_a).
-    fn cell(&self, a: usize, p: &[f64; 3]) -> f64 {
-        let ra = distance(&self.atoms[a], p);
+    /// (r_b ≥ R_ab − r_a). 0 if it is below `least`.
+    fn cell(&self, a: usize, r: &mut Distances, least: f64) -> f64 {
+        let (ra, width) = (r.to(&self.atoms, a), self.boundary.width());
         let mut c = 1.0;
         for &(rab, b, shift) in &self.near[a] {
             if rab * (1.0 - self.edge) >= 2.0 * ra {
                 break;
             }
-            let mu = shifted((ra - distance(&self.atoms[b], p)) / rab, shift);
-            if mu >= A {
+            let mu = shifted((ra - r.to(&self.atoms, b)) / rab, shift);
+            if mu >= width {
                 return 0.0;
             }
-            if mu > -A {
-                c *= boundary(mu / A);
+            if mu > -width {
+                c *= self.boundary.value(mu / width);
+                if c < least {
+                    return 0.0;
+                }
             }
         }
         c
@@ -338,14 +434,15 @@ impl Neighbours {
 
     /// The share of atom `a` in point `p` of its grid. Other atoms b have a share only within
     /// r_b < r_a (1 + e)/(1 − e) with e = `edge` (else a itself excludes them), so R_ab < 2 r_a / (1 − e).
-    fn share(&self, a: usize, p: &[f64; 3]) -> f64 {
-        let own = self.cell(a, p);
+    fn share(&self, a: usize, p: &[f64; 3], r: &mut Distances) -> f64 {
+        r.start(p, self.atoms.len());
+        let own = self.cell(a, r, 0.0);
         if own == 0.0 || own == 1.0 {
             return own;
         }
-        let ra = distance(&self.atoms[a], p);
+        let (ra, least) = (r.to(&self.atoms, a), self.boundary.negligible() * own);
         let near = self.near[a].iter().take_while(|(rab, ..)| rab * (1.0 - self.edge) < 2.0 * ra);
-        own / (own + near.map(|&(_, b, _)| self.cell(b, p)).sum::<f64>())
+        own / (own + near.map(|&(_, b, _)| self.cell(b, r, least)).sum::<f64>())
     }
 }
 
@@ -425,8 +522,33 @@ mod tests {
         for near in [Neighbours::new(&atoms), Neighbours::sized(&atoms, &charges)] {
             for i in 0..200 {
                 let p = [0.055 * i as f64, (0.7 * i as f64).sin() * 6.0 + 6.0, (0.3 * i as f64).cos() * 4.0 + 4.0];
-                let sum: f64 = (0..atoms.len()).map(|a| near.share(a, &p)).sum();
+                let mut r = Distances::default();
+                let sum: f64 = (0..atoms.len()).map(|a| near.share(a, &p, &mut r)).sum();
                 assert!((sum - 1.0).abs() < 1e-12, "{p:?}: {sum}");
+            }
+        }
+    }
+
+    /// Cells sized by their atoms have points of their own only and points without them, up to the edge of the boundary
+    /// and exactly; in between the share falls smoothly.
+    #[test]
+    fn sized_cells_end() {
+        let atoms = [[0.0; 3], [0.0, 0.0, 2.0]];
+        for charges in [[1, 1], [6, 1], [1, 35]] {
+            let near = Neighbours::sized(&atoms, &charges);
+            let shift = near.near[0][0].2;
+            let mut last = 1.0;
+            for i in 0..=2000 {
+                let z = 0.001 * i as f64;
+                let nu = shifted(z - 1.0, shift);
+                let share = near.share(0, &[0.0, 0.0, z], &mut Distances::default());
+                match nu {
+                    nu if nu < -0.9 - 1e-9 => assert_eq!(share, 1.0, "{charges:?} {nu}"),
+                    nu if nu > 0.9 + 1e-9 => assert_eq!(share, 0.0, "{charges:?} {nu}"),
+                    nu if nu.abs() < 0.8 => assert!(share > 0.0 && share < last, "{charges:?} {nu}: {share}"),
+                    _ => assert!((0.0..=last).contains(&share), "{charges:?} {nu}: {share}"),
+                }
+                last = share;
             }
         }
     }

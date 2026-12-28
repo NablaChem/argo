@@ -226,24 +226,6 @@ fn gradients_match_pyscf() {
     assert_eq!(unused(&routes_of(Theory::KohnSham, &[Kind::Gradient]), &used, &[]), Vec::<String>::new());
 }
 
-/// Molecules whose gradients on the finest grid miss the limit of 1.5e-6, by up to a factor of four. The gradient is the
-/// slope of the energy on that grid; PySCF with cells like argo's is off by as much (O₂ svwn: -5.3e-6).
-const MISSED: [&str; 5] =
-    ["formaldehyde", "hydroxide", "hydrogen-peroxide", "lithium-hydride-cation", "oxygen-triplet"];
-
-fn missed(case: &Case) -> bool {
-    MISSED.iter().any(|m| case.name.starts_with(m))
-}
-
-#[test]
-#[ignore = "issue #64: the cells of the grid miss the limit"]
-fn gradients_at_the_finest_level() {
-    let mut used = BTreeSet::new();
-    let cases = load("ks").into_iter().filter(missed);
-    let wrong: Vec<String> = cases.flat_map(|c| compare(&c, &[Accuracy::Spectroscopic], &mut used)).collect();
-    assert_eq!(wrong, Vec::<String>::new());
-}
-
 /// All cases at every accuracy. `ARGO_KS_CASES`: those whose names have one of these words.
 #[test]
 #[cfg_attr(not(feature = "slow-tests"), ignore = "slow")]
@@ -253,8 +235,7 @@ fn gradients_match_pyscf_everywhere() {
     let mut used = BTreeSet::new();
     let mut wrong = Vec::new();
     for case in load("ks").iter().filter(|c| wanted(c)) {
-        let levels = if missed(case) { &LEVELS[..2] } else { &LEVELS };
-        wrong.extend(compare(case, levels, &mut used));
+        wrong.extend(compare(case, &LEVELS, &mut used));
     }
     assert_eq!(wrong, Vec::<String>::new());
 }
