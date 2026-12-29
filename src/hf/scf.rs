@@ -319,6 +319,9 @@ pub(crate) fn iterate(
         d = det.densities(std::slice::from_ref(&c));
         orbitals = Some(vec![c]);
     }
+    if let First::Restart(Guess { soft: true, .. }) = first {
+        det.coarse().inspect(|coarse| coarse.give_way());
+    }
     // Near a solution that may be this one already.
     let near = matches!(ints, Integrals::Changes(_));
     if let (true, Reference::RestrictedOpen) = (near, mol.reference) {
@@ -440,6 +443,12 @@ pub(crate) fn iterate(
                         ctx.warn("an empty orbital lies below an occupied one in the solution of lowest energy");
                     }
                     return Ok(r);
+                }
+                // Along its soft mode the grids of a functional differ by more than the energy curves: on the coarse one
+                // the SCF would leave the minimum, for another one perhaps.
+                if let Some(coarse) = det.coarse() {
+                    coarse.give_way();
+                    diis = Diis::new(DIIS_SPACE);
                 }
                 // (DIIS would occupy the lowest orbitals.)
                 newton = holes.then(|| solved.into_iter().map(|(_, c)| c).collect());

@@ -91,6 +91,11 @@ impl<'a> Coarse<'a> {
         self.refused.set(self.refused.get() + 1);
     }
 
+    /// The fine grid takes over: the solution has a soft mode.
+    pub fn give_way(&self) {
+        self.refused.set(REFUSED);
+    }
+
     /// The commutator was `err` at the density for which the fine grid was asked last.
     pub fn asked_at(&self, err: f64) {
         self.err.set(err);

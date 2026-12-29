@@ -40,12 +40,15 @@ pub struct Guess {
     pub functional: Option<&'static Functional>,
     /// The solution it comes from was found to be a minimum: the stability is not analysed again.
     pub analysed: bool,
+    /// It has a soft mode (`ScfResult::soft`).
+    pub soft: bool,
 }
 
 pub(super) struct Known {
     x: Vec<f64>,
     /// Per channel: the occupied orbitals C and Cᵀ S.
     channels: Vec<(Mat<f64>, Mat<f64>)>,
+    soft: bool,
 }
 
 /// Solutions at earlier geometries of one molecule, all of one method.
@@ -85,7 +88,9 @@ impl Restart {
             let cs = c.transpose() * &s;
             (c, cs)
         });
-        self.known.push_front(Known { x: flat(mol), channels: channels.collect() });
+        // (Those that follow a minimum are not analysed again.)
+        let soft = r.soft || self.known.front().is_some_and(|k| k.soft);
+        self.known.push_front(Known { x: flat(mol), channels: channels.collect(), soft });
         self.known.truncate(DEPTH);
     }
 
@@ -122,7 +127,13 @@ impl Restart {
             Some(&half * half.transpose() * Scale(weight(channels)))
         });
         let densities = densities.collect::<Option<Vec<_>>>()?;
-        Some(Guess { densities, nocc: origin.channels[0].0.ncols(), functional: self.functional, analysed })
+        Some(Guess {
+            densities,
+            nocc: origin.channels[0].0.ncols(),
+            functional: self.functional,
+            analysed,
+            soft: origin.soft,
+        })
     }
 }
 

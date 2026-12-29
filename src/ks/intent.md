@@ -51,6 +51,9 @@ and K are made is argo's.
   the fine grid's, energy, potentials and all, and so are its derivatives.
 - **The coarse grid is the same for every accuracy level.** Its errors are taken out, and only have to be small enough
   that nothing is iterated twice. Where they are not, along a soft mode, the fine grid takes over after three refusals.
+  Where a soft mode is known, from the analysis of the solution or of the one the SCF starts from, it takes over at once:
+  the grids differ by more than the energy curves there, and the coarse one led to another of several minima (triplet ScH:
+  3e-8 hartree apart, and forces were no slopes of the energies by 3e-6), in up to ten times the time.
 - **Earlier Fock matrices get the correction, too**, when the fine grid is asked: DIIS would mix those of two functionals.
 
 ## Gradients of pure functionals
