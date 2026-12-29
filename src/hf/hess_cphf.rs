@@ -57,7 +57,7 @@ pub(crate) fn vectors(block: bool) -> u64 {
 pub(super) const OPEN_FACTOR: f64 = 3.0;
 
 /// The same with all coordinates solved together: the iterations are about as many.
-pub(super) const OPEN_FACTOR_BLOCK: f64 = 2.2;
+pub(crate) const OPEN_FACTOR_BLOCK: f64 = 2.2;
 
 /// Builds of a response, with those of an open shell counted as the closed shell's.
 fn builds(accuracy: Accuracy, block: bool, open: bool) -> f64 {

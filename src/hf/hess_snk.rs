@@ -30,10 +30,12 @@ use super::jk_snk;
 use super::orbitals::Orbitals;
 use super::snk_second::Second;
 use super::{snk_derivs, snk_fused, snk_fused_second, snk_points};
-use crate::input::Reference;
-use crate::integrals::eri_grid::{expected_points, grid_time, near};
+use crate::input::{Molecule, Reference};
+use crate::integrals::eri_grid::{ExchangeGrid, Fitted, expected_points, grid_time, near};
 use crate::integrals::one_deriv;
-use crate::planner::{Edge, Eri, EriLayout, Estimate, Kind, PlanCtx, Repulsion, RunCtx, Shape, Value};
+use crate::planner::{
+    Accuracy, Edge, Eri, EriLayout, Estimate, ExchangeGridShape, Kind, PlanCtx, Repulsion, RunCtx, Shape, Value,
+};
 
 /// Times relative to a K build of one density on the same grid (water to benzene, ZnCl₂; double and triple
 /// zeta): at fixed orbitals once per channel, again for every further pass over the atoms, and per
@@ -399,6 +401,129 @@ impl Edge for HessSnk {
         let dipole = dipole_derivs::total(mol, basis, &d, &dipole);
         Ok(Value::Hessian { energy: r.energy, hessian: hess, dipole, model: r.model })
     }
+}
+
+/// The exchange part of a Hessian by itself, next to a J made elsewhere (`ks.hybrid.hess.snk`): as in
+/// `hf.hess.snk.block`, scaled by a `share`.
+pub(crate) struct Exchange<'a> {
+    grids: &'a ExchangeGrid,
+    /// For the response of the solution, unless that is the fine grid.
+    of_energies: Option<Fitted>,
+    threshold: f64,
+    share: f64,
+}
+
+impl<'a> Exchange<'a> {
+    pub fn new(grids: &'a ExchangeGrid, share: f64, accuracy: Accuracy) -> Self {
+        Exchange { grids, of_energies: None, threshold: jk_snk::threshold(accuracy), share }
+    }
+
+    /// Derivatives at fixed orbitals, from those of the overlap between functions: what comes to the Hessian and to W, and
+    /// the change of every channel's Fock matrix on its occupied columns, over the orbitals.
+    pub fn at_fixed_orbitals(&self, o: &Orbitals, s1: &[Mat<f64>], atoms: usize) -> Second {
+        let cs = o.channels();
+        let share = Scale(self.share);
+        let Second { hessian, energy_weighted, fock } =
+            snk_fused::Exchange::new(self.grids, self.threshold).second(&cs, s1, atoms);
+        let over = |k: Vec<Mat<f64>>| k.iter().zip(&cs).map(|(k, (c, _))| -(c.transpose() * k) * share).collect();
+        Second {
+            hessian: hessian * share,
+            energy_weighted: energy_weighted * share,
+            fock: fock.into_iter().map(over).collect(),
+        }
+    }
+
+    /// What at the solution comes to the gradient and to W.
+    #[cfg(test)]
+    pub fn gradient(&self, r: &super::ScfResult) -> (Vec<f64>, Mat<f64>) {
+        let k = snk_fused::Exchange::new(self.grids, self.threshold).gradient(&r.channels(), self.grids.shape().natm);
+        (k.gradient.iter().map(|g| self.share * g).collect(), k.energy_weighted * Scale(self.share))
+    }
+
+    /// Set up the grid for the response of the solution. Whether that is another than the iterations'.
+    pub fn before_response(&mut self, mol: &Molecule, accuracy: Accuracy) -> bool {
+        let two = self.grids.grids.len() > 1;
+        self.of_energies = if two { self.grids.of_energies(mol, accuracy) } else { None };
+        two
+    }
+
+    fn last(&self) -> &Fitted {
+        self.of_energies.as_ref().unwrap_or(self.grids.grid(false))
+    }
+
+    /// Add the response to changes `us` of the orbitals to `out`.
+    pub fn add_response(&self, o: &Orbitals, us: &[Vec<Mat<f64>>], quality: Quality, out: &mut [Vec<Mat<f64>>]) {
+        let grid = if quality == Quality::Iteration { self.grids.grid(true) } else { self.last() };
+        for (ic, (c, no)) in o.channels().into_iter().enumerate() {
+            let xs: Vec<Mat<f64>> = us.iter().map(|u| c * &u[ic]).collect();
+            let ks = snk_points::exchange_columns(self.grids, grid, &c.subcols(0, no).to_owned(), &xs, self.threshold);
+            out.iter_mut().zip(ks).for_each(|(out, k)| out[ic] -= c.transpose() * k * Scale(self.share));
+        }
+    }
+
+    /// The products w Σ_c 2 U_c · v_c[U'] of that response, the solution's, with all of `us`.
+    pub fn forms(&self, o: &Orbitals, us: &[Vec<Mat<f64>>]) -> Mat<f64> {
+        let mut out = Mat::<f64>::zeros(us.len(), us.len());
+        for (ic, (c, no)) in o.channels().into_iter().enumerate() {
+            let xs: Vec<Mat<f64>> = us.iter().map(|u| c * &u[ic]).collect();
+            let co = c.subcols(0, no).to_owned();
+            let forms = snk_points::exchange_forms(self.grids, self.last(), &co, &xs, self.threshold);
+            out -= forms * Scale(o.weight * self.share);
+        }
+        out
+    }
+}
+
+/// What [`Exchange`] needs next to the grids, the overlap's derivatives and the results over the orbitals.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Room {
+    /// At fixed orbitals, and for each atom of a pass.
+    pub fixed: u64,
+    pub atom: u64,
+    /// In the response, and for each density of a pass.
+    pub response: u64,
+    pub density: u64,
+}
+
+impl Room {
+    pub fn of(n: usize, occupied: &[usize], natm: usize, pair_work: f64, cores: usize) -> Room {
+        let batch = HessSnk { fused: true, block: true }.batch_bytes(n, natm);
+        let pairs = snk_derivs::pair_bytes(pair_work, 2);
+        let (n, nx, cores, channels) = (n as u64, 3 * natm as u64, cores as u64, occupied.len() as u64);
+        let (no, most) = (occupied.iter().sum::<usize>() as u64, occupied.iter().copied().max().unwrap_or(0) as u64);
+        let (n2, all) = (8 * n * n, 8 * n * no);
+        Room {
+            fixed: 3 * nx * all + (8 + 5 * channels) * n2 + pairs + cores * (nx * nx * 8 + batch),
+            atom: 9 * all * (cores + 1),
+            response: 5 * n2 + cores * (n2 + batch + nx * nx * 12),
+            density: 4 * 8 * n * most + all + cores * snk_points::bytes_per_density(n, most),
+        }
+    }
+}
+
+/// Wall time of [`Exchange`]: at fixed orbitals in `passes` over the atoms, and for `builds` densities of a response in
+/// iterations and `solved` of the solution, whose products are made if `together`.
+pub(crate) fn exchange_time(
+    [molecule, basis]: [&Shape; 2],
+    grids: &ExchangeGridShape,
+    channels: usize,
+    passes: usize,
+    [builds, solved]: [f64; 2],
+    together: bool,
+    ctx: &PlanCtx,
+) -> Option<f64> {
+    let (n, natm) = (grids.nbf as f64, grids.natm as f64);
+    let build = |points: usize| jk_snk::exchange_time(points as f64, n, natm, grids.screened_pair_work);
+    let [second, pass, coordinate] = FUSED;
+    let fixed = build(grids.points[1]) * (second + pass * (passes as f64 - 1.0) + coordinate * 3.0 * near(natm));
+    let (last, setup) = if grids.points[0] == grids.points[1] {
+        (0.0, 0.0)
+    } else {
+        let ([_, points], _) = expected_points(ctx.accuracy(), false, molecule, basis)?;
+        (BLOCK[together as usize] * build(points), grid_time(points, n, natm))
+    };
+    let response = builds * BLOCK[0] * build(grids.points[0]) + solved * last;
+    Some(crate::par::wall_time(channels as f64 * (fixed + response) + setup, ctx.cores(), EFFICIENCY))
 }
 
 #[cfg(test)]

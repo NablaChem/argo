@@ -116,3 +116,8 @@ and K are made is argo's.
   and J and K get the memory that is left next to them.
 - **Only the solver for all displacements together.** Its rivals of Hartree-Fock save time or memory in J and K, but ask the
   functional for far more answers, which cost more than that: no plan would take them.
+- **K on a grid goes with the Hessian of pure functionals**, not with Hartree-Fock's: J is all that one makes, and the
+  derivatives of K and its response come on top, from the code of `hf.hess.snk.block`. The grid brings its cells along,
+  so those of hybrids need nothing of their own.
+- **Next to K on a grid J is fitted.** With exact J there is no case for it: it took 1.4 to 7 times as long as the best
+  of the others by the estimates, from water to penicillin, in minimal to triple-zeta basis sets.

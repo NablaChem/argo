@@ -79,7 +79,7 @@ pub(crate) mod grad;
 pub(crate) mod guess_core;
 pub(crate) mod guess_sad;
 pub(crate) mod hess_cphf;
-mod hess_snk;
+pub(crate) mod hess_snk;
 pub(crate) mod hess_solvent;
 #[cfg(test)]
 mod hess_solvent_tests;

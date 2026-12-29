@@ -138,6 +138,10 @@ const EXPECTED: &[(&str, &[Paper])] = &[
     ("ks.hybrid.free_energy", SOLVENT),
     ("ks.hybrid.hess.exact", &[GerrattMills1968, Pople1979, OLeary1980, Stiefel1955, KohnSham1965]),
     ("ks.hybrid.hess.df", &[GerrattMills1968, Pople1979, OLeary1980, Stiefel1955, KohnSham1965, Vahtras1993]),
+    (
+        "ks.hybrid.hess.snk",
+        &[GerrattMills1968, Pople1979, OLeary1980, Stiefel1955, KohnSham1965, Vahtras1993, Neese2009, Laqua2020],
+    ),
     ("ks.free_energy", SOLVENT),
     ("ks.free_energy.df", SOLVENT),
 ];

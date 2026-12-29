@@ -1,5 +1,7 @@
-//! Hessians of the energies of functionals without exact exchange: `ks.hess.exact` and `ks.hess.df`, with J as in the
-//! energy.
+//! Hessians of the energies of functionals without exact exchange, `ks.hess.exact` and `ks.hess.df`, and with fitted J and
+//! K on a grid of its own, `ks.hybrid.hess.snk`: J is made as in the energy. (Where the integrals of J give K, too:
+//! `hybrid_hess.rs`. Exact J next to K on a grid is no alternative: from water to penicillin, in minimal to triple zeta,
+//! it takes 1.4 to 7 times as long as the best of the others.)
 //!
 //! The derivatives at fixed orbitals are those of the one-electron part, of J (from quartets, `hf/derivs.rs`, or from
 //! three-index integrals, `fitted_second.rs`) and of the functional with its grid (`xc/derivs.rs`). The response of the
@@ -7,8 +9,9 @@
 //! others: a molecule moved as a whole responds to nothing, and its grid moves along. Every step takes J of many densities
 //! from one pass over the integrals, and the answers of the functional from one kernel, by the algorithm planned for it.
 //!
-//! Nothing is made for exchange: there is one density of all electrons for J whatever the reference, and no integral meets
-//! single orbitals.
+//! Nothing is made for exchange with J: there is one density of all electrons whatever the reference, and no integral meets
+//! single orbitals. K on a grid comes on top (`hf/hess_snk.rs`): its derivatives, with that grid's points and weights, and
+//! in the response, of which that of the solution is made again on the finer grid.
 
 use faer::{Mat, Scale};
 
@@ -19,11 +22,13 @@ use crate::hf::cphf_block::{self, Last};
 use crate::hf::derivs::{eri_fock_derivatives, eri_hessian, eri_hessian_and_fock};
 use crate::hf::dipole_derivs::{self, Response};
 use crate::hf::grad::{DERIV_SCREEN, FIRST_FACTOR, SECOND_FACTOR, SECOND_FACTOR_FITTED, all_densities, work_bytes};
-use crate::hf::hess_cphf::{one_electron, residual, shape_of, vectors};
+use crate::hf::hess_cphf::{OPEN_FACTOR_BLOCK, block_builds, one_electron, residual, shape_of, vectors};
+use crate::hf::hess_snk::{self, Room};
 use crate::hf::hess_solvent;
-use crate::hf::orbitals::Orbitals;
+use crate::hf::orbitals::{Orbitals, dot};
 use crate::hf::snk_fused_second::with_last_atom;
 use crate::input::Reference;
+use crate::integrals::one_deriv;
 use crate::integrals::{
     SECONDS_PER_FLOP, SECONDS_PER_WORK2, SECONDS_PER_WORK3, coulomb, fit_densities, fitted_coulomb,
 };
@@ -34,6 +39,8 @@ use crate::xc::matrices::Held;
 
 pub struct Hessian {
     pub fitted: bool,
+    /// With K on a grid, next to fitted J.
+    pub hybrid: bool,
 }
 
 /// What the memory of a Hessian depends on.
@@ -52,6 +59,8 @@ struct Sizes {
     cores: u64,
     /// What a core needs for the derivatives of four-index integrals.
     work: u64,
+    /// For K on a grid.
+    exchange: Option<Room>,
 }
 
 /// How the work is split to fit in memory.
@@ -61,6 +70,8 @@ struct Layout {
     atoms: usize,
     /// Densities whose J comes from one pass over the integrals.
     densities: usize,
+    /// Atoms whose derivatives of K come from one pass over the points.
+    exchange_atoms: usize,
     memory_bytes: u64,
 }
 
@@ -71,12 +82,25 @@ fn layout(z: &Sizes, kept: u64, [before, response]: [u64; 2], memory: u64) -> Op
     let limit = (memory - memory / 10).checked_sub(kept)?;
     // The derivatives of the Fock matrices and of the overlap over the orbitals, and D and W.
     let start = nx * 8 * (z.rotations + z.overlap) + 4 * n2;
-    let first = start + before.max(2 * nx * n2);
+    let mut first = start + before.max(2 * nx * n2);
+    let mut exchange_atoms = z.natm;
+    let (mut in_response, mut of_exchange) = (0, 0);
+    if let Some(k) = z.exchange {
+        // K comes first, from the overlap's derivatives between functions, and is kept over the orbitals.
+        let fixed = nx * (n2 + 2 * 8 * z.rotations) + 4 * n2 + k.fixed;
+        exchange_atoms = (limit.checked_sub(fixed)? / k.atom.max(1)).min(z.natm);
+        if exchange_atoms == 0 {
+            return None;
+        }
+        exchange_atoms = z.natm.div_ceil(z.natm.div_ceil(exchange_atoms));
+        first = first.max(fixed + exchange_atoms * k.atom);
+        (in_response, of_exchange) = (k.response, k.density);
+    }
     let free = limit.checked_sub(start)?;
     // Per density: itself, J, and the sums of all cores, over pairs of functions or in Hermite functions.
     let (sums, of_density) =
         if z.naux > 0 { ((cores + 2) * n2 / 2, 2 * n2) } else { (8 * (cores + 2) * z.hermite, 2 * n2) };
-    let per_density = sums + of_density;
+    let per_density = (sums + of_density).max(of_exchange);
     let (atoms, integrals) = if z.naux > 0 {
         let of = |together: u64| fitted_second::bytes(z.n, z.naux, nx, together, cores);
         (z.natm, of(1))
@@ -86,7 +110,7 @@ fn layout(z: &Sizes, kept: u64, [before, response]: [u64; 2], memory: u64) -> Op
         let atoms = (free.checked_sub(z.work)? / one).min(z.natm);
         (atoms, z.work + atoms * one)
     };
-    let solver = (vectors(true) - 2) * nx * 8 * z.rotations;
+    let solver = (vectors(true) - 2) * nx * 8 * z.rotations + in_response;
     let densities = (free.checked_sub(solver + response)? / per_density).min(nx);
     if first > limit || integrals > free || atoms == 0 || densities == 0 {
         return None;
@@ -104,7 +128,12 @@ fn layout(z: &Sizes, kept: u64, [before, response]: [u64; 2], memory: u64) -> Op
         integrals = of(densities);
     }
     let peak = first.max(start + integrals).max(start + solver + response + densities * per_density);
-    Some(Layout { atoms: atoms as usize, densities: densities as usize, memory_bytes: kept + peak })
+    Some(Layout {
+        atoms: atoms as usize,
+        densities: densities as usize,
+        exchange_atoms: exchange_atoms as usize,
+        memory_bytes: kept + peak,
+    })
 }
 
 /// Occupied orbitals of every channel.
@@ -135,21 +164,30 @@ impl Sizes {
             overlap: overlap as u64,
             cores: cores as u64,
             work: if eri.aux > 0 { 0 } else { work_bytes(lmax, 2, cores) },
+            exchange: None,
         }
     }
 }
 
+/// Of these only hybrids need the last.
+const INPUTS: &[Kind] =
+    &[Kind::Molecule, Kind::Basis, Kind::XcGrid, Kind::Functional, Kind::Scf, Kind::Eri, Kind::ExchangeGrid];
+
 impl Edge for Hessian {
     fn id(&self) -> &'static str {
-        if self.fitted { "ks.hess.df" } else { "ks.hess.exact" }
+        match (self.hybrid, self.fitted) {
+            (false, false) => "ks.hess.exact",
+            (false, true) => "ks.hess.df",
+            (true, _) => "ks.hybrid.hess.snk",
+        }
     }
 
     fn takes(&self, f: &crate::xc::Functional) -> bool {
-        f.exact_exchange == 0.0
+        self.hybrid == (f.exact_exchange != 0.0)
     }
 
     fn inputs(&self) -> &'static [Kind] {
-        &[Kind::Molecule, Kind::Basis, Kind::XcGrid, Kind::Functional, Kind::Scf, Kind::Eri]
+        &INPUTS[..INPUTS.len() - usize::from(!self.hybrid)]
     }
 
     fn inputs_in_solvent(&self) -> Option<&'static [Kind]> {
@@ -167,12 +205,13 @@ impl Edge for Hessian {
 
     fn estimate(&self, inputs: &[&Shape], ctx: &mut PlanCtx) -> Option<(Estimate, Shape)> {
         let [
-            Shape::Molecule { natm, nelec, .. },
-            Shape::Basis { nbf, lmax, screened_pair_work: work, screened_pair_functions: pairs, .. },
+            molecule @ Shape::Molecule { natm, nelec, .. },
+            basis @ Shape::Basis { nbf, lmax, screened_pair_work: work, screened_pair_functions: pairs, .. },
             grid @ Shape::XcGrid(points),
             Shape::Functional(f),
             Shape::Scf { nmo, nocc, model, reference, field, .. },
             eri @ Shape::Eri(e),
+            exchange @ ..,
         ] = inputs
         else {
             return None;
@@ -183,16 +222,30 @@ impl Edge for Hessian {
         } else {
             (Repulsion::Exact, e.layout == EriLayout::Hermite)
         };
-        if !suits || model.repulsion != repulsion || model.functional != Some(*f) || f.exact_exchange != 0.0 {
+        let on_grid = match exchange {
+            [Shape::ExchangeGrid(g)] => Some(g),
+            _ => None,
+        };
+        let repulsion = if self.hybrid { super::exchange::repulsion(repulsion) } else { repulsion };
+        if !suits || model.repulsion != repulsion || model.functional != Some(*f) || !self.takes(f) {
             return None;
         }
-        if self.fitted && ctx.accuracy() == Accuracy::Spectroscopic {
+        // (The grid of energies is too coarse for derivatives.)
+        if on_grid.is_some_and(|g| !g.derivatives) || on_grid.is_none() && self.hybrid {
+            return None;
+        }
+        if (self.fitted || self.hybrid) && ctx.accuracy() == Accuracy::Spectroscopic {
             return None;
         }
         let (memory, cores, nx) = (ctx.memory_bytes(), ctx.cores(), 3 * natm);
         let occupied = occupied(*reference, *nocc, *nelec);
         // Responses to make, one for each direction of a step. (The last atom moves against all others.)
-        let builds = (builds(ctx.accuracy()) * (nx - 3).max(1) as f64).ceil();
+        let solved = (nx - 3).max(1) as f64;
+        let open = if *reference == Reference::Restricted { 1.0 } else { OPEN_FACTOR_BLOCK / 2.0 };
+        let each = if self.hybrid { open * block_builds(ctx.accuracy()) } else { builds(ctx.accuracy()) };
+        let iterations = (each * solved).ceil();
+        // (The last response of the solution is made anew if K has two grids.)
+        let builds = iterations + if on_grid.is_some_and(|g| g.points[0] != g.points[1]) { solved } else { 0.0 };
         let given = [
             (Kind::Functional, Shape::Functional(f)),
             (Kind::XcGrid, (*grid).clone()),
@@ -205,15 +258,24 @@ impl Edge for Hessian {
         let (second, before) = second_derivatives(points, f, occupied.len(), (nbf, natm), memory, cores);
         let field = field.as_ref();
         let around = hess_solvent::bytes(field, natm, cores, hess_solvent::MARGIN);
-        let kept = eri.bytes() + grid.bytes();
-        let z = Sizes::of(e, natm, nmo, &occupied, *reference, *lmax, cores);
+        let kept = eri.bytes() + grid.bytes() + exchange.iter().map(|g| g.bytes()).sum::<u64>();
+        let room = on_grid.map(|g| Room::of(nbf, &occupied, natm, g.screened_pair_work, cores));
+        let z = Sizes { exchange: room, ..Sizes::of(e, natm, nmo, &occupied, *reference, *lmax, cores) };
         let l = layout(&z, kept + around.next_to, [before, xc.memory_bytes], memory)?;
-        let passes = (builds / l.densities as f64).max(self::builds(ctx.accuracy()) + 1.0);
+        let passes = (builds / l.densities as f64).max(builds / solved + 1.0);
         let j = if self.fitted {
             fitted_time(*work, e.aux as f64, e.aux_work, natm, cores)
                 + response_fitted(e, pairs * e.aux as f64, passes, builds + nx as f64, cores)
         } else {
             exact_time(*work, natm.div_ceil(l.atoms), cores) + response_exact(e, passes, builds, cores)
+        };
+        let k = match on_grid {
+            Some(g) => {
+                let (passes, together) = (natm.div_ceil(l.exchange_atoms), l.densities + 3 >= nx);
+                let counts = [iterations, solved];
+                hess_snk::exchange_time([molecule, basis], g, occupied.len(), passes, counts, together, ctx)?
+            }
+            None => 0.0,
         };
         let no: usize = occupied.iter().sum();
         let (n, no, m, o) = (nbf as f64, no as f64, nx as f64, nmo as f64);
@@ -226,6 +288,7 @@ impl Edge for Hessian {
             time_s: one_electron_time(*work, natm, cores)
                 + second
                 + j
+                + k
                 + dense
                 + xc.time_s
                 + hess_solvent::time(field, natm, builds / nx as f64, cores),
@@ -236,7 +299,9 @@ impl Edge for Hessian {
     }
 
     fn run(&self, inputs: &[&Value], ctx: &mut RunCtx) -> Result<Value, String> {
-        let [mol, basis, grid, functional, Value::Scf(r), eri_value @ Value::Eri(eri)] = inputs else { unreachable!() };
+        let [mol, basis, grid, functional, Value::Scf(r), eri_value @ Value::Eri(eri), exchange @ ..] = inputs else {
+            unreachable!()
+        };
         let (mol, basis) = (mol.molecule(), basis.basis());
         let (natm, nmo) = (mol.natm(), r.mo_coeff.ncols());
         let integrals = match eri {
@@ -255,20 +320,44 @@ impl Edge for Hessian {
         let (_, before) = second_derivatives(&points, f, occupied.len(), (basis.nbf, natm), memory, cores);
         let planned = ctx.inner_bytes(Kind::XcResponse);
         let around = hess_solvent::bytes(shape_of(r).as_ref(), natm, cores, 1.0);
-        let kept = integrals.bytes() + grid.shape().bytes() + around.next_to;
-        let z = Sizes::of(e, natm, nmo, &occupied, r.reference, basis.lmax(), cores);
+        let of_exchange: u64 = exchange.iter().map(|g| g.shape().bytes()).sum();
+        let kept = integrals.bytes() + grid.shape().bytes() + of_exchange + around.next_to;
+        let work = basis.screened_pair_work();
+        let room = self.hybrid.then(|| Room::of(basis.nbf, &occupied, natm, work, cores));
+        let z = Sizes { exchange: room, ..Sizes::of(e, natm, nmo, &occupied, r.reference, basis.lmax(), cores) };
         // (The grid may be a little larger than expected.)
         let l = layout(&z, kept, [before, planned], memory + memory / 20)
             .ok_or("planner bug: the Hessian does not fit in memory")?;
 
         // At fixed orbitals: first solvent and functional, then the rest.
-        let (d, w, _) = all_densities(r);
+        let (d, mut w, _) = all_densities(r);
         let o = Orbitals::unanswered(r);
         let fixed = hess_solvent::at_fixed_density(r, &o, &d)?;
         ctx.progress(&format!("  derivatives of the functional {:.2} s", start.elapsed().as_secs_f64()));
+        let mut exchange = match exchange {
+            [Value::ExchangeGrid(t)] => Some(hess_snk::Exchange::new(t, f.exact_exchange, ctx.accuracy())),
+            _ => None,
+        };
+        let start = std::time::Instant::now();
+        let of_exchange = exchange.as_ref().map(|k| {
+            let (s1, _) = one_deriv::first(mol, basis);
+            k.at_fixed_orbitals(&o, &s1, l.exchange_atoms)
+        });
+        if let Some(k) = &of_exchange {
+            w += &k.energy_weighted;
+            ctx.progress(&format!(
+                "  exchange derivatives {:.2} s ({} atoms per pass)",
+                start.elapsed().as_secs_f64(),
+                l.exchange_atoms
+            ));
+        }
         let start = std::time::Instant::now();
         let (mut hess, s1, mut f1) = one_electron(mol, basis, &o, &d, &w);
         fixed.into_iter().for_each(|s| s.add_to(&mut hess, &mut f1));
+        if let Some(k) = of_exchange {
+            hess += k.hessian;
+            f1.iter_mut().flatten().zip(k.fock.into_iter().flatten()).for_each(|(f1, k)| *f1 += k);
+        }
         ctx.progress(&format!("  one-electron derivatives {:.2} s", start.elapsed().as_secs_f64()));
         let start = std::time::Instant::now();
         let mut add = |x: usize, j: &Mat<f64>| {
@@ -309,7 +398,9 @@ impl Edge for Hessian {
             Eri::Hermite(t) => t.build_many(ds, threshold),
             _ => unreachable!(),
         };
-        let vresp = |us: &[Vec<Mat<f64>>], _| -> Result<Vec<Vec<Mat<f64>>>, String> {
+        let two_grids = exchange.as_mut().is_some_and(|k| k.before_response(mol, ctx.accuracy()));
+        // The occupied columns of J of all electrons, for every channel.
+        let of_coulomb = |us: &[Vec<Mat<f64>>]| -> Vec<Vec<Mat<f64>>> {
             let total = |u: &Vec<Mat<f64>>| {
                 let mut d = Mat::<f64>::zeros(basis.nbf, basis.nbf);
                 o.densities(u).iter().flatten().for_each(|x| d += x * Scale(o.weight));
@@ -318,13 +409,35 @@ impl Edge for Hessian {
             let totals: Vec<Mat<f64>> = us.iter().map(total).collect();
             let js = coulomb(&totals.iter().collect::<Vec<_>>());
             drop(totals);
-            let columns = |j: &Mat<f64>| (0..occupied.len()).map(|c| o.occupied_columns(c, j)).collect();
-            let mut out: Vec<Vec<Mat<f64>>> = js.iter().map(columns).collect();
-            drop(js);
+            js.iter().map(|j| (0..occupied.len()).map(|c| o.occupied_columns(c, j)).collect()).collect()
+        };
+        let vresp = |us: &[Vec<Mat<f64>>], quality| -> Result<Vec<Vec<Mat<f64>>>, String> {
+            let mut out = of_coulomb(us);
+            if let Some(k) = &exchange {
+                k.add_response(&o, us, quality, &mut out);
+            }
             o.add_response(us, &mut out);
             Ok(out)
         };
+        // w Σ_c 2 U_c · v_c[U'] of the solution.
+        let mut forms = |us: &[Vec<Mat<f64>>]| -> Result<Mat<f64>, String> {
+            let js = of_coulomb(us);
+            let mut out = Mat::from_fn(us.len(), us.len(), |i, j| 2.0 * o.weight * dot(&us[i], &js[j]));
+            drop(js);
+            if let Some(k) = &exchange {
+                out += k.forms(&o, us);
+            }
+            if let Some(more) = o.forms_around(us) {
+                out += more;
+            }
+            Ok(out)
+        };
         let (nx, solved) = (3 * natm, 3 * natm - 3);
+        let last = match (two_grids, l.densities >= solved) {
+            (false, _) => Last::Kept,
+            (true, true) => Last::Forms(&mut forms),
+            (true, false) => Last::Again,
+        };
         let moments = dipole_derivs::occupied(mol, basis, &o);
         let Response { hessian: response, dipole, builds } = cphf_block::hessian_response(
             &o,
@@ -333,7 +446,7 @@ impl Edge for Hessian {
             &moments,
             residual(ctx),
             l.densities,
-            Last::Kept,
+            last,
             vresp,
         )?;
         let known = |x: usize, y: usize| if x.max(y) < solved { response[(x, y)] } else { 0.0 };
@@ -414,8 +527,11 @@ mod tests {
             overlap: 50_000,
             cores: 4,
             work: 1 << 24,
+            exchange: None,
         };
-        for z in [exact, Sizes { naux: 2500, hermite: 0, work: 0, ..exact }] {
+        let fitted = Sizes { naux: 2500, hermite: 0, work: 0, ..exact };
+        let on_grid = Sizes { exchange: Some(Room::of(500, &[100], 20, 0.0, 4)), ..fitted };
+        for z in [exact, fitted, on_grid] {
             let (kept, inner) = (100 << 20, [50 << 20, 50 << 20]);
             let of = |memory: u64| layout(&z, kept, inner, memory);
             let mut before = of(100 << 30).unwrap();

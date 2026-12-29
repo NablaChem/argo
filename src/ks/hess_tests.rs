@@ -7,10 +7,13 @@ use faer::Mat;
 
 use super::grad_tests::{HYDROXYL, in_water, large, largest};
 use super::tests::{LEVELS, ROUTES, WATER, functional, request};
+use crate::hf::grad::{DERIV_SCREEN, all_densities, of_solvent};
+use crate::hf::hess_snk::Exchange;
 use crate::hf::routes::{Route, routes_of, routes_with, unused};
 use crate::hf::{Restart, ScfResult};
-use crate::input::{Request, Theory};
-use crate::integrals::Basis;
+use crate::input::{Molecule, Request, Theory};
+use crate::integrals::eri_grid::ExchangeGrid;
+use crate::integrals::{Basis, one_deriv};
 use crate::planner::{Accuracy, Kind, Plan, Planner, Repulsion, Steering, Value};
 use crate::prop::Property;
 use crate::prop::infrared::infrared;
@@ -36,6 +39,7 @@ fn ways(f: &Functional) -> Vec<Way> {
         (&["ks.hybrid.scf", "ks.hybrid.jk.direct"], of("ks.hybrid.hess.exact")),
         (&["ks.hybrid.scf.df_refined", "ks.hybrid.jk.direct"], of("ks.hybrid.hess.exact")[..1].to_vec()),
         (&["ks.hybrid.scf", "ks.hybrid.jk.df"], of("ks.hybrid.hess.df")),
+        (&["ks.hybrid.scf.snk", "ks.j.df"], of("ks.hybrid.hess.snk")),
     ]
 }
 
@@ -54,6 +58,11 @@ struct Solved {
     ids: Vec<&'static str>,
 }
 
+/// Whether J is.
+fn fitted(r: &ScfResult) -> bool {
+    matches!(r.model.repulsion, Repulsion::Fitted | Repulsion::Seminumerical)
+}
+
 /// Solution and Hessian of `request` by these edges; `None` if the accuracy level refuses them.
 fn hessian(request: &Request, accuracy: Accuracy, force: &[&str], memory: u64) -> Option<Solved> {
     let route = Route { force, memory, fitting: true, ..Route::at(accuracy) };
@@ -65,7 +74,7 @@ fn hessian(request: &Request, accuracy: Accuracy, force: &[&str], memory: u64) -
         panic!("a Hessian and a solution")
     };
     assert!(energy == r.energy && model == r.model && ids.iter().all(|i| !i.starts_with("hf.")), "{ids:?}");
-    assert_eq!(ids.iter().any(|i| i.contains("hess.df")), r.model.repulsion == Repulsion::Fitted, "{ids:?}");
+    assert_eq!(ids.iter().any(|i| i.ends_with("hess.df") || i.ends_with("hess.snk")), fitted(&r), "{ids:?}");
     Some(Solved { scf: *r, hessian, dipole, ids })
 }
 
@@ -77,14 +86,46 @@ fn first(request: &Request, accuracy: Accuracy, force: &[&str], near: &Restart, 
     let mol = &request.molecule;
     let guess = near.guess(mol, &Basis::new(mol, &mol.basis).unwrap(), true).unwrap();
     let known = vec![(Kind::Density, Value::Guess(guess))];
-    let (_, mut out) = route.solve_with(request, &[Kind::Gradient, Kind::Dipole], known).unwrap().unwrap();
-    let (Value::Property(Property::Dipole { value, origin }, _), Value::Gradient { gradient, .. }) =
-        (out.pop().unwrap().1, out.pop().unwrap().1)
-    else {
-        panic!("a dipole and a gradient")
+    let on_grid = force[0] == "ks.hybrid.scf.snk";
+    // (The Hessian asks for grids that are good enough for derivatives.)
+    let wanted: &[Kind] = if on_grid { &[Kind::Scf, Kind::ExchangeGrid, Kind::Hessian] } else { &[Kind::Gradient] };
+    let (_, out) = route.solve_with(request, &[wanted, &[Kind::Dipole]].concat(), known).unwrap().unwrap();
+    let out: Vec<Value> = out.into_iter().map(|v| v.1).collect();
+    let (Some(Value::Property(Property::Dipole { value, origin }, _)), gradient) = (
+        out.last(),
+        match &out[..] {
+            [Value::Gradient { gradient, .. }, _] => gradient.concat(),
+            [Value::Scf(r), Value::ExchangeGrid(t), ..] => gradient_on_grid(mol, r, t, accuracy),
+            _ => panic!("a gradient"),
+        },
+    ) else {
+        panic!("a dipole")
     };
     let q = f64::from(request.molecule.charge);
-    (gradient.concat(), [0, 1, 2].map(|k| value[k] + q * origin[k]))
+    (gradient, [0, 1, 2].map(|k| value[k] + q * origin[k]))
+}
+
+/// The gradient of a solution `r` with K on the grids `t`, from its parts.
+fn gradient_on_grid(mol: &Molecule, r: &ScfResult, t: &ExchangeGrid, accuracy: Accuracy) -> Vec<f64> {
+    let basis = Basis::new(mol, &mol.basis).unwrap();
+    let (d, mut w, _) = all_densities(r);
+    let occupied: Vec<Mat<f64>> = r.channels().iter().map(|&(c, n)| c.subcols(0, n).to_owned()).collect();
+    let screen = DERIV_SCREEN * accuracy.integral_threshold();
+    let (of_exchange, of_overlap) = Exchange::new(t, r.model.exact_exchange(), accuracy).gradient(r);
+    w += of_overlap;
+    let aux = Basis::new(mol, crate::integrals::JKFIT).unwrap();
+    let fit = crate::integrals::DfDirect::new(&basis, &aux, accuracy.integral_threshold());
+    let of_density = crate::integrals::fit_densities(&fit, &[&d]);
+    let coulomb = fit.coulomb_gradient(of_density.col_as_slice(0), &d, mol.natm(), screen);
+    let parts = [
+        r.xc.as_ref().unwrap().field.gradient(Electrons::Orbitals(&occupied)).unwrap(),
+        one_deriv::first_contracted(mol, &basis, &d, &w),
+        one_deriv::nuclear_repulsion_gradient(mol).concat(),
+        of_solvent(r, &d).unwrap_or_else(|| vec![0.0; 3 * mol.natm()]),
+        of_exchange,
+        coulomb,
+    ];
+    (0..3 * mol.natm()).map(|x| parts.iter().map(|p| p[x]).sum()).collect()
 }
 
 /// The largest deviation from symmetry and the largest sum over the atoms.
@@ -157,7 +198,9 @@ fn slopes(request: &Request, accuracy: Accuracy, used: &mut BTreeSet<&'static st
                 request.molecule.reference.name(Theory::KohnSham)
             );
             println!("RESULT {what}");
-            let limit = slope_tolerance(accuracy);
+            // (Hartree-Fock's derivatives of K on a grid, which these take their share of, are off by up to 2.4e-5: #71.)
+            let on_grid = way[0] == "ks.hybrid.hess.snk";
+            let limit = if on_grid { slope_tolerance(accuracy).max(1e-5) } else { slope_tolerance(accuracy) };
             if off > limit || dipole > dipole_tolerance(accuracy) || skew > 1e-9 || sum > 0.1 * limit {
                 wrong.push(what);
             }
@@ -198,7 +241,7 @@ fn exact_exchange_alone_has_the_hessian_of_hartree_fock() {
         let ks = request(method, "{ hf = 1.0 }", state, WATER);
         let hf = crate::input::parse(&crate::input::text_of(&format!("{theirs}/6-31g"), state, WATER)).unwrap();
         for (route, hessians) in ways(ks.functional.unwrap()) {
-            let fitted = hessians[0][0].contains("hess.df");
+            let fitted = hessians[0][0] != "ks.hybrid.hess.exact";
             let theirs =
                 if fitted { ["hf.jk.df", "hf.hess.df.block"] } else { ["hf.jk.direct", "hf.hess.exact.block"] };
             let of = Route { force: &theirs, fitting: true, ..Route::at(Accuracy::Chemical) };
@@ -211,8 +254,11 @@ fn exact_exchange_alone_has_the_hessian_of_hartree_fock() {
                 let Some(s) = hessian(&ks, Accuracy::Chemical, &force, 4 << 30) else { continue };
                 let off = [(&s.hessian - &theirs).norm_max(), (&s.dipole - &dipole).norm_max()];
                 println!("RESULT {method} {force:?}: {off:?}");
-                assert!(off[0] < slope_tolerance(Accuracy::Chemical), "{method} {force:?}: {off:?}");
-                assert!(off[1] < dipole_tolerance(Accuracy::Chemical), "{method} {force:?}: {off:?}");
+                // (K on a grid has an error of its own.)
+                let of_grid = functional_hessian_tolerances(Accuracy::Chemical, true);
+                let exact = [slope_tolerance(Accuracy::Chemical), dipole_tolerance(Accuracy::Chemical)];
+                let limits = if way[0] == "ks.hybrid.hess.snk" { [of_grid[0], of_grid[1]] } else { exact };
+                assert!(off[0] < limits[0] && off[1] < limits[1], "{method} {force:?}: {off:?}");
             }
         }
     }
@@ -362,7 +408,7 @@ fn compare(case: &Case, levels: &[Accuracy], used: &mut BTreeSet<&'static str>) 
             let (a, b) = (spectrum(&found), spectrum(expected));
             let most = |a: &[f64], b: &[f64]| largest(&a.iter().zip(b).map(|(a, b)| a - b).collect::<Vec<_>>());
             let off = [off[0], off[1], most(&a.wavenumbers, &b.wavenumbers), most(&a.intensities, &b.intensities)];
-            let limits = functional_hessian_tolerances(accuracy, s.scf.model.repulsion == Repulsion::Fitted);
+            let limits = functional_hessian_tolerances(accuracy, fitted(&s.scf));
             let shown = off.map(|o| format!("{o:.1e}")).join(" ");
             let line = format!("{} {accuracy:?} {force:?}: {shown} (limits {limits:?})", case.name);
             println!("RESULT {line}");
@@ -449,7 +495,8 @@ fn every_hessian_algorithm_is_chosen_somewhere() {
                     println!("RESULT {path} {name} {accuracy:?} {cores}: {of:?}");
                     assert!(ids.iter().all(|i| !i.starts_with("hf.")), "{ids:?}");
                     assert!(
-                        accuracy != Accuracy::Spectroscopic || !ids.iter().any(|i| i.contains("hess.df")),
+                        accuracy != Accuracy::Spectroscopic
+                            || !ids.iter().any(|i| i.contains("hess.df") || i.contains("snk")),
                         "{ids:?}"
                     );
                     chosen.extend(ids);
@@ -489,6 +536,6 @@ fn estimates_of_hessians_are_those_of_coulomb_alone() {
         println!("RESULT {id} {cost:?}, Hartree-Fock {theirs:?}");
         assert!(cost.time_s > theirs.time_s && wet.time_s > cost.time_s, "{id}: {cost:?} {wet:?} {theirs:?}");
         let refuses = planned(&hybrid, Accuracy::Spectroscopic, 1, 16 << 30, &[id]).is_err();
-        assert_eq!(refuses, id.contains(".df"), "{id}");
+        assert_eq!(refuses, id != "ks.hybrid.hess.exact", "{id}");
     }
 }
