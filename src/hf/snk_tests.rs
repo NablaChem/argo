@@ -250,6 +250,68 @@ fn fourth_period_matches_exact_integrals() {
     errors.finish();
 }
 
+fn hydrogen_bromide(distance: f64) -> Request {
+    crate::input::request_of("hf/def2-svp", "0 1", &format!("Br 0 0 0\nH 0 0 {distance}"))
+}
+
+/// A bond of any length to hydrogen leaves K on grids as good as it is for the atoms: the cells of heavy atoms end where
+/// their density does (issue #69; with cells that end half-way these are off by 6.5e-5 to 2.9e-4 hartree, in all).
+#[test]
+fn exchange_is_exact_next_to_hydrogen() {
+    let of = |atoms: &str| crate::input::request_of("hf/def2-svp", "0 1", atoms);
+    let mut cases: Vec<_> = [1.3, 1.42, 1.5, 1.6, 2.0].map(|r| (format!("HBr {r}"), hydrogen_bromide(r), 2e-5)).into();
+    cases.push(("HCl".into(), of("Cl 0 0 0\nH 0 0 1.275"), 4e-5));
+    cases.push(("ZnH2".into(), of("Zn 0 0 0\nH 0 0 1.53\nH 0 0 -1.53"), 2e-5));
+    cases.push(("H2O2".into(), of("O 0 0.73 -0.05\nO 0 -0.73 -0.05\nH 0.8 0.9 0.4\nH -0.8 -0.9 0.4"), 4e-5));
+    let mut failures = Vec::new();
+    for (name, request, limit) in cases {
+        let exact = by_route(&request, "hf.jk.s8", Accuracy::Spectroscopic).unwrap().unwrap().energy;
+        let r = solve(&request, Accuracy::Chemical, 8 << 30).unwrap();
+        let off = r.energy - exact - fit_error(&request, &r);
+        println!("RESULT {name}: {off:+.1e}");
+        if off.abs() > limit {
+            failures.push(format!("{name}: {off:+.1e}"));
+        }
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
+}
+
+/// The same for the derivatives, by every route that differentiates K on a grid: the force along the bond of HBr and
+/// its slope, against exact integrals and what the fitted J adds.
+#[test]
+fn derivatives_are_exact_next_to_hydrogen() {
+    let request = hydrogen_bromide(1.42);
+    let of = |kind: Kind, accuracy: Accuracy, force: &[&str]| {
+        let route = Route { force, memory: 8 << 30, fitting: true, ..Route::at(accuracy) };
+        match route.solve(&request, kind).unwrap_or_else(|| panic!("{force:?}: no plan")).unwrap().value {
+            Value::Gradient { gradient, .. } => gradient[1][2],
+            Value::Hessian { hessian, .. } => hessian[(5, 5)],
+            _ => unreachable!(),
+        }
+    };
+    const STEP: f64 = 0.02;
+    let h = STEP / crate::input::ANGSTROM_PER_BOHR;
+    let [less, here, more] = [-STEP, 0.0, STEP].map(|by| {
+        let request = hydrogen_bromide(1.42 + by);
+        fit_error(&request, &by_route(&request, "hf.jk.s8", Accuracy::Spectroscopic).unwrap().unwrap())
+    });
+    let mut failures = Vec::new();
+    for (kind, exact, limit) in [(Kind::Gradient, "hf.grad.exact", 5e-6), (Kind::Hessian, "hf.hess.exact", 1e-5)] {
+        let fit = if kind == Kind::Gradient { (more - less) / (2.0 * h) } else { (more - 2.0 * here + less) / (h * h) };
+        let expected = of(kind, Accuracy::Spectroscopic, &["hf.jk.s8", exact]) + fit;
+        let routes: Vec<_> = routes_to(&[kind]).into_iter().filter(|r| r.contains(".snk")).collect();
+        assert!(routes.len() > 1);
+        for route in routes {
+            let off = of(kind, Accuracy::Chemical, &["hf.jk.snk", route]) - expected;
+            println!("RESULT {route}: {off:+.1e} of {expected:.4}");
+            if off.abs() > limit {
+                failures.push(format!("{route}: {off:+.1e}"));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
+}
+
 /// Every route of the planner, taken from the list of edges, gives the energy of a heavy atom at every
 /// level it serves: the exact one, or that and the errors of its approximations.
 #[test]

@@ -51,7 +51,7 @@ bonds of hydrogen to heavy atoms need several times the points.
 
 **Smooth cells, so that grids can stay fixed in space.** Grids do not turn with the molecule, so results depend a little
 on its orientation, mostly through the derivatives of the weights. `Grid::sized` therefore has Becke's boundaries,
-squeezed to |ν| < 0.9 so that cells still end (`grid::Boundary`), not Stratmann's as the exchange grids of Hartree-Fock.
+squeezed to |ν| < 0.9 so that cells still end (`grid::Boundary`), not Stratmann's. The exchange grids are divided the same way.
 Changes of the torsion's frequency over seven orientations (cm⁻¹; PBE, def2-SVP), at chemical accuracy and at
 spectroscopic:
 

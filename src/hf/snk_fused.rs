@@ -20,7 +20,7 @@ use super::excited::relaxed::FactoredForm;
 use super::jk_snk::{self, OnBatch, Primitives, functions};
 use super::orbitals::{Channel, weight};
 use super::snk_derivs::{ENERGY_SHARE, Gradient, add_energy, add_functions, grid_fit, mul, symmetric, times_functions};
-use crate::grid::{Batch, GROUP, WeightDerivatives};
+use crate::grid::{Batch, GROUP, WeightGradient};
 use crate::integrals::Basis;
 use crate::integrals::eri_grid::{ExchangeGrid, Fitted, Values, weighted};
 use crate::integrals::potential::{Lanes, NOWHERE, Pair, primitives};
@@ -152,7 +152,7 @@ pub(super) struct Local {
     /// G of a pair of shells, and the pairs whose derivatives are made.
     sides: Sides,
     done: Vec<u32>,
-    pub(super) weights: WeightDerivatives,
+    weights: WeightGradient,
 }
 
 /// The pairs of `t` with the bounds of their derivatives of `order`.
@@ -410,16 +410,12 @@ impl<'a> Exchange<'a> {
         let nmu = w.v.functions.len();
         times_functions(z, &w.v, m, -2.0, &mut w.c, &mut w.u);
         add_functions(basis, b, &w.v, &w.u, grad);
+        // (What the cutoff leaves out of the energy is as small.)
+        let least = self.t.extents.cutoff().powi(2);
         for (i, e) in e.iter().enumerate().filter(|&(i, _)| b.w[i] != 0.0) {
-            self.grid.grid.weight_derivatives(b, i, false, &mut w.weights);
-            if w.weights.atoms.is_empty() {
-                continue;
-            }
             let zz: f64 = (0..nmu).map(|mu| w.v.x[mu * m + i] * w.u[mu * m + i]).sum();
             let we = b.w[i] * (e + 0.5 * zz);
-            for (a, f) in w.weights.atoms.iter().zip(w.weights.first.chunks_exact(3)) {
-                (0..3).for_each(|k| grad[3 * a + k] += we * f[k]);
-            }
+            self.grid.grid.add_weight_gradient(b, i, (we, least), &mut w.weights, grad);
         }
     }
 }

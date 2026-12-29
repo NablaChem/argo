@@ -53,9 +53,9 @@ fn exact_exchange_alone_is_hartree_fock() {
             let Some(r) = scf(&ks, CHEMICAL, force) else { continue };
             routes += 1;
             let (expected, limit) = match (force[0], force[1]) {
-                // (J of Hartree-Fock is fitted there, and its grids are others. Both are off by some 1e-6 hartree per atom.)
+                // (J of Hartree-Fock is fitted there. The grid is off by some 1e-6 hartree per atom.)
                 ("ks.hybrid.scf.snk", "ks.j.exact") => (exact, 3e-5),
-                ("ks.hybrid.scf.snk", _) => (grid, 3e-5),
+                ("ks.hybrid.scf.snk", _) => (grid, 1e-6),
                 (_, "ks.hybrid.jk.df" | "ks.hybrid.jk.df.direct") => (fitted, 2e-8),
                 _ => (exact, 2e-8),
             };

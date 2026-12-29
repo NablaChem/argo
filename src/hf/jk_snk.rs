@@ -701,7 +701,7 @@ pub(super) fn add_exchange(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::grid::{Cells, Spec};
+    use crate::grid::Spec;
     use crate::integrals::eri_grid::{DfGrid, specs, value_cutoff};
     use crate::integrals::{DfDirect, JKFIT};
 
@@ -721,7 +721,7 @@ mod tests {
     }
 
     fn on_grids(mol: &crate::input::Molecule, basis: &Basis, specs: &[Spec], cutoff: f64) -> ExchangeGrid {
-        ExchangeGrid::on(mol, basis, Cells::Equal, specs, cutoff).unwrap()
+        ExchangeGrid::on(mol, basis, specs, cutoff).unwrap()
     }
 
     /// Error of the exchange energy ¼ tr(D K).
@@ -736,7 +736,7 @@ mod tests {
         let e = rayon::ThreadPoolBuilder::new().build().unwrap().install(|| {
             let (mol, basis, ..) = case(WATER, "sto-3g");
             let spec = Spec { radial: 1, angular: [14; 5] };
-            ExchangeGrid::on(&mol, &basis, Cells::Equal, &[spec], 1e-10).err().expect("refused")
+            ExchangeGrid::on(&mol, &basis, &[spec], 1e-10).err().expect("refused")
         });
         assert!(e.contains("does not fit this basis set"), "{e}");
     }
@@ -758,7 +758,7 @@ mod tests {
                 let [coarse, fine] = rayon::ThreadPoolBuilder::new()
                     .build()
                     .unwrap()
-                    .install(|| ExchangeGrid::new(&mol, &basis, Cells::Equal, accuracy, true, false).unwrap().points());
+                    .install(|| ExchangeGrid::new(&mol, &basis, accuracy, true, false).unwrap().points());
                 assert!(coarse < fine, "{name} {accuracy:?}: {coarse} {fine}");
             }
         }
@@ -790,6 +790,8 @@ mod tests {
             ("turned benzene", turned.join("\n"), "def2-tzvpp", 1),
             ("benzene", acene("benzene"), "cc-pvtz", 1),
             ("naphthalene", acene("naphthalene"), "def2-tzvpp", 1),
+            ("anthracene", acene("anthracene"), "def2-tzvpp", 1),
+            ("benzene", acene("benzene"), "aug-cc-pvdz", 1),
             ("HBr", "Br 0 0 0\nH 0 0 1.414".into(), "def2-svp", 2),
             ("Br2", "Br 0 0 0\nBr 0 0 2.28".into(), "def2-tzvp", 2),
             ("ZnCl2", "Zn 0 0 0\nCl 0 0 2.07\nCl 0 0 -2.07".into(), "def2-svp", 2),
@@ -806,9 +808,8 @@ mod tests {
                 let two_grids = eri.points[0] != eri.points[1];
                 let b = Basis::new(&request.molecule, basis).unwrap();
                 let pool = rayon::ThreadPoolBuilder::new().build().unwrap();
-                let built = pool.install(|| {
-                    ExchangeGrid::new(&request.molecule, &b, Cells::Equal, accuracy, two_grids, false).unwrap().points()
-                });
+                let built = pool
+                    .install(|| ExchangeGrid::new(&request.molecule, &b, accuracy, two_grids, false).unwrap().points());
                 for (planned, built) in eri.points.iter().zip(built) {
                     let ratio = *planned as f64 / built as f64;
                     assert!((0.85..1.15).contains(&ratio), "{name} {accuracy:?}: planned {planned}, built {built}");
@@ -867,7 +868,7 @@ mod tests {
                 };
                 let xs: Vec<Mat<f64>> = (0..6).map(rotation).collect();
                 for (accuracy, points) in [(Accuracy::Chemical, 0.5), (Accuracy::Screening, 0.8)] {
-                    let t = ExchangeGrid::new(&mol, &basis, Cells::Equal, accuracy, true, true).unwrap();
+                    let t = ExchangeGrid::new(&mol, &basis, accuracy, true, true).unwrap();
                     let grid = t.of_energies(&mol, accuracy).expect("a smaller grid");
                     assert!((grid.grid.points as f64) < points * t.points()[1] as f64, "{name} {accuracy:?}");
                     // Largest difference from the grid of the derivatives.
@@ -884,7 +885,7 @@ mod tests {
                     let (energies, coarse) = (off(&grid), off(t.grid(true)));
                     assert!(energies < 2e-5 && energies < 0.1 * coarse, "{name} {accuracy:?}: {energies:e} {coarse:e}");
                     // The grid of energies alone has no other.
-                    let t = ExchangeGrid::new(&mol, &basis, Cells::Equal, accuracy, true, false).unwrap();
+                    let t = ExchangeGrid::new(&mol, &basis, accuracy, true, false).unwrap();
                     assert!(t.of_energies(&mol, accuracy).is_none());
                 }
             }

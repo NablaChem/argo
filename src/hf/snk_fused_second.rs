@@ -335,7 +335,7 @@ impl Exchange<'_> {
         let need = self.threshold / jk_snk::reach(&w.l.xw, m);
         let (parents, of_atoms) = (b.parents(), atoms_on(basis, &v.shells));
         let on = OnGrid { b, v: &v, parents: &parents, of_atoms: &of_atoms };
-        let weights = weights(self.grid, b, &mut w.l.weights);
+        let weights = weights(self.grid, b, &mut w.weights);
         // Of the terms Σ_c: e, u, and u·φ^y + Fᵀ A^y F for the atoms of functions (the points' atoms have
         // minus the sum of all).
         let mut e = vec![0.0; m];
@@ -383,7 +383,7 @@ impl Exchange<'_> {
             }
         }
         if once {
-            weight_terms(self.grid, &on, &e, &change, &mut w.l.weights, nx, h);
+            weight_terms(self.grid, &on, &e, &change, &mut w.weights, nx, h);
             second_functions(&on, &w.l.u[..m * nmu], nx, h);
         }
         overlap_terms(basis, &on, z, atoms, nx, h);
@@ -813,6 +813,7 @@ struct Work {
     of_atoms: Vec<snk_stacked::OfAtom>,
     gt: OnBatch,
     stacked: Stacked,
+    weights: WeightDerivatives,
     /// h_A and h_T, [orbital][direction][point].
     ha: Vec<f64>,
     h: Vec<f64>,

@@ -73,7 +73,6 @@ mod tests;
 mod xc;
 
 pub use coarse::Coarse;
-pub(crate) use exchange::CELLS;
 
 /// Every edge of Kohn-Sham alone.
 pub fn edges() -> Vec<Box<dyn Edge>> {

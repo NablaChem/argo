@@ -10,10 +10,11 @@ use faer::{Mat, Scale, Side};
 use super::ao_values::{COUNT, Extents, Work as AoWork, derivatives, values};
 use super::potential::Pair;
 use super::{Basis, DfDirect, SECONDS_PER_FLOP, SECONDS_PER_WORK3};
-use crate::grid::{Batch, Cells, Grid, Spec};
+use crate::grid::{Batch, Grid, Spec};
 use crate::planner::{
     Accuracy, Edge, Eri, EriLayout, EriShape, Estimate, ExchangeGridShape, Kind, PlanCtx, RunCtx, Shape, Value,
 };
+use crate::xc::plan::{SECONDS_PER_SHARE, steps};
 
 /// Error of the exchange energy, in hartree per atom, that the grid of an accuracy level may leave:
 /// that of its fine grid (measured for benzene and penicillin V, double and triple zeta), at or
@@ -134,8 +135,6 @@ pub struct ExchangeGrid {
     pub partners: Vec<Vec<(f64, u32, u32)>>,
     /// Coarse and fine, or a single one for every build.
     pub grids: Vec<Fitted>,
-    /// How the grids divide space.
-    pub cells: Cells,
     /// Largest change of a density element that builds may put on the coarse grid within the
     /// level's error budget; infinite with a single grid.
     pub change: f64,
@@ -159,7 +158,7 @@ impl DfGrid {
         derivatives: bool,
     ) -> Result<DfGrid, String> {
         let df = DfDirect::new(basis, aux, accuracy.integral_threshold());
-        let k = ExchangeGrid::new(mol, basis, Cells::Equal, accuracy, two_grids, derivatives)?;
+        let k = ExchangeGrid::new(mol, basis, accuracy, two_grids, derivatives)?;
         let mut t = DfGrid { df, k };
         t.df.store(store_values);
         Ok(t)
@@ -170,13 +169,12 @@ impl ExchangeGrid {
     pub fn new(
         mol: &crate::input::Molecule,
         basis: &Basis,
-        cells: Cells,
         accuracy: Accuracy,
         two_grids: bool,
         derivatives: bool,
     ) -> Result<ExchangeGrid, String> {
         let specs = &specs(accuracy, derivatives)[if two_grids { 0 } else { 1 }..];
-        let mut t = ExchangeGrid::on(mol, basis, cells, specs, value_cutoff(accuracy))?;
+        let mut t = ExchangeGrid::on(mol, basis, specs, value_cutoff(accuracy))?;
         t.derivatives = derivatives;
         if two_grids {
             t.change = error_budget(accuracy) / if heavy(&mol.charges()) { COARSE_ERROR_HEAVY } else { COARSE_ERROR };
@@ -187,7 +185,6 @@ impl ExchangeGrid {
     pub(crate) fn on(
         mol: &crate::input::Molecule,
         basis: &Basis,
-        cells: Cells,
         specs: &[Spec],
         cutoff: f64,
     ) -> Result<ExchangeGrid, String> {
@@ -215,7 +212,7 @@ impl ExchangeGrid {
         let (atoms, charges) = (&mol.coords_bohr, mol.charges());
         let grids = specs
             .iter()
-            .map(|&spec| fit_or_refine((atoms, &charges, cells), spec, basis, &extents, &x)?.corrected(&s, &x))
+            .map(|&spec| fit_or_refine((atoms, &charges), spec, basis, &extents, &x)?.corrected(&s, &x))
             .collect::<Result<_, _>>()?;
         let fine_builds = fine_builds(&charges);
         Ok(ExchangeGrid {
@@ -224,7 +221,6 @@ impl ExchangeGrid {
             pairs,
             partners,
             grids,
-            cells,
             change: f64::INFINITY,
             fine_builds,
             derivatives: false,
@@ -246,8 +242,7 @@ impl ExchangeGrid {
         let s = super::overlap(&self.basis);
         let x = super::independent(&s);
         let [_, spec] = specs(accuracy, false);
-        let fitted =
-            fit_or_refine((&mol.coords_bohr, &mol.charges(), self.cells), spec, &self.basis, &self.extents, &x).ok()?;
+        let fitted = fit_or_refine((&mol.coords_bohr, &mol.charges()), spec, &self.basis, &self.extents, &x).ok()?;
         if fitted.grid.points >= self.points()[1] {
             return None;
         }
@@ -323,14 +318,14 @@ struct Fitting {
 /// dependent functions enlarge the error of the few directions of the coarse grid (rings in
 /// def2-TZVPP: 0.4, and 0.02 with the next rules; issue #19).
 fn fit_or_refine(
-    (atoms, charges, cells): (&[[f64; 3]], &[u32], Cells),
+    (atoms, charges): (&[[f64; 3]], &[u32]),
     spec: Spec,
     basis: &Basis,
     extents: &Extents,
     x: &Mat<f64>,
 ) -> Result<Fitting, String> {
     let reach = basis.reach();
-    let fit = |spec| fit(Grid::around(atoms, charges, cells, spec, &reach), basis, extents, x);
+    let fit = |spec| fit(Grid::around(atoms, charges, spec, &reach), basis, extents, x);
     let mut spec = spec;
     let mut fitted = fit(spec);
     for _ in 0..REFINEMENTS {
@@ -376,32 +371,32 @@ impl Fitting {
 /// Whether the coarse grid will probably be refined ([`fit_or_refine`]), guessed in no time for the
 /// planner: if an atom has a ring's worth of atoms around it in a plane along two of the axes, all with
 /// wide functions. The few directions of the coarse grid suit such a plane badly; turned out of it, the same ring
-/// is integrated well. Measured (error of the overlap, limit 0.25): benzene to anthracene,
-/// halogenated benzenes and benzyl are above it with exponents down to 0.10 (def2-TZVP, def2-TZVPP,
-/// cc-pVQZ: 0.25 to 0.67; only C₆Cl₆ stays below, 0.15 to 0.22) and with diffuse functions (0.27 to 1.03),
-/// but not with 0.12 (cc-pVTZ: at most 0.16). Molecules without rings, or with rings along no axes, are
-/// below it. Missed: butadiene and pyrrole in 6-31++G**, and turned rings in aug-cc-pVDZ. A miss makes
-/// builds on the coarse grid look about twice as cheap.
+/// is integrated well. Measured (error of the overlap, limit 0.25): with diffuse functions single rings are above it
+/// (benzene, C₆F₆ and C₆Cl₆ in aug-cc-pVDZ: 0.30 to 0.82), with exponents down to 0.10 those of three fused rings
+/// (anthracene in def2-TZVP and def2-TZVPP: 0.33 and 0.30), and with 0.12 none (cc-pVTZ: at most 0.14). Molecules without
+/// rings, or with rings along no axes, are below it. Missed: naphthalene in def2-TZVP and C₆F₆ (0.25 to 0.29), benzene
+/// in cc-pVQZ (0.37), butadiene and pyrrole in 6-31++G**, and turned rings in aug-cc-pVDZ. A miss makes builds on the
+/// coarse grid look about twice as cheap.
 fn refined(charges: &[u32], atoms: &[[f64; 3]], widest: &[f64]) -> bool {
-    /// Largest smallest exponent of the atoms.
-    const WIDE: f64 = 0.11;
-    /// Atoms of a ring around one of them.
-    const RING: usize = 5;
-    /// Distance across a ring, and from its plane, at most (bohr).
-    const ACROSS: f64 = 6.0;
+    /// Largest smallest exponent of the atoms, and how many of these there are around one of them within a distance
+    /// (bohr): in a single ring for diffuse functions, in three fused ones for others.
+    const WIDE: [(f64, usize, f64); 2] = [(0.06, 5, 6.0), (0.11, 10, 7.5)];
+    /// Distance from the plane at most (bohr).
     const FLAT: f64 = 0.1;
-    let wide: Vec<&[f64; 3]> =
-        (0..atoms.len()).filter(|&a| charges[a] > 2 && widest[a] <= WIDE).map(|a| &atoms[a]).collect();
-    wide.iter().any(|a| {
-        let mut flat = [0; 3];
-        for b in &wide {
-            let d: [f64; 3] = std::array::from_fn(|k| (a[k] - b[k]).abs());
-            if d.iter().map(|x| x * x).sum::<f64>() < ACROSS * ACROSS {
-                (0..3).filter(|&k| d[k] < FLAT).for_each(|k| flat[k] += 1);
+    WIDE.iter().any(|&(exponent, ring, across)| {
+        let wide: Vec<&[f64; 3]> =
+            (0..atoms.len()).filter(|&a| charges[a] > 2 && widest[a] <= exponent).map(|a| &atoms[a]).collect();
+        wide.iter().any(|a| {
+            let mut flat = [0; 3];
+            for b in &wide {
+                let d: [f64; 3] = std::array::from_fn(|k| (a[k] - b[k]).abs());
+                if d.iter().map(|x| x * x).sum::<f64>() < across * across {
+                    (0..3).filter(|&k| d[k] < FLAT).for_each(|k| flat[k] += 1);
+                }
             }
-        }
-        // The atom itself is counted, too.
-        flat.iter().any(|&n| n > RING)
+            // The atom itself is counted, too.
+            flat.iter().any(|&n| n > ring)
+        })
     })
 }
 
@@ -438,7 +433,8 @@ pub fn weighted(x: &[f64], w: &[f64], out: &mut Vec<f64>) {
 /// Seconds on one core of setting up grids of `points` in all, for `n` functions on `natm` atoms.
 pub fn grid_time(points: usize, n: f64, natm: f64) -> f64 {
     let (points, local) = (points as f64, n * near(natm) / natm);
-    SECONDS_PER_FLOP * (6.0 * n * n * n + 2.0 * points * local * local) + SECONDS_PER_VALUE * points * local
+    let cells = SECONDS_PER_SHARE * points * steps(natm);
+    SECONDS_PER_FLOP * (6.0 * n * n * n + 2.0 * points * local * local) + SECONDS_PER_VALUE * points * local + cells
 }
 
 #[cfg(test)]

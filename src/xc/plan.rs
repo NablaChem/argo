@@ -336,7 +336,7 @@ const EFFICIENCY: f64 = 0.76;
 
 /// Seconds of dividing space, for each of the [`steps`]: within 10% for 8 to 74 atoms (alkanes, clusters of water,
 /// cholesterol) on one core; for water, 0.02 s, a third of it.
-const SECONDS_PER_SHARE: f64 = 1e-8;
+pub const SECONDS_PER_SHARE: f64 = 1e-8;
 const EFFICIENCY_SETUP: f64 = 0.55;
 
 /// Boundaries between atoms looked at for a point with so many atoms in reach: those of its own cell; for each other cell

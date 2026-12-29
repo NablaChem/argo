@@ -22,7 +22,7 @@ use faer::{Accum, Mat, MatMut, MatRef, Par, Scale};
 
 use super::jk_snk::{self, OnBatch, Primitives};
 use super::orbitals::{Channel, weight};
-use crate::grid::{Batch, GROUP, WeightDerivatives};
+use crate::grid::{Batch, GROUP, WeightGradient};
 use crate::integrals::Basis;
 use crate::integrals::eri_grid::{ExchangeGrid, Fitted, Values, weighted};
 use crate::integrals::potential::{Lanes, NOWHERE};
@@ -96,7 +96,7 @@ struct Local {
     /// G over derived shells.
     gd: Vec<Lanes>,
     u: Vec<f64>,
-    weights: WeightDerivatives,
+    weights: WeightGradient,
 }
 
 pub(super) fn mul(a: &Mat<f64>, b: &Mat<f64>) -> Mat<f64> {
@@ -377,19 +377,15 @@ impl<'a> Exchange<'a> {
         let nmu = w.v.functions.len();
         times_functions(z, &w.v, m, -2.0, &mut w.d, &mut w.u);
         add_functions(basis, b, &w.v, &w.u, grad);
+        // (What the cutoff leaves out of the energy is as small.)
+        let least = self.t.extents.cutoff().powi(2);
         for (i, e) in e.iter().enumerate() {
             if b.w[i] == 0.0 {
                 continue;
             }
-            self.grid.grid.weight_derivatives(b, i, false, &mut w.weights);
-            if w.weights.atoms.is_empty() {
-                continue;
-            }
             let zz: f64 = (0..nmu).map(|mu| w.v.x[mu * m + i] * w.u[mu * m + i]).sum();
             let we = b.w[i] * (e + 0.5 * zz);
-            for (a, f) in w.weights.atoms.iter().zip(w.weights.first.chunks_exact(3)) {
-                (0..3).for_each(|k| grad[3 * a + k] += we * f[k]);
-            }
+            self.grid.grid.add_weight_gradient(b, i, (we, least), &mut w.weights, grad);
         }
     }
 }
@@ -453,7 +449,7 @@ pub(super) fn add_functions(basis: &Basis, b: &Batch, v: &Values, u: &[f64], gra
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
-    use crate::grid::{Cells, Spec};
+    use crate::grid::Spec;
     use crate::input::Molecule;
     use crate::integrals::one_deriv;
 
@@ -482,7 +478,7 @@ pub(super) mod tests {
 
     pub fn grid_of(mol: Molecule) -> (Molecule, ExchangeGrid) {
         let b = Basis::new(&mol, &mol.basis).unwrap();
-        let t = ExchangeGrid::on(&mol, &b, Cells::Equal, &[SPEC], 1e-13).unwrap();
+        let t = ExchangeGrid::on(&mol, &b, &[SPEC], 1e-13).unwrap();
         (mol, t)
     }
 
@@ -520,7 +516,7 @@ pub(super) mod tests {
             in_pool(|| {
                 let b = Basis::new(&mol, basis).unwrap();
                 let run = |radial, angular| {
-                    let t = ExchangeGrid::on(&mol, &b, Cells::Equal, &[Spec { radial, angular }], 1e-9).unwrap();
+                    let t = ExchangeGrid::on(&mol, &b, &[Spec { radial, angular }], 1e-9).unwrap();
                     let start = std::time::Instant::now();
                     let g = full_gradient(&mol, &t, &r.channels());
                     (energy(&t, &r.channels()), g, t.points()[1], start.elapsed().as_secs_f64())
