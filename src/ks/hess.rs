@@ -207,7 +207,7 @@ impl Edge for Hessian {
         let [
             molecule @ Shape::Molecule { natm, nelec, .. },
             basis @ Shape::Basis { nbf, lmax, screened_pair_work: work, screened_pair_functions: pairs, .. },
-            grid @ Shape::XcGrid(points),
+            grid @ Shape::XcGrid(points, _),
             Shape::Functional(f),
             Shape::Scf { nmo, nocc, model, reference, field, .. },
             eri @ Shape::Eri(e),
@@ -309,7 +309,7 @@ impl Edge for Hessian {
             Eri::Hermite(_) => Shape::Eri(hermite_shape(basis.nbf, basis.screened_pair_work(), basis.hermite_work())),
             _ => eri_value.shape(),
         };
-        let (Shape::Eri(e), Shape::XcGrid(points)) = (&integrals, grid.shape()) else { unreachable!() };
+        let (Shape::Eri(e), Shape::XcGrid(points, _)) = (&integrals, grid.shape()) else { unreachable!() };
         let threshold = ctx.accuracy().integral_threshold();
         let screen = DERIV_SCREEN * threshold;
         let start = std::time::Instant::now();

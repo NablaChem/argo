@@ -289,7 +289,7 @@ pub(crate) fn iterate(
     conv: f64,
     ints: Integrals,
     analysis: Analysis,
-    mut jk: impl FnMut(&mut RunCtx, &Mat<f64>) -> Result<Jk, String>,
+    mut jk: impl FnMut(&mut RunCtx, &[&Mat<f64>]) -> Result<Vec<Jk>, String>,
 ) -> Result<ScfResult, String> {
     let occupation = Occupation::of(mol);
     let nocc = &occupation.nocc;
@@ -337,29 +337,59 @@ pub(crate) fn iterate(
     for iter in 1..=MAX_ITER * (MAX_STABILITY_CHECKS + 2) {
         let t_iter = std::time::Instant::now();
         let build = builds.next(iter, err_max, control.conv, &d);
+        let mut refuses = false;
         if build.full {
             built = start();
         }
         ctx.set_tolerance(build.tolerance);
         let change = det.build(&minus(&d, &built.d), |d| jk(ctx, d))?;
         ctx.set_tolerance(0.0);
-        let xc = det.functional(ctx, orbitals.as_deref(), &d)?;
+        let (xc, mut fine) = det.functional_on_the_way(ctx, orbitals.as_deref(), &d)?;
         built.advance(d.clone(), change, xc);
 
-        let f = det.focks(&built);
-        let e = det.total(&built, &f);
-        // The matrices DIIS extrapolates, side by side, and their commutators.
-        let effective = occupation.effective(orbitals.as_ref().map(|c| &c[0]), &f, s);
-        let commuting = occupation.commuting(&d);
-        let errors: Vec<_> = effective.iter().zip(&commuting).map(|(f, d)| commutator(f, d, s, x)).collect();
-        let err = side_by_side(&errors);
-        err_max = max_abs(&err);
-        ctx.progress(&format!(
-            "  it {iter:>3}  E={e:.12}  dE={:+.2e}  err={err_max:.2e}  {:.2} s",
-            e - e_old,
-            t_iter.elapsed().as_secs_f64()
-        ));
-        e_old = e;
+        // A second time at the same density if the functional's fine grid is to be asked.
+        let (f, e, effective, err) = loop {
+            let f = det.focks(&built);
+            let e = det.total(&built, &f);
+            // The matrices DIIS extrapolates, side by side, and their commutators.
+            let effective = occupation.effective(orbitals.as_ref().map(|c| &c[0]), &f, s);
+            let commuting = occupation.commuting(&d);
+            let errors: Vec<_> = effective.iter().zip(&commuting).map(|(f, d)| commutator(f, d, s, x)).collect();
+            let err = side_by_side(&errors);
+            err_max = max_abs(&err);
+            ctx.progress(&format!(
+                "  it {iter:>3}  E={e:.12}  dE={:+.2e}  err={err_max:.2e}  {:.2} s",
+                e - e_old,
+                t_iter.elapsed().as_secs_f64()
+            ));
+            e_old = e;
+            let Some(coarse) = det.coarse() else { break (f, e, effective, err) };
+            if fine {
+                coarse.asked_at(err_max);
+                break (f, e, effective, err);
+            }
+            // (An SCF that others follow need not end on it.)
+            let ends = conv <= ctx.scf_gradient() && build.accurate && (err_max < control.conv || settled);
+            if !ends && !coarse.wanted(err_max, ctx.scf_gradient()) {
+                break (f, e, effective, err);
+            }
+            ctx.progress("  the functional on the fine grid");
+            let xc = det.functional(ctx, orbitals.as_deref(), &d)?;
+            // The earlier Fock matrices get what this one does: they are then those of the way from here on.
+            if let (Some(new), Some(old)) = (&xc, &built.xc) {
+                let more = minus(&new.potentials, &old.potentials);
+                let error = |d: &Mat<f64>| {
+                    let of = |(f, d): (&Mat<f64>, &Mat<f64>)| commutator(f, d, s, x);
+                    side_by_side(&more.iter().zip(&split(d, more.len())).map(of).collect::<Vec<_>>())
+                };
+                diis.shift(&side_by_side(&more), error);
+            }
+            built.xc = xc;
+            (fine, refuses) = (true, ends);
+        };
+        if refuses && err_max >= control.conv {
+            det.coarse().inspect(|coarse| coarse.refused());
+        }
 
         // Set by a rotation or second-order steps: the orbitals the iteration starts again from.
         let mut restart = None;
@@ -478,7 +508,7 @@ pub(crate) fn iterate(
                 let mut solved = occupation.orbitals(x, &split(&extrapolated, effective.len()), &f);
                 // The guess has the symmetry of the atoms, and its orbitals are degenerate.
                 if orbitals.is_none() && ints.known().is_none() && matches!(first, First::Total(_)) {
-                    occupation.align(&mut solved, |d| Ok(jk(ctx, d)?.0))?;
+                    occupation.align(&mut solved, |d| Ok(jk(ctx, &[d])?.remove(0).0))?;
                 }
                 solved.into_iter().map(|(_, c)| c).collect()
             }

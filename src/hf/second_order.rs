@@ -37,7 +37,7 @@ use faer::Mat;
 
 use super::determinant::{Determinant, Jk, Known, minus};
 use super::linalg::{eigh, max_abs};
-use super::orbitals::{Channel, Orbitals, axpy, dot, largest, over, scaled, times};
+use super::orbitals::{Orbitals, axpy, dot, largest, over, scaled, times};
 use crate::planner::{Kept, RunCtx};
 
 /// Eigenvalues of the half orbital Hessian below this are an instability (hartree). Davidson
@@ -273,8 +273,9 @@ fn difference(plus: Option<Mat<f64>>, minus: Option<Mat<f64>>) -> Option<Mat<f64
     Some(plus? - minus?)
 }
 
-/// J and K of a density, as the SCF builds them. (K only where there is exact exchange.)
-pub(super) type JkFn<'a> = dyn FnMut(&mut RunCtx, &Mat<f64>) -> Result<Jk, String> + 'a;
+/// J and K of the densities of some channels, as the SCF builds them. (K only where there is exact exchange. Of the J
+/// only the sum counts, as in [`Determinant::build`].)
+pub(super) type JkFn<'a> = dyn FnMut(&mut RunCtx, &[&Mat<f64>]) -> Result<Vec<Jk>, String> + 'a;
 
 /// The response v_c[U] of every channel, those of solvent and functional included, for every U (occupied columns per channel): with kept
 /// fitted integrals all in one pass over them, else from J/K builds of `jk`, one per channel. Fitted
@@ -326,30 +327,26 @@ pub(super) fn potentials(
         Orbitals::add_around(&mut all, o.around(us));
         return Ok(all);
     }
-    let mut of_channel = |(c, n): Channel, u: &Mat<f64>| -> Result<Jk, String> {
-        let (x, co) = (c * u, c.subcols(0, n));
-        if matches!(ints, Integrals::FittedDirect) {
-            let (plus, minus) = (co + &x, co - &x);
-            let (jp, kp) = jk(ctx, &(&plus * plus.transpose()))?;
-            let (jm, km) = jk(ctx, &(&minus * minus.transpose()))?;
-            return Ok(((jp - jm) * faer::Scale(0.5), difference(kp, km).map(|k| k * faer::Scale(0.5))));
-        }
-        let xc = &x * co.transpose();
-        let d = &xc + xc.transpose();
-        match ints {
-            Integrals::Seminumerical { fine, .. } => change_on_grid(ctx, &d, fine, jk),
-            _ => jk(ctx, &d),
-        }
-    };
-    let mut all = us
-        .iter()
-        .map(|u| {
-            let channels = o.channels().into_iter().zip(u);
-            let jks: Result<_, String> =
-                channels.map(|(c, u)| if c.1 == 0 { Ok(None) } else { of_channel(c, u).map(Some) }).collect();
-            Ok(o.potentials(jks?))
-        })
-        .collect::<Result<Vec<_>, String>>()?;
+    let mut all = Vec::with_capacity(us.len());
+    for u in us {
+        let responses = o.channels().into_iter().zip(u).map(|((c, n), u)| (n > 0).then(|| (c * u, c.subcols(0, n))));
+        let jks = if matches!(ints, Integrals::FittedDirect) {
+            let halves = responses.map(|r| r.map(|(x, co)| [co + &x, co - &x]));
+            let mut jks = of_channels(ctx, halves.collect(), jk)?;
+            jks.iter_mut().flatten().for_each(|(j, k)| {
+                *j *= faer::Scale(0.5);
+                k.iter_mut().for_each(|k| *k *= faer::Scale(0.5));
+            });
+            jks
+        } else {
+            let change = |(x, co): (Mat<f64>, faer::MatRef<f64>)| {
+                let xc = &x * co.transpose();
+                &xc + xc.transpose()
+            };
+            of_changes(ctx, responses.map(|r| r.map(change)).collect(), ints, jk)?
+        };
+        all.push(o.potentials(jks));
+    }
     Orbitals::add_around(&mut all, o.around(us));
     Ok(all)
 }
@@ -371,28 +368,46 @@ pub(super) fn potentials_of(
         Orbitals::add_around(&mut all, o.around_of(densities.iter().map(changes)));
         return Ok(all);
     }
-    let mut of_channel = |[a, b]: &[Mat<f64>; 2]| -> Result<Jk, String> {
-        let (plus, minus) = (a * a.transpose(), b * b.transpose());
-        match ints {
-            Integrals::Exact | Integrals::Changes(_) => jk(ctx, &(plus - minus)),
-            Integrals::Seminumerical { fine, .. } => change_on_grid(ctx, &(plus - minus), fine, jk),
-            // (Fitted J and K factorize the density.)
-            _ => {
-                let ((jp, kp), (jm, km)) = (jk(ctx, &plus)?, jk(ctx, &minus)?);
-                Ok((jp - jm, difference(kp, km)))
+    let mut all = Vec::with_capacity(densities.len());
+    for d in densities {
+        let jks = match ints {
+            Integrals::Exact | Integrals::Changes(_) | Integrals::Seminumerical { .. } => {
+                of_changes(ctx, changes(d), ints, jk)?
             }
-        }
-    };
-    let mut all = densities
-        .iter()
-        .map(|d| {
-            let jks: Result<_, String> = d.iter().map(|d| d.as_ref().map(&mut of_channel).transpose()).collect();
-            Ok(o.potentials(jks?))
-        })
-        .collect::<Result<Vec<_>, String>>()?;
+            _ => of_channels(ctx, d.clone(), jk)?,
+        };
+        all.push(o.potentials(jks));
+    }
     let around = o.around_of(densities.iter().map(changes));
     Orbitals::add_around(&mut all, around);
     Ok(all)
+}
+
+/// J and K of the changes `ds` of the densities of the channels (`None`: no electrons), in one call.
+fn of_changes(
+    ctx: &mut RunCtx,
+    ds: Vec<Option<Mat<f64>>>,
+    ints: Integrals,
+    jk: &mut JkFn,
+) -> Result<Vec<Option<Jk>>, String> {
+    let some: Vec<&Mat<f64>> = ds.iter().flatten().collect();
+    let mut built = match ints {
+        Integrals::Seminumerical { fine, .. } => changes_on_grid(ctx, &some, fine, jk)?,
+        _ => jk(ctx, &some)?,
+    }
+    .into_iter();
+    Ok(ds.iter().map(|d| d.as_ref().and_then(|_| built.next())).collect())
+}
+
+/// J and K of the densities A Aᵀ − B Bᵀ of the channels (`None`: no electrons), from fitted integrals, which factorize
+/// the densities: they have to be positive.
+fn of_channels(ctx: &mut RunCtx, ds: Vec<Option<[Mat<f64>; 2]>>, jk: &mut JkFn) -> Result<Vec<Option<Jk>>, String> {
+    let mut of = |a: &Mat<f64>| Ok::<_, String>(jk(ctx, &[&(a * a.transpose())])?.remove(0));
+    let mut one = |[a, b]: [Mat<f64>; 2]| {
+        let ((jp, kp), (jm, km)) = (of(&a)?, of(&b)?);
+        Ok((jp - jm, difference(kp, km)))
+    };
+    ds.into_iter().map(|d| d.map(&mut one).transpose()).collect()
 }
 
 /// Whether the change of the density of all electrons is all that J and K are to be built of: without exact exchange, by
@@ -410,25 +425,31 @@ fn of_all_electrons(
 ) -> Result<Vec<Mat<f64>>, String> {
     let mut all: Vec<Option<Jk>> = ds.iter().map(|_| None).collect();
     if let Some(total) = ds.into_iter().flatten().reduce(|a, b| a + b) {
-        all[0] = Some((jk(ctx, &total)?.0, None));
+        all[0] = Some((jk(ctx, &[&total])?.remove(0).0, None));
     }
     Ok(o.potentials(all))
 }
 
-/// Seminumerical J and K of a change of the density, on the fine or the coarse grid. The change is
-/// scaled to a largest element of one for the build, so that what screening leaves out is relative
-/// to it however small it is: the build is as linear as the Newton steps take it to be.
-pub(super) fn change_on_grid(ctx: &mut RunCtx, d: &Mat<f64>, fine: bool, jk: &mut JkFn) -> Result<Jk, String> {
-    let size = max_abs(d);
+/// Seminumerical J and K of changes of the densities of some channels, on the fine or the coarse grid. The changes are
+/// scaled to a largest element of one for the builds, so that what screening leaves out is relative
+/// to them however small they are: the build is as linear as the Newton steps take it to be.
+pub(super) fn changes_on_grid(
+    ctx: &mut RunCtx,
+    ds: &[&Mat<f64>],
+    fine: bool,
+    jk: &mut JkFn,
+) -> Result<Vec<Jk>, String> {
+    let size = ds.iter().map(|d| max_abs(d)).fold(0.0, f64::max);
     if size == 0.0 {
-        return Ok((d.clone(), Some(d.clone())));
+        return Ok(ds.iter().map(|d| ((*d).clone(), Some((*d).clone()))).collect());
     }
     let tolerance = ctx.tolerance();
     ctx.set_tolerance(if fine { 0.0 } else { super::jk_snk::COARSE_TOLERANCE });
-    let built = jk(ctx, &(d * faer::Scale(1.0 / size)));
+    let scaled: Vec<Mat<f64>> = ds.iter().map(|d| *d * faer::Scale(1.0 / size)).collect();
+    let built = jk(ctx, &scaled.iter().collect::<Vec<_>>());
     ctx.set_tolerance(tolerance);
-    let (j, k) = built?;
-    Ok((j * faer::Scale(size), k.map(|k| k * faer::Scale(size))))
+    let size = faer::Scale(size);
+    Ok(built?.into_iter().map(|(j, k)| (j * size, k.map(|k| k * size))).collect())
 }
 
 /// The half orbital Hessian A of `o` applied to rotations κ (per set, on the free pairs), in
@@ -973,7 +994,7 @@ pub(super) fn newton(
         let model = dot(&g, &kappa) + 0.5 * dot(&kappa, &a_kappa);
         let (trial, dd) = det.step(&cs, &kappa);
         let new = if by_changes {
-            let change = det.build(&dd, |d| change_on_grid(ctx, d, true, jk))?;
+            let change = det.build(&dd, |d| changes_on_grid(ctx, d, true, jk))?;
             let mut new = built.clone();
             let d = axpy(&built.d, 1.0, &dd);
             let xc = det.functional(ctx, Some(&trial), &d)?;

@@ -71,6 +71,20 @@ impl Diis {
         }
     }
 
+    /// Adds `change` to the Fock matrices so far, as another functional would have made them, and to their errors what
+    /// `error` gives for it with their densities. Pairs without a density are dropped, if others have one: ROHF's stay as they are.
+    pub fn shift(&mut self, change: &Mat<f64>, error: impl Fn(&Mat<f64>) -> Mat<f64>) {
+        while self.densities.first().is_some_and(|d| d.is_none()) && self.densities.iter().any(|d| d.is_some()) {
+            self.drop_oldest();
+        }
+        for ((f, e), d) in self.focks.iter_mut().zip(&mut self.errors).zip(&self.densities) {
+            if let Some(d) = d {
+                *f += change;
+                *e += error(d);
+            }
+        }
+    }
+
     fn drop_oldest(&mut self) {
         self.focks.remove(0);
         self.errors.remove(0);

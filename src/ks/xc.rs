@@ -5,20 +5,23 @@ use std::sync::Arc;
 
 use faer::Mat;
 
-use super::{XcField, XcKernel};
+use super::{Coarse, KohnSham, XcField, XcFn, XcKernel};
 use crate::integrals::SECONDS_PER_FLOP;
 use crate::papers::{Paper, used};
 use crate::planner::{Edge, Estimate, Kind, PlanCtx, RunCtx, Shape, Value};
 use crate::xc::Functional;
 use crate::xc::matrices::{Change, Electrons, Held, Points, Response, Xc, kernel_bytes};
-use crate::xc::plan::{self, Work, cutoff, spec, wall_time};
+use crate::xc::plan::{self, COARSE, COARSE_CUTOFF, Work, cutoff, spec, wall_time};
 
-/// `ks.grid`: the grid of the accuracy level.
-pub struct Grid;
+/// `ks.grid`: the grid of the accuracy level. `ks.grid.coarse`: with a coarse one besides, which takes over most
+/// evaluations of an SCF ([`Coarse`]).
+pub struct Grid {
+    pub coarse: bool,
+}
 
 impl Edge for Grid {
     fn id(&self) -> &'static str {
-        "ks.grid"
+        if self.coarse { "ks.grid.coarse" } else { "ks.grid" }
     }
 
     fn inputs(&self) -> &'static [Kind] {
@@ -33,13 +36,21 @@ impl Edge for Grid {
         let [Shape::Molecule { charges, .. }, Shape::Basis { functions, .. }] = inputs else { return None };
         let accuracy = ctx.accuracy();
         let work = Work::expected(functions, charges, spec(accuracy), cutoff(accuracy));
-        let cost = Estimate { time_s: work.setup(ctx.cores()), memory_bytes: 2 * work.grid_bytes(), disk_bytes: 0 };
-        Some((cost, Shape::XcGrid(work)))
+        let coarse = self.coarse.then(|| Work::expected(functions, charges, COARSE, COARSE_CUTOFF));
+        let time_s = work.setup(ctx.cores()) + coarse.map_or(0.0, |c| c.setup(ctx.cores()));
+        let memory_bytes = 2 * work.grid_bytes() + coarse.map_or(0, |c| 2 * c.grid_bytes());
+        Some((Estimate { time_s, memory_bytes, disk_bytes: 0 }, Shape::XcGrid(work, coarse)))
     }
 
     fn run(&self, inputs: &[&Value], ctx: &mut RunCtx) -> Result<Value, String> {
-        let points = Points::new(inputs[0].molecule(), inputs[1].basis(), ctx.accuracy());
+        let (mol, basis) = (inputs[0].molecule(), inputs[1].basis());
+        let mut points = Points::new(mol, basis, ctx.accuracy());
         ctx.progress(&format!("  {} points", points.grid.points));
+        if self.coarse {
+            let coarse = Points::on(mol, basis, COARSE, COARSE_CUTOFF);
+            ctx.progress(&format!("  {} points on the way to the solution", coarse.grid.points));
+            points.coarse = Some(Arc::new(coarse));
+        }
         Ok(Value::XcGrid(Arc::new(points)))
     }
 }
@@ -65,7 +76,8 @@ impl Edge for Potential {
     }
 
     fn estimate(&self, inputs: &[&Shape], ctx: &mut PlanCtx) -> Option<(Estimate, Shape)> {
-        let [Shape::Functional(f), Shape::XcGrid(work), Shape::Electrons { nbf, occupied, builds, .. }] = inputs else {
+        let [Shape::Functional(f), Shape::XcGrid(work, _), Shape::Electrons { nbf, occupied, builds, .. }] = inputs
+        else {
             return None;
         };
         let (channels, gradient, cores) = (occupied.len(), f.gradient(), ctx.cores());
@@ -148,6 +160,22 @@ pub(super) fn evaluate(
     }
 }
 
+/// `run` with the functional on `grid`: with the coarse one of it, if there is one, for the way to solutions.
+pub(super) fn with_functional<T>(
+    f: &'static Functional,
+    grid: &Value,
+    memory: u64,
+    run: impl FnOnce(KohnSham) -> T,
+) -> T {
+    let field = OnGrid::new(f, grid, memory);
+    let fine: &XcFn = &|ctx, electrons| evaluate(ctx, f, grid, electrons);
+    // (Without components there is nothing to save.)
+    let coarse = OnGrid::points(grid).coarse.clone().filter(|_| !f.components.is_empty()).map(Value::XcGrid);
+    let on_coarse: &XcFn = &|ctx, electrons| evaluate(ctx, f, coarse.as_ref().expect("a coarse grid"), electrons);
+    let way = coarse.as_ref().map(|_| Coarse::new(on_coarse));
+    run(KohnSham { field: &field, build: fine, coarse: way.as_ref() })
+}
+
 /// Share of the plan's memory the kernel may take to be kept, and the sums over the cores in a pass of the response.
 const KERNEL_SHARE: f64 = 0.1;
 const SUMS_SHARE: f64 = 0.1;
@@ -204,7 +232,7 @@ impl Edge for Responses {
     }
 
     fn estimate(&self, inputs: &[&Shape], ctx: &mut PlanCtx) -> Option<(Estimate, Shape)> {
-        let [Shape::Functional(f), Shape::XcGrid(work), Shape::Electrons { nbf, occupied, builds, together: most }] =
+        let [Shape::Functional(f), Shape::XcGrid(work, _), Shape::Electrons { nbf, occupied, builds, together: most }] =
             inputs
         else {
             return None;

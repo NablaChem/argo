@@ -43,7 +43,7 @@ impl Edge for Functional {
     }
 
     fn estimate(&self, inputs: &[&Shape], ctx: &mut PlanCtx) -> Option<(Estimate, Shape)> {
-        let [Shape::Functional(f), Shape::XcGrid(work), Shape::Electrons { nbf, occupied, .. }] = inputs else {
+        let [Shape::Functional(f), Shape::XcGrid(work, _), Shape::Electrons { nbf, occupied, .. }] = inputs else {
             return None;
         };
         let (channels, gradient, cores) = (occupied.len(), f.gradient(), ctx.cores());
@@ -144,7 +144,7 @@ impl Edge for Gradient {
         let [
             Shape::Molecule { natm, nelec, .. },
             Shape::Basis { nbf, lmax, screened_pair_work: work, .. },
-            Shape::XcGrid(grid),
+            Shape::XcGrid(grid, _),
             Shape::Functional(f),
             Shape::Scf { nocc, model, reference, field, .. },
             aux @ ..,
@@ -164,7 +164,7 @@ impl Edge for Gradient {
         let occupied = if closed { vec![*nocc] } else { vec![*nocc, nelec - nocc] };
         let given = [
             (Kind::Functional, Shape::Functional(f)),
-            (Kind::XcGrid, Shape::XcGrid(*grid)),
+            (Kind::XcGrid, Shape::XcGrid(*grid, None)),
             (Kind::Electrons, Shape::Electrons { nbf: *nbf, occupied: occupied.clone(), builds: 1, together: 1 }),
         ];
         let xc = ctx.subplan(Kind::XcGradient, &given, 1)?;

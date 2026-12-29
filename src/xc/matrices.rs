@@ -32,6 +32,8 @@ pub struct Points {
     pub basis: Basis,
     pub grid: Grid,
     pub(super) extents: Extents,
+    /// The same on a coarser grid, for the way to a solution on this one (`ks/coarse.rs`).
+    pub coarse: Option<std::sync::Arc<Points>>,
 }
 
 /// The electrons of every channel: one for a closed shell, α and β for an open one.
@@ -568,6 +570,7 @@ impl Points {
             grid: Grid::sized(mol, spec, &basis.reach()),
             extents: Extents::new(basis, cutoff),
             basis: basis.clone(),
+            coarse: None,
         }
     }
 

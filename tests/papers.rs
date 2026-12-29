@@ -108,6 +108,7 @@ const EXPECTED: &[(&str, &[Paper])] = &[
     ("ks.j.df", &[Whitten1973, Dunlap1979, Vahtras1993, Eichkorn1995]),
     ("ks.j.df.direct", &[Whitten1973, Dunlap1979, Vahtras1993, Eichkorn1995]),
     ("ks.grid", XC_GRID),
+    ("ks.grid.coarse", XC_GRID),
     ("ks.xc.density", XC),
     ("ks.xc.orbitals", XC),
     ("ks.scf", &[Pulay1980, Pulay1982, Roothaan1951, Hall1951, KohnSham1965]),

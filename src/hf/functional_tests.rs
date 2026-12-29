@@ -240,7 +240,7 @@ impl Edge for ToyScf {
         let toy = Toy::of(inputs[0].molecule(), f);
         let build = |_: &mut RunCtx, e: Electrons| Ok(toy.evaluate(e));
         let field = Toy::new(inputs[0].molecule(), f);
-        let xc = Some(KohnSham { field: &field, build: &build });
+        let xc = Some(KohnSham { field: &field, build: &build, coarse: None });
         match self {
             ToyScf::Any => Scf::run_with(inputs, ctx, xc),
             ToyScf::DfRefined => scf_df_refined::refine(inputs, ctx, None, xc),
@@ -322,13 +322,13 @@ fn anew(request: &Request, r: &ScfResult, f: &'static Functional) -> (f64, f64) 
     let field = Toy::new(&request.molecule, f);
     let build = |_: &mut RunCtx, e: Electrons| Ok(toy.evaluate(e));
     let h = crate::integrals::hcore(&request.molecule, &basis);
-    let xc = Some(KohnSham { field: &field, build: &build });
+    let xc = Some(KohnSham { field: &field, build: &build, coarse: None });
     let around = Surroundings::new(&h, r.solvent.as_ref().map(|s| &s.field), xc);
     let nocc: Vec<usize> = r.channels().iter().map(|c| c.1).collect();
     let det = Determinant::new(&request.molecule, &around, &nocc);
     let d = r.densities();
     let whole = |(j, k)| (j, (f.exact_exchange != 0.0).then_some(k));
-    let jk = det.build(&d, |d| Ok(whole(exact_jk(&basis, d)))).unwrap();
+    let jk = det.build(&d, |d| Ok(d.iter().map(|d| whole(exact_jk(&basis, d))).collect())).unwrap();
     let known = Known { xc: Some(toy.evaluate(Electrons::Matrices(&d))), d, jk, exact: None };
     let focks = det.focks(&known);
     let sets = [&r.mo_coeff].into_iter().chain(r.beta.as_ref().map(|b| &b.1)).collect();
@@ -457,13 +457,15 @@ fn changes_of_the_energy_keep_their_digits() {
         let field = Toy::new(&request.molecule, f);
         let build = |_: &mut RunCtx, e: Electrons| Ok(toy.evaluate(e));
         let h = crate::integrals::hcore(&request.molecule, &basis);
-        let around = Surroundings::new(&h, None, Some(KohnSham { field: &field, build: &build }));
+        let around = Surroundings::new(&h, None, Some(KohnSham { field: &field, build: &build, coarse: None }));
         let nocc: Vec<usize> = r.channels().iter().map(|c| c.1).collect();
         let det = Determinant::new(&request.molecule, &around, &nocc);
         let cs: Vec<Mat<f64>> = [&r.mo_coeff].into_iter().chain(r.beta.as_ref().map(|b| &b.1)).cloned().collect();
         let known = |cs: &[Mat<f64>]| {
             let d = det.densities(cs);
-            let jk = det.build(&d, |d| Ok(exact_jk(&basis, d)).map(|(j, k)| (j, Some(k)))).unwrap();
+            let jk = det
+                .build(&d, |d| Ok(d.iter().map(|d| exact_jk(&basis, d)).map(|(j, k)| (j, Some(k))).collect()))
+                .unwrap();
             let known = Known { xc: Some(toy.evaluate(Electrons::Matrices(&d))), d, jk, exact: None };
             let f = det.focks(&known);
             (known, f)

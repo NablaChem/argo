@@ -32,6 +32,15 @@ pub fn cutoff(accuracy: Accuracy) -> f64 {
     }
 }
 
+/// The coarse grid for the way to a solution (`ks/coarse.rs`), whatever the accuracy level: the fine one corrects it, so
+/// that all that counts is that it gives about the same changes. (With the grid of the screening level an SCF takes no
+/// more iterations at all, but each has 2.5 times the points; with 25 radial points and 50 directions at most it takes 2 to
+/// 6 more, and a third evaluation on the fine grid.)
+pub const COARSE: Spec = Spec { radial: 35, angular: [26, 50, 110, 110, 50] };
+
+/// [`cutoff`] for it.
+pub const COARSE_CUTOFF: f64 = 1e-5;
+
 /// Counts that the time of every algorithm follows from.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Work {
@@ -99,6 +108,19 @@ impl Work {
             }
         }
         sum
+    }
+
+    /// That of an evaluation if the share `share` of them is this work and the rest `other`.
+    pub fn mean(&self, other: &Work, share: f64) -> Work {
+        let of = |a: f64, b: f64| share * a + (1.0 - share) * b;
+        Work {
+            points: of(self.points, other.points),
+            near: of(self.near, other.near),
+            near2: of(self.near2, other.near2),
+            near3: of(self.near3, other.near3),
+            steps: of(self.steps, other.steps),
+            pairs: of(self.pairs, other.pairs),
+        }
     }
 
     /// Bytes that evaluations of `channels` channels on `cores` need for `nbf` functions: every core adds up matrices of

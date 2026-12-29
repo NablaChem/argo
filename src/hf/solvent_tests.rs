@@ -126,7 +126,7 @@ fn gradient(request: &Request, r: &ScfResult) -> f64 {
     let around = Surroundings::new(&h, Some(field), None);
     let nocc: Vec<usize> = r.channels().iter().map(|c| c.1).collect();
     let det = Determinant::new(&request.molecule, &around, &nocc);
-    let jk = det.build(&r.densities(), |d| Ok(whole(exact_jk(&basis, d)))).unwrap();
+    let jk = det.build(&r.densities(), |d| Ok(d.iter().map(|d| whole(exact_jk(&basis, d))).collect())).unwrap();
     let known = Known { d: r.densities(), jk, xc: None, exact: None };
     largest(&Orbitals::new(sets(r), &nocc, &det.focks(&known)).gradient())
 }
@@ -175,14 +175,14 @@ impl Edge for Products {
 
     fn run(&self, inputs: &[&Value], ctx: &mut RunCtx) -> Result<Value, String> {
         let [mol, h, eri, Value::Scf(r)] = inputs else { unreachable!() };
-        let mut jk = |ctx: &mut RunCtx, d: &Mat<f64>| {
+        let mut jk = super::determinant::each(|ctx, d| {
             let v = ctx.run_sub(Kind::Jk, &[(Kind::Eri, eri), (Kind::Density, &Value::Mat(d.clone()))])?;
-            Ok::<_, String>((v.jk().0.clone(), Some(v.jk().1.clone())))
-        };
+            Ok((v.jk().0.clone(), Some(v.jk().1.clone())))
+        });
         // (The functional is that of `functional_tests.rs`.)
         let toy = r.xc.as_ref().map(|xc| super::functional_tests::Toy::of(mol.molecule(), xc.field.functional()));
         let build = |_: &mut RunCtx, e: crate::xc::matrices::Electrons| Ok(toy.as_ref().unwrap().evaluate(e));
-        let xc = r.xc.as_ref().map(|xc| crate::ks::KohnSham { field: &xc.field, build: &build });
+        let xc = r.xc.as_ref().map(|xc| crate::ks::KohnSham { field: &xc.field, build: &build, coarse: None });
         let around = Surroundings::new(h.mat(), r.solvent.as_ref().map(|s| &s.field), xc);
         let nocc: Vec<usize> = r.channels().iter().map(|c| c.1).collect();
         let det = Determinant::new(mol.molecule(), &around, &nocc);

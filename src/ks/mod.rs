@@ -7,7 +7,7 @@
 //! | `ks.ints.hermite`    | Basis                                         | Eri             | `integrals.rs`     |
 //! | `ks.ints.df`         | Basis, AuxBasis                               | Eri             | `integrals.rs`     |
 //! | `ks.j.exact`, `ks.j.df`, `ks.j.df.direct` | Eri, Density             | Coulomb         | `coulomb.rs`       |
-//! | `ks.grid`            | Molecule, Basis                               | XcGrid          | `xc.rs`            |
+//! | `ks.grid`, `ks.grid.coarse` | Molecule, Basis                        | XcGrid          | `xc.rs`, `coarse.rs` |
 //! | `ks.xc.density`, `ks.xc.orbitals` | Functional, XcGrid, Electrons    | Xc              | `xc.rs`            |
 //! | `ks.scf`             | Molecule, Overlap, Hcore, Eri, XcGrid, Orthogonalizer, Density, Functional | Scf | `scf.rs` |
 //! | `ks.scf.df_refined`  | the same, Basis, AuxBasis                     | Scf             | `scf.rs`           |
@@ -50,6 +50,9 @@ use crate::planner::{Edge, Estimate, Kind, PlanCtx, RunCtx, Shape, Value};
 use crate::xc::Functional;
 use crate::xc::matrices::{Change, Electrons, Xc};
 
+mod coarse;
+#[cfg(test)]
+mod coarse_tests;
 mod coulomb;
 mod exchange;
 mod fitted_second;
@@ -69,6 +72,7 @@ mod scf;
 mod tests;
 mod xc;
 
+pub use coarse::Coarse;
 pub(crate) use exchange::CELLS;
 
 /// Every edge of Kohn-Sham alone.
@@ -82,7 +86,8 @@ pub fn edges() -> Vec<Box<dyn Edge>> {
         Box::new(coulomb::Exact),
         Box::new(coulomb::Fitted { stored: true }),
         Box::new(coulomb::Fitted { stored: false }),
-        Box::new(xc::Grid),
+        Box::new(xc::Grid { coarse: false }),
+        Box::new(xc::Grid { coarse: true }),
         Box::new(xc::Potential { orbitals: false }),
         Box::new(xc::Potential { orbitals: true }),
         Box::new(scf::Scf),
@@ -197,6 +202,8 @@ pub type XcFn<'a> = dyn Fn(&mut RunCtx, Electrons) -> Result<Xc, String> + 'a;
 pub struct KohnSham<'a> {
     pub field: &'a Arc<dyn XcField>,
     pub build: &'a XcFn<'a>,
+    /// On a coarser grid, for the way to the solution, if there is one.
+    pub coarse: Option<&'a Coarse<'a>>,
 }
 
 /// The functional of a solution.
@@ -204,6 +211,8 @@ pub struct KohnSham<'a> {
 pub struct InFunctional {
     /// E_xc, without exact exchange (hartree).
     pub energy: f64,
+    /// Evaluations on the grid of `field`, if a coarser one served for the others.
+    pub fine_builds: Option<usize>,
     /// For the responses and derivatives of the solution.
     pub field: Arc<dyn XcField>,
 }

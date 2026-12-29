@@ -4,10 +4,12 @@
 
 use std::sync::OnceLock;
 
+use faer::Mat;
+
+use super::coarse::fine_builds;
 use super::exchange::repulsion;
 use super::scf::{INNER, INPUTS, Problem, Setting, in_gas_phase};
-use super::xc::{OnGrid, evaluate};
-use super::{KohnSham, XcFn};
+use super::xc::with_functional;
 use crate::hf::determinant::{Jk, Surroundings};
 use crate::hf::scf::{First, iterate};
 use crate::hf::scf_df_refined::{self, DfRefined};
@@ -88,19 +90,33 @@ impl Edge for Scf {
         let given = |k: &Kind| self.kinds().iter().position(|i| i == k).and_then(|i| inputs.get(i).copied());
         let of: Vec<&Shape> = INPUTS.iter().filter_map(given).collect();
         let Some(p) = Problem::of(&of) else { return Vec::new() };
-        let mut variants = self.hartree_fock().variants(&inputs[1..], ctx);
+        // (Hartree-Fock's iterations are to be as many.)
+        let started = |s: &&Shape| match s {
+            Shape::Density { nbf, nocc, rank, .. } => {
+                Shape::Density { nbf: *nbf, nocc: *nocc, rank: *rank, scf_iterations: p.first }
+            }
+            _ => (*s).clone(),
+        };
+        let theirs: Vec<Shape> = inputs[1..].iter().map(started).collect();
+        let mut variants = self.hartree_fock().variants(&theirs.iter().collect::<Vec<_>>(), ctx);
         if variants.is_empty() {
             return variants;
         }
         let (first, accuracy) = (p.first, ctx.accuracy());
-        let iterations = match self {
-            Scf::Plain => p.iterations,
+        // Those of the functional, and how many of them are on its fine grid in any case: the solution of every
+        // refinement.
+        let (iterations, fine) = match self {
+            Scf::Plain => (p.iterations, fine_builds(ctx.accuracy())),
             Scf::DfRefined | Scf::DfRefinedGrid => {
-                scf_df_refined::iterations(first, accuracy) + scf_df_refined::EXACT_BUILDS
+                let exact = scf_df_refined::EXACT_BUILDS;
+                (scf_df_refined::iterations(first, accuracy) + exact, fine_builds(ctx.accuracy()) + exact - 1)
             }
-            Scf::GridRefined => scf_grid_refined::iterations(first, p.occupied.len() > 1, accuracy).round() as usize,
+            Scf::GridRefined => {
+                let iterations = scf_grid_refined::iterations(first, p.occupied.len() > 1, accuracy);
+                (iterations.round() as usize, fine_builds(ctx.accuracy()))
+            }
         };
-        let Some(xc) = p.potentials(iterations, ctx) else { return Vec::new() };
+        let Some(xc) = p.potentials(iterations, fine, ctx) else { return Vec::new() };
         let analysis = p.analysis(ctx.memory_bytes(), ctx.cores());
         for (cost, _) in &mut variants {
             cost.time_s += xc.time_s + p.likely() * analysis.time_s;
@@ -112,15 +128,12 @@ impl Edge for Scf {
     fn run(&self, inputs: &[&Value], ctx: &mut RunCtx) -> Result<Value, String> {
         let [grid, inputs @ ..] = inputs else { unreachable!() };
         let functional = crate::hf::split_reaction(inputs).2.expect("a functional");
-        let field = OnGrid::new(functional, grid, ctx.memory_bytes());
-        let build: &XcFn = &|ctx, electrons| evaluate(ctx, functional, grid, electrons);
-        let xc = Some(KohnSham { field: &field, build });
-        match self {
-            Scf::Plain => crate::hf::Scf::run_with(inputs, ctx, xc),
-            Scf::DfRefined => scf_df_refined::refine(inputs, ctx, None, xc),
-            Scf::DfRefinedGrid => DfGridRefined::run_with(inputs, ctx, xc),
-            Scf::GridRefined => GridRefined::run_with(inputs, ctx, xc),
-        }
+        with_functional(functional, grid, ctx.memory_bytes(), |xc| match self {
+            Scf::Plain => crate::hf::Scf::run_with(inputs, ctx, Some(xc)),
+            Scf::DfRefined => scf_df_refined::refine(inputs, ctx, None, Some(xc)),
+            Scf::DfRefinedGrid => DfGridRefined::run_with(inputs, ctx, Some(xc)),
+            Scf::GridRefined => GridRefined::run_with(inputs, ctx, Some(xc)),
+        })
     }
 }
 
@@ -170,13 +183,13 @@ impl Edge for Separate {
     fn estimate(&self, inputs: &[&Shape], ctx: &mut PlanCtx) -> Option<(Estimate, Shape)> {
         let [grid, others @ ..] = inputs else { return None };
         let p = Problem::of(others)?;
-        // J and K of every channel in each iteration, and in each product of the stability analysis.
+        // J of all electrons and K of every channel in each iteration, and in each product of the stability analysis.
         let products = (p.likely() * second_order::BUILDS as f64).round() as usize;
-        let builds = p.occupied.len() * (p.iterations + products);
+        let builds = p.iterations + products;
         let j = p.coulomb(builds, ctx)?;
         let given = [(Kind::ExchangeGrid, (*grid).clone()), (Kind::Density, p.density.clone())];
-        let k = ctx.subplan(Kind::Exchange, &given, builds)?;
-        let xc = p.potentials(p.iterations, ctx)?;
+        let k = ctx.subplan(Kind::Exchange, &given, p.occupied.len() * builds)?;
+        let xc = p.potentials(p.iterations, fine_builds(ctx.accuracy()), ctx)?;
         let own = |c: usize| p.own(p.iterations, ctx.memory_bytes(), c);
         let (cores, _) = crate::par::best_cores(ctx.cores(), |c| own(c).time_s);
         let mut cost = own(cores);
@@ -192,18 +205,23 @@ impl Edge for Separate {
         let first = First::of(s.guess);
         let conv = ctx.scf_gradient();
         let ints = Integrals::Seminumerical { change: t.change, fine: false, whole: conv, start: Start::Nothing };
-        let build: &XcFn = &|ctx, electrons| evaluate(ctx, s.functional, s.grid, electrons);
-        let around = Surroundings::new(s.h, s.field, Some(KohnSham { field: &s.xc, build }));
-        let jk = |ctx: &mut RunCtx, d: &faer::Mat<f64>| -> Result<Jk, String> {
-            let j = s.coulomb(ctx, d)?;
-            let given = [(Kind::ExchangeGrid, *grid), (Kind::Density, &Value::Mat(d.clone()))];
-            match ctx.run_sub(Kind::Exchange, &given)? {
-                Value::Mat(k) => Ok((j, Some(k))),
-                _ => unreachable!(),
-            }
+        // J of all channels goes with the first.
+        let jk = |ctx: &mut RunCtx, ds: &[&Mat<f64>]| -> Result<Vec<Jk>, String> {
+            let Some((first, others)) = ds.split_first() else { return Ok(Vec::new()) };
+            let total = others.iter().fold((*first).clone(), |sum, d| sum + *d);
+            let mut j = Some(s.coulomb(ctx, &total)?);
+            let k = |d: &&Mat<f64>| {
+                let given = [(Kind::ExchangeGrid, *grid), (Kind::Density, &Value::Mat((*d).clone()))];
+                let Value::Mat(k) = ctx.run_sub(Kind::Exchange, &given)? else { unreachable!() };
+                Ok((j.take().unwrap_or_else(|| Mat::zeros(k.nrows(), k.ncols())), Some(k)))
+            };
+            ds.iter().map(k).collect()
         };
         let analysis = first.analysis(Some(s.functional));
-        let mut r = iterate(ctx, s.mol, s.s, &around, s.x, &first, conv, ints, analysis, jk)?;
+        let mut r = s.with_functional(|xc| {
+            let around = Surroundings::new(s.h, s.field, Some(xc));
+            iterate(ctx, s.mol, s.s, &around, s.x, &first, conv, ints, analysis, jk)
+        })?;
         r.model.repulsion = repulsion(s.eri.repulsion().expect("integrals"));
         Ok(Value::Scf(Box::new(r)))
     }

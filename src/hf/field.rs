@@ -27,6 +27,7 @@
 use faer::{Mat, Scale};
 
 use super::cphf::{Quality, Solution, second_order, solve};
+use super::determinant::each;
 use super::hess_cphf::{OPEN_FACTOR, SECONDS_PER_DIGEST, channels, residual};
 use super::orbitals::{Orbitals, antisym, dot};
 use super::second_order::{self, Integrals};
@@ -416,12 +417,12 @@ impl Edge for FieldJk {
             Value::Eri(Eri::DfGrid(_)) => on_grid(quality == Quality::Full),
             _ => Integrals::Exact,
         };
-        let mut jk = |ctx: &mut RunCtx, d: &Mat<f64>| match ctx
-            .run_sub(Kind::Jk, &[(Kind::Eri, eri), (Kind::Density, &Value::Mat(d.clone()))])?
-        {
-            Value::Jk { j, k } => Ok((j, Some(k))),
-            _ => unreachable!(),
-        };
+        let mut jk = each(|ctx, d| {
+            match ctx.run_sub(Kind::Jk, &[(Kind::Eri, *eri), (Kind::Density, &Value::Mat(d.clone()))])? {
+                Value::Jk { j, k } => Ok((j, Some(k))),
+                _ => unreachable!(),
+            }
+        });
         let approximate = matches!(eri, Value::Eri(Eri::DfGrid(_)));
         respond(ctx, r, basis, mol, approximate, |ctx, o, of| {
             Ok(Made::Potentials(match of {
@@ -606,7 +607,7 @@ impl Edge for FieldDf {
         } else {
             None
         };
-        let mut jk = |_: &mut RunCtx, d: &Mat<f64>| jk_df::jk_df(t, d, false).map(|(j, k)| (j, Some(k)));
+        let mut jk = each(|_, d| jk_df::jk_df(t, d, false).map(|(j, k)| (j, Some(k))));
         let ints = Integrals::FittedDirect;
         respond(ctx, r, basis, mol, false, |ctx, o, of| match of {
             Of::Response(us, Quality::Iteration) => {

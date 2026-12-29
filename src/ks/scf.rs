@@ -5,11 +5,12 @@ use std::sync::Arc;
 
 use faer::Mat;
 
+use super::KohnSham;
+use super::coarse::{MORE, fine_builds};
 use super::coulomb;
 use super::integrals::{Costs, fitted};
-use super::xc::{OnGrid, evaluate, responses};
-use super::{KohnSham, XcFn};
-use crate::hf::determinant::{Jk, Jks, Known, Surroundings};
+use super::xc::{responses, with_functional};
+use crate::hf::determinant::{Jk, Jks, Known, Surroundings, each};
 use crate::hf::linalg::{dot, eigh, max_abs};
 use crate::hf::scf::{Analysis, First, commutator, iterate, matrices_bytes};
 use crate::hf::second_order::{self, Integrals, Sizes, soft_convergence};
@@ -87,7 +88,7 @@ impl Edge for Scf {
         let p = Problem::of(inputs)?;
         let products = (p.likely() * second_order::BUILDS as f64).round() as usize;
         let j = p.coulomb(p.iterations + products, ctx)?;
-        let xc = p.potentials(p.iterations, ctx)?;
+        let xc = p.potentials(p.iterations, fine_builds(ctx.accuracy()), ctx)?;
         let own = |c: usize| p.own(p.iterations, ctx.memory_bytes(), c);
         let (cores, _) = crate::par::best_cores(ctx.cores(), |c| own(c).time_s);
         let mut cost = own(cores);
@@ -102,7 +103,9 @@ impl Edge for Scf {
         let first = First::of(s.guess);
         let analysis = first.analysis(Some(s.functional));
         let conv = ctx.scf_gradient();
-        let mut r = s.iterate(ctx, &first, conv, Integrals::Exact, analysis, |ctx, d| s.coulomb(ctx, d))?;
+        let mut r = s.with_functional(|xc| {
+            s.iterate(ctx, xc, &first, conv, Integrals::Exact, analysis, |ctx, d| s.coulomb(ctx, d))
+        })?;
         let Shape::Eri(shape) = s.eri.shape() else { unreachable!() };
         r.model.repulsion = shape.layout.repulsion();
         Ok(Value::Scf(Box::new(r)))
@@ -166,7 +169,7 @@ impl Edge for DfRefined {
         let iterations = p.iterations + further;
         let products = p.likely() * second_order::BUILDS as f64;
         let j = p.coulomb(exact_builds, ctx)?;
-        let xc = p.potentials(iterations, ctx)?;
+        let xc = p.potentials(iterations, fine_builds(ctx.accuracy()) + exact_builds - 2, ctx)?;
         let fit = Costs::of(basis, aux, MEMORY_SHARE * ctx.memory_bytes() as f64)?;
         // Fitted J is built on this step's cores.
         let own = |c: usize| {
@@ -190,13 +193,21 @@ impl Edge for DfRefined {
         let s = Setting::of(others, ctx);
         let stored = (MEMORY_SHARE * ctx.memory_bytes() as f64 / 8.0) as usize;
         let t = fitted(basis.basis(), aux.basis(), stored, ctx);
+        s.with_functional(|xc| DfRefined::refine(&s, ctx, &t, xc))
+    }
+}
+
+impl DfRefined {
+    /// The refinement with the fitted integrals `t`.
+    fn refine(s: &Setting, ctx: &mut RunCtx, t: &crate::integrals::DfDirect, xc: KohnSham) -> Result<Value, String> {
         let mut missed = Missed::nothing();
-        let approximate = |missed: &Missed, d: &Mat<f64>| missed.add_to(coulomb::build(&t, d), d);
+        let approximate = |missed: &Missed, d: &Mat<f64>| missed.add_to(coulomb::build(t, d), d);
         let first = First::of(s.guess);
         let analysis = first.analysis(Some(s.functional));
         let mut conv = ctx.scf_gradient();
-        let mut r =
-            s.iterate(ctx, &first, conv.max(FIRST), Integrals::Exact, analysis, |_, d| Ok(approximate(&missed, d)))?;
+        let mut r = s.iterate(ctx, xc, &first, conv.max(FIRST), Integrals::Exact, analysis, |_, d| {
+            Ok(approximate(&missed, d))
+        })?;
         // (Whether it is a minimum is known now. A soft one has to be converged further, as in `hf/scf.rs`.)
         let soft = r.soft;
         if soft {
@@ -211,7 +222,7 @@ impl Edge for DfRefined {
             let j = s.coulomb(ctx, &total)?;
             if round > 1 {
                 // What the fit was off by for the change of the density, in the commutator.
-                let fitted = coulomb::build(&t, &total);
+                let fitted = coulomb::build(t, &total);
                 let off = &j - missed.add_to(fitted.clone(), &total);
                 let err = d.iter().map(|d| max_abs(&commutator(&off, d, s.s, s.x))).fold(0.0, f64::max);
                 ctx.progress(&format!("  exact J {round}: the fit of the change was off by {err:.1e}"));
@@ -225,7 +236,7 @@ impl Edge for DfRefined {
             change.channels[0].0 = j;
             exact.advance(d, Jks { solvent: s.solvent(&total), ..change }, None);
             let known = Arc::new(exact);
-            r = s.iterate(ctx, &first, conv, Integrals::Changes(&known), Analysis::Skip, |_, d| {
+            r = s.iterate(ctx, xc, &first, conv, Integrals::Changes(&known), Analysis::Skip, |_, d| {
                 Ok(approximate(&missed, d))
             })?;
             iterations += r.iterations;
@@ -291,6 +302,8 @@ pub(super) struct Problem<'a> {
     reference: Reference,
     pub eri: &'a crate::planner::EriShape,
     work: &'a Work,
+    /// The work on the coarse grid, if there is one.
+    coarse: Option<Work>,
     nmo: usize,
     nbf: usize,
     pub density: &'a Shape,
@@ -311,7 +324,7 @@ impl<'a> Problem<'a> {
             _,
             _,
             Shape::Eri(eri),
-            Shape::XcGrid(work),
+            Shape::XcGrid(work, coarse),
             Shape::Orthogonalizer { nbf, nmo },
             density @ Shape::Density { nocc, scf_iterations, .. },
         ] = inputs
@@ -320,19 +333,21 @@ impl<'a> Problem<'a> {
         };
         // Open shells take about half as many iterations again.
         let open = *reference != Reference::Restricted;
+        let more = if coarse.is_some() { MORE } else { 0 };
         Some(Problem {
             natm: *natm,
             reference: *reference,
             eri,
             work,
+            coarse: *coarse,
             nmo: *nmo,
             nbf: *nbf,
             density,
             functional: functional?,
             field,
-            first: *scf_iterations,
             occupied: if open { vec![*nocc, nelec - nocc] } else { vec![*nocc] },
-            iterations: if open { scf_iterations * 3 / 2 } else { *scf_iterations },
+            first: scf_iterations + more,
+            iterations: if open { scf_iterations * 3 / 2 } else { *scf_iterations } + more,
         })
     }
 
@@ -352,12 +367,16 @@ impl<'a> Problem<'a> {
         Some(cost)
     }
 
-    /// So many evaluations of the functional.
-    pub fn potentials(&self, builds: usize, ctx: &mut PlanCtx) -> Option<Estimate> {
+    /// So many evaluations of the functional, and of these `fine` on the fine grid if there is a coarse one.
+    pub fn potentials(&self, builds: usize, fine: usize, ctx: &mut PlanCtx) -> Option<Estimate> {
+        // (Times are linear in the work. The two ask for both grids at the same density.)
+        let builds = if self.coarse.is_some() { builds + fine } else { builds };
+        let fine = fine as f64 / builds as f64;
+        let work = self.coarse.map_or(*self.work, |c| self.work.mean(&c, fine));
         let electrons = Shape::Electrons { nbf: self.nbf, occupied: self.occupied.clone(), builds, together: 1 };
         let given = [
             (Kind::Functional, Shape::Functional(self.functional)),
-            (Kind::XcGrid, Shape::XcGrid(*self.work)),
+            (Kind::XcGrid, Shape::XcGrid(work, None)),
             (Kind::Electrons, electrons),
         ];
         ctx.subplan(Kind::Xc, &given, builds)
@@ -417,7 +436,7 @@ pub(super) struct Setting<'a> {
     pub guess: &'a Value,
     pub functional: &'static Functional,
     pub field: Option<&'a Arc<ReactionField>>,
-    pub xc: Arc<dyn super::XcField>,
+    memory: u64,
 }
 
 impl<'a> Setting<'a> {
@@ -438,8 +457,13 @@ impl<'a> Setting<'a> {
             guess,
             functional,
             field,
-            xc: OnGrid::new(functional, grid, ctx.memory_bytes()),
+            memory: ctx.memory_bytes(),
         }
+    }
+
+    /// `run` with the functional.
+    pub fn with_functional<T>(&self, run: impl FnOnce(KohnSham) -> T) -> T {
+        with_functional(self.functional, self.grid, self.memory, run)
     }
 
     /// J of `d` by the planned algorithm.
@@ -458,19 +482,19 @@ impl<'a> Setting<'a> {
     fn iterate(
         &self,
         ctx: &mut RunCtx,
+        xc: KohnSham,
         first: &First,
         conv: f64,
         ints: Integrals,
         analysis: Analysis,
         j: impl Fn(&mut RunCtx, &Mat<f64>) -> Result<Mat<f64>, String>,
     ) -> Result<ScfResult, String> {
-        let build: &XcFn = &|ctx, electrons| evaluate(ctx, self.functional, self.grid, electrons);
-        let around = Surroundings::new(self.h, self.field, Some(KohnSham { field: &self.xc, build }));
         // (The first change from a known density is none.)
-        let jk = |ctx: &mut RunCtx, d: &Mat<f64>| -> Result<Jk, String> {
+        let jk = each(|ctx, d| -> Result<Jk, String> {
             let none = d.col_iter().all(|c| c.iter().all(|x| *x == 0.0));
             Ok((if none { d.clone() } else { j(ctx, d)? }, None))
-        };
+        });
+        let around = Surroundings::new(self.h, self.field, Some(xc));
         iterate(ctx, self.mol, self.s, &around, self.x, first, conv, ints, analysis, jk)
     }
 }

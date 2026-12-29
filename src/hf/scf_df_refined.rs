@@ -17,7 +17,7 @@ use std::sync::Arc;
 
 use faer::Mat;
 
-use super::determinant::{Determinant, Known, Surroundings};
+use super::determinant::{Determinant, Known, Surroundings, each};
 use super::jk_df::{self, jk_df};
 use super::linalg::max_abs;
 use super::reference::Occupation;
@@ -211,11 +211,11 @@ pub(crate) fn refine(
         };
         let refined = First::Total(&d);
         let first = if build == 0 { &guess } else { &refined };
-        let r =
-            iterate(ctx, mol, s, &around, x, first, inner, Integrals::Fitted { t: &t, kept }, analysis, |ctx, dd| {
-                let (jf, kf) = jk_df(&t, dd, ctx.tolerance() >= jk_df::SINGLE_TOLERANCE)?;
-                Ok((jf + &dj, dk.as_ref().map(|dk| kf + dk)))
-            })?;
+        let jk = each(|ctx, d| {
+            let (jf, kf) = jk_df(&t, d, ctx.tolerance() >= jk_df::SINGLE_TOLERANCE)?;
+            Ok((jf + &dj, dk.as_ref().map(|dk| kf + dk)))
+        });
+        let r = iterate(ctx, mol, s, &around, x, first, inner, Integrals::Fitted { t: &t, kept }, analysis, jk)?;
         soft |= r.soft;
         d = density(&r.mo_coeff, r.nocc, 2.0);
 
@@ -237,9 +237,9 @@ pub(crate) fn refine(
                 }
             }
         }
-        let change = det.build(&[change], |change| match corrected.take() {
-            Some(jk) => Ok(jk),
-            None => scf_grid_refined::four_index(ctx, eri, change.clone()),
+        let change = det.build(&[change], |change| {
+            let four_index = |ctx| scf_grid_refined::four_index(ctx, eri, change[0].clone());
+            Ok(vec![corrected.map_or_else(|| four_index(ctx), Ok)?])
         })?;
         let xc = det.functional(ctx, None, std::slice::from_ref(&d))?;
         built.advance(vec![d.clone()], change, xc);

@@ -421,7 +421,8 @@ pub enum Shape {
     Conditions,
     Functional(&'static Functional),
     ExchangeGrid(ExchangeGridShape),
-    XcGrid(crate::xc::plan::Work),
+    /// The work on the grid, and on the coarse one that comes with it if there is one.
+    XcGrid(crate::xc::plan::Work, Option<crate::xc::plan::Work>),
     /// `occupied`: orbitals of every channel; `builds`: evaluations to expect in an SCF, the first of them from a
     /// density matrix, or answers to changes of the density in a response, `together` of them at once.
     Electrons {
@@ -501,7 +502,7 @@ impl Shape {
             Shape::Conditions => 16,
             Shape::XcGradient | Shape::ExchangeGradient | Shape::XcResponse => 0,
             Shape::Functional(_) | Shape::Solvent(_) => 0,
-            Shape::XcGrid(work) => mat(4, work.points as usize),
+            Shape::XcGrid(work, coarse) => mat(4, (work.points + coarse.map_or(0.0, |c| c.points)) as usize),
             // Points with their weights, and the correction of each grid.
             Shape::ExchangeGrid(g) => mat(4, g.points.iter().sum()) + 2 * mat(g.nbf, g.nbf),
             Shape::Electrons { nbf, occupied, .. } => mat(*nbf, occupied.iter().sum()),
@@ -801,7 +802,7 @@ impl Value {
             Value::Hessian { hessian, model, .. } => Shape::Hessian { natm: hessian.nrows() / 3, model: *model },
             Value::Conditions(_) => Shape::Conditions,
             Value::Functional(f) => Shape::Functional(f),
-            Value::XcGrid(p) => Shape::XcGrid(p.work()),
+            Value::XcGrid(p) => Shape::XcGrid(p.work(), p.coarse.as_ref().map(|c| c.work())),
             Value::Electrons(e) => Shape::Electrons {
                 nbf: e.functions(),
                 occupied: e.occupied(),

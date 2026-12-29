@@ -312,6 +312,17 @@ fn no_scf_of_a_hybrid_takes_more_memory_than_planned() {
     assert!(failures.is_empty(), "{} failures:\n{}", failures.len(), failures.join("\n"));
 }
 
+/// An SCF with a coarse grid for the functional next to the fine one.
+#[test]
+#[cfg_attr(not(feature = "slow-tests"), ignore = "slow")]
+fn no_scf_with_two_grids_takes_more_memory_than_planned() {
+    let _alone = ALONE.lock().unwrap_or_else(|e| e.into_inner());
+    let mut failures = Vec::new();
+    let (_, cases) = with_functional("pbe");
+    check(&["ks.scf", "ks.grid.coarse", "ks.j.df"], [Kind::Scf; 2], &cases, &mut failures);
+    assert!(failures.is_empty(), "{} failures:\n{}", failures.len(), failures.join("\n"));
+}
+
 /// The gradients of functionals, with either way to the density at the points.
 #[test]
 #[cfg_attr(not(feature = "slow-tests"), ignore = "slow")]

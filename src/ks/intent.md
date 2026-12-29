@@ -43,6 +43,15 @@ and K are made is argo's.
 - **Fitted J alone refuses spectroscopic accuracy**; the refined SCF has no error of a fit, and takes part at every level.
 - **The grid is one per accuracy level and calculation**, an input like the integrals (`Kind::XcGrid`), so that every
   build and the kernel are those of one function of the density.
+- **A coarse grid can serve on the way to the solution** (`ks.grid.coarse`, `coarse.rs`). It is a route to the grid, not to
+  the SCF: every SCF with every J and K takes it, and nothing after the SCF knows of it. The fine grid is asked near the
+  solution, and the coarse one from there for what has changed since: the potential is off by what the grids answer
+  differently to that change, so the fine grid is asked a second time at the solution, which it confirms. Converging on
+  the coarse grid first and then on the fine one would take the fine one for about half of the iterations. The result is
+  the fine grid's, energy, potentials and all, and so are its derivatives.
+- **The coarse grid is the same for every accuracy level.** Its errors are taken out, and only have to be small enough
+  that nothing is iterated twice. Where they are not, along a soft mode, the fine grid takes over after three refusals.
+- **Earlier Fock matrices get the correction, too**, when the fine grid is asked: DIIS would mix those of two functionals.
 
 ## Gradients of pure functionals
 
@@ -88,7 +97,8 @@ and K are made is argo's.
 - **J and K together where one pass over the integrals gives both**, exact or fitted (`ks.hybrid.jk.*`), **and apart where
   nothing ties them**: seminumerical K shares nothing with J, so `ks.hybrid.scf.snk` has an inner problem for each
   (`Kind::Coulomb`, `Kind::Exchange`), and J is exact or fitted, whichever is faster. Hartree-Fock's own seminumerical
-  route always fits J.
+  route always fits J. J is built once for all channels, K for each: builds are asked for the densities of all channels at
+  once (`JkFn`), and only the sum of their J counts.
 - **Exact J with K on a grid is an energy model of its own** (`Repulsion::ExactSeminumerical`), as derivatives and restarts
   have to match it.
 - **Fitted and seminumerical routes without a refinement refuse spectroscopic accuracy**, as with Hartree-Fock.

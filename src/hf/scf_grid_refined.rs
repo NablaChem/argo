@@ -30,7 +30,7 @@ use std::sync::Arc;
 
 use faer::{Mat, Scale};
 
-use super::determinant::{Determinant, Jk, Known, Surroundings};
+use super::determinant::{Determinant, Jk, Known, Surroundings, each};
 use super::linalg::max_abs;
 use super::orbitals::weight;
 use super::reference::Occupation;
@@ -381,7 +381,7 @@ impl Given<'_> {
         analysis: Analysis,
         jk: impl FnMut(&mut RunCtx, &Mat<f64>) -> Result<Jk, String>,
     ) -> Result<ScfResult, String> {
-        scf::iterate(ctx, self.mol, self.s, self.around, self.x, &self.first, conv, ints, analysis, jk)
+        scf::iterate(ctx, self.mol, self.s, self.around, self.x, &self.first, conv, ints, analysis, each(jk))
     }
 }
 
@@ -410,7 +410,7 @@ fn on_grids(
     for refinement in 0..MAX_REFINEMENTS {
         let d = r.densities();
         ctx.progress("  four-index build");
-        let jk = det.build(&d, |d| four_index(ctx, eri, d.clone()))?;
+        let jk = det.build(&d, |ds| ds.iter().map(|d| four_index(ctx, eri, (*d).clone())).collect())?;
         let known = Arc::new(Known { d, jk, xc: None, exact: None });
         let start = Start::Exact(&known);
         // The first refinement can go far, to another minimum. There the grid gives a zero mode a slope

@@ -21,7 +21,7 @@ use faer::{Mat, Scale};
 use super::linalg::dot;
 use super::orbitals::{Orbitals, antisym, axpy, weight};
 use crate::input::Molecule;
-use crate::ks::KohnSham;
+use crate::ks::{Coarse, KohnSham};
 use crate::planner::RunCtx;
 use crate::solvent::Speed;
 use crate::solvent::field::ReactionField;
@@ -30,6 +30,13 @@ use crate::xc::matrices::{Electrons, Xc};
 
 /// J and K of a density. K only where there is exact exchange.
 pub(crate) type Jk = (Mat<f64>, Option<Mat<f64>>);
+
+/// Builds of J and K of the densities of several channels by one of J and K of a single density.
+pub(crate) fn each(
+    mut one: impl FnMut(&mut RunCtx, &Mat<f64>) -> Result<Jk, String>,
+) -> impl FnMut(&mut RunCtx, &[&Mat<f64>]) -> Result<Vec<Jk>, String> {
+    move |ctx, ds| ds.iter().map(|d| one(ctx, d)).collect()
+}
 
 /// J and K of the densities of all channels.
 #[derive(Clone)]
@@ -97,6 +104,11 @@ pub(super) fn minus(a: &[Mat<f64>], b: &[Mat<f64>]) -> Vec<Mat<f64>> {
     a.iter().zip(b).map(|(a, b)| a - b).collect()
 }
 
+/// Those with these occupied orbitals, if they are known, and densities.
+fn electrons<'e>(occupied: &'e Option<Vec<Mat<f64>>>, d: &'e [Mat<f64>]) -> Electrons<'e> {
+    occupied.as_ref().map_or(Electrons::Matrices(d), |c| Electrons::Orbitals(c))
+}
+
 /// w C_o C_oᵀ over the first `nocc` orbitals.
 pub(crate) fn density(c: &Mat<f64>, nocc: usize, weight: f64) -> Mat<f64> {
     let co = c.subcols(0, nocc);
@@ -161,17 +173,24 @@ impl<'a> Determinant<'a> {
     }
 
     /// J and K of the densities (or their changes) `d`, from the builds `jk` of the electrons' own; channels without
-    /// electrons take no build. Without exact exchange there is a single build, of J of all electrons.
-    pub fn build(&self, d: &[Mat<f64>], mut jk: impl FnMut(&Mat<f64>) -> Result<Jk, String>) -> Result<Jks, String> {
+    /// electrons take no build. Without exact exchange there is a single build, of J of all electrons. (Only the sum of
+    /// the J counts: `jk` may give all of it for any channel.)
+    pub fn build(
+        &self,
+        d: &[Mat<f64>],
+        jk: impl FnOnce(&[&Mat<f64>]) -> Result<Vec<Jk>, String>,
+    ) -> Result<Jks, String> {
         let zero = || Mat::zeros(d[0].nrows(), d[0].nrows());
         let exchange = self.around.exchange() != 0.0;
-        let build = |(d, &n): (&Mat<f64>, &usize)| if n > 0 { jk(d) } else { Ok((zero(), Some(zero()))) };
         let channels = if exchange {
-            d.iter().zip(self.nocc).map(build).collect::<Result<_, String>>()?
+            let some: Vec<&Mat<f64>> = d.iter().zip(self.nocc).filter(|(_, n)| **n > 0).map(|(d, _)| d).collect();
+            let mut built = jk(&some)?.into_iter();
+            let of = |&n: &usize| if n > 0 { built.next().expect("a build") } else { (zero(), Some(zero())) };
+            self.nocc.iter().map(of).collect()
         } else {
             // J is linear, and that of all electrons is all there is: it goes with the first channel.
             let total = d[1..].iter().fold(d[0].clone(), |sum, d| sum + d);
-            let mut of_all = vec![(jk(&total)?.0, None)];
+            let mut of_all = vec![(jk(&[&total])?.remove(0).0, None)];
             of_all.resize_with(d.len(), || (zero(), None));
             of_all
         };
@@ -185,15 +204,39 @@ impl<'a> Determinant<'a> {
     /// What the functional gives, if there is one, for the densities `d`: those of the orbitals `cs`, if these are known.
     pub fn functional(&self, ctx: &mut RunCtx, cs: Option<&[Mat<f64>]>, d: &[Mat<f64>]) -> Result<Option<Xc>, String> {
         let Some(xc) = &self.around.xc else { return Ok(None) };
-        let made = match cs {
-            Some(cs) => {
-                let occupied = |(c, &n): (usize, &usize)| cs[c.min(cs.len() - 1)].subcols(0, n).to_owned();
-                let occupied: Vec<_> = self.nocc.iter().enumerate().map(occupied).collect();
-                (xc.build)(ctx, Electrons::Orbitals(&occupied))
+        let occupied = self.occupied(cs);
+        let made = (xc.build)(ctx, electrons(&occupied, d))?;
+        if let Some(coarse) = xc.coarse {
+            coarse.learn(d, &made);
+        }
+        Ok(Some(made))
+    }
+
+    /// The same on the way to a solution, where a coarse grid may serve, and whether it is no approximation.
+    pub fn functional_on_the_way(
+        &self,
+        ctx: &mut RunCtx,
+        cs: Option<&[Mat<f64>]>,
+        d: &[Mat<f64>],
+    ) -> Result<(Option<Xc>, bool), String> {
+        if let Some(coarse) = self.coarse() {
+            let occupied = self.occupied(cs);
+            if let Some((xc, fine)) = coarse.evaluate(ctx, electrons(&occupied, d), d)? {
+                return Ok((Some(xc), fine));
             }
-            None => (xc.build)(ctx, Electrons::Matrices(d)),
-        };
-        made.map(Some)
+        }
+        Ok((self.functional(ctx, cs, d)?, true))
+    }
+
+    /// The functional on a coarse grid, if it is to serve on the way.
+    pub fn coarse(&self) -> Option<&'a Coarse<'a>> {
+        self.around.xc.and_then(|xc| xc.coarse)
+    }
+
+    /// The occupied ones of the orbitals `cs`, by channels.
+    fn occupied(&self, cs: Option<&[Mat<f64>]>) -> Option<Vec<Mat<f64>>> {
+        let of = |cs: &[Mat<f64>], c: usize, n: usize| cs[c.min(cs.len() - 1)].subcols(0, n).to_owned();
+        cs.map(|cs| self.nocc.iter().enumerate().map(|(c, &n)| of(cs, c, n)).collect())
     }
 
     /// The Fock matrices of `known`.

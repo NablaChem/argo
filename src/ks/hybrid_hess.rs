@@ -79,7 +79,7 @@ impl Edge for Hessian {
         let mut answered = r.clone();
         let xc = r.xc.as_ref().expect("a functional");
         let field = Arc::new(Answered { field: xc.field.clone(), kernel });
-        answered.xc = Some(InFunctional { energy: xc.energy, field });
+        answered.xc = Some(InFunctional { energy: xc.energy, fine_builds: None, field });
         let answered = Value::Scf(answered);
         // (The grid may be a little larger than expected.)
         let grid = grid.shape().bytes() * 9 / 10;
@@ -92,7 +92,7 @@ impl Edge for Hessian {
 
 impl Hessian {
     fn with_functional(&self, inputs: &[&Shape], ctx: &mut PlanCtx) -> Option<Vec<(Estimate, Shape)>> {
-        let [grid @ Shape::XcGrid(points), others @ .., Shape::Functional(f)] = inputs else { return None };
+        let [grid @ Shape::XcGrid(points, _), others @ .., Shape::Functional(f)] = inputs else { return None };
         let (mut natm, mut nelec, mut solution) = (0, 0, None);
         for s in others {
             match s {

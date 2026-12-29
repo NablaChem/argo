@@ -402,7 +402,11 @@ impl ScfResult {
                 .around
                 .field
                 .map(|f| InSolvent { electrostatic: f.nuclear_energy + solvent.one + solvent.two, field: f.clone() }),
-            xc: det.around.xc.map(|xc| InFunctional { energy: all.xc, field: xc.field.clone() }),
+            xc: det.around.xc.map(|xc| InFunctional {
+                energy: all.xc,
+                fine_builds: xc.coarse.map(|c| c.fine_builds()),
+                field: xc.field.clone(),
+            }),
             mo_energy,
             mo_coeff,
             beta: solved.next(),
@@ -584,12 +588,12 @@ impl Scf {
         let conv = ctx.scf_gradient();
         let around = Surroundings::new(h.mat(), field, xc);
         let exchange = around.exchange() != 0.0;
-        let jk = |ctx: &mut RunCtx, dv: &Mat<f64>| match ctx
-            .run_sub(Kind::Jk, &[(Kind::Eri, eri), (Kind::Density, &Value::Mat(dv.clone()))])?
-        {
-            Value::Jk { j, k } => Ok((j, exchange.then_some(k))),
-            _ => unreachable!(),
-        };
+        let jk = determinant::each(|ctx, d| {
+            match ctx.run_sub(Kind::Jk, &[(Kind::Eri, *eri), (Kind::Density, &Value::Mat(d.clone()))])? {
+                Value::Jk { j, k } => Ok((j, exchange.then_some(k))),
+                _ => unreachable!(),
+            }
+        });
         let mol = mol.molecule();
         let first = scf::First::of(d0);
         let analysis = first.analysis(around.functional());

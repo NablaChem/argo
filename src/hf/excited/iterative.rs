@@ -27,9 +27,10 @@ use super::moments::Moments;
 use super::solvent::{self, Around, Costs};
 use super::{Excited, Method, Spin, Wanted, degenerate};
 use super::{dynamic, magnetic_response};
+use crate::hf::determinant::each;
 use crate::hf::jk_direct::{Symmetry, interleaved, jk_direct_mixed};
 use crate::hf::orbitals::Channel;
-use crate::hf::second_order::change_on_grid;
+use crate::hf::second_order::changes_on_grid;
 use crate::hf::{ScfResult, jk_df};
 use crate::input::{Molecule, Reference};
 use crate::integrals::eri_df::Real;
@@ -642,8 +643,8 @@ pub(super) fn inner_jk(
     let d = u * v.transpose();
     let d = &d + d.transpose();
     if grid {
-        let (j, k) =
-            change_on_grid(ctx, &d, fine, &mut |ctx, d| build(ctx, Value::Mat(d.clone())).map(|(j, k)| (j, Some(k))))?;
+        let mut jk = each(|ctx, d| build(ctx, Value::Mat(d.clone())).map(|(j, k)| (j, Some(k))));
+        let (j, k) = changes_on_grid(ctx, &[&d], fine, &mut jk)?.remove(0);
         Ok((j, k.expect("as built")))
     } else {
         build(ctx, Value::Mat(d))
