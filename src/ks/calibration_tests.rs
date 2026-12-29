@@ -205,3 +205,56 @@ fn grid_terms() {
         );
     }
 }
+
+/// By what factor edges lose at their best: for the edges of `ARGO_CAL_EDGES` (comma separated), the smallest ratio of
+/// the time of the plan with the edge forced to that of the planner's choice, over the molecules of `ARGO_CAL_MOLS`.
+#[test]
+#[ignore = "measurement"]
+fn lost_by() {
+    let dir = std::env::var("ARGO_CAL_MOLS").unwrap();
+    let mut names: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().path()).collect();
+    names.sort();
+    for id in std::env::var("ARGO_CAL_EDGES").unwrap().split(',') {
+        let mut best: Option<(f64, String)> = None;
+        for path in &names {
+            let mol = path.file_stem().unwrap().to_string_lossy().to_string();
+            let text = std::fs::read_to_string(path).unwrap();
+            let (state, atoms) = text.split_once('\n').unwrap();
+            let open = !state.trim().ends_with('1');
+            for basis in ["sto-3g", "def2-svp", "def2-tzvp", "cc-pvqz"] {
+                for func in ["svwn", "pbe", "pbe0"] {
+                    let toml = crate::input::text_of(&format!("{}/{basis}", if open { "uks" } else { "rks" }), state.trim(), atoms);
+                    let Ok(request) = crate::input::parse(&format!("functional = \"{func}\"\n{toml}")) else { continue };
+                    if crate::integrals::Basis::new(&request.molecule, basis).is_err() {
+                        continue;
+                    }
+                    let given = request.given().unwrap();
+                    let shapes: Vec<_> = given.iter().map(|(k, v)| (*k, v.shape())).collect();
+                    let edges = crate::edges(request.theory());
+                    for target in [Kind::Scf, Kind::Gradient, Kind::Hessian] {
+                        for cores in [1usize, 8, 64] {
+                            for gb in [16u64, 500] {
+                                let time = |steering: &Steering| {
+                                    let p = Planner::new(&edges, Accuracy::Chemical, gb << 30, steering).ok()?;
+                                    let plan = p.with_cores(cores).solve(&shapes, &[target]).ok()?;
+                                    Some((plan.cost().time_s, plan.ids()))
+                                };
+                                let Some((t0, _)) = time(&Steering::default()) else { continue };
+                                let forced = Steering { force: vec![id.to_string()], forbid: vec![] };
+                                let Some((t1, ids)) = time(&forced) else { continue };
+                                if !ids.contains(&id) {
+                                    continue;
+                                }
+                                let r = t1 / t0;
+                                if best.as_ref().is_none_or(|b| r < b.0) {
+                                    best = Some((r, format!("{mol} {basis} {func} {target:?} {cores} cores {gb} GB")));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        println!("LOST {id}: {best:?}");
+    }
+}
