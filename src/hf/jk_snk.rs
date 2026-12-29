@@ -30,6 +30,16 @@ thread_local! {
     pub(crate) static TIGHT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
+/// What `run` gives with [`TIGHT`]: slopes that show how far the derivatives of a level are off, with what it leaves out,
+/// and not the noise of the differences. (Shell pairs come and go as atoms move: 2e-7 in a gradient, 5e-5 in its slope.)
+#[cfg(test)]
+pub(crate) fn tightly<T>(run: impl FnOnce() -> T) -> T {
+    let was = TIGHT.replace(true);
+    let out = run();
+    TIGHT.set(was);
+    out
+}
+
 /// Contributions of a shell pair to K on a batch bounded by this are left out. Measured (penicillin
 /// V, def2-SVP): 1e-5 costs 5e-6 hartree per atom, 1e-6 2e-7.
 pub fn threshold(accuracy: Accuracy) -> f64 {

@@ -78,7 +78,8 @@ fn hessians_are_slopes(cases: &[(&str, &str, &str)], coordinates: &[usize], want
                         let [p, m, pp, mm] = [step, -step, 2.0 * step, -2.0 * step].map(at);
                         (0..9).map(|y| (8.0 * (p[y] - m[y]) - pp[y] + mm[y]) / (12.0 * step)).collect()
                     };
-                    known.push(((model, accuracy), coordinates.iter().map(slope).collect()));
+                    let slopes = super::jk_snk::tightly(|| coordinates.iter().map(slope).collect());
+                    known.push(((model, accuracy), slopes));
                 }
                 let expected = &known.iter().find(|(of, _)| *of == (model, accuracy)).unwrap().1;
                 let off = |(&x, e): (&usize, &Vec<f64>)| (0..9).map(|y| (h[(x, y)] - e[y]).abs()).fold(0.0, f64::max);
@@ -89,8 +90,8 @@ fn hessians_are_slopes(cases: &[(&str, &str, &str)], coordinates: &[usize], want
                     together(&h)
                 );
                 println!("RESULT {line}");
-                // (On a grid as without a solvent: 4e-5, and sums of 2e-5.)
-                let allowed = if model == Model::HF_SEMINUMERICAL { [5e-5, 5e-5] } else { [1e-5, 1e-6] };
+                // (What is below the threshold of K changes one of a density at a time by 2e-5, and its sums; one of blocks by 5e-6.)
+                let allowed = if model == Model::HF_SEMINUMERICAL { [2e-5, 5e-5] } else { [1e-5, 1e-6] };
                 if worst > allowed[0] || skew > 1e-7 || together(&h) > allowed[1] {
                     wrong.push(line);
                 }

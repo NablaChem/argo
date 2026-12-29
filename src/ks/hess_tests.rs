@@ -9,7 +9,7 @@ use super::grad_tests::{HYDROXYL, in_water, large, largest};
 use super::tests::{LEVELS, ROUTES, WATER, functional, request};
 use crate::hf::grad::{DERIV_SCREEN, all_densities, of_solvent};
 use crate::hf::hess_snk::Exchange;
-use crate::hf::jk_snk::TIGHT;
+use crate::hf::jk_snk::{TIGHT, tightly};
 use crate::hf::routes::{Route, routes_of, routes_with, unused};
 use crate::hf::{Restart, ScfResult};
 use crate::input::{Molecule, Request, Theory};
@@ -163,7 +163,8 @@ fn dipole_tolerance(accuracy: Accuracy) -> f64 {
 /// gradients and dipoles as all atoms move, each somewhere else.
 fn slopes(request: &Request, accuracy: Accuracy, used: &mut BTreeSet<&'static str>) -> Vec<String> {
     // (An SCF with K on grids has K of its last changes from the coarse one, and leaves out what is below a threshold. The
-    // Hessian is that of the fine grid, up to 1e-5 off that way for all of exact exchange: issue #71.)
+    // Hessian is that of the fine grid, up to 1e-5 off that way for all of exact exchange: issue #71. The noise of both in
+    // the gradients is not to be in their slopes: those have one grid and all of K.)
     slopes_within(request, accuracy, used, slope_tolerance(accuracy).max(1e-5))
 }
 
@@ -201,7 +202,9 @@ fn slopes_within(
             x.iter_mut().zip(&step).for_each(|(x, s)| *x += t * s);
             first(&moved, accuracy, route, &near, residual)
         };
-        let [a, b, c, d] = [h, -h, 2.0 * h, -2.0 * h].map(at);
+        let one = SINGLE_GRID.replace(true);
+        let [a, b, c, d] = tightly(|| [h, -h, 2.0 * h, -2.0 * h].map(at));
+        SINGLE_GRID.set(one);
         let slope =
             |a: &[f64], b: &[f64], c: &[f64], d: &[f64], x: usize| (8.0 * (a[x] - b[x]) - (c[x] - d[x])) / (12.0 * h);
         let along = |m: &Mat<f64>, x: usize| (0..n).map(|y| m[(y, x)] * step[y]).sum::<f64>();

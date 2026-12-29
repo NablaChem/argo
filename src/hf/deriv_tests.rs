@@ -323,7 +323,7 @@ fn seminumerical_hessians_match_finite_differences() {
         for (i, x) in [1, 5, 6].into_iter().enumerate() {
             let force = ["hf.jk.snk", gradients[i % gradients.len()]];
             let at = |d| gradient(&compute(head, Kind::Gradient, Accuracy::Chemical, &force, Some((x / 3, x % 3, d))));
-            let fd = five_point(at, 1e-2);
+            let fd = super::jk_snk::tightly(|| five_point(at, 1e-2));
             for (route, h) in routes.iter().zip(&hs) {
                 for y in 0..9 {
                     let (a, b) = (h[(x, y)], fd[y]);

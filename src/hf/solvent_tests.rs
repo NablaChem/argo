@@ -460,8 +460,8 @@ fn gradients_are_the_slopes_of_the_energy_on_every_route() {
                 let (h, allowed) = if grid { (2e-2, 3e-6) } else { (1e-2, 5e-7) };
                 let mut worst = 0.0f64;
                 for x in [1, 5, 6] {
-                    let expected = (8.0 * (at(x, h) - at(x, -h)) - at(x, 2.0 * h) + at(x, -2.0 * h)) / (12.0 * h);
-                    worst = worst.max((g[x] - expected).abs());
+                    let slope = || (8.0 * (at(x, h) - at(x, -h)) - at(x, 2.0 * h) + at(x, -2.0 * h)) / (12.0 * h);
+                    worst = worst.max((g[x] - super::jk_snk::tightly(slope)).abs());
                 }
                 println!("RESULT {method} {solvent} {accuracy:?} {id}: {worst:.1e}, sum {:.1e}", sums(&g));
                 if worst > allowed || sums(&g) > 1e-7 {
