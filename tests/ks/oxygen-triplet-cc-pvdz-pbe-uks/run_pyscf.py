@@ -115,6 +115,8 @@ if HESSIAN:
         c = R.copy()
         c[x // 3, x % 3] += k * STEP
         at = mf.copy().reset(mol.set_geom_(c, unit="Bohr", inplace=False))
+        # (The dipole follows the residual, which is divided by the step.)
+        at.conv_tol, at.conv_tol_grad, at.max_cycle = 1e-12, 1e-9, 30
         at.kernel(mf.make_rdm1())
         if not at.converged and largest(at) > 1e-6:
             assert not SOLVENT

@@ -46,10 +46,11 @@ fn hessian(request: &Request, accuracy: Accuracy, force: &[&str], memory: u64) -
     Some(Solved { scf: *r, hessian, dipole, ids })
 }
 
-/// Gradient and dipole moment about a fixed point, for differences: both follow the residual of the SCF.
-/// The SCF starts from the solution of a molecule next to this one: a grid makes several minima of a degenerate open shell.
-fn first(request: &Request, accuracy: Accuracy, force: &[&str], near: &Restart) -> (Vec<f64>, [f64; 3]) {
-    let route = Route { force, memory: 4 << 30, fitting: true, tighten: 0.03, ..Route::at(accuracy) };
+/// Gradient and dipole moment about a fixed point, by an SCF with next to no `residual`, which both follow. It starts from
+/// the solution of a molecule next to this one: a grid makes several minima of a degenerate open shell.
+fn first(request: &Request, accuracy: Accuracy, force: &[&str], near: &Restart, residual: f64) -> (Vec<f64>, [f64; 3]) {
+    let tighten = residual / accuracy.scf_gradient();
+    let route = Route { force, memory: 4 << 30, fitting: true, tighten, ..Route::at(accuracy) };
     let mol = &request.molecule;
     let guess = near.guess(mol, &Basis::new(mol, &mol.basis).unwrap(), true).unwrap();
     let known = vec![(Kind::Density, Value::Guess(guess))];
@@ -81,9 +82,10 @@ fn slope_tolerance(accuracy: Accuracy) -> f64 {
     }
 }
 
-/// The same for the derivatives of the dipole: the residual of the response (`hf/dipole_derivs.rs`).
+/// The same for the derivatives of the dipole, which are linear in what the SCF and the response leave (`hf/dipole_derivs.rs`),
+/// divided by the curvature of the energy there: as much as the grid may be off by.
 fn dipole_tolerance(accuracy: Accuracy) -> f64 {
-    0.1 * accuracy.scf_gradient().sqrt()
+    functional_hessian_tolerances(accuracy, false)[1]
 }
 
 /// What is wrong with the Hessians of `request` on all routes at `accuracy`: compared with four-point differences of
@@ -102,17 +104,19 @@ fn slopes(request: &Request, accuracy: Accuracy, used: &mut BTreeSet<&'static st
         used.extend(s.ids);
         let mut near = Restart::default();
         near.learn(&request.molecule, &Basis::new(&request.molecule, &request.molecule.basis).unwrap(), &s.scf);
+        // (Points on the cavity appear and vanish over a short way, by a function whose third derivative jumps. What an SCF
+        // can reach is limited by the threshold of the integrals.)
+        let (in_solvent, residual) = match accuracy {
+            Accuracy::Screening => (2.5e-3, 1e-8),
+            Accuracy::Chemical => (2.5e-3, 2e-9),
+            Accuracy::Spectroscopic => (2.5e-4, if request.solvent.is_none() { 1e-9 } else { 1e-10 }),
+        };
+        let h = if request.solvent.is_none() { 1e-2 } else { in_solvent };
         let at = |t: f64| {
             let mut moved = request.clone();
             let x = moved.molecule.coords_bohr.as_flattened_mut();
             x.iter_mut().zip(&step).for_each(|(x, s)| *x += t * s);
-            first(&moved, accuracy, route, &near)
-        };
-        // (Points on the cavity appear and vanish over a short way, by a function whose third derivative jumps.)
-        let h = match accuracy {
-            _ if request.solvent.is_none() => 1e-2,
-            Accuracy::Spectroscopic => 5e-4,
-            _ => 2.5e-3,
+            first(&moved, accuracy, route, &near, residual)
         };
         let [a, b, c, d] = [h, -h, 2.0 * h, -2.0 * h].map(at);
         let slope =

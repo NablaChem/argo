@@ -18,7 +18,7 @@ use crate::hf::cphf_block::{self, Last};
 use crate::hf::derivs::{eri_fock_derivatives, eri_hessian, eri_hessian_and_fock};
 use crate::hf::dipole_derivs::{self, Response};
 use crate::hf::grad::{DERIV_SCREEN, FIRST_FACTOR, SECOND_FACTOR, SECOND_FACTOR_FITTED, all_densities, work_bytes};
-use crate::hf::hess_cphf::{block_builds, one_electron, residual, shape_of, vectors};
+use crate::hf::hess_cphf::{one_electron, residual, shape_of, vectors};
 use crate::hf::hess_solvent;
 use crate::hf::orbitals::Orbitals;
 use crate::hf::snk_fused_second::with_last_atom;
@@ -190,8 +190,8 @@ impl Edge for Hessian {
         }
         let (memory, cores, nx) = (ctx.memory_bytes(), ctx.cores(), 3 * natm);
         let occupied = occupied(*reference, *nocc, *nelec);
-        // Responses to make, one for each direction of a step.
-        let builds = (builds(ctx.accuracy()) * nx as f64).ceil();
+        // Responses to make, one for each direction of a step. (The last atom moves against all others.)
+        let builds = (builds(ctx.accuracy()) * (nx - 3).max(1) as f64).ceil();
         let given = [
             (Kind::Functional, Shape::Functional(f)),
             (Kind::XcGrid, (*grid).clone()),
@@ -207,7 +207,7 @@ impl Edge for Hessian {
         let kept = eri.bytes() + grid.bytes();
         let z = Sizes::of(e, natm, nmo, &occupied, *reference, *lmax, cores);
         let l = layout(&z, kept + around.next_to, [before, xc.memory_bytes], memory)?;
-        let passes = (builds / l.densities as f64).max(block_builds(ctx.accuracy()));
+        let passes = (builds / l.densities as f64).max(self::builds(ctx.accuracy()) + 1.0);
         let j = if self.fitted {
             fitted_time(*work, e.aux as f64, e.aux_work, natm, cores)
                 + response_fitted(e, pairs * e.aux as f64, passes, builds + nx as f64, cores)
@@ -342,14 +342,19 @@ impl Edge for Hessian {
     }
 }
 
-/// Responses to expect, for each coordinate.
+/// Responses to expect, for each coordinate but those of the last atom: 2.8 to 3.4 at chemical accuracy (3 to 20 atoms).
+/// Fewer than with exact exchange, without which the matrix is nearly the differences of the energies alone.
 fn builds(accuracy: Accuracy) -> f64 {
-    block_builds(accuracy)
+    match accuracy {
+        Accuracy::Screening => 2.7,
+        Accuracy::Chemical => 3.1,
+        Accuracy::Spectroscopic => 4.2,
+    }
 }
 
 /// Wall time of the derivatives of the one-electron part, first and second.
 fn one_electron_time(work: f64, natm: usize, cores: usize) -> f64 {
-    crate::par::wall_time(SECONDS_PER_NUCLEUS * work * (natm as f64 + BESIDES), cores, EFFICIENCY)
+    crate::par::wall_time(SECONDS_PER_NUCLEUS * work * natm as f64, cores, EFFICIENCY)
 }
 
 /// Wall time of the derivatives of exact J, those of its matrix in so many `passes`.
@@ -377,15 +382,14 @@ fn response_fitted(eri: &EriShape, values: f64, passes: f64, count: f64, cores: 
 }
 
 /// Share of the time of exact J of one density that several have in common: that of the integrals.
-const SHARED: f64 = 0.5;
+const SHARED: f64 = 0.68;
 /// Seconds per three-index integral and density.
 const SECONDS_PER_VALUE: f64 = 2.4e-9;
-/// Seconds per pair work and nucleus, and what overlap and kinetic energy take, in nuclei.
-const SECONDS_PER_NUCLEUS: f64 = 2e-6;
-const BESIDES: f64 = 2.0;
+/// Seconds per pair work and nucleus, with overlap and kinetic energy (3 to 20 atoms).
+const SECONDS_PER_NUCLEUS: f64 = 6.2e-6;
 /// Shares of every further core put to use.
 const EFFICIENCY: f64 = 0.8;
-const EFFICIENCY_VALUES: f64 = 0.6;
+const EFFICIENCY_VALUES: f64 = 0.9;
 const EFFICIENCY_DENSE: f64 = 0.6;
 
 #[cfg(test)]
