@@ -503,7 +503,13 @@ fn every_route_of_a_functional_optimizes_a_small_molecule() {
     ];
     let atoms = "O 0 0.05 0.10\nH 0 0.85 -0.45\nH 0.05 -0.70 -0.50";
     let mut wrong = Vec::new();
-    for (method, functional, state) in [("rks", "pbe", "0 1"), ("uks", "svwn", "1 2"), ("roks", "pbe", "1 2")] {
+    for (method, functional, state) in [
+        ("rks", "pbe", "0 1"),
+        ("uks", "svwn", "1 2"),
+        ("roks", "pbe", "1 2"),
+        ("rks", "pbe0", "0 1"),
+        ("roks", "pbe0", "1 2"),
+    ] {
         let request = of_functional(method, functional, "6-31g", state, atoms);
         let of = |accuracy| Request { accuracy, ..request.clone() };
         let exact = minimum(of(Accuracy::Spectroscopic), &[]).unwrap().unwrap();

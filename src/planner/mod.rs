@@ -60,6 +60,8 @@ pub enum Kind {
     Xc,
     /// The derivatives of a functional's energy at a fixed density by the positions of the nuclei.
     XcGradient,
+    /// The derivatives of the energy of K alone, all of it whatever the share.
+    ExchangeGradient,
     /// How the potentials of the functional answer to changes of these electrons.
     XcResponse,
     // What is made of these: see `src/prop/mod.rs`.
@@ -147,6 +149,7 @@ impl Kind {
             | Kind::Electrons
             | Kind::Xc
             | Kind::XcGradient
+            | Kind::ExchangeGradient
             | Kind::XcResponse
             | Kind::Dipole
             | Kind::Quadrupole
@@ -432,6 +435,8 @@ pub enum Shape {
         channels: usize,
     },
     XcGradient,
+    /// The derivatives of the energy of K alone, all of it whatever the share.
+    ExchangeGradient,
     XcResponse,
     Solvent(Solvent),
     ReactionField(crate::solvent::field::FieldShape),
@@ -494,7 +499,7 @@ impl Shape {
             Shape::Hessian { natm, .. } => mat(3 * natm, 3 * natm),
             Shape::Property { numbers, .. } => (*numbers * 8) as u64,
             Shape::Conditions => 16,
-            Shape::XcGradient | Shape::XcResponse => 0,
+            Shape::XcGradient | Shape::ExchangeGradient | Shape::XcResponse => 0,
             Shape::Functional(_) | Shape::Solvent(_) => 0,
             Shape::XcGrid(work) => mat(4, work.points as usize),
             // Points with their weights, and the correction of each grid.
@@ -620,6 +625,7 @@ pub enum Value {
     Xc(crate::xc::matrices::Xc),
     /// By every coordinate of the nuclei, 3·atom + direction.
     XcGradient(Vec<f64>),
+    ExchangeGradient(crate::hf::snk_derivs::Gradient),
     XcResponse(std::sync::Arc<dyn crate::ks::XcKernel>),
     Solvent(Solvent),
     ReactionField(std::sync::Arc<crate::solvent::field::ReactionField>),
@@ -804,6 +810,7 @@ impl Value {
             },
             Value::ExchangeGrid(g) => Shape::ExchangeGrid(g.shape()),
             Value::XcGradient(_) => Shape::XcGradient,
+            Value::ExchangeGradient(_) => Shape::ExchangeGradient,
             Value::XcResponse(_) => Shape::XcResponse,
             Value::Xc(xc) => Shape::Xc { nbf: xc.potentials[0].nrows(), channels: xc.potentials.len() },
             Value::Solvent(s) => Shape::Solvent(*s),
@@ -894,6 +901,7 @@ impl Value {
             Value::Electrons(_) => "Electrons",
             Value::Xc(_) => "Xc",
             Value::XcGradient(_) => "XcGradient",
+            Value::ExchangeGradient(_) => "ExchangeGradient",
             Value::XcResponse(_) => "XcResponse",
             Value::Solvent(_) => "Solvent",
             Value::ReactionField(_) => "ReactionField",

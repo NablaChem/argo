@@ -145,6 +145,11 @@ pub fn fitted_coulomb_gradient_tolerance(accuracy: crate::planner::Accuracy) -> 
     if accuracy == crate::planner::Accuracy::Screening { 4e-4 } else { 3e-4 }
 }
 
+/// The same with K on grids, times the share of exact exchange (as in `hf/deriv_tests.rs`, for all of it).
+pub fn exchange_grid_gradient_tolerance(accuracy: crate::planner::Accuracy) -> f64 {
+    if accuracy == crate::planner::Accuracy::Screening { 4e-4 } else { 1e-4 }
+}
+
 /// The same for second derivatives: elements of the Hessian (hartree/bohr²) and of the derivatives of the dipole (e),
 /// frequencies (cm⁻¹) and infrared intensities (km/mol). Those of dipoles are linear in the residual of the orbitals'
 /// response, for which the solvers stop at 0.1 √(that of the SCF).

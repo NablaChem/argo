@@ -8,7 +8,7 @@
 //! Nothing here is as large as a matrix for every coordinate, and without exact exchange nothing is made per occupied
 //! orbital but W and, where that is chosen, the density at the points of the grid.
 
-use faer::Mat;
+use faer::{Mat, Scale};
 
 use super::xc::matrices_time;
 use crate::hf::derivs::eri_gradient;
@@ -76,27 +76,40 @@ impl Edge for Functional {
 
 /// `ks.grad.exact`, `ks.grad.df`: the gradient of an energy with exact J, whatever led to its density, and of one with
 /// fitted J. `ks.hybrid.grad.exact`, `ks.hybrid.grad.df`: the same for exact and for fitted J and K, which one pass over
-/// the derivatives gives together.
+/// the derivatives gives together. `ks.hybrid.grad.snk`, `ks.hybrid.grad.snk.df`: exact and fitted J, with K on the fine
+/// grid of the SCF by the edge that is planned for it.
 pub struct Gradient {
     pub fitted: bool,
-    pub hybrid: bool,
+    pub exchange: Exchange,
 }
 
-/// Of these the fitted one needs the last, too.
-const INPUTS: &[Kind] = &[Kind::Molecule, Kind::Basis, Kind::XcGrid, Kind::Functional, Kind::Scf, Kind::AuxBasis];
+/// How a gradient has the derivatives of K.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Exchange {
+    Nothing,
+    WithCoulomb,
+    OnGrid,
+}
+
+/// Of these fitted ones need the last, too, and those with K on a grid the first.
+const INPUTS: &[Kind] =
+    &[Kind::ExchangeGrid, Kind::Molecule, Kind::Basis, Kind::XcGrid, Kind::Functional, Kind::Scf, Kind::AuxBasis];
 
 impl Edge for Gradient {
     fn id(&self) -> &'static str {
-        match (self.hybrid, self.fitted) {
-            (false, false) => "ks.grad.exact",
-            (false, true) => "ks.grad.df",
-            (true, false) => "ks.hybrid.grad.exact",
-            (true, true) => "ks.hybrid.grad.df",
+        match (self.exchange, self.fitted) {
+            (Exchange::Nothing, false) => "ks.grad.exact",
+            (Exchange::Nothing, true) => "ks.grad.df",
+            (Exchange::WithCoulomb, false) => "ks.hybrid.grad.exact",
+            (Exchange::WithCoulomb, true) => "ks.hybrid.grad.df",
+            (Exchange::OnGrid, false) => "ks.hybrid.grad.snk",
+            (Exchange::OnGrid, true) => "ks.hybrid.grad.snk.df",
         }
     }
 
     fn inputs(&self) -> &'static [Kind] {
-        if self.fitted { INPUTS } else { &INPUTS[..INPUTS.len() - 1] }
+        let first = if self.exchange == Exchange::OnGrid { 0 } else { 1 };
+        &INPUTS[first..INPUTS.len() - if self.fitted { 0 } else { 1 }]
     }
 
     fn inputs_in_solvent(&self) -> Option<&'static [Kind]> {
@@ -109,14 +122,25 @@ impl Edge for Gradient {
     }
 
     fn takes(&self, f: &crate::xc::Functional) -> bool {
-        (f.exact_exchange != 0.0) == self.hybrid
+        // (Fitted K is differentiated as a sum of squares.)
+        let sum_of_squares = self.fitted && self.exchange == Exchange::WithCoulomb;
+        (f.exact_exchange != 0.0) == (self.exchange != Exchange::Nothing)
+            && (f.exact_exchange >= 0.0 || !sum_of_squares)
     }
 
     fn inner(&self) -> &'static [Kind] {
-        &[Kind::XcGradient]
+        if self.exchange == Exchange::OnGrid {
+            &[Kind::XcGradient, Kind::ExchangeGradient]
+        } else {
+            &[Kind::XcGradient]
+        }
     }
 
     fn estimate(&self, inputs: &[&Shape], ctx: &mut PlanCtx) -> Option<(Estimate, Shape)> {
+        let (grid_of_exchange, inputs) = match inputs {
+            [Shape::ExchangeGrid(g), others @ ..] => (Some(g), others),
+            all => (None, all),
+        };
         let [
             Shape::Molecule { natm, nelec, .. },
             Shape::Basis { nbf, lmax, screened_pair_work: work, .. },
@@ -128,7 +152,8 @@ impl Edge for Gradient {
         else {
             return None;
         };
-        let repulsion = if self.fitted { Repulsion::Fitted } else { Repulsion::Exact };
+        let coulomb = if self.fitted { Repulsion::Fitted } else { Repulsion::Exact };
+        let repulsion = if grid_of_exchange.is_some() { coulomb.with_exchange_on_grid() } else { coulomb };
         if model.repulsion != repulsion || model.functional != Some(*f) {
             return None;
         }
@@ -143,6 +168,14 @@ impl Edge for Gradient {
             (Kind::Electrons, Shape::Electrons { nbf: *nbf, occupied: occupied.clone(), builds: 1, together: 1 }),
         ];
         let xc = ctx.subplan(Kind::XcGradient, &given, 1)?;
+        let electrons = Shape::Electrons { nbf: *nbf, occupied: occupied.clone(), builds: 1, together: 1 };
+        let on_grid = match grid_of_exchange {
+            Some(g) => {
+                let given = [(Kind::ExchangeGrid, Shape::ExchangeGrid(*g)), (Kind::Electrons, electrons)];
+                Some(ctx.subplan(Kind::ExchangeGradient, &given, 1)?)
+            }
+            None => None,
+        };
         let (n2, field) = ((8 * nbf * nbf) as u64, field.as_ref());
         let aux = match aux {
             [] => None,
@@ -151,19 +184,25 @@ impl Edge for Gradient {
         };
         // The metric, its factor and a copy; D, W and the densities of the spins stay, and are made with two helpers.
         let fit = aux.map_or(0, |(n, _)| 24 * (n * n) as u64);
-        let exchange = if self.hybrid { aux.map(|(n, _)| FittedExchange::new(*nbf, n, &occupied)) } else { None };
-        let of_exchange = |c| exchange.as_ref().map_or(0, |k| k.bytes(c));
-        let bytes = |c| {
-            6 * n2 + (fit + of_exchange(c) + work_bytes(*lmax, 1, c)).max(solvent_bytes(field)).max(xc.memory_bytes)
+        let exchange = match (self.exchange, aux) {
+            (Exchange::WithCoulomb, Some((n, _))) => Some(FittedExchange::new(*nbf, n, &occupied)),
+            _ => None,
         };
+        let inner = xc.memory_bytes.max(on_grid.as_ref().map_or(0, |k| k.memory_bytes));
+        let of_exchange = |c| exchange.as_ref().map_or(0, |k| k.bytes(c));
+        let bytes = |c| 6 * n2 + (fit + of_exchange(c) + work_bytes(*lmax, 1, c)).max(solvent_bytes(field)).max(inner);
         let (cores, memory_bytes) = cores_within(ctx, bytes);
         let two = match &exchange {
             Some(k) => k.time(*work, aux.expect("fitting functions").1, cores),
-            None if self.hybrid => exact_time(*work, cores),
+            None if self.exchange == Exchange::WithCoulomb => exact_time(*work, cores),
             None => coulomb_time(*work, aux, cores),
         };
         let cost = Estimate {
-            time_s: two + one_electron_time(*work, *natm, cores) + solvent_time(field, cores) + xc.time_s,
+            time_s: two
+                + one_electron_time(*work, *natm, cores)
+                + solvent_time(field, cores)
+                + xc.time_s
+                + on_grid.map_or(0.0, |k| k.time_s),
             memory_bytes,
             disk_bytes: 0,
         };
@@ -171,6 +210,7 @@ impl Edge for Gradient {
     }
 
     fn run(&self, inputs: &[&Value], ctx: &mut RunCtx) -> Result<Value, String> {
+        let (grid_of_exchange, inputs) = inputs.split_at(if self.exchange == Exchange::OnGrid { 1 } else { 0 });
         let [mol, basis, grid, functional, Value::Scf(r), aux @ ..] = inputs else { unreachable!() };
         let (mol, basis) = (mol.molecule(), basis.basis());
         let natm = mol.natm();
@@ -179,10 +219,24 @@ impl Edge for Gradient {
         let electrons = Value::Electrons(Held::Orbitals(occupied));
         let given = [(Kind::Functional, *functional), (Kind::XcGrid, *grid), (Kind::Electrons, &electrons)];
         let Value::XcGradient(mut sum) = ctx.run_sub(Kind::XcGradient, &given)? else { unreachable!() };
-        drop(electrons);
         ctx.progress(&format!("  derivatives of the functional {:.2} s", start.elapsed().as_secs_f64()));
+        let share = r.model.exact_exchange();
+        // What the overlap's derivatives have to be contracted with for K.
+        let mut of_overlap = None;
+        if let [k] = grid_of_exchange {
+            let start = std::time::Instant::now();
+            let given = [(Kind::ExchangeGrid, *k), (Kind::Electrons, &electrons)];
+            let Value::ExchangeGradient(k) = ctx.run_sub(Kind::ExchangeGradient, &given)? else { unreachable!() };
+            sum.iter_mut().zip(&k.gradient).for_each(|(sum, k)| *sum += share * k);
+            of_overlap = Some(k.energy_weighted);
+            ctx.progress(&format!("  exchange derivatives {:.2} s", start.elapsed().as_secs_f64()));
+        }
+        drop(electrons);
         let start = std::time::Instant::now();
-        let (d, w, spins) = all_densities(r);
+        let (d, mut w, spins) = all_densities(r);
+        if let Some(k) = of_overlap {
+            w += k * Scale(share);
+        }
         let mut add = |part: Vec<f64>| crate::par::add_into(&mut sum, &part);
         add(one_deriv::first_contracted(mol, basis, &d, &w));
         add(one_deriv::nuclear_repulsion_gradient(mol).concat());
@@ -192,13 +246,13 @@ impl Edge for Gradient {
         ctx.progress(&format!("  one-electron derivatives {:.2} s", start.elapsed().as_secs_f64()));
         let start = std::time::Instant::now();
         let threshold = ctx.accuracy().integral_threshold();
-        let share = r.model.exact_exchange();
+        let together = self.exchange == Exchange::WithCoulomb;
         add(match aux {
             [] => {
-                let spins = spins.as_ref().filter(|_| self.hybrid).map(|[a, b]| [a, b]);
-                eri_gradient(basis, &d, spins, share, natm, DERIV_SCREEN * threshold)
+                let spins = spins.as_ref().filter(|_| together).map(|[a, b]| [a, b]);
+                eri_gradient(basis, &d, spins, if together { share } else { 0.0 }, natm, DERIV_SCREEN * threshold)
             }
-            aux if self.hybrid => {
+            aux if together => {
                 let fit = DfDirect::new(basis, aux[0].basis(), threshold);
                 let channels = r.channels();
                 let orbitals: Vec<&Mat<f64>> = channels.iter().map(|c| c.0).collect();
@@ -211,7 +265,7 @@ impl Edge for Gradient {
                 fit.coulomb_gradient(c.col_as_slice(0), &d, natm, DERIV_SCREEN * threshold)
             }
         });
-        let what = if self.hybrid { "Coulomb and exchange" } else { "Coulomb" };
+        let what = if together { "Coulomb and exchange" } else { "Coulomb" };
         ctx.progress(&format!("  {what} derivatives {:.2} s", start.elapsed().as_secs_f64()));
         let gradient = sum.chunks_exact(3).map(|g| [g[0], g[1], g[2]]).collect();
         Ok(Value::Gradient { energy: r.energy, gradient, model: r.model })

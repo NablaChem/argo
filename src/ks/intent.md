@@ -103,10 +103,13 @@ and K are made is argo's.
 
 ## Gradients of hybrids
 
-- **They are those of pure functionals with K added** (`ks.hybrid.grad.exact`): the functional, the one-electron part and
-  the solvent are the same code. J and K are differentiated in one pass over the quartets, as neither is cheaper alone once
+- **They are those of pure functionals with K added** (`ks.hybrid.grad.exact`, `ks.hybrid.grad.df`): the functional, the one-electron part and
+  the solvent are the same code. J and K are differentiated in one pass over the integrals, as neither is cheaper alone once
   the other is made, and J comes from the density of all electrons, whatever the reference.
 - **A refined SCF ends at exact J and K**, so its forces are those of the exact ones, at every level.
+- **K on a grid is differentiated apart from J** (`Kind::ExchangeGradient`), with the pairs of functions one by one or
+  fused, and J exact or fitted as in the energy. The derivatives of points and weights are those of the grid object that
+  the SCF had, whatever its cells are.
 
 ## Hessians of hybrids
 
