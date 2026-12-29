@@ -59,6 +59,12 @@ and K are made is argo's.
   alone or by way of a fit (`ks.scf.df_refined`), and fitted J has `ks.grad.df`. The derivatives of the functional are
   those of the sum over the grid of the SCF, with its weights, so that forces add up to zero and optimizations converge
   on any grid.
+- **Exact J has two ways to its derivatives.** `ks.grad.exact` goes by quartets, as Hartree-Fock has to for K.
+  `ks.grad.exact.hermite` takes the density in Hermite functions, as J itself: one contraction of R per pair of primitive
+  pairs, for potentials of one order more than those of J, and then the derivatives of pairs of functions in these
+  potentials, which is linear work. It takes about 1.7 builds of J, less than fitted J with a basis that has to fit K, too,
+  and a small part of what quartets do (water/cc-pVQZ: a twentieth). Both have the same threshold and the same result, so either follows any SCF
+  with exact J, and `ks.hybrid.grad.snk.hermite` has it next to K on a grid.
 - **J and the functional are planned apart here, too.** The derivatives of the functional are an inner problem
   (`Kind::XcGradient`), with the density at the points from its matrix or from the orbitals.
 - **Only what J needs.** Quartets are screened by J alone, fitted J takes one vector over the fitting basis and nothing

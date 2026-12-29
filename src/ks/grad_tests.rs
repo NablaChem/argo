@@ -23,8 +23,15 @@ const OF_FUNCTIONAL: [&str; 2] = ["ks.xc.grad.density", "ks.xc.grad.orbitals"];
 
 /// Those of the route number i, and of K where they are planned apart.
 fn derivatives(i: usize, route: &[&str]) -> Vec<&'static str> {
+    // (Quartets have the forces of refined SCFs, and `both_ways_to_exact_coulomb_give_the_same`.)
+    let of_coulomb = match route[..] {
+        ["ks.scf", "ks.j.exact"] => Some("ks.grad.exact.hermite"),
+        ["ks.scf.df_refined", ..] => Some("ks.grad.exact"),
+        ["ks.hybrid.scf.snk", "ks.j.exact", ..] => Some("ks.hybrid.grad.snk.hermite"),
+        _ => None,
+    };
     let of_exchange = ["ks.hybrid.k.grad.snk.fused", "ks.hybrid.k.grad.snk"][i % 2];
-    std::iter::once(OF_FUNCTIONAL[i % 2]).chain(on_grid(route).then_some(of_exchange)).collect()
+    [Some(OF_FUNCTIONAL[i % 2]), on_grid(route).then_some(of_exchange), of_coulomb].into_iter().flatten().collect()
 }
 
 /// Whether K is made on a grid.
@@ -46,7 +53,7 @@ fn net(g: &[f64]) -> f64 {
     largest(&[0, 1, 2].map(|k| g.iter().skip(k).step_by(3).sum()))
 }
 
-/// The edge of the gradient of such an energy.
+/// The edge of the gradient of such an energy, with J from quartets if it is exact.
 fn edge_for(model: Model) -> &'static str {
     match (model.exact_exchange() != 0.0, model.repulsion) {
         (false, Repulsion::Fitted) => "ks.grad.df",
@@ -68,7 +75,8 @@ fn gradient(request: &Request, accuracy: Accuracy, force: &[&str]) -> Option<(Sc
         panic!("a gradient and a solution")
     };
     assert!(energy == r.energy && model == r.model && ids.iter().all(|i| !i.starts_with("hf.")), "{ids:?}");
-    assert!(ids.contains(&edge_for(r.model)), "{ids:?}");
+    let own = edge_for(r.model);
+    assert!(ids.iter().any(|i| *i == own || i.strip_suffix(".hermite") == Some(own)), "{ids:?}");
     Some((*r, gradient.concat(), ids))
 }
 
@@ -211,6 +219,28 @@ fn gradients_are_the_slopes_of_the_energy() {
     assert_eq!(unused(&routes_with(functional("pbe"), &KINDS), &used, &[]), Vec::<String>::new());
 }
 
+/// Exact J has the same derivatives from quartets and from the density in Hermite functions, at every accuracy that has the
+/// route, for closed and open shells.
+#[test]
+fn both_ways_to_exact_coulomb_give_the_same() {
+    for (name, scf, ids) in [
+        ("\"pbe\"", "ks.scf", ["ks.grad.exact", "ks.grad.exact.hermite"]),
+        ("\"pbe0\"", "ks.hybrid.scf.snk", ["ks.hybrid.grad.snk", "ks.hybrid.grad.snk.hermite"]),
+    ] {
+        for (method, state, accuracy) in [("rks", "0 1", Accuracy::Chemical), ("uks", "1 2", Accuracy::Spectroscopic)] {
+            let request = request(method, name, state, WATER);
+            let of = |id| gradient(&request, accuracy, &[scf, "ks.j.exact", id]).map(|x| x.1);
+            let (Some(a), Some(b)) = (of(ids[0]), of(ids[1])) else {
+                assert!(name == "\"pbe0\"" && accuracy == Accuracy::Spectroscopic);
+                continue;
+            };
+            let off = largest(&differences(&a, &b));
+            println!("RESULT {name} {method} {accuracy:?}: {off:.1e}");
+            assert!(off < 1e-2 * slope_tolerance(accuracy), "{name} {method} {accuracy:?}: {off:e}");
+        }
+    }
+}
+
 /// The same with a share of exact exchange.
 #[test]
 fn gradients_of_hybrids_are_the_slopes_of_the_energy() {
@@ -220,7 +250,7 @@ fn gradients_of_hybrids_are_the_slopes_of_the_energy() {
     wrong.extend(slopes_from(&request("uks", "\"pbe0\"", "0 2", HYDROXYL), Accuracy::Screening, &mut used, true));
     wrong.extend(slopes(&request("roks", "\"pbe0\"", "1 3", HYDROXYL), Accuracy::Spectroscopic, &mut used));
     assert_eq!(wrong, Vec::<String>::new());
-    assert_eq!(unused(&routes_with(functional("pbe0"), &KINDS), &used, &[]), Vec::<String>::new());
+    assert_eq!(unused(&routes_with(functional("pbe0"), &KINDS), &used, &["ks.hybrid.grad.snk"]), Vec::<String>::new());
 }
 
 /// Exact exchange alone has the forces of Hartree-Fock.
@@ -282,8 +312,8 @@ fn gradients_are_the_slopes_of_the_energy_everywhere() {
         }
     }
     assert_eq!(wrong, Vec::<String>::new());
-    for name in ["pbe", "pbe0"] {
-        assert_eq!(unused(&routes_with(functional(name), &KINDS), &used, &[]), Vec::<String>::new());
+    for (name, except) in [("pbe", &[][..]), ("pbe0", &["ks.hybrid.grad.snk"])] {
+        assert_eq!(unused(&routes_with(functional(name), &KINDS), &used, except), Vec::<String>::new());
     }
 }
 
@@ -348,12 +378,13 @@ fn gradients_of_hybrids_match_pyscf() {
 
 /// These cases at chemical accuracy, by every edge for functionals such as `name`.
 fn compare_small(name: &str, small: [&str; 4]) {
+    let except: &[&str] = if name == "pbe0" { &["ks.hybrid.grad.snk"] } else { &[] };
     let mut used = BTreeSet::new();
     let cases: Vec<Case> = load("ks").into_iter().filter(|c| small.contains(&c.name.as_str())).collect();
     assert_eq!(cases.len(), small.len());
     let wrong: Vec<String> = cases.iter().flat_map(|c| compare(c, &[Accuracy::Chemical], &mut used)).collect();
     assert_eq!(wrong, Vec::<String>::new());
-    assert_eq!(unused(&routes_with(functional(name), &[Kind::Gradient]), &used, &[]), Vec::<String>::new());
+    assert_eq!(unused(&routes_with(functional(name), &[Kind::Gradient]), &used, except), Vec::<String>::new());
 }
 
 /// All cases at every accuracy. `ARGO_KS_CASES`: those whose names have one of these words.
@@ -430,7 +461,7 @@ fn every_gradient_algorithm_is_chosen_somewhere() {
                     println!("RESULT {path} {name} {accuracy:?} {cores}: {of:?}");
                     assert!(ids.iter().all(|i| !i.starts_with("hf.")), "{ids:?}");
                     assert!(
-                        accuracy != Accuracy::Spectroscopic || ids.iter().any(|i| i.ends_with(".grad.exact")),
+                        accuracy != Accuracy::Spectroscopic || ids.iter().any(|i| i.contains(".grad.exact")),
                         "{ids:?}"
                     );
                     chosen.extend(ids);
@@ -445,6 +476,8 @@ fn every_gradient_algorithm_is_chosen_somewhere() {
     chosen.extend(planned_within(&long, Accuracy::Chemical, 1, 1 << 30, &[]).unwrap().ids());
     // (Fused pairs are always the faster ones by the estimates, as in Hartree-Fock.)
     chosen.insert("ks.hybrid.k.grad.snk");
+    // (So is the density in Hermite functions, for all shells that have exact J without exchange at all.)
+    chosen.extend(["ks.grad.exact", "ks.hybrid.grad.snk"]);
     let kinds = [Kind::Gradient, Kind::XcGradient, Kind::ExchangeGradient];
     let ids = ["pbe", "pbe0"].into_iter().flat_map(|f| routes_with(functional(f), &kinds));
     assert_eq!(ids.filter(|i| !chosen.contains(i)).collect::<Vec<_>>(), Vec::<&str>::new());
@@ -477,13 +510,15 @@ fn estimates_of_gradients_are_those_of_coulomb_alone() {
     }
 }
 
-/// Times of what gradients are made of, against the estimates: `ARGO_KS_FILES` and `ARGO_KS_CORES` as for `ks_times`.
+/// Times of what gradients are made of, against the estimates: `ARGO_KS_FILES` and `ARGO_KS_CORES` as for `ks_times`;
+/// with `ARGO_KS_QUARTETS` those of quartets for large molecules, too.
 #[test]
 #[ignore = "measurement"]
 fn gradient_times() {
-    use super::grad::{coulomb_time, one_electron_time};
+    use super::grad::{coulomb_time, hermite_time, one_electron_time};
     use super::xc::matrices_time;
     use crate::hf::derivs::{densities, eri_gradient};
+    use crate::integrals::coulomb::Coulomb;
     use crate::integrals::{DfDirect, JKFIT, fit_densities, one_deriv};
     use crate::xc::plan::{Work, cutoff, spec, wall_time};
     let cores: Vec<usize> =
@@ -529,7 +564,10 @@ fn gradient_times() {
                     let c = fit_densities(&fit, &[&d]);
                     fit.coulomb_gradient(c.col_as_slice(0), &d, natm, 1e-2 * threshold);
                 });
-                if pairs < 3e4 {
+                time("exact J, Hermite", hermite_time(pairs, basis.pair_sums().hermite, threads), &mut || {
+                    drop(Coulomb::new(&basis).gradient(&d, natm, 1e-2 * threshold))
+                });
+                if pairs < 3e4 || std::env::var("ARGO_KS_QUARTETS").is_ok() {
                     time("exact J", coulomb_time(pairs, None, threads), &mut || {
                         drop(eri_gradient(&basis, &d, None, 0.0, natm, 1e-2 * threshold))
                     });

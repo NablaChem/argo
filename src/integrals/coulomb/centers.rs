@@ -142,7 +142,18 @@ impl Coulomb {
         atoms: usize,
     ) -> Vec<Vec<[f64; 3]>> {
         assert_eq!(q.ncols(), of.len());
-        let v = self.potentials_of_charges(q, sites, threshold, 1);
+        self.contracted(d, of, &self.potentials_of_charges(q, sites, threshold, 1), atoms)
+    }
+
+    /// Σ_μν D_μν ∂(μν| V[k] of the density number `of`[k] of `d` with the potentials number k at Hermite functions of one order
+    /// more than those of the pairs, for every k.
+    pub(super) fn contracted(
+        &self,
+        d: &[&Mat<f64>],
+        of: &[usize],
+        v: &[Vec<Lanes>],
+        atoms: usize,
+    ) -> Vec<Vec<[f64; 3]>> {
         let starts = self.starts(1);
         let zero = || vec![vec![[0.0; 3]; atoms]; of.len()];
         crate::par::accumulate(
@@ -154,7 +165,7 @@ impl Coulomb {
                 // The derivatives with respect to A, then those with respect to A and B together.
                 let mut one = vec![[0.0; 6]; of.len()];
                 for p in &e.prims {
-                    self.primitive(e, p, &densities, of, &v, &starts, &mut one);
+                    self.primitive(e, p, &densities, of, v, &starts, &mut one);
                 }
                 for (out, one) in out.iter_mut().zip(&one) {
                     for k in 0..3 {

@@ -13,6 +13,7 @@
 //! | `ks.scf.df_refined`  | the same, Basis, AuxBasis                     | Scf             | `scf.rs`           |
 //! | `ks.xc.grad.density`, `ks.xc.grad.orbitals` | Functional, XcGrid, Electrons | XcGradient | `grad.rs`  |
 //! | `ks.grad.exact`      | Molecule, Basis, XcGrid, Functional, Scf      | Gradient        | `grad.rs`          |
+//! | `ks.grad.exact.hermite` | the same                                   | Gradient        | `grad.rs`          |
 //! | `ks.grad.df`         | the same, AuxBasis                            | Gradient        | `grad.rs`          |
 //! | `ks.xc.response.density`, `ks.xc.response.orbitals` | Functional, XcGrid, Electrons | XcResponse | `xc.rs` |
 //! | `ks.hess.exact`, `ks.hess.df` | Molecule, Basis, XcGrid, Functional, Scf, Eri | Hessian | `hess.rs`           |
@@ -32,6 +33,7 @@
 //! | `ks.hybrid.grad.exact` | Molecule, Basis, XcGrid, Functional, Scf    | Gradient        | `grad.rs`          |
 //! | `ks.hybrid.grad.df`  | the same, AuxBasis                            | Gradient        | `grad.rs`          |
 //! | `ks.hybrid.grad.snk` | ExchangeGrid, those of `.exact`               | Gradient        | `grad.rs`          |
+//! | `ks.hybrid.grad.snk.hermite` | the same                              | Gradient        | `grad.rs`          |
 //! | `ks.hybrid.grad.snk.df` | ExchangeGrid, those of `.df`               | Gradient        | `grad.rs`          |
 //! | `ks.hybrid.k.grad.snk`, `.fused` | ExchangeGrid, Electrons           | ExchangeGradient | `exchange.rs`     |
 //! | `ks.hybrid.hess.exact`, `ks.hybrid.hess.df` | XcGrid, those of `hf.hess.*.block`, Functional | Hessian | `hybrid_hess.rs` |
@@ -93,8 +95,9 @@ pub fn edges() -> Vec<Box<dyn Edge>> {
         Box::new(scf::DfRefined),
         Box::new(grad::Functional { orbitals: false }),
         Box::new(grad::Functional { orbitals: true }),
-        Box::new(grad::Gradient { fitted: false, exchange: grad::Exchange::Nothing }),
-        Box::new(grad::Gradient { fitted: true, exchange: grad::Exchange::Nothing }),
+        Box::new(grad::Gradient { coulomb: grad::Coulomb::Quartets, exchange: grad::Exchange::Nothing }),
+        Box::new(grad::Gradient { coulomb: grad::Coulomb::Hermite, exchange: grad::Exchange::Nothing }),
+        Box::new(grad::Gradient { coulomb: grad::Coulomb::Fitted, exchange: grad::Exchange::Nothing }),
         Box::new(xc::Responses { orbitals: false }),
         Box::new(xc::Responses { orbitals: true }),
         Box::new(hess::Hessian { fitted: false, hybrid: false }),
@@ -109,10 +112,11 @@ pub fn edges() -> Vec<Box<dyn Edge>> {
         Box::new(exchange::Grid),
         Box::new(exchange::Seminumerical),
         Box::new(hybrid::Separate),
-        Box::new(grad::Gradient { fitted: false, exchange: grad::Exchange::WithCoulomb }),
-        Box::new(grad::Gradient { fitted: true, exchange: grad::Exchange::WithCoulomb }),
-        Box::new(grad::Gradient { fitted: false, exchange: grad::Exchange::OnGrid }),
-        Box::new(grad::Gradient { fitted: true, exchange: grad::Exchange::OnGrid }),
+        Box::new(grad::Gradient { coulomb: grad::Coulomb::Quartets, exchange: grad::Exchange::WithCoulomb }),
+        Box::new(grad::Gradient { coulomb: grad::Coulomb::Fitted, exchange: grad::Exchange::WithCoulomb }),
+        Box::new(grad::Gradient { coulomb: grad::Coulomb::Quartets, exchange: grad::Exchange::OnGrid }),
+        Box::new(grad::Gradient { coulomb: grad::Coulomb::Hermite, exchange: grad::Exchange::OnGrid }),
+        Box::new(grad::Gradient { coulomb: grad::Coulomb::Fitted, exchange: grad::Exchange::OnGrid }),
         Box::new(exchange::Derivatives { fused: false }),
         Box::new(exchange::Derivatives { fused: true }),
     ];

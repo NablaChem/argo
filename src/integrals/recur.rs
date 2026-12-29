@@ -16,7 +16,7 @@ pub const PAIR_CUTOFF: f64 = 46.0;
 pub const PRIM_CUTOFF: f64 = 1e-15;
 
 /// Highest angular momentum (of a single index after recurrences) the tables cover.
-pub const LMAX: usize = 16;
+pub const LMAX: usize = 17;
 
 pub fn ncart(l: usize) -> usize {
     (l + 1) * (l + 2) / 2

@@ -16,6 +16,7 @@ use crate::hf::grad::{
     DERIV_SCREEN, EFFICIENCY, EFFICIENCY_FITTED, FIRST_FACTOR, SECONDS_SETUP, all_densities, cores_within, of_solvent,
     solvent_bytes, solvent_time, work_bytes,
 };
+use crate::integrals::coulomb::{self, gradient::gradient_time};
 use crate::integrals::{DfDirect, SECONDS_PER_FLOP, SECONDS_PER_WORK2, SECONDS_PER_WORK3, fit_densities, one_deriv};
 use crate::papers::{Paper, used};
 use crate::planner::{Accuracy, Edge, Estimate, Kind, PlanCtx, Repulsion, RunCtx, Shape, Value};
@@ -74,13 +75,22 @@ impl Edge for Functional {
     }
 }
 
-/// `ks.grad.exact`, `ks.grad.df`: the gradient of an energy with exact J, whatever led to its density, and of one with
-/// fitted J. `ks.hybrid.grad.exact`, `ks.hybrid.grad.df`: the same for exact and for fitted J and K, which one pass over
-/// the derivatives gives together. `ks.hybrid.grad.snk`, `ks.hybrid.grad.snk.df`: exact and fitted J, with K on the fine
+/// `ks.grad.exact`, `ks.grad.exact.hermite`, `ks.grad.df`: the gradient of an energy with exact J, whatever led to its
+/// density, by quartets or by the density in Hermite functions, and of one with fitted J. `ks.hybrid.grad.exact`, `ks.hybrid.grad.df`: the same for exact and for fitted J and K, which one pass over
+/// the derivatives gives together. `ks.hybrid.grad.snk`, `.snk.hermite`, `.snk.df`: J in these three ways, with K on the fine
 /// grid of the SCF by the edge that is planned for it.
 pub struct Gradient {
-    pub fitted: bool,
+    pub coulomb: Coulomb,
     pub exchange: Exchange,
+}
+
+/// How a gradient has the derivatives of J.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Coulomb {
+    Quartets,
+    /// Without exchange only: quartets that are never made have none.
+    Hermite,
+    Fitted,
 }
 
 /// How a gradient has the derivatives of K.
@@ -95,21 +105,29 @@ pub enum Exchange {
 const INPUTS: &[Kind] =
     &[Kind::ExchangeGrid, Kind::Molecule, Kind::Basis, Kind::XcGrid, Kind::Functional, Kind::Scf, Kind::AuxBasis];
 
+impl Gradient {
+    fn fitted(&self) -> bool {
+        self.coulomb == Coulomb::Fitted
+    }
+}
+
 impl Edge for Gradient {
     fn id(&self) -> &'static str {
-        match (self.exchange, self.fitted) {
-            (Exchange::Nothing, false) => "ks.grad.exact",
-            (Exchange::Nothing, true) => "ks.grad.df",
-            (Exchange::WithCoulomb, false) => "ks.hybrid.grad.exact",
-            (Exchange::WithCoulomb, true) => "ks.hybrid.grad.df",
-            (Exchange::OnGrid, false) => "ks.hybrid.grad.snk",
-            (Exchange::OnGrid, true) => "ks.hybrid.grad.snk.df",
+        match (self.exchange, self.coulomb) {
+            (Exchange::Nothing, Coulomb::Quartets) => "ks.grad.exact",
+            (Exchange::Nothing, Coulomb::Hermite) => "ks.grad.exact.hermite",
+            (Exchange::Nothing, Coulomb::Fitted) => "ks.grad.df",
+            (Exchange::WithCoulomb, Coulomb::Fitted) => "ks.hybrid.grad.df",
+            (Exchange::WithCoulomb, _) => "ks.hybrid.grad.exact",
+            (Exchange::OnGrid, Coulomb::Quartets) => "ks.hybrid.grad.snk",
+            (Exchange::OnGrid, Coulomb::Hermite) => "ks.hybrid.grad.snk.hermite",
+            (Exchange::OnGrid, Coulomb::Fitted) => "ks.hybrid.grad.snk.df",
         }
     }
 
     fn inputs(&self) -> &'static [Kind] {
         let first = if self.exchange == Exchange::OnGrid { 0 } else { 1 };
-        &INPUTS[first..INPUTS.len() - if self.fitted { 0 } else { 1 }]
+        &INPUTS[first..INPUTS.len() - if self.fitted() { 0 } else { 1 }]
     }
 
     fn inputs_in_solvent(&self) -> Option<&'static [Kind]> {
@@ -123,7 +141,7 @@ impl Edge for Gradient {
 
     fn takes(&self, f: &crate::xc::Functional) -> bool {
         // (Fitted K is differentiated as a sum of squares.)
-        let sum_of_squares = self.fitted && self.exchange == Exchange::WithCoulomb;
+        let sum_of_squares = self.fitted() && self.exchange == Exchange::WithCoulomb;
         (f.exact_exchange != 0.0) == (self.exchange != Exchange::Nothing)
             && (f.exact_exchange >= 0.0 || !sum_of_squares)
     }
@@ -143,7 +161,7 @@ impl Edge for Gradient {
         };
         let [
             Shape::Molecule { natm, nelec, .. },
-            Shape::Basis { nbf, lmax, screened_pair_work: work, .. },
+            Shape::Basis { nbf, lmax, screened_pair_work: work, hermite_work, .. },
             Shape::XcGrid(grid, _),
             Shape::Functional(f),
             Shape::Scf { nocc, model, reference, field, .. },
@@ -152,12 +170,16 @@ impl Edge for Gradient {
         else {
             return None;
         };
-        let coulomb = if self.fitted { Repulsion::Fitted } else { Repulsion::Exact };
-        let repulsion = if grid_of_exchange.is_some() { coulomb.with_exchange_on_grid() } else { coulomb };
+        let repulsion = if self.fitted() { Repulsion::Fitted } else { Repulsion::Exact };
+        let repulsion = if grid_of_exchange.is_some() { repulsion.with_exchange_on_grid() } else { repulsion };
         if model.repulsion != repulsion || model.functional != Some(*f) {
             return None;
         }
-        if self.fitted && ctx.accuracy() == Accuracy::Spectroscopic {
+        if self.fitted() && ctx.accuracy() == Accuracy::Spectroscopic {
+            return None;
+        }
+        let hermite = self.coulomb == Coulomb::Hermite;
+        if hermite && *lmax > coulomb::LMAX {
             return None;
         }
         let closed = *reference == crate::input::Reference::Restricted;
@@ -190,11 +212,13 @@ impl Edge for Gradient {
         };
         let inner = xc.memory_bytes.max(on_grid.as_ref().map_or(0, |k| k.memory_bytes));
         let of_exchange = |c| exchange.as_ref().map_or(0, |k| k.bytes(c));
-        let bytes = |c| 6 * n2 + (fit + of_exchange(c) + work_bytes(*lmax, 1, c)).max(solvent_bytes(field)).max(inner);
+        let of_coulomb = |c| if hermite { hermite_bytes(*work, c) } else { work_bytes(*lmax, 1, c) };
+        let bytes = |c| 6 * n2 + (fit + of_exchange(c) + of_coulomb(c)).max(solvent_bytes(field)).max(inner);
         let (cores, memory_bytes) = cores_within(ctx, bytes);
         let two = match &exchange {
             Some(k) => k.time(*work, aux.expect("fitting functions").1, cores),
             None if self.exchange == Exchange::WithCoulomb => exact_time(*work, cores),
+            None if hermite => hermite_time(*work, *hermite_work, cores),
             None => coulomb_time(*work, aux, cores),
         };
         let cost = Estimate {
@@ -248,6 +272,9 @@ impl Edge for Gradient {
         let threshold = ctx.accuracy().integral_threshold();
         let together = self.exchange == Exchange::WithCoulomb;
         add(match aux {
+            [] if self.coulomb == Coulomb::Hermite => {
+                coulomb::Coulomb::new(basis).gradient(&d, natm, DERIV_SCREEN * threshold)
+            }
             [] => {
                 let spins = spins.as_ref().filter(|_| together).map(|[a, b]| [a, b]);
                 eri_gradient(basis, &d, spins, if together { share } else { 0.0 }, natm, DERIV_SCREEN * threshold)
@@ -330,6 +357,20 @@ pub(super) fn coulomb_time(work: f64, aux: Option<(usize, f64)>, cores: usize) -
     };
     SECONDS_SETUP[0] + crate::par::wall_time(serial, cores, efficiency)
 }
+
+/// Wall time of the derivatives of exact J from the density in Hermite functions.
+pub(super) fn hermite_time(work: f64, hermite_work: f64, cores: usize) -> f64 {
+    coulomb::setup(work).0 + gradient_time(hermite_work, cores)
+}
+
+/// What they take: the expansions, the density and, on every core, the potentials of one order more.
+fn hermite_bytes(work: f64, cores: usize) -> u64 {
+    let potentials = POTENTIALS_PER_WORK * (cores as f64 + 1.0) * work;
+    8 * (coulomb::setup(work).1 + potentials) as u64
+}
+
+/// Hermite functions of the pairs and one order beyond per pair work, at most (that of s and p functions is smallest).
+const POTENTIALS_PER_WORK: f64 = 4.0;
 
 /// Wall time of the derivatives of the core Hamiltonian and the overlap.
 pub(super) fn one_electron_time(work: f64, natm: usize, cores: usize) -> f64 {

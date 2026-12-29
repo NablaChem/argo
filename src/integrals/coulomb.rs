@@ -22,10 +22,11 @@ use super::recur::{Recurrence, index, ncart, ncum, recurrence, sph_rows, tables}
 use super::{Basis, PairInfo};
 
 pub mod centers;
+pub mod gradient;
 pub mod sites;
 
-/// Highest angular momentum of a basis function: [p|q] then needs R up to 4 times this, which the
-/// tables of `recur.rs` hold.
+/// Highest angular momentum of a basis function: [p|q] then needs R up to 4 times this, and one
+/// order more for derivatives, which the tables of `recur.rs` hold.
 pub const LMAX: usize = 4;
 
 /// Seconds per unit of screened pair work for the potential at a point, single core.
@@ -310,13 +311,7 @@ impl Coulomb {
             herm.extend(part);
             dmax.iter_mut().zip(max).for_each(|(a, b)| *a = a.max(b));
         }
-        // Per group: largest density element of its shell pairs.
-        let weight: Vec<Vec<f64>> = (self.classes.iter())
-            .map(|c| {
-                let of = |s: &u32| dmax.get(*s as usize).copied().unwrap_or(0.0);
-                c.of.iter().map(|g| 4.0 * g.iter().map(of).fold(0.0, f64::max)).collect()
-            })
-            .collect();
+        let weight = self.weights(&dmax);
         let largest: Vec<f64> = weight.iter().map(|w| w.iter().fold(0.0f64, |a, &b| a.max(b))).collect();
         let cut = SCREEN * threshold;
         let mut tasks = Vec::new();
@@ -339,6 +334,13 @@ impl Coulomb {
             |a, b| crate::par::add_into(a.0.as_flattened_mut(), b.0.as_flattened()),
         );
         v.chunks_exact(self.size.max(1)).map(|v| self.matrix(v)).collect()
+    }
+
+    /// Per group of every class: 4 times the largest of the density elements `dmax` of its shell pairs.
+    fn weights(&self, dmax: &[f64]) -> Vec<Vec<f64>> {
+        let of = |s: &u32| dmax.get(*s as usize).copied().unwrap_or(0.0);
+        let largest = |g: &[u32; LANES]| 4.0 * g.iter().map(of).fold(0.0, f64::max);
+        self.classes.iter().map(|c| c.of.iter().map(largest).collect()).collect()
     }
 
     /// The density in Hermite functions, and its largest element per shell pair.
@@ -527,11 +529,11 @@ fn odd(c: usize) -> bool {
 pub(super) fn hermite<T: Real>(rec: &Recurrence, alpha: V<T>, mut scale: V<T>, x: &[V<T>; 3], r: &mut [V<T>]) {
     let l = rec.l;
     let t = alpha * x[2].fma(x[2], x[1].fma(x[1], x[0] * x[0]));
-    let mut f = [V::<T>::default(); 4 * LMAX + 1];
+    let mut f = [V::<T>::default(); 4 * LMAX + 2];
     if l <= NMAX {
         boys(l, T::table(l), t, T::of(1.0), &mut f);
     } else {
-        let mut one = [0.0; 4 * LMAX + 1];
+        let mut one = [0.0; 4 * LMAX + 2];
         for i in 0..LANES {
             boys_one(l, t.0[i].f64(), &mut one);
             for (f, o) in f[..=l].iter_mut().zip(&one) {
@@ -630,15 +632,18 @@ impl<T: Real> Part<T> {
     }
 }
 
-/// Where R_{p+q} is, for [q up to level lq][p up to level lp].
+/// Where R_{p+q} is, for [q up to level lq][p up to level lp], one of which may be a level beyond those of a density.
 fn sums(lp: usize, lq: usize) -> &'static [u32] {
     static S: OnceLock<Vec<Vec<u32>>> = OnceLock::new();
-    const N: usize = 2 * LMAX + 1;
+    const N: usize = 2 * LMAX + 2;
     &S.get_or_init(|| {
         let t = tables();
         (0..N * N)
             .map(|i| {
                 let (lp, lq) = (i / N, i % N);
+                if lp + lq > 4 * LMAX + 1 {
+                    return Vec::new();
+                }
                 let at = &recurrence(lp + lq).at;
                 let sum = |p: usize, q: usize| index(std::array::from_fn(|k| (t.comp[p][k] + t.comp[q][k]) as usize));
                 (0..ncum(lq + 1)).flat_map(|q| (0..ncum(lp + 1)).map(move |p| at[sum(p, q)] as u32)).collect()
@@ -655,7 +660,7 @@ mod tests {
     const WATER: &str = "O 0 0 0.1173\nH 0 0.7572 -0.4692\nH 0 -0.7572 -0.4692\n";
 
     /// A symmetric matrix with elements of all sizes, as density changes have.
-    fn matrix(n: usize) -> faer::Mat<f64> {
+    pub(super) fn matrix(n: usize) -> faer::Mat<f64> {
         let x = |i: usize, j: usize| ((i * 7 + j * 13) as f64 * 0.37).sin() * 10f64.powi(-(((i + j) % 9) as i32));
         faer::Mat::from_fn(n, n, |i, j| x(i, j) + x(j, i))
     }
