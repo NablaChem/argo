@@ -202,6 +202,8 @@ pub struct PlanCtx<'p, 'a> {
     via: Vec<Vec<&'static str>>,
     sub: Vec<(Kind, Plan, usize)>,
     use_cores: Option<usize>,
+    /// Memory that is not for this edge ([`PlanCtx::set_aside`]).
+    aside: u64,
 }
 
 impl<'p, 'a> PlanCtx<'p, 'a> {
@@ -211,7 +213,7 @@ impl<'p, 'a> PlanCtx<'p, 'a> {
         inputs: &'static [Kind],
         via: Vec<Vec<&'static str>>,
     ) -> Self {
-        PlanCtx { planner, owner, inputs, via, sub: Vec::new(), use_cores: None }
+        PlanCtx { planner, owner, inputs, via, sub: Vec::new(), use_cores: None, aside: 0 }
     }
 
     /// The producers of the inputs, the inner plans and the cores of the step.
@@ -225,7 +227,12 @@ impl<'p, 'a> PlanCtx<'p, 'a> {
 
     /// Memory a plan may use.
     pub fn memory_bytes(&self) -> u64 {
-        self.planner.memory_bytes
+        self.planner.memory_bytes.saturating_sub(self.aside)
+    }
+
+    /// Offer `bytes` less from now on: an edge that lets another one do its work has things of its own in memory.
+    pub fn set_aside(&mut self, bytes: u64) {
+        self.aside = bytes;
     }
 
     /// Scratch space a plan may use on disk (0: none, or not offered).

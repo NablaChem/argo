@@ -306,9 +306,13 @@ fn no_hessian_of_a_functional_takes_more_memory_than_planned() {
         ("open shell", Request { functional, ..alkane(3, "cc-pvdz", "uhf", true) }),
     ];
     let ids = |kind| argo::edges(argo::input::Theory::KohnSham).into_iter().filter(move |e| e.output() == kind);
+    let pbe0 = argo::xc::Functional::new(&argo::xc::Mix::Shorthand("pbe0".into())).unwrap();
+    let hybrid = Some(&*Box::leak(Box::new(pbe0)));
+    let hybrids = cases.clone().map(|(name, r)| (name, Request { functional: hybrid, ..r }));
     for edge in ids(Kind::Hessian) {
+        let cases = if edge.takes(hybrid.unwrap()) { &hybrids } else { &cases };
         for answers in ids(Kind::XcResponse) {
-            check(&[edge.id(), answers.id()], [Kind::Hessian; 2], &cases, &mut failures);
+            check(&[edge.id(), answers.id()], [Kind::Hessian; 2], cases, &mut failures);
         }
     }
     assert!(failures.is_empty(), "{} failures:\n{}", failures.len(), failures.join("\n"));

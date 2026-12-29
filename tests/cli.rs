@@ -525,10 +525,10 @@ fn a_failed_optimization_reports_why_and_keeps_its_best_geometry() {
     assert_eq!(json!(numbers(&archive, "trajectory_energies").0[0]), summary["optimization"]["geometries"]);
 }
 
-/// Hybrids give energies, forces and optimizations, alone and in a solvent, and tell their share of exact exchange; that
-/// there is no algorithm for their vibrations yet is said.
+/// Hybrids give energies, forces, optimizations and vibrations, alone and in a solvent, and tell their share of exact
+/// exchange.
 #[test]
-fn hybrids_give_energies_and_forces_but_no_vibrations_yet() {
+fn hybrids_give_energies_forces_and_vibrations() {
     let ks = |functional: &str, sections: &str| {
         input("ks", "sto-3g", sections, (0, 1), H2).replacen("basis", &format!("functional = {functional}\nbasis"), 1)
     };
@@ -543,13 +543,12 @@ fn hybrids_give_energies_and_forces_but_no_vibrations_yet() {
     let (ok, summary, _) = run("pbe0-solvent", &ks("\"pbe0\"", wet));
     assert!(ok && summary["properties"]["solvation_free_energy"]["value"].is_f64(), "{summary}");
     for around in ["", "environment.solvent = \"water\"\n"] {
-        let text = ks("\"pbe0\"", &format!("properties.forces = true\noptimize = {{}}\n{around}"));
+        let text = ks("\"pbe0\"", &format!("properties.forces = true\nproperties.ir_frequencies = true\noptimize = {{}}\n{around}"));
         let (ok, summary, arrays) = run("pbe0-opt", &text);
         assert!(ok && summary["status"] == "converged", "{summary}");
         assert!(numbers(&arrays, "forces").1.iter().all(|f| f.abs() < 1e-3), "{summary}");
+        assert!(summary["properties"]["ir_frequencies"]["lowest"].as_f64().unwrap() > 4000.0, "{summary}");
     }
-    let (ok, summary, _) = run("pbe0-no", &ks("\"pbe0\"", "properties.ir_frequencies = true"));
-    assert!(!ok && summary.to_string().contains("not available with density functionals yet"), "{summary}");
 }
 
 /// Energies, forces, optimizations and vibrations of functionals, alone and in a solvent; that there is no algorithm for

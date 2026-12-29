@@ -7,7 +7,7 @@ use faer::Mat;
 
 use super::grad_tests::{HYDROXYL, in_water, large, largest};
 use super::tests::{LEVELS, ROUTES, WATER, functional, request};
-use crate::hf::routes::{Route, routes_of, unused};
+use crate::hf::routes::{Route, routes_of, routes_with, unused};
 use crate::hf::{Restart, ScfResult};
 use crate::input::{Request, Theory};
 use crate::integrals::Basis;
@@ -16,10 +16,33 @@ use crate::prop::Property;
 use crate::prop::infrared::infrared;
 use crate::prop::vibrations::vibrations;
 use crate::reference::{Case, functional_hessian_tolerances, load};
+use crate::xc::Functional;
 use crate::xc::matrices::{Change, Electrons, Points, Response};
 
 /// How the functional answers in the response, by turns for the routes to a solution.
 const ANSWERS: [&str; 2] = ["ks.xc.response.density", "ks.xc.response.orbitals"];
+
+/// A route to a solution, and the ways to a Hessian from there.
+type Way = (&'static [&'static str], Vec<[&'static str; 2]>);
+
+/// Those of a functional: every SCF of pure functionals, for hybrids the solutions that the Hessians differ for.
+fn ways(f: &Functional) -> Vec<Way> {
+    if f.exact_exchange == 0.0 {
+        let of = |r: &[&str]| if r[1] == "ks.j.exact" { "ks.hess.exact" } else { "ks.hess.df" };
+        return ROUTES.iter().enumerate().map(|(i, r)| (*r, vec![[of(r), ANSWERS[i % 2]]])).collect();
+    }
+    let of = |hessian| ANSWERS.map(|a| [hessian, a]).to_vec();
+    vec![
+        (&["ks.hybrid.scf", "ks.hybrid.jk.direct"], of("ks.hybrid.hess.exact")),
+        (&["ks.hybrid.scf.df_refined", "ks.hybrid.jk.direct"], of("ks.hybrid.hess.exact")[..1].to_vec()),
+        (&["ks.hybrid.scf", "ks.hybrid.jk.df"], of("ks.hybrid.hess.df")),
+    ]
+}
+
+/// Whether there is no gradient that these Hessians are the slopes of. (To go with the last of those gradients.)
+fn no_gradient(hessian: &str) -> bool {
+    hessian == "ks.hybrid.hess.df" && !crate::edges(Theory::KohnSham).iter().any(|e| e.id() == "ks.hybrid.grad.df")
+}
 
 /// Every edge that takes part in a Hessian alone.
 const KINDS: [Kind; 2] = [Kind::Hessian, Kind::XcResponse];
@@ -42,7 +65,7 @@ fn hessian(request: &Request, accuracy: Accuracy, force: &[&str], memory: u64) -
         panic!("a Hessian and a solution")
     };
     assert!(energy == r.energy && model == r.model && ids.iter().all(|i| !i.starts_with("hf.")), "{ids:?}");
-    assert_eq!(ids.contains(&"ks.hess.df"), r.model.repulsion == Repulsion::Fitted, "{ids:?}");
+    assert_eq!(ids.iter().any(|i| i.contains("hess.df")), r.model.repulsion == Repulsion::Fitted, "{ids:?}");
     Some(Solved { scf: *r, hessian, dipole, ids })
 }
 
@@ -98,10 +121,10 @@ fn slopes(request: &Request, accuracy: Accuracy, used: &mut BTreeSet<&'static st
     let n = 3 * request.molecule.natm();
     let step: Vec<f64> = (0..n).map(|i| ((3 * i + 1) as f64).sin()).collect();
     let mut wrong = Vec::new();
-    for (i, route) in ROUTES.into_iter().enumerate() {
-        let answers = ANSWERS[i % 2];
-        let Some(s) = hessian(request, accuracy, &[route, &[answers]].concat(), 4 << 30) else { continue };
-        used.extend(s.ids);
+    for (route, hessians) in ways(request.functional.unwrap()).into_iter().filter(|w| !no_gradient(w.1[0][0])) {
+        let of = |way: &[&'static str; 2]| Some((*way, hessian(request, accuracy, &[route, way].concat(), 4 << 30)?));
+        let found: Vec<_> = hessians.iter().filter_map(of).collect();
+        let Some((_, s)) = found.first() else { continue };
         let mut near = Restart::default();
         near.learn(&request.molecule, &Basis::new(&request.molecule, &request.molecule.basis).unwrap(), &s.scf);
         // (Points on the cavity appear and vanish over a short way, by a function whose third derivative jumps. What an SCF
@@ -122,17 +145,22 @@ fn slopes(request: &Request, accuracy: Accuracy, used: &mut BTreeSet<&'static st
         let slope =
             |a: &[f64], b: &[f64], c: &[f64], d: &[f64], x: usize| (8.0 * (a[x] - b[x]) - (c[x] - d[x])) / (12.0 * h);
         let along = |m: &Mat<f64>, x: usize| (0..n).map(|y| m[(y, x)] * step[y]).sum::<f64>();
-        let off = (0..n).map(|x| (along(&s.hessian, x) - slope(&a.0, &b.0, &c.0, &d.0, x)).abs()).fold(0.0, f64::max);
-        let dipole = (0..3).map(|x| (along(&s.dipole, x) - slope(&a.1, &b.1, &c.1, &d.1, x)).abs()).fold(0.0, f64::max);
-        let [skew, sum] = invariance(&s.hessian);
-        let what = format!(
-            "{accuracy:?} {} {route:?} {answers}: off by {off:.1e}, dipole {dipole:.1e}, skew {skew:.0e}, sums {sum:.0e}",
-            request.molecule.reference.name(Theory::KohnSham)
-        );
-        println!("RESULT {what}");
-        let limit = slope_tolerance(accuracy);
-        if off > limit || dipole > dipole_tolerance(accuracy) || skew > 1e-9 || sum > 0.1 * limit {
-            wrong.push(what);
+        for (way, s) in &found {
+            used.extend(&s.ids);
+            let off = |x: usize| (along(&s.hessian, x) - slope(&a.0, &b.0, &c.0, &d.0, x)).abs();
+            let off = (0..n).map(off).fold(0.0, f64::max);
+            let dipole = |x: usize| (along(&s.dipole, x) - slope(&a.1, &b.1, &c.1, &d.1, x)).abs();
+            let dipole = (0..3).map(dipole).fold(0.0, f64::max);
+            let [skew, sum] = invariance(&s.hessian);
+            let what = format!(
+                "{accuracy:?} {} {route:?} {way:?}: off by {off:.1e}, dipole {dipole:.1e}, skew {skew:.0e}, sums {sum:.0e}",
+                request.molecule.reference.name(Theory::KohnSham)
+            );
+            println!("RESULT {what}");
+            let limit = slope_tolerance(accuracy);
+            if off > limit || dipole > dipole_tolerance(accuracy) || skew > 1e-9 || sum > 0.1 * limit {
+                wrong.push(what);
+            }
         }
     }
     wrong
@@ -146,7 +174,48 @@ fn hessians_are_the_slopes_of_the_gradients() {
     wrong.extend(slopes(&request("uks", "\"svwn\"", "1 3", HYDROXYL), Accuracy::Screening, &mut used));
     wrong.extend(slopes(&request("roks", "\"pbe\"", "1 3", HYDROXYL), Accuracy::Spectroscopic, &mut used));
     assert_eq!(wrong, Vec::<String>::new());
-    assert_eq!(unused(&routes_of(Theory::KohnSham, &KINDS), &used, &[]), Vec::<String>::new());
+    assert_eq!(unused(&routes_with(functional("pbe"), &KINDS), &used, &[]), Vec::<String>::new());
+}
+
+/// The same with a share of exact exchange.
+#[test]
+fn hessians_of_hybrids_are_the_slopes_of_the_gradients() {
+    let mut used = BTreeSet::new();
+    let mut wrong = slopes(&request("rks", "\"pbe0\"", "-1 1", HYDROXYL), Accuracy::Chemical, &mut used);
+    wrong.extend(slopes(&request("uks", "\"pbe0\"", "1 3", HYDROXYL), Accuracy::Screening, &mut used));
+    wrong.extend(slopes(&request("roks", "\"pbe0\"", "1 3", HYDROXYL), Accuracy::Spectroscopic, &mut used));
+    // (Not the hydroxyl radical, whose hole turns against a curvature of 4e-6 there: what only that adds is left out.)
+    wrong.extend(slopes(&in_water(request("uks", "\"pbe0\"", "1 2", WATER)), Accuracy::Chemical, &mut used));
+    assert_eq!(wrong, Vec::<String>::new());
+    let edges = routes_with(functional("pbe0"), &KINDS).into_iter().filter(|e| !no_gradient(e)).collect::<Vec<_>>();
+    assert_eq!(unused(&edges, &used, &[]), Vec::<String>::new());
+}
+
+/// Exact exchange alone has the Hessians of Hartree-Fock.
+#[test]
+fn exact_exchange_alone_has_the_hessian_of_hartree_fock() {
+    for (method, theirs, state) in [("rks", "rhf", "0 1"), ("uks", "uhf", "1 2"), ("roks", "rohf", "1 2")] {
+        let ks = request(method, "{ hf = 1.0 }", state, WATER);
+        let hf = crate::input::parse(&crate::input::text_of(&format!("{theirs}/6-31g"), state, WATER)).unwrap();
+        for (route, hessians) in ways(ks.functional.unwrap()) {
+            let fitted = hessians[0][0].contains("hess.df");
+            let theirs =
+                if fitted { ["hf.jk.df", "hf.hess.df.block"] } else { ["hf.jk.direct", "hf.hess.exact.block"] };
+            let of = Route { force: &theirs, fitting: true, ..Route::at(Accuracy::Chemical) };
+            let Value::Hessian { hessian: theirs, dipole, .. } = of.solve(&hf, Kind::Hessian).unwrap().unwrap().value
+            else {
+                unreachable!()
+            };
+            for way in hessians {
+                let force = [route, &way].concat();
+                let Some(s) = hessian(&ks, Accuracy::Chemical, &force, 4 << 30) else { continue };
+                let off = [(&s.hessian - &theirs).norm_max(), (&s.dipole - &dipole).norm_max()];
+                println!("RESULT {method} {force:?}: {off:?}");
+                assert!(off[0] < slope_tolerance(Accuracy::Chemical), "{method} {force:?}: {off:?}");
+                assert!(off[1] < dipole_tolerance(Accuracy::Chemical), "{method} {force:?}: {off:?}");
+            }
+        }
+    }
 }
 
 /// One case and level at a time: `ARGO_KS_HESSIAN=method:functional:state:solvent:level:atoms`.
@@ -155,7 +224,8 @@ fn hessians_are_the_slopes_of_the_gradients() {
 fn slopes_of_a_case() {
     let what = std::env::var("ARGO_KS_HESSIAN").unwrap();
     let [method, functional, state, solvent, level, atoms] = what.split(':').collect::<Vec<_>>()[..] else { panic!() };
-    let r = request(method, &format!("\"{functional}\""), state, &atoms.replace(';', "\n"));
+    let functional = if functional.contains('{') { functional.into() } else { format!("\"{functional}\"") };
+    let r = request(method, &functional, state, &atoms.replace(';', "\n"));
     let r = Request { solvent: crate::solvent::named(solvent), ..r };
     let wrong = slopes(&r, LEVELS[level.parse::<usize>().unwrap()], &mut BTreeSet::new());
     assert_eq!(wrong, Vec::<String>::new());
@@ -168,7 +238,7 @@ fn hessians_are_the_slopes_of_the_gradients_everywhere() {
     let (fluoride, oxygen) = ("F 0 0 0\nH 0.2 0.5 0.75\n", "O 0 0 0\nO 0.3 0.6 1.0\n");
     let (chloride, bromide) = ("Cl 0 0 0\nH 0.3 0.7 1.0\n", "Br 0 0 0\nH 0.3 0.7 1.2\n");
     let (mut used, mut wrong) = (BTreeSet::new(), Vec::new());
-    for name in ["\"svwn\"", "\"pbe\""] {
+    for name in ["\"svwn\"", "\"pbe\"", "\"pbe0\""] {
         let cases = [
             request("rks", name, "0 1", WATER),
             request("rks", name, "0 1", fluoride),
@@ -188,7 +258,7 @@ fn hessians_are_the_slopes_of_the_gradients_everywhere() {
         }
     }
     assert_eq!(wrong, Vec::<String>::new());
-    assert_eq!(unused(&routes_of(Theory::KohnSham, &KINDS), &used, &[]), Vec::<String>::new());
+    assert_eq!(unused(&routes_with(functional("pbe"), &KINDS), &used, &[]), Vec::<String>::new());
 }
 
 /// Every edge gives the answers of the functional that its kernel has over density matrices, whether that is kept or
@@ -282,8 +352,8 @@ fn compare(case: &Case, levels: &[Accuracy], used: &mut BTreeSet<&'static str>) 
         // route is the reference of the others.)
         let same_surface = request.solvent.is_none() || accuracy == Accuracy::Spectroscopic;
         let mut expected = same_surface.then(|| reference.clone());
-        for (i, route) in ROUTES.into_iter().enumerate() {
-            let force = [route, &ANSWERS[i % 2..][..1]].concat();
+        let ways = ways(request.functional.unwrap());
+        for force in ways.iter().flat_map(|(route, hessians)| hessians.iter().map(|h| [*route, h].concat())) {
             let Some(s) = hessian(&request, accuracy, &force, 4 << 30) else { continue };
             used.extend(s.ids);
             let found = [s.hessian, s.dipole];
@@ -313,12 +383,18 @@ fn cases() -> Vec<Case> {
 #[test]
 fn hessians_match_pyscf() {
     let mut used = BTreeSet::new();
-    let small = ["hydrogen-fluoride-def2-svp-pbe-rks", "oxygen-triplet-cc-pvdz-pbe-uks"];
+    let small = [
+        "hydrogen-fluoride-def2-svp-pbe-rks",
+        "oxygen-triplet-cc-pvdz-pbe-uks",
+        "hydrogen-fluoride-def2-svp-pbe0-rks",
+        "oxygen-triplet-cc-pvdz-pbe0-roks",
+    ];
     let cases: Vec<Case> = cases().into_iter().filter(|c| small.contains(&c.name.as_str())).collect();
     assert_eq!(cases.len(), small.len());
     let wrong: Vec<String> = cases.iter().flat_map(|c| compare(c, &[Accuracy::Chemical], &mut used)).collect();
     assert_eq!(wrong, Vec::<String>::new());
-    assert_eq!(unused(&routes_of(Theory::KohnSham, &KINDS), &used, &[]), Vec::<String>::new());
+    assert_eq!(unused(&routes_with(functional("pbe"), &KINDS), &used, &[]), Vec::<String>::new());
+    assert_eq!(unused(&routes_with(functional("pbe0"), &KINDS), &used, &[]), Vec::<String>::new());
 }
 
 /// All cases at every accuracy. `ARGO_KS_CASES`: those whose names have one of these words.
@@ -362,17 +438,20 @@ fn planned(request: &Request, accuracy: Accuracy, cores: usize, memory: u64, for
 fn every_hessian_algorithm_is_chosen_somewhere() {
     let mut chosen = BTreeSet::new();
     for path in ["water/water-sto-3g", "water/water-cc-pvqz", "acenes/naphthalene-cc-pvtz", "alkanes/icosane-cc-pvdz"] {
-        for name in ["svwn", "pbe"] {
+        for name in ["svwn", "pbe", "pbe0"] {
             for accuracy in LEVELS {
                 for cores in [1, 16] {
                     let ids = planned(&large(path, Some(name)), accuracy, cores, 47 << 30, &[]).unwrap().ids();
                     let of: Vec<_> = ids
                         .iter()
-                        .filter(|i| i.contains(".hess.") || i.contains("response") || i.contains(".j."))
+                        .filter(|i| i.contains(".hess.") || i.contains("response") || i.contains(".j"))
                         .collect();
                     println!("RESULT {path} {name} {accuracy:?} {cores}: {of:?}");
                     assert!(ids.iter().all(|i| !i.starts_with("hf.")), "{ids:?}");
-                    assert!(accuracy != Accuracy::Spectroscopic || ids.contains(&"ks.hess.exact"), "{ids:?}");
+                    assert!(
+                        accuracy != Accuracy::Spectroscopic || !ids.iter().any(|i| i.contains("hess.df")),
+                        "{ids:?}"
+                    );
                     chosen.extend(ids);
                 }
             }
@@ -385,7 +464,7 @@ fn every_hessian_algorithm_is_chosen_somewhere() {
 }
 
 /// Nothing is counted for exact exchange, and the solvent's part is. There are no Hessians with fitted J where no error of
-/// a fit is allowed, nor of functionals with exact exchange.
+/// a fit is allowed.
 #[test]
 fn estimates_of_hessians_are_those_of_coulomb_alone() {
     let step = |request: &Request, force: &[&str]| {
@@ -396,13 +475,20 @@ fn estimates_of_hessians_are_those_of_coulomb_alone() {
     let gas = of(Some("svwn"));
     let hf = step(&of(None), &["hf.hess.df.block"]);
     assert!(step(&gas, &["ks.hess.df"]).memory_bytes < hf.memory_bytes);
-    for id in routes_of(Theory::KohnSham, &[Kind::Hessian]) {
+    for id in routes_with(functional("pbe"), &[Kind::Hessian]) {
         let (gas, wet) = (step(&gas, &[id]), step(&in_water(gas.clone()), &[id]));
         assert!(wet.time_s > gas.time_s && wet.memory_bytes >= gas.memory_bytes, "{id}: {gas:?} {wet:?}");
     }
     assert!(planned(&gas, Accuracy::Spectroscopic, 1, 16 << 30, &["ks.hess.df"]).is_err());
-    let mut hybrid = functional("pbe").clone();
-    hybrid.exact_exchange = 0.25;
-    let request = Request { functional: Some(Box::leak(Box::new(hybrid))), ..gas };
-    assert!(planned(&request, Accuracy::Chemical, 1, 16 << 30, &[]).is_err());
+    // Hybrids have edges of their own, with the functional next to J and K.
+    let hybrid = Request { functional: Some(functional("pbe0")), ..gas };
+    assert!(planned(&hybrid, Accuracy::Chemical, 1, 16 << 30, &["ks.hess.exact"]).is_err());
+    for id in routes_with(functional("pbe0"), &[Kind::Hessian]) {
+        let (cost, wet) = (step(&hybrid, &[id]), step(&in_water(hybrid.clone()), &[id]));
+        let theirs = step(&of(None), &[&(id.replace("ks.hybrid", "hf") + ".block")]);
+        println!("RESULT {id} {cost:?}, Hartree-Fock {theirs:?}");
+        assert!(cost.time_s > theirs.time_s && wet.time_s > cost.time_s, "{id}: {cost:?} {wet:?} {theirs:?}");
+        let refuses = planned(&hybrid, Accuracy::Spectroscopic, 1, 16 << 30, &[id]).is_err();
+        assert_eq!(refuses, id.contains(".df"), "{id}");
+    }
 }

@@ -13,6 +13,7 @@
 use faer::{Mat, Scale};
 
 use super::fitted_second;
+use super::integrals::hermite_shape;
 use super::xc::second_derivatives;
 use crate::hf::cphf_block::{self, Last};
 use crate::hf::derivs::{eri_fock_derivatives, eri_hessian, eri_hessian_and_fock};
@@ -107,7 +108,7 @@ fn layout(z: &Sizes, kept: u64, [before, response]: [u64; 2], memory: u64) -> Op
 }
 
 /// Occupied orbitals of every channel.
-fn occupied(reference: Reference, nocc: usize, nelec: usize) -> Vec<usize> {
+pub(super) fn occupied(reference: Reference, nocc: usize, nelec: usize) -> Vec<usize> {
     if reference == Reference::Restricted { vec![nocc] } else { vec![nocc, nelec - nocc] }
 }
 
@@ -238,7 +239,12 @@ impl Edge for Hessian {
         let [mol, basis, grid, functional, Value::Scf(r), eri_value @ Value::Eri(eri)] = inputs else { unreachable!() };
         let (mol, basis) = (mol.molecule(), basis.basis());
         let (natm, nmo) = (mol.natm(), r.mo_coeff.ncols());
-        let (Shape::Eri(e), Shape::XcGrid(points)) = (eri_value.shape(), grid.shape()) else { unreachable!() };
+        let integrals = match eri {
+            // (The values do not say how large they are in Hermite functions.)
+            Eri::Hermite(_) => Shape::Eri(hermite_shape(basis.nbf, basis.screened_pair_work(), basis.hermite_work())),
+            _ => eri_value.shape(),
+        };
+        let (Shape::Eri(e), Shape::XcGrid(points)) = (&integrals, grid.shape()) else { unreachable!() };
         let threshold = ctx.accuracy().integral_threshold();
         let screen = DERIV_SCREEN * threshold;
         let start = std::time::Instant::now();
@@ -249,8 +255,8 @@ impl Edge for Hessian {
         let (_, before) = second_derivatives(&points, f, occupied.len(), (basis.nbf, natm), memory, cores);
         let planned = ctx.inner_bytes(Kind::XcResponse);
         let around = hess_solvent::bytes(shape_of(r).as_ref(), natm, cores, 1.0);
-        let kept = eri_value.shape().bytes() + grid.shape().bytes() + around.next_to;
-        let z = Sizes::of(&e, natm, nmo, &occupied, r.reference, basis.lmax(), cores);
+        let kept = integrals.bytes() + grid.shape().bytes() + around.next_to;
+        let z = Sizes::of(e, natm, nmo, &occupied, r.reference, basis.lmax(), cores);
         // (The grid may be a little larger than expected.)
         let l = layout(&z, kept, [before, planned], memory + memory / 20)
             .ok_or("planner bug: the Hessian does not fit in memory")?;

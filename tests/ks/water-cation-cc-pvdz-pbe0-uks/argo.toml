@@ -4,6 +4,7 @@ basis = "cc-pvdz"
 
 [properties]
 forces = true
+hessian = true
 
 [molecule]
 charge = 1

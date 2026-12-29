@@ -30,6 +30,7 @@
 //! | `ks.hybrid.scf.df_refined`, `.df_refined.grid`, `.grid_refined` | the same of `hf.scf.*` | Scf | `hybrid.rs` |
 //! | `ks.hybrid.scf.snk`  | those of `ks.scf`, ExchangeGrid               | Scf             | `hybrid.rs`        |
 //! | `ks.hybrid.grad.exact` | Molecule, Basis, XcGrid, Functional, Scf    | Gradient        | `grad.rs`          |
+//! | `ks.hybrid.hess.exact`, `ks.hybrid.hess.df` | XcGrid, those of `hf.hess.*.block`, Functional | Hessian | `hybrid_hess.rs` |
 //! | `ks.hybrid.free_energy` | see `solvent/free_energy.rs`               | SolvationFreeEnergy | |
 //!
 //! In a solvent the SCFs take the ReactionField, too.
@@ -54,6 +55,7 @@ mod hess;
 #[cfg(test)]
 mod hess_tests;
 mod hybrid;
+mod hybrid_hess;
 #[cfg(test)]
 mod hybrid_tests;
 pub mod integrals;
@@ -88,6 +90,8 @@ pub fn edges() -> Vec<Box<dyn Edge>> {
         Box::new(xc::Responses { orbitals: true }),
         Box::new(hess::Hessian { fitted: false }),
         Box::new(hess::Hessian { fitted: true }),
+        Box::new(hybrid_hess::Hessian { fitted: false }),
+        Box::new(hybrid_hess::Hessian { fitted: true }),
         Box::new(Shared { id: "ks.hybrid.jk.s8", edge: &jk_s8::S8Packed, hybrid: true }),
         Box::new(Shared { id: "ks.hybrid.jk.direct", edge: &jk_direct::JkDirect, hybrid: true }),
         Box::new(Shared { id: "ks.hybrid.jk.df", edge: &jk_df::JkDf, hybrid: true }),

@@ -38,7 +38,7 @@ pub(super) fn response_builds(accuracy: Accuracy) -> f64 {
 }
 
 /// The same with all coordinates solved together, in builds for all of them (glycine and diglycine).
-pub(super) fn block_builds(accuracy: Accuracy) -> f64 {
+pub(crate) fn block_builds(accuracy: Accuracy) -> f64 {
     match accuracy {
         Accuracy::Spectroscopic => 5.2,
         Accuracy::Chemical => 4.2,

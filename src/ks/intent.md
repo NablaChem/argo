@@ -107,3 +107,12 @@ and K are made is argo's.
   the solvent are the same code. J and K are differentiated in one pass over the quartets, as neither is cheaper alone once
   the other is made, and J comes from the density of all electrons, whatever the reference.
 - **A refined SCF ends at exact J and K**, so its forces are those of the exact ones, at every level.
+
+## Hessians of hybrids
+
+- **They are those of Hartree-Fock with the functional next to J and K** (`ks.hybrid.hess.*`): the derivatives of J and K
+  and the solver take the share from the solution, and the functional's derivatives at a fixed density are the same code
+  as in a solvent. What is new is planned here: the functional's answers are an inner problem, as for pure functionals,
+  and J and K get the memory that is left next to them.
+- **Only the solver for all displacements together.** Its rivals of Hartree-Fock save time or memory in J and K, but ask the
+  functional for far more answers, which cost more than that: no plan would take them.

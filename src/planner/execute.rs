@@ -19,6 +19,8 @@ pub struct RunCtx<'r, 'a> {
     path: Vec<&'static str>,
     /// The output shape the plan chose for this step.
     shape: &'r super::Shape,
+    /// Memory that is not for this edge ([`RunCtx::set_aside`]).
+    aside: u64,
 }
 
 impl RunCtx<'_, '_> {
@@ -28,7 +30,12 @@ impl RunCtx<'_, '_> {
 
     /// Memory a plan may use.
     pub fn memory_bytes(&self) -> u64 {
-        self.planner.memory_bytes
+        self.planner.memory_bytes.saturating_sub(self.aside)
+    }
+
+    /// Offer `bytes` less from now on, as when it was planned ([`super::PlanCtx::set_aside`]).
+    pub fn set_aside(&mut self, bytes: u64) {
+        self.aside = bytes;
     }
 
     /// The output shape the plan chose for this step (among the edge's variants).
@@ -180,7 +187,7 @@ impl Planner<'_> {
                 // On the step's cores, dense matrix operations included.
                 let path = [path, &[step.id]].concat();
                 let (cores, sub, shape) = (step.cores, &step.sub, &step.shape);
-                let mut ctx = RunCtx { planner: self, cores, sub, tolerance, tightened, path, shape };
+                let mut ctx = RunCtx { planner: self, cores, sub, tolerance, tightened, path, shape, aside: 0 };
                 let outer = faer::get_global_parallelism();
                 faer::set_global_parallelism(if step.cores == 1 {
                     faer::Par::Seq
