@@ -543,7 +543,10 @@ fn hybrids_give_energies_forces_and_vibrations() {
     let (ok, summary, _) = run("pbe0-solvent", &ks("\"pbe0\"", wet));
     assert!(ok && summary["properties"]["solvation_free_energy"]["value"].is_f64(), "{summary}");
     for around in ["", "environment.solvent = \"water\"\n"] {
-        let text = ks("\"pbe0\"", &format!("properties.forces = true\nproperties.ir_frequencies = true\noptimize = {{}}\n{around}"));
+        let text = ks(
+            "\"pbe0\"",
+            &format!("properties.forces = true\nproperties.ir_frequencies = true\noptimize = {{}}\n{around}"),
+        );
         let (ok, summary, arrays) = run("pbe0-opt", &text);
         assert!(ok && summary["status"] == "converged", "{summary}");
         assert!(numbers(&arrays, "forces").1.iter().all(|f| f.abs() < 1e-3), "{summary}");
