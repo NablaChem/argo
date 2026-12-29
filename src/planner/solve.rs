@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde_json::{Value as Json, json};
 
-use super::{Accuracy, Edge, Estimate, Kind, Model, Shape, Steering};
+use super::{Accuracy, Edge, Estimate, Kind, Model, Repulsion, Shape, Steering};
 use crate::machine::DiskSpeed;
 use crate::xc::Functional;
 
@@ -147,7 +147,7 @@ pub struct Planner<'a> {
     pub(super) solvated: AtomicBool,
     /// The exchange-correlation functional among the given values: then only its energy is made, never that of
     /// Hartree-Fock or of another one.
-    functional: Mutex<Option<&'static Functional>>,
+    pub(super) functional: Mutex<Option<&'static Functional>>,
     /// Cores offered to every edge.
     pub(super) cores: usize,
     /// Thread pools by size, made when first needed.
@@ -321,13 +321,19 @@ pub(super) fn outer_producers(k: Kind) -> Vec<&'static str> {
 }
 
 /// Inputs and output of an edge belong to one energy model (see [`super::Model`]): an edge never
-/// mixes models, nor turns one into another. (Two-electron integrals serve every method, with the repulsion they give.)
+/// mixes models, nor turns one into another. (Two-electron integrals serve every method, with the repulsion they give, or
+/// with only J of it where the edge also takes grids for K.)
 pub(super) fn consistent(inputs: &[&Shape], output: &Shape) -> bool {
     fn alike<T: PartialEq>(mut of: impl Iterator<Item = T>) -> bool {
         of.next().is_none_or(|first| of.all(|x| x == first))
     }
     let all = || inputs.iter().copied().chain([output]);
-    alike(all().filter_map(Shape::model)) && alike(all().filter_map(Shape::repulsion))
+    let coulomb_only = inputs.iter().any(|s| matches!(s, Shape::ExchangeGrid(_)));
+    let repulsion = |s: &Shape| match s {
+        Shape::Eri(_) if coulomb_only => s.repulsion().map(Repulsion::with_exchange_on_grid),
+        _ => s.repulsion(),
+    };
+    alike(all().filter_map(Shape::model)) && alike(all().filter_map(repulsion))
 }
 
 impl<'a> Planner<'a> {
@@ -518,20 +524,9 @@ impl<'a> Planner<'a> {
     /// What to say if `targets` are asked for with a functional and need something that no algorithm makes.
     fn no_functional(&self, given: &[(Kind, Shape)], targets: &[Kind]) -> Option<NoPlan> {
         let functional = (*self.functional.lock().unwrap())?;
-        if functional.exact_exchange != 0.0 {
-            return Some(NoPlan(format!(
-                "not available yet in this version of argo: functionals with exact exchange, as {functional}"
-            )));
-        }
         // What every way to a kind lacks: itself if there is no way at all.
         // (`above`: what is being made of it, which it cannot itself be made of.)
-        fn lacks(
-            edges: &[Box<dyn Edge>],
-            given: &[(Kind, Shape)],
-            kind: Kind,
-            above: &mut Vec<Kind>,
-            out: &mut Vec<Kind>,
-        ) {
+        fn lacks(edges: &[&dyn Edge], given: &[(Kind, Shape)], kind: Kind, above: &mut Vec<Kind>, out: &mut Vec<Kind>) {
             if given.iter().any(|g| g.0 == kind) || out.contains(&kind) {
                 return;
             }
@@ -541,7 +536,7 @@ impl<'a> Planner<'a> {
                 return;
             }
             above.push(kind);
-            let missing = |e: &Box<dyn Edge>| {
+            let missing = |e: &&dyn Edge| {
                 let mut out = Vec::new();
                 e.inputs().iter().for_each(|&k| lacks(edges, given, k, above, &mut out));
                 out
@@ -551,10 +546,11 @@ impl<'a> Planner<'a> {
             }
             above.pop();
         }
+        let edges: Vec<&dyn Edge> = self.edges.iter().map(|e| e.as_ref()).filter(|e| e.takes(functional)).collect();
         let mut missing = Vec::new();
         for &t in targets {
             let mut of = Vec::new();
-            lacks(self.edges, given, t, &mut Vec::new(), &mut of);
+            lacks(&edges, given, t, &mut Vec::new(), &mut of);
             of.into_iter().for_each(|k| {
                 if !missing.contains(&k) {
                     missing.push(k)
@@ -666,8 +662,12 @@ impl<'a> Planner<'a> {
     }
 
     pub(super) fn allows(&self, shape: &Shape) -> bool {
-        let repulsion = shape.repulsion();
-        let allowed = |m: Model| repulsion.is_none_or(|r| r == m.repulsion) && shape.model().is_none_or(|s| s == m);
+        // (Integrals may be meant for J alone, next to K on a grid.)
+        let gives = |r: Repulsion, m: Model| {
+            let coulomb = matches!(shape, Shape::Eri(_)) && m.functional.is_some();
+            r == m.repulsion || (coulomb && r.with_exchange_on_grid() == m.repulsion)
+        };
+        let allowed = |m: Model| shape.repulsion().is_none_or(|r| gives(r, m)) && shape.model().is_none_or(|s| s == m);
         shape.model().is_none_or(|s| s.functional == *self.functional.lock().unwrap())
             && self.model.is_none_or(allowed)
             && CONTEXT.with(|c| c.borrow().iter().all(|x| x.model.is_none_or(allowed)))

@@ -164,8 +164,9 @@ impl Planner<'_> {
             }
             inputs.map(|inputs| Way { edge, inputs })
         };
-        let edges = self.edges.iter().enumerate();
-        edges.filter(|(i, e)| e.output() == kind && self.allowed[*i]).filter_map(of).collect()
+        let functional = *self.functional.lock().unwrap();
+        let edges = self.edges.iter().enumerate().filter(|(i, e)| e.output() == kind && self.allowed[*i]);
+        edges.filter(|(_, e)| functional.is_none_or(|f| e.takes(f))).filter_map(of).collect()
     }
 
     /// Estimate an edge for inputs of these shapes, made by `via` (for each input, every edge that makes it so).

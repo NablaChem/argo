@@ -11,7 +11,7 @@ fn weights(parts: &[(&str, f64)]) -> Mix {
 }
 
 fn single(name: &str) -> Functional {
-    Functional::resolve(&weights(&[(name, 1.0)]), true).unwrap()
+    Functional::new(&weights(&[(name, 1.0)])).unwrap()
 }
 
 /// Results of one point.
@@ -274,7 +274,7 @@ fn points_do_not_depend_on_their_company_and_orders_agree() {
 
 #[test]
 fn shorthands_and_dictionaries_give_components_and_exact_exchange() {
-    let f = |mix: &Mix| Functional::resolve(mix, true).unwrap();
+    let f = |mix: &Mix| Functional::new(mix).unwrap();
     let short = |s: &str| f(&Mix::Shorthand(s.into()));
     assert_eq!(short("svwn"), f(&weights(&[("lda_c_vwn", 1.0), ("lda_x", 1.0)])));
     assert_eq!(short("PBE"), f(&weights(&[("gga_x_pbe", 1.0), ("GGA_C_PBE", 1.0)])));
@@ -292,6 +292,14 @@ fn shorthands_and_dictionaries_give_components_and_exact_exchange() {
     assert_eq!(single("gga_x_pbe").missing(), Some("correlation"));
     assert_eq!(single("lda_c_vwn").missing(), Some("exchange"));
     assert_eq!(f(&weights(&[("gga_c_pbe", 1.0), ("hf", 1.0)])).missing(), None);
+
+    // Exact exchange alone is a functional, of no components; shares that cancel leave none.
+    let hf = f(&weights(&[("hf", 1.0)]));
+    assert!(hf.components.is_empty() && hf.exact_exchange == 1.0 && !hf.gradient());
+    assert_eq!((hf.missing(), hf.to_string().as_str()), (Some("correlation"), "{ hf = 1 }"));
+    let none = f(&weights(&[("hyb_gga_xc_pbeh", 0.3), ("hf", -0.3 * 0.25)]));
+    assert_eq!(none.exact_exchange, 0.0);
+    assert!(Functional::new(&weights(&[("hf", 0.0)])).is_err());
 }
 
 #[test]
@@ -317,12 +325,6 @@ fn wrong_names_and_weights_are_told_apart() {
     ] {
         assert!(message.contains(part), "{message}");
     }
-    // Until there are routes for it.
-    if !names::EXACT_EXCHANGE {
-        for message in [one("hf"), one("hyb_gga_xc_pbeh"), short("pbe0")] {
-            assert!(message.contains("not available yet"), "{message}");
-        }
-    }
 }
 
 #[test]
@@ -336,7 +338,7 @@ fn every_name_of_libxc_has_its_place() {
     assert_eq!(POTENTIALS.len(), 7);
     // Every other one has a message that says why it is refused.
     for name in NAMES {
-        let result = Functional::resolve(&weights(&[(name, 1.0)]), true);
+        let result = Functional::new(&weights(&[(name, 1.0)]));
         let known = COMPONENTS.iter().any(|c| c.name == *name) || MIXTURES.iter().any(|m| m.name == *name);
         assert!(result.is_ok() == known && !matches!(result, Err(e) if e.contains("unknown")), "{name}");
     }

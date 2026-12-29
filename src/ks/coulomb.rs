@@ -1,4 +1,4 @@
-//! J without K, for energies without exact exchange. J is linear in the density, so an SCF builds it once for the
+//! J without K: for energies without exact exchange, and for those with K on a grid of its own. J is linear in the density, so an SCF builds it once for the
 //! electrons of both spins, from the change of their density since the last build.
 
 use faer::Mat;

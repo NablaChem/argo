@@ -101,6 +101,10 @@ impl Edge for Gradient {
         Kind::Gradient
     }
 
+    fn takes(&self, f: &crate::xc::Functional) -> bool {
+        f.exact_exchange == 0.0
+    }
+
     fn inner(&self) -> &'static [Kind] {
         &[Kind::XcGradient]
     }
@@ -118,7 +122,7 @@ impl Edge for Gradient {
             return None;
         };
         let repulsion = if self.fitted { Repulsion::Fitted } else { Repulsion::Exact };
-        if model.repulsion != repulsion || model.functional != Some(*f) || f.exact_exchange != 0.0 {
+        if model.repulsion != repulsion || model.functional != Some(*f) {
             return None;
         }
         if self.fitted && ctx.accuracy() == Accuracy::Spectroscopic {

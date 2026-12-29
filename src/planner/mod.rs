@@ -46,8 +46,12 @@ pub enum Kind {
     Hessian,
     /// Which exchange-correlation functional the energy has (given, for Kohn-Sham).
     Functional,
-    /// J alone, where there is no exact exchange.
+    /// J alone: where there is no exact exchange, or where K is made by itself.
     Coulomb,
+    /// The grids of seminumerical K, where J is made by itself.
+    ExchangeGrid,
+    /// K alone.
+    Exchange,
     /// The grid a functional is integrated on.
     XcGrid,
     /// The electrons a functional is evaluated for: density matrices or occupied orbitals of every channel.
@@ -137,6 +141,8 @@ impl Kind {
             | Kind::Jk
             | Kind::Functional
             | Kind::Coulomb
+            | Kind::ExchangeGrid
+            | Kind::Exchange
             | Kind::XcGrid
             | Kind::Electrons
             | Kind::Xc
@@ -214,6 +220,28 @@ pub enum Repulsion {
     Fitted,
     /// Density-fitted J, K with one electron on a grid.
     Seminumerical,
+    /// Exact J, K with one electron on a grid.
+    ExactSeminumerical,
+}
+
+impl Repulsion {
+    /// In results.
+    pub fn name(self) -> &'static str {
+        match self {
+            Repulsion::Exact => "exact",
+            Repulsion::Fitted => "fitted",
+            Repulsion::Seminumerical => "seminumerical",
+            Repulsion::ExactSeminumerical => "exact_seminumerical",
+        }
+    }
+
+    /// With K on a grid next to this J.
+    pub fn with_exchange_on_grid(self) -> Repulsion {
+        match self {
+            Repulsion::Exact | Repulsion::ExactSeminumerical => Repulsion::ExactSeminumerical,
+            Repulsion::Fitted | Repulsion::Seminumerical => Repulsion::Seminumerical,
+        }
+    }
 }
 
 /// How two-electron integrals are held.
@@ -277,6 +305,20 @@ pub struct EriShape {
     pub natm: usize,
     /// Work of exact J (layout Hermite, `PairSums::hermite`), else 0.
     pub hermite_work: f64,
+}
+
+/// The grids of seminumerical K by itself (`integrals::eri_grid::ExchangeGrid`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ExchangeGridShape {
+    pub nbf: usize,
+    pub natm: usize,
+    pub screened_pair_work: f64,
+    /// Points of the coarse and the fine grid, the same for a single one.
+    pub points: [usize; 2],
+    /// Builds of an SCF on the fine grid.
+    pub fine_builds: usize,
+    /// The fine grid is good enough for derivatives of the energy.
+    pub derivatives: bool,
 }
 
 /// What an SCF keeps, besides kept fitted integrals, for the many products of the orbital Hessian
@@ -375,6 +417,7 @@ pub enum Shape {
     },
     Conditions,
     Functional(&'static Functional),
+    ExchangeGrid(ExchangeGridShape),
     XcGrid(crate::xc::plan::Work),
     /// `occupied`: orbitals of every channel; `builds`: evaluations to expect in an SCF, the first of them from a
     /// density matrix, or answers to changes of the density in a response, `together` of them at once.
@@ -454,6 +497,8 @@ impl Shape {
             Shape::XcGradient | Shape::XcResponse => 0,
             Shape::Functional(_) | Shape::Solvent(_) => 0,
             Shape::XcGrid(work) => mat(4, work.points as usize),
+            // Points with their weights, and the correction of each grid.
+            Shape::ExchangeGrid(g) => mat(4, g.points.iter().sum()) + 2 * mat(g.nbf, g.nbf),
             Shape::Electrons { nbf, occupied, .. } => mat(*nbf, occupied.iter().sum()),
             Shape::Xc { nbf, channels } => mat(channels * nbf, *nbf),
             Shape::ReactionField(f) => f.bytes(),
@@ -569,6 +614,7 @@ pub enum Value {
     Property(Property, Model),
     Conditions(Conditions),
     Functional(&'static Functional),
+    ExchangeGrid(Box<crate::integrals::eri_grid::ExchangeGrid>),
     XcGrid(std::sync::Arc<crate::xc::matrices::Points>),
     Electrons(crate::xc::matrices::Held),
     Xc(crate::xc::matrices::Xc),
@@ -756,6 +802,7 @@ impl Value {
                 builds: crate::hf::RESTARTED_ITERATIONS,
                 together: 1,
             },
+            Value::ExchangeGrid(g) => Shape::ExchangeGrid(g.shape()),
             Value::XcGradient(_) => Shape::XcGradient,
             Value::XcResponse(_) => Shape::XcResponse,
             Value::Xc(xc) => Shape::Xc { nbf: xc.potentials[0].nrows(), channels: xc.potentials.len() },
@@ -791,7 +838,7 @@ impl Value {
                     "iterations": r.iterations,
                     "nocc": r.nocc,
                     "mo_energies": r.mo_energy,
-                    "model": format!("{:?}", r.model.repulsion).to_lowercase(),
+                    "model": r.model.repulsion.name(),
                 });
                 if let Some(f) = r.model.functional {
                     j["functional"] = f.to_string().into();
@@ -813,14 +860,14 @@ impl Value {
             Value::Gradient { energy, gradient, model } => json!({
                 "kind": "forces",
                 "energy": energy,
-                "model": format!("{:?}", model.repulsion).to_lowercase(),
+                "model": model.repulsion.name(),
                 "gradient": gradient,
                 "forces": gradient.iter().map(|g| g.map(|x| -x)).collect::<Vec<_>>(),
             }),
             Value::Hessian { energy, hessian, dipole, model } => json!({
                 "kind": "hessian",
                 "energy": energy,
-                "model": format!("{:?}", model.repulsion).to_lowercase(),
+                "model": model.repulsion.name(),
                 "hessian": (0..hessian.nrows()).map(|i| (0..hessian.ncols()).map(|j| hessian[(i, j)]).collect::<Vec<_>>()).collect::<Vec<_>>(),
                 "dipole_derivatives": (0..dipole.nrows()).map(|i| [0, 1, 2].map(|k| dipole[(i, k)])).collect::<Vec<_>>(),
             }),
@@ -843,6 +890,7 @@ impl Value {
             Value::Conditions(_) => "Conditions",
             Value::Functional(_) => "Functional",
             Value::XcGrid(_) => "XcGrid",
+            Value::ExchangeGrid(_) => "ExchangeGrid",
             Value::Electrons(_) => "Electrons",
             Value::Xc(_) => "Xc",
             Value::XcGradient(_) => "XcGradient",
@@ -942,6 +990,11 @@ pub trait Edge: Sync {
     fn inputs_in_solvent(&self) -> Option<&'static [Kind]> {
         let feels = self.output().feels_solvent() || !self.inner().is_empty();
         if feels { None } else { Some(self.inputs()) }
+    }
+    /// Whether the edge makes something of, or for, energies with this functional: by default whatever it is given. Those
+    /// that only serve functionals with or without exact exchange say so here, and take no part in plans for others.
+    fn takes(&self, _functional: &Functional) -> bool {
+        true
     }
     /// Kinds a composite edge produces in inner sub-problems (e.g. J/K once per SCF iteration),
     /// planned with [`PlanCtx::subplan`]. Declared so the network can be drawn without running

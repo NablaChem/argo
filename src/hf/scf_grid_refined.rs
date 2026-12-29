@@ -111,7 +111,7 @@ pub(super) fn correction(ctx: &RunCtx, t: &CoulombGrid, change: &Mat<f64>) -> Jk
 }
 
 /// Exact J without four-index integrals, K on grids.
-pub(super) struct CoulombGrid {
+pub(crate) struct CoulombGrid {
     j: Coulomb,
     k: ExchangeGrid,
 }
@@ -216,7 +216,7 @@ impl Edge for DfGridRefined {
 
 impl DfGridRefined {
     /// The SCF, with the functional `xc` if there is one among the inputs.
-    pub(super) fn run_with(inputs: &[&Value], ctx: &mut RunCtx, xc: Option<KohnSham>) -> Result<Value, String> {
+    pub(crate) fn run_with(inputs: &[&Value], ctx: &mut RunCtx, xc: Option<KohnSham>) -> Result<Value, String> {
         // A grid that does not fit the basis set leaves all builds to the four-index integrals.
         let t = grids(inputs[0].molecule(), inputs[1].basis())
             .map_err(|e| ctx.warn(&format!("no corrections on grids: {e}")))
@@ -230,6 +230,18 @@ impl DfGridRefined {
 const COARSE_BUILDS: usize = 18;
 const FINE_BUILDS: usize = 4;
 const CHANGE_SHARE: f64 = 0.7;
+
+/// Iterations of it, against those of a closed shell from superposed atoms: fewer from the solutions at other
+/// geometries, more from the core Hamiltonian's orbitals and for open shells.
+fn more(scf_iterations: usize, open: bool, accuracy: Accuracy) -> f64 {
+    let open = if open { 1.5 } else { 1.0 };
+    open * scf_iterations as f64 / super::guess_sad::scf_iterations(accuracy) as f64
+}
+
+/// Iterations from a density of which an SCF would take so many.
+pub(crate) fn iterations(scf_iterations: usize, open: bool, accuracy: Accuracy) -> f64 {
+    more(scf_iterations, open, accuracy) * (COARSE_BUILDS + FINE_BUILDS) as f64
+}
 
 /// `hf.scf.grid_refined`
 pub struct GridRefined;
@@ -289,12 +301,12 @@ impl Edge for GridRefined {
         let spins = if open { 2 } else { 1 };
         let shape = Shape::Density { nbf: *nbf, nocc, rank: nocc, scf_iterations: spins };
         let mut cost = ctx.subplan(Kind::Jk, &[(Kind::Eri, Shape::Eri(eri.clone())), (Kind::Density, shape)], spins)?;
-        // Fewer from the solutions at other geometries, more from the core Hamiltonian's orbitals.
-        let guess = scf_iterations as f64 / super::guess_sad::scf_iterations(ctx.accuracy()) as f64;
-        let more = if open { 1.5 } else { 1.0 } * guess;
-        let builds = more * (COARSE_BUILDS + FINE_BUILDS) as f64;
-        let likely = if open { 1.0 } else { second_order::likelihood(*natm) };
-        let analysis = if open { second_order::BUILDS } else { second_order::expected_builds(*natm, eri.layout) };
+        let more = more(scf_iterations, open, ctx.accuracy());
+        let builds = iterations(scf_iterations, open, ctx.accuracy());
+        let exchange = functional.map_or(1.0, |f| f.exact_exchange);
+        let likely = if open { 1.0 } else { second_order::likelihood(*natm, exchange) };
+        let analysis =
+            if open { second_order::BUILDS } else { second_order::expected_builds(*natm, eri.layout, exchange) };
         // The builds on grids run on this step's cores, as the dense algebra and the solvent do.
         let time = |c: &Costs, cores: usize| {
             let changes =
@@ -326,7 +338,7 @@ impl Edge for GridRefined {
 
 impl GridRefined {
     /// The SCF, with the functional `xc` if there is one among the inputs.
-    pub(super) fn run_with(inputs: &[&Value], ctx: &mut RunCtx, xc: Option<KohnSham>) -> Result<Value, String> {
+    pub(crate) fn run_with(inputs: &[&Value], ctx: &mut RunCtx, xc: Option<KohnSham>) -> Result<Value, String> {
         let (inputs, field, functional) = super::split_reaction(inputs);
         super::same_functional(functional, xc.as_ref());
         let [mol, basis, s, h, eri, x, d0] = inputs else { unreachable!() };

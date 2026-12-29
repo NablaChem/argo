@@ -1,4 +1,4 @@
-//! `solvent.free_energy`, `ks.free_energy`: what it takes to bring the molecule from the gas phase into the solvent, its energy in the
+//! `solvent.free_energy`, `ks.free_energy`, `ks.hybrid.free_energy`: what it takes to bring the molecule from the gas phase into the solvent, its energy in the
 //! solvent less that of a second SCF without one, at the same geometry and of the same energy model.
 //!
 //! SMD is made for this number: from a gas to a solution of the same concentration (1 mol/L), CDS holding all that is not
@@ -21,10 +21,11 @@ pub struct Solvation {
 }
 
 /// The second SCF takes over the integrals of the first and starts from its density. `fitting`: it may use a fitting
-/// basis (exact SCFs that are refined from fitted ones).
+/// basis (exact SCFs that are refined from fitted ones). `exchange_grid`: it has K on the grids of the first.
 pub struct FreeEnergy {
     pub theory: Theory,
     pub fitting: bool,
+    pub exchange_grid: bool,
 }
 
 const INPUTS: &[Kind] = &[
@@ -51,12 +52,26 @@ const INPUTS_KS: &[Kind] = &[
     Kind::XcGrid,
     Kind::AuxBasis,
 ];
+const INPUTS_HYBRID: &[Kind] = &[
+    Kind::Solvent,
+    Kind::Scf,
+    Kind::Molecule,
+    Kind::Basis,
+    Kind::Overlap,
+    Kind::Hcore,
+    Kind::Orthogonalizer,
+    Kind::Eri,
+    Kind::Functional,
+    Kind::XcGrid,
+    Kind::ExchangeGrid,
+];
 /// Of these, those of no use without a solvent.
 const OWN: usize = 2;
 
 impl Edge for FreeEnergy {
     fn id(&self) -> &'static str {
         match (self.theory, self.fitting) {
+            _ if self.exchange_grid => "ks.hybrid.free_energy",
             (Theory::HartreeFock, false) => "solvent.free_energy",
             (Theory::HartreeFock, true) => "solvent.free_energy.df",
             (Theory::KohnSham, false) => "ks.free_energy",
@@ -65,6 +80,9 @@ impl Edge for FreeEnergy {
     }
 
     fn inputs(&self) -> &'static [Kind] {
+        if self.exchange_grid {
+            return INPUTS_HYBRID;
+        }
         let all = match self.theory {
             Theory::HartreeFock => INPUTS,
             Theory::KohnSham => INPUTS_KS,
@@ -78,6 +96,10 @@ impl Edge for FreeEnergy {
 
     fn output(&self) -> Kind {
         Kind::SolvationFreeEnergy
+    }
+
+    fn takes(&self, f: &crate::xc::Functional) -> bool {
+        !self.exchange_grid || f.exact_exchange != 0.0
     }
 
     fn inner(&self) -> &'static [Kind] {

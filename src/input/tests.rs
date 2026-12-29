@@ -608,6 +608,7 @@ fn ks(method: &str, lines: &str) -> String {
 fn functionals_by_shorthand_or_by_their_parts() {
     for (lines, same) in [
         ("functional = \"svwn\"", "functional = { lda_x = 1, lda_c_vwn = 1.0 }"),
+        ("functional = \"pbe0\"", "functional = { gga_x_pbe = 0.75, hf = 0.25, gga_c_pbe = 1.0 }"),
         ("functional = \"PBE\"", "[functional]\ngga_c_pbe = 1.0\ngga_x_pbe = 1.0"),
     ] {
         let (a, b) = (parse(&ks("ks", lines)).unwrap(), parse(&ks("ks", same)).unwrap());
@@ -615,7 +616,7 @@ fn functionals_by_shorthand_or_by_their_parts() {
         assert_eq!(a.functional, b.functional, "{lines}");
         assert!(a.functional.is_some());
         assert!(matches!(a.functional_given, Some(crate::xc::Mix::Shorthand(_))));
-        assert!(matches!(b.functional_given, Some(crate::xc::Mix::Weights(w)) if w.len() == 2));
+        assert!(matches!(b.functional_given, Some(crate::xc::Mix::Weights(w)) if w.len() >= 2));
         // It is among what the planner is given.
         assert!(a.given().unwrap().iter().any(|(k, _)| *k == Kind::Functional));
     }
@@ -654,7 +655,7 @@ fn wrong_functionals() {
         ("ks", "functional = {}", "3:14: functional: "),
         ("ks", "functional = { gga_x_pbee = 1.0 }", "3:14: functional: "),
         ("ks", "functional = { gga_x_pbe = \"all\" }", "3:28: functional.gga_x_pbe: "),
-        ("ks", "functional = \"pbe0\"", "3:14: functional: "),
+        ("ks", "functional = { hf = 0.0 }", "3:14: functional: "),
     ] {
         let said = problem(&ks(method, lines));
         assert!(said.starts_with(expected), "{method}, {lines}: {said}");

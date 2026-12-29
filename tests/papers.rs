@@ -120,6 +120,21 @@ const EXPECTED: &[(&str, &[Paper])] = &[
     ("ks.xc.response.orbitals", XC),
     ("ks.hess.exact", &[GerrattMills1968, Pople1979, OLeary1980, Stiefel1955, KohnSham1965, AhmadiAlmlof1995]),
     ("ks.hess.df", &[GerrattMills1968, Pople1979, OLeary1980, Stiefel1955, KohnSham1965, Vahtras1993, Dunlap1979]),
+    ("ks.hybrid.jk.s8", &[]),
+    ("ks.hybrid.jk.direct", &[Almlof1982, HaserAhlrichs1989]),
+    ("ks.hybrid.jk.df", &[Weigend2002, Aquilante2006, Vahtras1993]),
+    ("ks.hybrid.jk.df.direct", &[Weigend2002, Aquilante2006, Vahtras1993]),
+    ("ks.hybrid.grid", &[TreutlerAhlrichs1995, Lebedev1976]),
+    ("ks.hybrid.k.snk", &[Neese2009, Laqua2020, Laqua2021]),
+    ("ks.hybrid.scf", &[Pulay1980, Pulay1982, Roothaan1951, Hall1951, KohnSham1965]),
+    ("ks.hybrid.scf.snk", &[Pulay1980, KohnSham1965, Neese2009]),
+    ("ks.hybrid.scf.df_refined", &[Pulay1980, KohnSham1965, Vahtras1993, Weigend2002]),
+    (
+        "ks.hybrid.scf.df_refined.grid",
+        &[KohnSham1965, Neese2009, WhiteHeadGordon1996, McMurchieDavidson1978, Vahtras1993],
+    ),
+    ("ks.hybrid.scf.grid_refined", &[KohnSham1965, Neese2009, WhiteHeadGordon1996, McMurchieDavidson1978]),
+    ("ks.hybrid.free_energy", SOLVENT),
     ("ks.free_energy", SOLVENT),
     ("ks.free_energy.df", SOLVENT),
 ];
@@ -152,7 +167,12 @@ fn cited(
     let states = [Kind::ExcitedStates, Kind::RelaxedState, Kind::StateGradient].contains(&target);
     let states = if states { "[excited_states]\nmethod = \"cis\"\ncount = 1\n" } else { "" };
     let solvated = force.iter().any(|id| id.starts_with("solvent.") || id.contains("free_energy"));
-    let functional = if method.contains("ks") { "functional = \"pbe\"\n" } else { "" };
+    let hybrid = force.iter().any(|id| id.starts_with("ks.hybrid."));
+    let functional = match method.contains("ks") {
+        true if hybrid => "functional = \"pbe0\"\n",
+        true => "functional = \"pbe\"\n",
+        false => "",
+    };
     let environment = if solvated { "[environment]\nsolvent = \"water\"\n" } else { "" };
     let text = format!(
         "method = \"{method}\"\n{functional}basis = \"{basis}\"\n{environment}{states}[molecule]\ncharge = {}\nmultiplicity = {}\n\

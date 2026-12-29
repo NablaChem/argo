@@ -1,0 +1,14 @@
+method = "rks"
+functional = "pbe0"
+basis = "def2-svp"
+
+[properties]
+forces = true
+
+[molecule]
+charge = 0
+multiplicity = 1
+xyz = """
+Cl 0.000000 0.000000 0.000000
+H 0.300000 0.700000 1.000000
+"""

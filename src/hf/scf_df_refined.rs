@@ -32,7 +32,7 @@ use crate::planner::{Edge, Estimate, Kept, Kind, PlanCtx, RunCtx, Shape, Value};
 /// Expected fitted SCF iterations (from superposed atomic densities, then per refinement) and
 /// exact J/K builds.
 const DF_ITERATIONS: usize = 24;
-const EXACT_BUILDS: usize = 3;
+pub(crate) const EXACT_BUILDS: usize = 3;
 
 /// The first fitted SCF is converged to this commutator: its distance from the exact solution is
 /// set by the fitting error anyway. Later ones go to this share of the last exact commutator, which
@@ -97,6 +97,11 @@ impl Edge for DfRefined {
     }
 }
 
+/// Fitted iterations from a density of which an SCF would take so many.
+pub(crate) fn iterations(scf_iterations: usize, accuracy: crate::planner::Accuracy) -> usize {
+    (DF_ITERATIONS * scf_iterations).div_ceil(guess_sad::scf_iterations(accuracy))
+}
+
 /// The fitted SCFs and `builds` exact ones, by what is kept for the stability analysis. `corrections`: what
 /// the step does besides on a number of cores, its memory next to all else.
 pub(super) fn variants(
@@ -132,14 +137,13 @@ pub(super) fn variants(
     let exact = ctx.subplan(Kind::Jk, &[(Kind::Eri, Shape::Eri(eri.clone())), (Kind::Density, density)], builds)?;
     // The fitted SCF takes fewer iterations from a better density.
     let rank = *rank;
-    let iterations = (DF_ITERATIONS * scf_iterations).div_ceil(guess_sad::scf_iterations(ctx.accuracy()));
+    let iterations = iterations(*scf_iterations, ctx.accuracy());
     // The fitted part and the corrections run on this step's cores: as many as make them fastest.
     // The first fitted SCF analyses the stability of a solution with a small gap.
     let sizes = Sizes { nbf: *nbf, nmo: *nmo, nocc, channels: 1 };
     let ways = |c: usize| sizes.ways(*naux, true, c);
-    let analysis =
-        |time_s: f64| Estimate { disk_bytes: 0, time_s: second_order::likelihood(*natm) * time_s, memory_bytes: 0 };
-    let likely = second_order::likelihood(*natm);
+    let likely = second_order::likelihood(*natm, functional.map_or(1.0, |f| f.exact_exchange));
+    let analysis = |time_s: f64| Estimate { disk_bytes: 0, time_s: likely * time_s, memory_bytes: 0 };
     let solvent = |c: usize| super::solvent_time(field, (iterations + EXACT_BUILDS) as f64, likely, c);
     let fitted = |c: usize| {
         let dense = Estimate { disk_bytes: 0, time_s: super::dense_time(*nbf, c), memory_bytes: 0 };
@@ -171,7 +175,7 @@ pub(super) fn variants(
 
 /// The refinement. With `grid`, builds of small changes of the density are made there. `xc`: the functional, if there is
 /// one among the inputs.
-pub(super) fn refine(
+pub(crate) fn refine(
     inputs: &[&Value],
     ctx: &mut RunCtx,
     grid: Option<&CoulombGrid>,

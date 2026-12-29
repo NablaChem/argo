@@ -18,19 +18,33 @@
 //! | `ks.hess.exact`, `ks.hess.df` | Molecule, Basis, XcGrid, Functional, Scf, Eri | Hessian | `hess.rs`           |
 //! | `ks.free_energy`     | see `solvent/free_energy.rs`                  | SolvationFreeEnergy | |
 //!
-//! They are for functionals without exact exchange. In a solvent the SCFs take the ReactionField, too.
+//! The SCFs, gradients and Hessians above are for functionals without exact exchange, J, the grid and the potentials of the
+//! functional for all. With exact exchange there are:
+//!
+//! | edge                 | inputs                                        | output          | file               |
+//! |----------------------|-----------------------------------------------|-----------------|--------------------|
+//! | `ks.hybrid.jk.s8`, `.direct`, `.df`, `.df.direct` | Eri, Density     | Jk              | `hf/jk_*.rs`       |
+//! | `ks.hybrid.grid`     | Molecule, Basis                               | ExchangeGrid    | `exchange.rs`      |
+//! | `ks.hybrid.k.snk`    | ExchangeGrid, Density                         | Exchange        | `exchange.rs`      |
+//! | `ks.hybrid.scf`      | XcGrid, those of `hf.scf`, Functional         | Scf             | `hybrid.rs`        |
+//! | `ks.hybrid.scf.df_refined`, `.df_refined.grid`, `.grid_refined` | the same of `hf.scf.*` | Scf | `hybrid.rs` |
+//! | `ks.hybrid.scf.snk`  | those of `ks.scf`, ExchangeGrid               | Scf             | `hybrid.rs`        |
+//! | `ks.hybrid.free_energy` | see `solvent/free_energy.rs`               | SolvationFreeEnergy | |
+//!
+//! In a solvent the SCFs take the ReactionField, too.
 
 use std::fmt::Debug;
 use std::sync::Arc;
 
 use faer::Mat;
 
-use crate::hf::{guess_core, guess_sad, orthogonalize};
+use crate::hf::{guess_core, guess_sad, jk_df, jk_df_direct, jk_direct, jk_s8, orthogonalize};
 use crate::planner::{Edge, Estimate, Kind, PlanCtx, RunCtx, Shape, Value};
 use crate::xc::Functional;
 use crate::xc::matrices::{Change, Electrons, Xc};
 
 mod coulomb;
+mod exchange;
 mod fitted_second;
 mod grad;
 #[cfg(test)]
@@ -38,6 +52,9 @@ mod grad_tests;
 mod hess;
 #[cfg(test)]
 mod hess_tests;
+mod hybrid;
+#[cfg(test)]
+mod hybrid_tests;
 pub mod integrals;
 mod scf;
 #[cfg(test)]
@@ -46,7 +63,7 @@ mod xc;
 
 /// Every edge of Kohn-Sham alone.
 pub fn edges() -> Vec<Box<dyn Edge>> {
-    vec![
+    let mut edges: Vec<Box<dyn Edge>> = vec![
         Box::new(Shared { id: "ks.orth.canonical", edge: &orthogonalize::Canonical }),
         Box::new(Shared { id: "ks.guess.core", edge: &guess_core::CoreGuess }),
         Box::new(Shared { id: "ks.guess.sad", edge: &guess_sad::SadGuess }),
@@ -68,10 +85,19 @@ pub fn edges() -> Vec<Box<dyn Edge>> {
         Box::new(xc::Responses { orbitals: true }),
         Box::new(hess::Hessian { fitted: false }),
         Box::new(hess::Hessian { fitted: true }),
-    ]
+        Box::new(Shared { id: "ks.hybrid.jk.s8", edge: &jk_s8::S8Packed }),
+        Box::new(Shared { id: "ks.hybrid.jk.direct", edge: &jk_direct::JkDirect }),
+        Box::new(Shared { id: "ks.hybrid.jk.df", edge: &jk_df::JkDf }),
+        Box::new(Shared { id: "ks.hybrid.jk.df.direct", edge: &jk_df_direct::JkDfDirect }),
+        Box::new(exchange::Grid),
+        Box::new(exchange::Seminumerical),
+        Box::new(hybrid::Separate),
+    ];
+    edges.extend(hybrid::SCFS.map(|e| Box::new(e) as Box<dyn Edge>));
+    edges
 }
 
-/// An edge of `hf` that knows nothing of exchange.
+/// An edge of `hf` that knows nothing of functionals.
 struct Shared {
     id: &'static str,
     edge: &'static dyn Edge,
@@ -92,6 +118,10 @@ impl Edge for Shared {
 
     fn estimate(&self, inputs: &[&Shape], ctx: &mut PlanCtx) -> Option<(Estimate, Shape)> {
         self.edge.estimate(inputs, ctx)
+    }
+
+    fn variants(&self, inputs: &[&Shape], ctx: &mut PlanCtx) -> Vec<(Estimate, Shape)> {
+        self.edge.variants(inputs, ctx)
     }
 
     fn run(&self, inputs: &[&Value], ctx: &mut RunCtx) -> Result<Value, String> {

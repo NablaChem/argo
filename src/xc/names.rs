@@ -6,10 +6,6 @@ use super::{Component, Mixture};
 use crate::input::{NOT_YET, unknown};
 use crate::papers::Paper;
 
-/// Whether functionals with a share of exact exchange are accepted, by the key [`EXACT`] or in a mixture. The routes
-/// for them are missing so far.
-pub const EXACT_EXCHANGE: bool = false;
-
 /// The key of a dictionary for exact exchange, the only one that is not a name of libxc.
 pub const EXACT: &str = "hf";
 
@@ -27,7 +23,7 @@ pub enum Mix {
     Weights(Vec<(String, f64)>),
 }
 
-/// A functional: a weighted sum of components that there is code for, and a share of exact exchange.
+/// A functional: a weighted sum of components that there is code for, none for exact exchange alone, and a share of that.
 #[derive(Clone, Debug)]
 pub struct Functional {
     /// Each at most once, none with weight 0.
@@ -74,10 +70,6 @@ fn papers(name: &str) -> &'static [Paper] {
 impl Functional {
     /// The functional the input means, or what is wrong with it.
     pub fn new(input: &Mix) -> Result<Functional, String> {
-        Functional::resolve(input, EXACT_EXCHANGE)
-    }
-
-    pub(super) fn resolve(input: &Mix, exact_exchange: bool) -> Result<Functional, String> {
         let mut out = Functional { components: Vec::new(), exact_exchange: 0.0, papers: Vec::new() };
         match input {
             Mix::Shorthand(text) => {
@@ -98,9 +90,6 @@ impl Functional {
                         return Err(format!("{name} is given twice"));
                     }
                     if name.eq_ignore_ascii_case(EXACT) {
-                        if !exact_exchange {
-                            return Err(format!("{EXACT} (exact exchange) is {NOT_YET}"));
-                        }
                         out.exact_exchange += weight;
                     } else {
                         out.add(name, *weight)?;
@@ -109,11 +98,12 @@ impl Functional {
             }
         }
         out.components.retain(|c| c.1 != 0.0);
-        if out.components.is_empty() {
-            return Err("a functional needs a component with a weight other than 0".into());
+        // (Shares that cancel leave rounding.)
+        if out.exact_exchange.abs() < 1e-14 {
+            out.exact_exchange = 0.0;
         }
-        if out.exact_exchange != 0.0 && !exact_exchange {
-            return Err(format!("a functional with exact exchange is {NOT_YET}"));
+        if out.components.is_empty() && out.exact_exchange == 0.0 {
+            return Err("a functional needs a component with a weight other than 0".into());
         }
         Ok(out)
     }

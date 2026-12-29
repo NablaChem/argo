@@ -1,0 +1,116 @@
+//! K by itself, on grids of its own (seminumerical exchange, `hf/jk_snk.rs`), for hybrids: what makes J is chosen apart
+//! from it, exact or fitted. (Where one pass over the integrals gives both, J and K are edges together: those of `hf`.)
+
+use crate::hf::jk_snk;
+use crate::integrals::eri_grid::{Choice, ExchangeGrid, choices, fine_builds, grid_time};
+use crate::planner::{Accuracy, Edge, Estimate, ExchangeGridShape, Kind, PlanCtx, Repulsion, RunCtx, Shape, Value};
+use crate::xc::Functional;
+
+/// `ks.hybrid.grid`: the grids, with the pairs of shells that potential integrals are made of.
+pub struct Grid;
+
+impl Edge for Grid {
+    fn id(&self) -> &'static str {
+        "ks.hybrid.grid"
+    }
+
+    fn inputs(&self) -> &'static [Kind] {
+        &[Kind::Molecule, Kind::Basis]
+    }
+
+    fn output(&self) -> Kind {
+        Kind::ExchangeGrid
+    }
+
+    fn takes(&self, f: &Functional) -> bool {
+        f.exact_exchange != 0.0
+    }
+
+    fn estimate(&self, inputs: &[&Shape], ctx: &mut PlanCtx) -> Option<(Estimate, Shape)> {
+        self.variants(inputs, ctx).into_iter().next()
+    }
+
+    fn variants(&self, inputs: &[&Shape], ctx: &mut PlanCtx) -> Vec<(Estimate, Shape)> {
+        let [molecule @ Shape::Molecule { natm, charges, .. }, basis @ Shape::Basis { nbf, screened_pair_work, .. }] =
+            inputs
+        else {
+            return Vec::new();
+        };
+        if ctx.accuracy() == Accuracy::Spectroscopic {
+            return Vec::new();
+        }
+        let n = *nbf as f64;
+        let variant = |Choice { points, setup, derivatives }: Choice| {
+            let shape = Shape::ExchangeGrid(ExchangeGridShape {
+                nbf: *nbf,
+                natm: *natm,
+                screened_pair_work: *screened_pair_work,
+                points,
+                fine_builds: fine_builds(charges),
+                derivatives,
+            });
+            let cost = Estimate {
+                time_s: crate::par::wall_time(grid_time(setup, n, *natm as f64), ctx.cores(), 0.7),
+                // An overlap matrix per core.
+                memory_bytes: shape.bytes() + (8.0 * ctx.cores() as f64 * n * n) as u64,
+                disk_bytes: 0,
+            };
+            (cost, shape)
+        };
+        choices(ctx.accuracy(), molecule, basis).into_iter().map(variant).collect()
+    }
+
+    fn run(&self, inputs: &[&Value], ctx: &mut RunCtx) -> Result<Value, String> {
+        let Shape::ExchangeGrid(ExchangeGridShape { points, derivatives, .. }) = *ctx.shape() else { unreachable!() };
+        let (mol, basis) = (inputs[0].molecule(), inputs[1].basis());
+        let grid = ExchangeGrid::new(mol, basis, ctx.accuracy(), points[0] != points[1], derivatives)?;
+        ctx.progress(&format!("  K on {} and {} points", grid.points()[0], grid.points()[1]));
+        Ok(Value::ExchangeGrid(Box::new(grid)))
+    }
+}
+
+/// `ks.hybrid.k.snk`: K of any symmetric matrix, on the coarse grid if the tolerance allows.
+pub struct Seminumerical;
+
+impl Edge for Seminumerical {
+    fn id(&self) -> &'static str {
+        "ks.hybrid.k.snk"
+    }
+
+    fn inputs(&self) -> &'static [Kind] {
+        &[Kind::ExchangeGrid, Kind::Density]
+    }
+
+    fn output(&self) -> Kind {
+        Kind::Exchange
+    }
+
+    fn takes(&self, f: &Functional) -> bool {
+        f.exact_exchange != 0.0
+    }
+
+    fn estimate(&self, inputs: &[&Shape], ctx: &mut PlanCtx) -> Option<(Estimate, Shape)> {
+        let [Shape::ExchangeGrid(g), Shape::Density { nbf, scf_iterations, .. }] = inputs else { return None };
+        if ctx.accuracy() == Accuracy::Spectroscopic {
+            return None;
+        }
+        let (n, natm, cores) = (*nbf as f64, g.natm as f64, ctx.cores());
+        let serial = jk_snk::build_time(g.points, g.fine_builds, *scf_iterations, n, natm, g.screened_pair_work);
+        let cost = Estimate {
+            time_s: crate::par::wall_time(serial, cores, jk_snk::EFFICIENCY),
+            memory_bytes: ((cores as f64 + 4.0) * n * n * 8.0) as u64,
+            disk_bytes: 0,
+        };
+        Some((cost, Shape::Mat { n: *nbf }))
+    }
+
+    fn run(&self, inputs: &[&Value], ctx: &mut RunCtx) -> Result<Value, String> {
+        let [Value::ExchangeGrid(t), d] = inputs else { unreachable!() };
+        Ok(Value::Mat(jk_snk::build(t, d.mat(), ctx, jk_snk::threshold(ctx.accuracy()))))
+    }
+}
+
+/// What J with this repulsion and K on a grid are together.
+pub(super) fn repulsion(coulomb: Repulsion) -> Repulsion {
+    coulomb.with_exchange_on_grid()
+}

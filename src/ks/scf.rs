@@ -25,7 +25,7 @@ use crate::xc::plan::Work;
 /// `ks.scf`: J from changes of the density, exact or fitted, the functional always from the whole density.
 pub struct Scf;
 
-const INPUTS: &[Kind] = &[
+pub(super) const INPUTS: &[Kind] = &[
     Kind::Molecule,
     Kind::Overlap,
     Kind::Hcore,
@@ -52,11 +52,11 @@ const REFINED: &[Kind] = &[
     Kind::ReactionField,
 ];
 
-fn in_gas_phase(kinds: &'static [Kind]) -> &'static [Kind] {
+pub(super) fn in_gas_phase(kinds: &'static [Kind]) -> &'static [Kind] {
     &kinds[..kinds.len() - 1]
 }
 
-const INNER: &[Kind] = &[Kind::Coulomb, Kind::Xc];
+pub(super) const INNER: &[Kind] = &[Kind::Coulomb, Kind::Xc];
 
 impl Edge for Scf {
     fn id(&self) -> &'static str {
@@ -73,6 +73,10 @@ impl Edge for Scf {
 
     fn output(&self) -> Kind {
         Kind::Scf
+    }
+
+    fn takes(&self, f: &Functional) -> bool {
+        f.exact_exchange == 0.0
     }
 
     fn inner(&self) -> &'static [Kind] {
@@ -142,6 +146,10 @@ impl Edge for DfRefined {
 
     fn output(&self) -> Kind {
         Kind::Scf
+    }
+
+    fn takes(&self, f: &Functional) -> bool {
+        f.exact_exchange == 0.0
     }
 
     fn inner(&self) -> &'static [Kind] {
@@ -278,24 +286,25 @@ impl Missed {
 }
 
 /// What an SCF is planned for.
-struct Problem<'a> {
+pub(super) struct Problem<'a> {
     natm: usize,
     reference: Reference,
-    eri: &'a crate::planner::EriShape,
+    pub eri: &'a crate::planner::EriShape,
     work: &'a Work,
     nmo: usize,
     nbf: usize,
-    density: &'a Shape,
+    pub density: &'a Shape,
     functional: &'static Functional,
     field: Option<&'a FieldShape>,
     /// Occupied orbitals of every channel.
-    occupied: Vec<usize>,
-    /// SCF iterations to expect.
-    iterations: usize,
+    pub occupied: Vec<usize>,
+    /// SCF iterations to expect of a closed shell, and of this one.
+    pub first: usize,
+    pub iterations: usize,
 }
 
 impl<'a> Problem<'a> {
-    fn of(inputs: &[&'a Shape]) -> Option<Problem<'a>> {
+    pub fn of(inputs: &[&'a Shape]) -> Option<Problem<'a>> {
         let (inputs, field, functional) = split_field(inputs);
         let [
             Shape::Molecule { natm, nelec, reference, .. },
@@ -309,7 +318,6 @@ impl<'a> Problem<'a> {
         else {
             return None;
         };
-        let functional = functional.filter(|f| f.exact_exchange == 0.0)?;
         // Open shells take about half as many iterations again.
         let open = *reference != Reference::Restricted;
         Some(Problem {
@@ -320,20 +328,21 @@ impl<'a> Problem<'a> {
             nmo: *nmo,
             nbf: *nbf,
             density,
-            functional,
+            functional: functional?,
             field,
+            first: *scf_iterations,
             occupied: if open { vec![*nocc, nelec - nocc] } else { vec![*nocc] },
             iterations: if open { scf_iterations * 3 / 2 } else { *scf_iterations },
         })
     }
 
     /// How likely the stability is analysed: of open shells always, of closed ones where the gap is small.
-    fn likely(&self) -> f64 {
-        if self.occupied.len() > 1 { 1.0 } else { second_order::likelihood_pure(self.natm) }
+    pub fn likely(&self) -> f64 {
+        if self.occupied.len() > 1 { 1.0 } else { second_order::likelihood(self.natm, self.functional.exact_exchange) }
     }
 
     /// So many builds of J, the first for a whole density and the others for its changes.
-    fn coulomb(&self, builds: usize, ctx: &mut PlanCtx) -> Option<Estimate> {
+    pub fn coulomb(&self, builds: usize, ctx: &mut PlanCtx) -> Option<Estimate> {
         let given = [(Kind::Eri, Shape::Eri(self.eri.clone())), (Kind::Density, self.density.clone())];
         let mut cost = ctx.subplan(Kind::Coulomb, &given, builds)?;
         // (Fitted J takes the same time for every density.)
@@ -344,7 +353,7 @@ impl<'a> Problem<'a> {
     }
 
     /// So many evaluations of the functional.
-    fn potentials(&self, builds: usize, ctx: &mut PlanCtx) -> Option<Estimate> {
+    pub fn potentials(&self, builds: usize, ctx: &mut PlanCtx) -> Option<Estimate> {
         let electrons = Shape::Electrons { nbf: self.nbf, occupied: self.occupied.clone(), builds, together: 1 };
         let given = [
             (Kind::Functional, Shape::Functional(self.functional)),
@@ -356,10 +365,9 @@ impl<'a> Problem<'a> {
 
     /// All but J and the functional's potentials: dense linear algebra, the solvent, and what the functional does in the
     /// stability analysis. `memory`: that of the plan.
-    fn own(&self, iterations: usize, memory: u64, cores: usize) -> Estimate {
+    pub fn own(&self, iterations: usize, memory: u64, cores: usize) -> Estimate {
         let (likely, channels) = (self.likely(), self.occupied.len());
-        let products = [second_order::BUILDS, TOGETHER];
-        let analysis = responses(self.work, self.functional, self.nbf, &self.occupied, products, memory, cores);
+        let analysis = self.analysis(memory, cores);
         let sizes = Sizes { nbf: self.nbf, nmo: self.nmo, nocc: self.occupied[0], channels };
         Estimate {
             time_s: iterations as f64 * dense_time(self.nbf, cores)
@@ -373,7 +381,13 @@ impl<'a> Problem<'a> {
         }
     }
 
-    fn solution(&self, repulsion: Repulsion) -> Shape {
+    /// What the functional does in a stability analysis.
+    pub fn analysis(&self, memory: u64, cores: usize) -> Estimate {
+        let products = [second_order::BUILDS, TOGETHER];
+        responses(self.work, self.functional, self.nbf, &self.occupied, products, memory, cores)
+    }
+
+    pub fn solution(&self, repulsion: Repulsion) -> Shape {
         Shape::Scf {
             nbf: self.nbf,
             nmo: self.nmo,
@@ -393,21 +407,21 @@ const CHANGE: f64 = 0.65;
 const TOGETHER: usize = 3;
 
 /// What an SCF is run for.
-struct Setting<'a> {
-    mol: &'a Molecule,
-    s: &'a Mat<f64>,
-    h: &'a Mat<f64>,
-    eri: &'a Value,
-    grid: &'a Value,
-    x: &'a Mat<f64>,
-    guess: &'a Value,
-    functional: &'static Functional,
-    field: Option<&'a Arc<ReactionField>>,
-    xc: Arc<dyn super::XcField>,
+pub(super) struct Setting<'a> {
+    pub mol: &'a Molecule,
+    pub s: &'a Mat<f64>,
+    pub h: &'a Mat<f64>,
+    pub eri: &'a Value,
+    pub grid: &'a Value,
+    pub x: &'a Mat<f64>,
+    pub guess: &'a Value,
+    pub functional: &'static Functional,
+    pub field: Option<&'a Arc<ReactionField>>,
+    pub xc: Arc<dyn super::XcField>,
 }
 
 impl<'a> Setting<'a> {
-    fn of(inputs: &[&'a Value], ctx: &mut RunCtx) -> Setting<'a> {
+    pub fn of(inputs: &[&'a Value], ctx: &mut RunCtx) -> Setting<'a> {
         let (inputs, field, functional) = split_reaction(inputs);
         let [mol, s, h, eri, grid, x, guess] = inputs else { unreachable!() };
         let (x, functional) = (x.mat(), functional.expect("a functional"));
@@ -429,7 +443,7 @@ impl<'a> Setting<'a> {
     }
 
     /// J of `d` by the planned algorithm.
-    fn coulomb(&self, ctx: &mut RunCtx, d: &Mat<f64>) -> Result<Mat<f64>, String> {
+    pub fn coulomb(&self, ctx: &mut RunCtx, d: &Mat<f64>) -> Result<Mat<f64>, String> {
         match ctx.run_sub(Kind::Coulomb, &[(Kind::Eri, self.eri), (Kind::Density, &Value::Mat(d.clone()))])? {
             Value::Mat(j) => Ok(j),
             _ => unreachable!(),

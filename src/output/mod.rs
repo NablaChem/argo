@@ -53,7 +53,11 @@ pub const FIELDS: &[(&str, &str, &str)] = &[
     ("system.electrons", "", "number of electrons"),
     ("system.basis_functions", "", "size of the basis set"),
     ("scf.reference", "", "`rhf`, `uhf` or `rohf`, or `rks`, `uks` or `roks`: what was solved"),
-    ("scf.energy_model", "", "`exact` integrals, `fitted` or `seminumerical` ones"),
+    (
+        "scf.energy_model",
+        "",
+        "`exact` integrals, `fitted` or `seminumerical` ones (J fitted, K on a grid), or `exact_seminumerical` (J exact)",
+    ),
     ("scf.iterations", "", "iterations of the last SCF"),
     ("scf.alpha_electrons", "", "electrons of the majority spin"),
     ("scf.beta_electrons", "", "electrons of the other spin"),
@@ -428,7 +432,7 @@ impl Report {
             match (p.name, value) {
                 ("energy", Some(Value::Scf(s))) => {
                     self.set("scf.reference", s.reference.name(r.theory()));
-                    self.set("scf.energy_model", format!("{:?}", s.model.repulsion).to_lowercase());
+                    self.set("scf.energy_model", s.model.repulsion.name());
                     self.set("scf.iterations", s.iterations);
                     self.set("scf.alpha_electrons", r.molecule.nalpha());
                     self.set("scf.beta_electrons", r.molecule.nbeta());

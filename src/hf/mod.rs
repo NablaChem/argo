@@ -83,10 +83,10 @@ mod hess_snk;
 pub(crate) mod hess_solvent;
 #[cfg(test)]
 mod hess_solvent_tests;
-mod jk_df;
-mod jk_df_direct;
-mod jk_direct;
-mod jk_s8;
+pub(crate) mod jk_df;
+pub(crate) mod jk_df_direct;
+pub(crate) mod jk_direct;
+pub(crate) mod jk_s8;
 pub(crate) mod jk_snk;
 pub(crate) mod linalg;
 pub mod magnetic;
@@ -106,8 +106,8 @@ mod restart_tests;
 #[cfg(test)]
 pub(crate) mod routes;
 pub(crate) mod scf;
-mod scf_df_refined;
-mod scf_grid_refined;
+pub(crate) mod scf_df_refined;
+pub(crate) mod scf_grid_refined;
 pub(crate) mod second_order;
 mod snk_derivs;
 mod snk_field;
@@ -511,6 +511,7 @@ impl Scf {
         // They also take about half as many iterations again.
         let open = *reference != Reference::Restricted;
         let (spins, scf_iterations) = if open { (2, scf_iterations * 3 / 2) } else { (1, scf_iterations) };
+        let exchange = functional.map_or(1.0, |f| f.exact_exchange);
         // The stability analysis (see `second_order.rs`): open shells always get one, closed shells
         // if their gap is small. With kept fitted integrals it makes its products itself, on the
         // cores of this step, else from J/K builds.
@@ -519,9 +520,9 @@ impl Scf {
         let builds = match (kept, open) {
             (true, _) => 0,
             (false, true) => second_order::BUILDS,
-            (false, false) => second_order::expected_builds(*natm, eri.layout),
+            (false, false) => second_order::expected_builds(*natm, eri.layout, exchange),
         };
-        let likely = if open { 1.0 } else { second_order::likelihood(*natm) };
+        let likely = if open { 1.0 } else { second_order::likelihood(*natm, exchange) };
         let ways = |c: usize| match kept {
             true => sizes.ways(eri.aux, *reference != Reference::RestrictedOpen, c),
             false => vec![(Kept::Nothing, 0.0, 0)],

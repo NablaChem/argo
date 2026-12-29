@@ -37,15 +37,16 @@ request (see *Inspecting the graph*); `argo estimate <input>` prints only the ch
 **Multiple inputs.** Edges may need several inputs (a Fock build needs integrals and a density), so
 the graph is a hypergraph. Shared nodes count once in the cost of a plan.
 
-**One energy model per plan.** J/K builds define the energy: exact, fitted, or seminumerical (fitted J, K
-on a grid). Integrals, J/K and the SCF result carry it (`Shape::model`), and a derivative edge takes only
+**One energy model per plan.** J/K builds define the energy: exact, fitted, seminumerical (fitted J, K
+on a grid), or exact J with K on a grid (hybrids only). Integrals, J/K and the SCF result carry it (`Shape::model`), and a derivative edge takes only
 the results of its own model, so no plan pairs the derivatives of one energy with the orbitals of another.
 The executor checks that every value has the model that was planned. Derivatives of the seminumerical
 energy also need the SCF on a finer grid (`EriShape::derivatives`): a variant of `ints.eri.df.grid`, which
 their edges ask for, and which then costs the SCF of that plan more.
 **Networks of a theory.** The edges of Kohn-Sham (`ks`) are others than those of Hartree-Fock (`hf`), and the input
 decides which of the two networks there is (`crate::edges`); integrals, solvent and what follows from a density are in
-both. The functional is an input (`Kind::Functional`) and part of the energy model, next to the repulsion. The planner
+both. The functional is an input (`Kind::Functional`) and part of the energy model, next to the repulsion. An edge
+may serve some functionals only (`Edge::takes`: those with exact exchange, or those without). The planner
 refuses every value of another functional than the one given, or of any where none is: no list of edges can answer a
 request with the energy of another method.
 

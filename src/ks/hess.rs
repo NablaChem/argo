@@ -143,6 +143,10 @@ impl Edge for Hessian {
         if self.fitted { "ks.hess.df" } else { "ks.hess.exact" }
     }
 
+    fn takes(&self, f: &crate::xc::Functional) -> bool {
+        f.exact_exchange == 0.0
+    }
+
     fn inputs(&self) -> &'static [Kind] {
         &[Kind::Molecule, Kind::Basis, Kind::XcGrid, Kind::Functional, Kind::Scf, Kind::Eri]
     }

@@ -5,12 +5,14 @@ use std::collections::BTreeSet;
 use faer::Mat;
 
 use super::xc::OnGrid;
-use crate::hf::routes::{Route, routes_of, unused};
+use crate::hf::routes::{Route, routes_with, unused};
 use crate::hf::{ScfResult, exact_jk, sad_density};
 use crate::input::{Molecule, Request, Theory};
 use crate::integrals::{Basis, JKFIT};
-use crate::planner::{Accuracy, Kind, Planner, Repulsion, Shape, Steering, Value};
-use crate::reference::{Case, electrons_tolerance, fitted_coulomb_tolerance, functional_tolerance, load};
+use crate::planner::{Accuracy, Kind, Model, Planner, Repulsion, Shape, Steering, Value};
+use crate::reference::{
+    Case, electrons_tolerance, exchange_grid_tolerance, fitted_coulomb_tolerance, functional_tolerance, load,
+};
 use crate::xc::matrices::{Change, Electrons, Points};
 use crate::xc::{Functional, Mix};
 
@@ -44,7 +46,7 @@ fn every_coulomb_edge_gives_the_same_potential() {
     let tensor = crate::integrals::eri_df::build(&basis, &aux, 1e-13, 1.0, 0).unwrap();
     let edges = crate::edges(Theory::KohnSham);
     let mut used = BTreeSet::new();
-    for id in routes_of(Theory::KohnSham, &[Kind::Coulomb]) {
+    for id in routes_with(functional("pbe"), &[Kind::Coulomb]) {
         for d in [&d, &change] {
             let given = || {
                 vec![
@@ -75,7 +77,7 @@ fn every_coulomb_edge_gives_the_same_potential() {
             assert!(off < 1e-8, "{id}: {off:e}");
         }
     }
-    assert_eq!(unused(&routes_of(Theory::KohnSham, &[Kind::Coulomb]), &used, &[]), Vec::<String>::new());
+    assert_eq!(unused(&routes_with(functional("pbe"), &[Kind::Coulomb]), &used, &[]), Vec::<String>::new());
 }
 
 /// Energies and potentials by every edge of the functional, from a density matrix and from its orbitals.
@@ -91,7 +93,7 @@ fn every_edge_of_the_functional_gives_the_same_potentials() {
     for name in ["svwn", "pbe"] {
         let f = functional(name);
         let expected = Points::new(mol, &basis, Accuracy::Chemical).energy(f, Electrons::Matrices(&matrices));
-        for id in routes_of(Theory::KohnSham, &[Kind::Xc]) {
+        for id in routes_with(functional("pbe"), &[Kind::Xc]) {
             for electrons in [Electrons::Matrices(&matrices), Electrons::Orbitals(&orbitals)] {
                 let given = || {
                     vec![
@@ -123,8 +125,55 @@ pub(super) const ROUTES: [&[&str]; 4] = [
     &["ks.scf.df_refined", "ks.j.exact"],
 ];
 
+/// The same with a share of exact exchange: every SCF with every J and K it can use.
+pub(super) const HYBRID_ROUTES: [&[&str]; 13] = [
+    &["ks.hybrid.scf", "ks.hybrid.jk.s8"],
+    &["ks.hybrid.scf", "ks.hybrid.jk.direct"],
+    &["ks.hybrid.scf", "ks.hybrid.jk.df"],
+    &["ks.hybrid.scf", "ks.hybrid.jk.df.direct"],
+    &["ks.hybrid.scf.snk", "ks.j.exact", "ks.hybrid.k.snk"],
+    &["ks.hybrid.scf.snk", "ks.j.df", "ks.hybrid.k.snk"],
+    &["ks.hybrid.scf.snk", "ks.j.df.direct", "ks.hybrid.k.snk"],
+    &["ks.hybrid.scf.df_refined", "ks.hybrid.jk.s8"],
+    &["ks.hybrid.scf.df_refined", "ks.hybrid.jk.direct"],
+    &["ks.hybrid.scf.df_refined.grid", "ks.hybrid.jk.s8"],
+    &["ks.hybrid.scf.df_refined.grid", "ks.hybrid.jk.direct"],
+    &["ks.hybrid.scf.grid_refined", "ks.hybrid.jk.s8"],
+    &["ks.hybrid.scf.grid_refined", "ks.hybrid.jk.direct"],
+];
+
+/// Those of this functional.
+pub(super) fn routes(f: &Functional) -> &'static [&'static [&'static str]] {
+    if f.exact_exchange == 0.0 { &ROUTES } else { &HYBRID_ROUTES }
+}
+
+/// What J and K of a route are.
+fn repulsion(route: &[&str]) -> Repulsion {
+    match (route[0], route[1]) {
+        ("ks.hybrid.scf.snk", "ks.j.exact") => Repulsion::ExactSeminumerical,
+        ("ks.hybrid.scf.snk", _) => Repulsion::Seminumerical,
+        (_, "ks.j.exact" | "ks.hybrid.jk.s8" | "ks.hybrid.jk.direct") => Repulsion::Exact,
+        _ => Repulsion::Fitted,
+    }
+}
+
+/// How far these may be off, per atom.
+fn repulsion_tolerance(model: Model, accuracy: Accuracy) -> f64 {
+    let fit = match model.repulsion {
+        Repulsion::Fitted | Repulsion::Seminumerical => fitted_coulomb_tolerance(accuracy),
+        _ => 0.0,
+    };
+    let grid = match model.repulsion {
+        Repulsion::Seminumerical | Repulsion::ExactSeminumerical => {
+            model.exact_exchange() * exchange_grid_tolerance(accuracy)
+        }
+        _ => 0.0,
+    };
+    fit + grid
+}
+
 /// The solution of `request` by these edges; `None` if the accuracy level refuses them.
-fn scf(request: &Request, accuracy: Accuracy, force: &[&str]) -> Option<ScfResult> {
+pub(super) fn scf(request: &Request, accuracy: Accuracy, force: &[&str]) -> Option<ScfResult> {
     let route = Route { accuracy, force, memory: 4 << 30, fitting: true, ..Route::at(accuracy) };
     let solved = route.solve(request, Kind::Scf)?;
     match solved.unwrap_or_else(|e| panic!("{force:?}: {e}")).value {
@@ -159,13 +208,12 @@ fn compare(case: &Case, levels: &[Accuracy], used: &mut BTreeSet<&'static str>) 
         // route is the reference of the others.)
         let same_surface = property == "energy" || accuracy == Accuracy::Spectroscopic;
         let mut expected = same_surface.then(|| case.value(property, "pyscf"));
-        for force in ROUTES {
+        let routes = routes(request.functional.expect("a functional"));
+        for &force in routes {
             let Some(r) = scf(&request, accuracy, force) else { continue };
             used.extend(force);
-            let fitted = r.model.repulsion == Repulsion::Fitted;
-            assert_eq!(fitted, force[1] != "ks.j.exact", "{force:?}");
-            let fit = if fitted { fitted_coulomb_tolerance(accuracy) } else { 0.0 };
-            let limit = atoms * (functional_tolerance(accuracy) + fit);
+            assert_eq!(r.model.repulsion, repulsion(force), "{force:?}");
+            let limit = atoms * (functional_tolerance(accuracy) + repulsion_tolerance(r.model, accuracy));
             let off = r.energy - *expected.get_or_insert(r.energy);
             println!(
                 "{:<50} {accuracy:?} {force:?}: {off:+.1e} ({:.0e}), {} iterations",
@@ -174,7 +222,7 @@ fn compare(case: &Case, levels: &[Accuracy], used: &mut BTreeSet<&'static str>) 
             if off.abs() > limit {
                 failures.push(format!("{} {accuracy:?} {force:?}: {off:+.1e}, not {limit:.0e}", case.name));
             }
-            if force == ROUTES[0] {
+            if force == routes[0] {
                 // (For the finest level there is a test of its own.)
                 if accuracy != Accuracy::Spectroscopic {
                     failures.extend(miscounted(case, &r, accuracy));
@@ -248,12 +296,30 @@ fn energies_match_pyscf() {
         "oxygen-triplet-cc-pvdz-pbe-roks",
         "water-in-water-cc-pvdz-pbe-rks",
     ];
+    check_small(&small, functional("pbe"));
+}
+
+/// The same with exact exchange.
+#[test]
+fn hybrid_energies_match_pyscf() {
+    let small = [
+        "water-cc-pvdz-pbe0-rks",
+        "water-cation-cc-pvdz-pbe0-uks",
+        "oxygen-triplet-cc-pvdz-pbe0-roks",
+        "water-in-water-cc-pvdz-pbe0-rks",
+    ];
+    check_small(&small, functional("pbe0"));
+}
+
+/// These cases at chemical accuracy, by every edge for such functionals.
+fn check_small(small: &[&str], f: &Functional) {
     let mut used = BTreeSet::new();
     let cases: Vec<Case> = load("ks").into_iter().filter(|c| small.contains(&c.name.as_str())).collect();
     assert_eq!(cases.len(), small.len());
     let failures: Vec<String> = cases.iter().flat_map(|c| compare(c, &[Accuracy::Chemical], &mut used)).collect();
     assert_eq!(failures, Vec::<String>::new());
-    assert_eq!(unused(&routes_of(Theory::KohnSham, &[Kind::Scf]), &used, &[]), Vec::<String>::new());
+    let made = [Kind::Scf, Kind::Coulomb, Kind::Jk, Kind::Exchange];
+    assert_eq!(unused(&routes_with(f, &made), &used, &[]), Vec::<String>::new());
 }
 
 /// All cases at every accuracy. `ARGO_KS_CASES`: those whose names have one of these words.
@@ -276,7 +342,10 @@ fn energies_match_pyscf_everywhere() {
 #[cfg_attr(not(feature = "slow-tests"), ignore = "slow")]
 fn electrons_at_the_finest_level() {
     let accuracy = Accuracy::Spectroscopic;
-    let wrong = |c: &Case| miscounted(c, &scf(&c.request(), accuracy, ROUTES[0])?, accuracy);
+    let wrong = |c: &Case| {
+        let request = c.request();
+        miscounted(c, &scf(&request, accuracy, routes(request.functional?)[0])?, accuracy)
+    };
     assert_eq!(load("ks").iter().filter_map(wrong).collect::<Vec<_>>(), Vec::<String>::new());
 }
 
@@ -339,7 +408,7 @@ fn energies_do_not_depend_on_guess_and_algorithm() {
     let basis = Basis::new(mol, &mol.basis).unwrap();
     let other = scf(&self::request("rks", "\"svwn\"", "0 1", WATER), Accuracy::Chemical, &[]).unwrap();
     restart.learn(mol, &basis, &other);
-    for id in routes_of(Theory::KohnSham, &[Kind::Scf]) {
+    for id in routes_with(functional("pbe"), &[Kind::Scf]) {
         let force = [id, "ks.j.exact"];
         let route = Route { force: &force, fitting: true, ..Route::at(Accuracy::Chemical) };
         let guess = restart.guess(mol, &basis, true).unwrap();
@@ -362,19 +431,28 @@ fn a_closed_shell_is_the_same_without_restrictions() {
 fn solvation_free_energies_by_every_route() {
     let hydroxide = "O 0 0.02 0.1173\nH 0 0.7572 -0.4692\n";
     for (method, state, atoms) in [("rks", "-1 1", hydroxide), ("uks", "1 2", WATER), ("roks", "1 2", WATER)] {
-        let gas = request(method, "\"pbe\"", state, atoms);
-        let wet = Request { solvent: crate::solvent::named("water"), ..gas.clone() };
-        let expected = energy(&wet, ROUTES[0]) - energy(&gas, ROUTES[0]);
-        for force in ROUTES {
-            let route = Route { force, fitting: true, ..Route::at(Accuracy::Chemical) };
-            let found = route.solve(&wet, Kind::SolvationFreeEnergy).expect("a plan").unwrap();
-            let Value::Property(crate::prop::Property::Solvation(s), _) = found.value else { panic!() };
-            let allowed = if force[1] == "ks.j.exact" { 2e-8 } else { 2e-5 };
-            let off = s.free_energy - expected;
-            println!("{method} {force:?}: {:.6} {off:+.1e}", s.free_energy);
-            assert!(off.abs() < allowed, "{method} {force:?}: {off:e}");
-            let fields = found.ids.iter().filter(|i| i.starts_with("solvent.")).count();
-            assert_eq!(fields, 1, "{:?}", found.ids);
+        for functional in ["\"pbe\"", "\"pbe0\""] {
+            let gas = request(method, functional, state, atoms);
+            let wet = Request { solvent: crate::solvent::named("water"), ..gas.clone() };
+            let routes = routes(gas.functional.unwrap());
+            let expected = energy(&wet, routes[0]) - energy(&gas, routes[0]);
+            let mut used = 0;
+            for &force in routes {
+                let route = Route { force, fitting: true, ..Route::at(Accuracy::Chemical) };
+                let Some(found) = route.solve(&wet, Kind::SolvationFreeEnergy) else { continue };
+                let found = found.unwrap();
+                used += 1;
+                let Value::Property(crate::prop::Property::Solvation(s), _) = found.value else { panic!() };
+                let allowed = if repulsion(force) == Repulsion::Exact { 2e-8 } else { 2e-5 };
+                let off = s.free_energy - expected;
+                println!("{method} {force:?}: {:.6} {off:+.1e}", s.free_energy);
+                assert!(off.abs() < allowed, "{method} {force:?}: {off:e}");
+                let fields = found.ids.iter().filter(|i| i.starts_with("solvent.")).count();
+                assert_eq!(fields, 1, "{:?}", found.ids);
+            }
+            // (Refinement from fitted J and K together is for closed shells only.)
+            let closed = if method == "rks" || routes.len() == ROUTES.len() { 0 } else { 4 };
+            assert_eq!(used, routes.len() - closed, "{method} {functional}");
         }
     }
 }
@@ -384,7 +462,7 @@ fn planned(request: &Request, accuracy: Accuracy, cores: usize) -> Result<Vec<&'
     planned_within(request, accuracy, cores, 16 << 30)
 }
 
-fn planned_within(
+pub(super) fn planned_within(
     request: &Request,
     accuracy: Accuracy,
     cores: usize,
@@ -397,23 +475,28 @@ fn planned_within(
 }
 
 /// Edges of Hartree-Fock take no part in plans with a functional nor the other way round, fitted ones none where no
-/// error of a fit is allowed; and there are none for functionals with exact exchange.
+/// error of a fit is allowed; and none of the edges for functionals with exact exchange in plans for others, nor the SCFs of
+/// these the other way round.
 #[test]
 fn plans_are_of_one_theory() {
     let ks = request("rks", "\"pbe\"", "0 1", WATER);
     let hf = crate::input::parse(&crate::input::text_of("rhf/6-31g", "0 1", WATER)).unwrap();
+    let with = |f: &str| request("rks", f, "0 1", WATER);
     for accuracy in LEVELS {
+        for hybrid in ["\"pbe0\"", "{ hf = 1.0 }", "{ gga_c_pbe = 1.0, hf = -0.1 }"] {
+            let ids = planned(&with(hybrid), accuracy, 4).unwrap();
+            assert!(ids.iter().any(|i| i.starts_with("ks.hybrid.scf")), "{hybrid}: {ids:?}");
+            assert!(!ids.iter().any(|i| i.starts_with("hf.") || i.starts_with("ks.scf")), "{hybrid}: {ids:?}");
+        }
+        for pure in ["{ gga_x_pbe = 1.0, hf = 0.0 }", "{ hyb_gga_xc_pbeh = 1.0, hf = -0.25 }"] {
+            let ids = planned(&with(pure), accuracy, 4).unwrap();
+            assert!(!ids.iter().any(|i| i.starts_with("ks.hybrid")), "{pure}: {ids:?}");
+        }
         let (ks, hf) = (planned(&ks, accuracy, 4).unwrap(), planned(&hf, accuracy, 4).unwrap());
         assert!(ks.iter().all(|i| !i.starts_with("hf.")) && ks.iter().any(|i| i.starts_with("ks.scf")), "{ks:?}");
         assert!(hf.iter().all(|i| !i.starts_with("ks.")) && hf.iter().any(|i| i.starts_with("hf.scf")), "{hf:?}");
         assert!(accuracy != Accuracy::Spectroscopic || ks.contains(&"ks.j.exact"), "{ks:?}");
     }
-    let mut hybrid = ks.clone();
-    let mut f = functional("pbe").clone();
-    f.exact_exchange = 0.25;
-    hybrid.functional = Some(Box::leak(Box::new(f)));
-    let why = planned(&hybrid, Accuracy::Chemical, 4).unwrap_err();
-    assert!(why.contains("exact exchange") && why.contains("hf = 0.25"), "{why}");
 }
 
 /// J, the functional and the SCF are chosen separately, by size, basis set, accuracy and cores, and every algorithm is
@@ -447,7 +530,7 @@ fn every_algorithm_is_chosen_somewhere() {
             }
         }
     }
-    let ids = routes_of(Theory::KohnSham, &[Kind::Scf, Kind::Coulomb, Kind::Xc]);
+    let ids = routes_with(functional("pbe"), &[Kind::Scf, Kind::Coulomb, Kind::Xc]);
     assert_eq!(ids.into_iter().filter(|i| !chosen.contains(i)).collect::<Vec<_>>(), Vec::<&str>::new());
 }
 

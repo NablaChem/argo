@@ -1,0 +1,15 @@
+method = "rks"
+functional = "pbe0"
+basis = "def2-tzvp"
+
+[properties]
+forces = true
+
+[molecule]
+charge = 0
+multiplicity = 1
+xyz = """
+O 0.000000 0.000000 0.117300
+H 0.000000 0.757200 -0.469200
+H 0.000000 -0.757200 -0.469200
+"""

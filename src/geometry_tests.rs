@@ -491,7 +491,6 @@ fn distances(x: &[f64]) -> Vec<f64> {
 #[test]
 #[cfg_attr(not(feature = "slow-tests"), ignore = "slow")]
 fn every_route_of_a_functional_optimizes_a_small_molecule() {
-    let theory = crate::input::Theory::KohnSham;
     let kinds = [Kind::Scf, Kind::Coulomb, Kind::Xc, Kind::Gradient, Kind::XcGradient];
     let atoms = "O 0 0.05 0.10\nH 0 0.85 -0.45\nH 0.05 -0.70 -0.50";
     let mut wrong = Vec::new();
@@ -499,7 +498,7 @@ fn every_route_of_a_functional_optimizes_a_small_molecule() {
         let request = of_functional(method, functional, "6-31g", state, atoms);
         let of = |accuracy| Request { accuracy, ..request.clone() };
         let exact = minimum(of(Accuracy::Spectroscopic), &["ks.grad.exact"]).unwrap().unwrap();
-        for id in crate::hf::routes::routes_of(theory, &kinds) {
+        for id in crate::hf::routes::routes_with(request.functional.unwrap(), &kinds) {
             for accuracy in [Accuracy::Chemical, Accuracy::Screening] {
                 let found = minimum(of(accuracy), &[id]);
                 let line = format!("{id} {method} {accuracy:?}: {found:?}");

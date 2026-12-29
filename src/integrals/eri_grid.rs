@@ -11,7 +11,9 @@ use super::ao_values::{COUNT, Extents, Work as AoWork, derivatives, values};
 use super::potential::Pair;
 use super::{Basis, DfDirect, SECONDS_PER_FLOP, SECONDS_PER_WORK3};
 use crate::grid::{Batch, Grid, Spec};
-use crate::planner::{Accuracy, Edge, Eri, EriLayout, EriShape, Estimate, Kind, PlanCtx, RunCtx, Shape, Value};
+use crate::planner::{
+    Accuracy, Edge, Eri, EriLayout, EriShape, Estimate, ExchangeGridShape, Kind, PlanCtx, RunCtx, Shape, Value,
+};
 
 /// Error of the exchange energy, in hartree per atom, that the grid of an accuracy level may leave:
 /// that of its fine grid (measured for benzene and penicillin V, double and triple zeta), at or
@@ -54,7 +56,7 @@ fn heavy(charges: &[u32]) -> bool {
 
 /// Builds of an SCF on the fine grid when there is a coarse one: the smaller changes that atoms of the
 /// fourth period allow there take one more (measured for HBr to C₆Br₆, and benzene to penicillin V).
-fn fine_builds(charges: &[u32]) -> usize {
+pub fn fine_builds(charges: &[u32]) -> usize {
     if heavy(charges) { 2 } else { 1 }
 }
 
@@ -246,6 +248,18 @@ impl ExchangeGrid {
         fitted.corrected(&s, &x).ok()
     }
 
+    /// What a plan knows of it.
+    pub fn shape(&self) -> ExchangeGridShape {
+        ExchangeGridShape {
+            nbf: self.basis.nbf,
+            natm: self.basis.shells.last().map_or(0, |s| s.atom + 1),
+            screened_pair_work: self.basis.screened_pair_work(),
+            points: self.points(),
+            fine_builds: self.fine_builds,
+            derivatives: self.derivatives,
+        }
+    }
+
     /// Points of the coarse and the fine grid.
     pub fn points(&self) -> [usize; 2] {
         [true, false].map(|c| self.grid(c).grid.points)
@@ -324,7 +338,8 @@ fn fit_or_refine(
 
 fn refused(off: f64) -> String {
     format!(
-        "seminumerical exchange: the grid does not fit this basis set (its overlap is off by {off:.2}); forbid hf.jk.snk"
+        "seminumerical exchange: the grid does not fit this basis set (its overlap is off by {off:.2}); forbid hf.jk.snk (or \
+         ks.hybrid.k.snk)"
     )
 }
 
@@ -428,6 +443,30 @@ thread_local! {
     pub(crate) static SINGLE_GRID: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
+/// Grids for K that a plan can have.
+pub struct Choice {
+    /// Of the coarse and the fine grid, the same for a single one.
+    pub points: [usize; 2],
+    /// Of all grids tried to set them up.
+    pub setup: usize,
+    /// Good enough for derivatives of the energy.
+    pub derivatives: bool,
+}
+
+/// Two grids, or the fine one for every build; the estimates of builds tell them apart. The finer grid only pays where
+/// derivatives ask for it.
+pub fn choices(accuracy: Accuracy, molecule: &Shape, basis: &Shape) -> Vec<Choice> {
+    let mut choices = Vec::new();
+    for derivatives in [false, true] {
+        let Some((points, setup)) = expected_points(accuracy, derivatives, molecule, basis) else { continue };
+        choices.push(Choice { points, setup, derivatives });
+        choices.push(Choice { points: [points[1]; 2], setup: points[1], derivatives });
+    }
+    #[cfg(test)]
+    choices.retain(|c| !SINGLE_GRID.get() || c.points[0] == c.points[1]);
+    choices
+}
+
 pub struct EriDfGrid;
 
 /// Shares of the plan's memory the three-index integrals may use (one variant each).
@@ -493,17 +532,7 @@ impl Edge for EriDfGrid {
         let (n, na) = (*nbf as f64, *naux as f64);
         let total = (screened_pair_functions * na) as usize;
         let mut out: Vec<(Estimate, Shape)> = Vec::new();
-        // Two grids, or the fine one for every build; the J/K builder's estimate tells them apart. The
-        // finer grid only pays where derivatives ask for it.
-        let mut choices = Vec::new();
-        for derivatives in [false, true] {
-            let Some((grids, setup)) = expected_points(ctx.accuracy(), derivatives, molecule, basis) else { continue };
-            choices.push((grids, setup, derivatives));
-            choices.push(([grids[1]; 2], grids[1], derivatives));
-        }
-        #[cfg(test)]
-        choices.retain(|(points, ..)| !SINGLE_GRID.get() || points[0] == points[1]);
-        for (points, setup, derivatives) in choices {
+        for Choice { points, setup, derivatives } in choices(ctx.accuracy(), molecule, basis) {
             for share in BUDGET_SHARES {
                 let kept = total.min((share * ctx.memory_bytes() as f64 / 8.0) as usize);
                 let values = kept + fixed(*nbf, *naux);

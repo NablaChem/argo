@@ -38,8 +38,12 @@ use crate::planner::Edge;
 /// Every edge that is about the solvent itself.
 pub fn edges(theory: Theory) -> Vec<Box<dyn Edge>> {
     let mut all = field::edges();
-    all.push(Box::new(free_energy::FreeEnergy { theory, fitting: false }));
-    all.push(Box::new(free_energy::FreeEnergy { theory, fitting: true }));
+    for fitting in [false, true] {
+        all.push(Box::new(free_energy::FreeEnergy { theory, fitting, exchange_grid: false }));
+    }
+    if theory == Theory::KohnSham {
+        all.push(Box::new(free_energy::FreeEnergy { theory, fitting: false, exchange_grid: true }));
+    }
     all
 }
 

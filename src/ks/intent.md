@@ -75,3 +75,24 @@ and K are made is argo's.
   about the same size, and dividing the one by the other would add noise to the Hessian. That share is below the
   residual at which the solver stops, so such a mode is never entered; a mode that a displacement really drives is, however
   soft. So the Hessian differs from the slope of the gradient by up to 1e-4 there, less than the grid is off by.
+
+## Hybrids
+
+- **Any share makes a hybrid**: the weights of all components times their own shares, added up. A sum of zero is a pure
+  functional, with its routes, however it was written; exact exchange alone is Hartree-Fock on the network of `ks`, which
+  is tested to give the same energies. An edge says which functionals it can serve (`Edge::takes`), so no plan has a pure
+  SCF with K left out.
+- **The SCFs are those of Hartree-Fock with the functional next to J and K** (`Scf` in `hybrid.rs`), refinements
+  included: what they do about errors of fits and grids is the same for any share of K. The functional is never
+  approximated on the way, and costs one evaluation per iteration.
+- **J and K together where one pass over the integrals gives both**, exact or fitted (`ks.hybrid.jk.*`), **and apart where
+  nothing ties them**: seminumerical K shares nothing with J, so `ks.hybrid.scf.snk` has an inner problem for each
+  (`Kind::Coulomb`, `Kind::Exchange`), and J is exact or fitted, whichever is faster. Hartree-Fock's own seminumerical
+  route always fits J.
+- **Exact J with K on a grid is an energy model of its own** (`Repulsion::ExactSeminumerical`), as derivatives and restarts
+  have to match it.
+- **Fitted and seminumerical routes without a refinement refuse spectroscopic accuracy**, as with Hartree-Fock.
+- **The criterion of the stability analysis is interpolated in the share** (`second_order::closed_gap`), and so is the
+  likelihood of an analysis that estimates count with.
+- **The grid of the functional and those of K are separate**: the energy of the functional is only as good as its grid, while
+  K needs far fewer points, as its error is of second order and a coarser grid serves for small changes of the density.

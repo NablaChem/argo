@@ -69,6 +69,7 @@ const CLOSED_GAP_PURE: f64 = 0.04;
 /// The gap below which closed shells are checked with this share of exact exchange: [`CLOSED_GAP`] with all of it, and
 /// [`CLOSED_GAP_PURE`] without any.
 pub(super) fn closed_gap(exchange: f64) -> f64 {
+    let exchange = exchange.max(0.0);
     exchange * CLOSED_GAP + (1.0 - exchange) * CLOSED_GAP_PURE
 }
 
@@ -82,33 +83,28 @@ pub(crate) const BUILDS: usize = 30;
 const BUILDS_FITTED_DIRECT: usize = 55;
 /// Atoms of a closed shell at which every second one is checked (see [`expected_builds`]).
 const HALF_CHECKED: f64 = 37.0;
+/// The same without exact exchange.
+const HALF_CHECKED_PURE: f64 = 300.0;
 
 /// J/K builds to expect for the stability analysis of a closed shell of `natm` atoms, for the
-/// planner's estimates: the cost of one, times how likely it is.
-pub(super) fn expected_builds(natm: usize, layout: crate::planner::EriLayout) -> usize {
+/// planner's estimates: the cost of one, times how likely it is with this share of exact exchange.
+pub(super) fn expected_builds(natm: usize, layout: crate::planner::EriLayout, exchange: f64) -> usize {
     let builds = if layout == crate::planner::EriLayout::DfDirect { BUILDS_FITTED_DIRECT } else { BUILDS };
-    (builds as f64 * likelihood(natm)).round() as usize
+    (builds as f64 * likelihood(natm, exchange)).round() as usize
 }
 
-/// How likely the gap of a closed shell of `natm` atoms is below [`CLOSED_GAP`].
+/// How likely the gap of a closed shell of `natm` atoms is below [`closed_gap`].
 ///
 /// The gap is not known when planning. It depends on the bonding (naphthalene is checked, decane
 /// and Gly₁₆ are not), which the planner does not see, but it also shrinks with size: of 200 QM9
 /// molecules (cc-pVDZ, 14 atoms on average) 25 were checked; of 12 larger ones (acenes, alkanes,
 /// glycine peptides, penicillin V, pheophytin a; 18–138 atoms) 6. The curve n²/(n² + 37²) gives
-/// 12% at 14 atoms and 6.3 of these 12.
-pub(super) fn likelihood(natm: usize) -> f64 {
+/// 12% at 14 atoms and 6.3 of these 12. That is Hartree-Fock's; with other shares of exact exchange PROVISIONAL.
+pub(crate) fn likelihood(natm: usize, exchange: f64) -> f64 {
+    let half = HALF_CHECKED_PURE * (HALF_CHECKED / HALF_CHECKED_PURE).powf(exchange.clamp(0.0, 1.0));
     let n2 = (natm * natm) as f64;
-    n2 / (n2 + HALF_CHECKED * HALF_CHECKED)
+    n2 / (n2 + half * half)
 }
-
-/// The same without exact exchange: how likely the gap is below [`CLOSED_GAP_PURE`]. PROVISIONAL.
-pub(crate) fn likelihood_pure(natm: usize) -> f64 {
-    let n2 = (natm * natm) as f64;
-    n2 / (n2 + HALF_CHECKED_PURE * HALF_CHECKED_PURE)
-}
-
-const HALF_CHECKED_PURE: f64 = 300.0;
 
 /// Trial vectors a stability analysis is expected to hold at most, for the planner's estimates.
 const VECTORS: usize = 40;

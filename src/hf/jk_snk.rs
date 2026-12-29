@@ -56,7 +56,7 @@ const SECONDS_PER_KEPT: f64 = 2.4e-9;
 const PASS: f64 = 0.76;
 
 /// Share of every further core a build puts to use, and where kept integrals are read from memory.
-const EFFICIENCY: f64 = 0.88;
+pub const EFFICIENCY: f64 = 0.88;
 const EFFICIENCY_KEPT: f64 = 0.6;
 
 pub struct JkSnk;
@@ -80,9 +80,7 @@ impl Edge for JkSnk {
             return None;
         }
         let (n, na) = (*nbf as f64, eri.aux as f64);
-        // A few builds of an SCF are on the fine grid, the others on the coarse one.
-        let [coarse, fine] = eri.points.map(|p| exchange_time(p as f64, n, eri.natm as f64, eri.screened_pair_work));
-        let k = coarse + (fine - coarse) * (eri.fine_builds as f64 / *scf_iterations as f64).min(1.0);
+        let k = build_time(eri.points, eri.fine_builds, *scf_iterations, n, eri.natm as f64, eri.screened_pair_work);
         let kept = (eri.values as f64 - na * na - 2.0 * n * n).max(0.0);
         let j = 2.0 * PASS * SECONDS_PER_WORK3 * eri.screened_pair_work * eri.aux_work * (1.0 - eri.cached_fraction)
             + SECONDS_PER_FLOP * 2.0 * na * na;
@@ -106,6 +104,20 @@ impl Edge for JkSnk {
         }
         Ok(Value::Jk { j: coulomb(&t.df, d.mat()), k: build(&t.k, d.mat(), ctx, threshold(ctx.accuracy())) })
     }
+}
+
+/// Seconds on one core of an SCF's builds of K, in the mean of so many `builds`: a few are on the fine grid, the others on
+/// the coarse one.
+pub fn build_time(
+    points: [usize; 2],
+    fine_builds: usize,
+    builds: usize,
+    n: f64,
+    natm: f64,
+    screened_pair_work: f64,
+) -> f64 {
+    let [coarse, fine] = points.map(|p| exchange_time(p as f64, n, natm, screened_pair_work));
+    coarse + (fine - coarse) * (fine_builds as f64 / builds as f64).min(1.0)
 }
 
 /// Seconds on one core of K on `points` grid points, for `n` functions on `natm` atoms with shell pairs

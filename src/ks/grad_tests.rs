@@ -4,7 +4,7 @@
 use std::collections::BTreeSet;
 
 use super::tests::{LEVELS, ROUTES, WATER, functional, request};
-use crate::hf::routes::{Route, routes_of, unused};
+use crate::hf::routes::{Route, routes_with, unused};
 use crate::hf::{Restart, ScfResult};
 use crate::input::{Request, Theory};
 use crate::integrals::Basis;
@@ -75,7 +75,7 @@ fn every_edge_of_the_functionals_gradient_gives_the_same() {
         let expected = points.gradient(f, electrons);
         let field = super::xc::OnGrid::new(f, &Value::XcGrid(std::sync::Arc::new(points)), 1 << 30);
         assert!(largest(&differences(&field.gradient(electrons).unwrap(), &expected)) < 1e-12);
-        for id in routes_of(Theory::KohnSham, &[Kind::XcGradient]) {
+        for id in routes_with(functional("pbe"), &[Kind::XcGradient]) {
             let given = || {
                 vec![
                     (Kind::Molecule, Value::Molecule(mol.clone())),
@@ -163,7 +163,7 @@ fn gradients_are_the_slopes_of_the_energy() {
     wrong.extend(slopes(&request("uks", "\"svwn\"", "0 2", HYDROXYL), Accuracy::Screening, &mut used));
     wrong.extend(slopes(&request("roks", "\"pbe\"", "1 3", HYDROXYL), Accuracy::Spectroscopic, &mut used));
     assert_eq!(wrong, Vec::<String>::new());
-    assert_eq!(unused(&routes_of(Theory::KohnSham, &KINDS), &used, &[]), Vec::<String>::new());
+    assert_eq!(unused(&routes_with(functional("pbe"), &KINDS), &used, &[]), Vec::<String>::new());
 }
 
 /// So it is for every reference and functional at every accuracy, for molecules with more atoms and heavier ones, and in a
@@ -197,7 +197,7 @@ fn gradients_are_the_slopes_of_the_energy_everywhere() {
         }
     }
     assert_eq!(wrong, Vec::<String>::new());
-    assert_eq!(unused(&routes_of(Theory::KohnSham, &KINDS), &used, &[]), Vec::<String>::new());
+    assert_eq!(unused(&routes_with(functional("pbe"), &KINDS), &used, &[]), Vec::<String>::new());
 }
 
 /// What is wrong with the gradients of `case` by all routes at the accuracy levels `levels`.
@@ -243,7 +243,7 @@ fn gradients_match_pyscf() {
     assert_eq!(cases.len(), small.len());
     let wrong: Vec<String> = cases.iter().flat_map(|c| compare(c, &[Accuracy::Chemical], &mut used)).collect();
     assert_eq!(wrong, Vec::<String>::new());
-    assert_eq!(unused(&routes_of(Theory::KohnSham, &[Kind::Gradient]), &used, &[]), Vec::<String>::new());
+    assert_eq!(unused(&routes_with(functional("pbe"), &[Kind::Gradient]), &used, &[]), Vec::<String>::new());
 }
 
 /// All cases at every accuracy. `ARGO_KS_CASES`: those whose names have one of these words.
@@ -254,7 +254,9 @@ fn gradients_match_pyscf_everywhere() {
     let wanted = |c: &Case| words.is_empty() || words.split(',').any(|w| c.name.contains(w));
     let mut used = BTreeSet::new();
     let mut wrong = Vec::new();
-    for case in load("ks").iter().filter(|c| wanted(c)) {
+    // (There are no gradients of functionals with exact exchange yet.)
+    let pure = |c: &Case| c.request().functional.is_some_and(|f| f.exact_exchange == 0.0);
+    for case in load("ks").iter().filter(|c| wanted(c) && pure(c)) {
         wrong.extend(compare(case, &LEVELS, &mut used));
     }
     assert_eq!(wrong, Vec::<String>::new());
@@ -305,7 +307,7 @@ fn every_gradient_algorithm_is_chosen_somewhere() {
         let ids = planned(&large(path, None), Accuracy::Chemical, 4, &[]).unwrap().ids();
         assert!(ids.iter().all(|i| !i.starts_with("ks.")), "{ids:?}");
     }
-    let ids = routes_of(Theory::KohnSham, &[Kind::Gradient, Kind::XcGradient]);
+    let ids = routes_with(functional("pbe"), &[Kind::Gradient, Kind::XcGradient]);
     assert_eq!(ids.into_iter().filter(|i| !chosen.contains(i)).collect::<Vec<_>>(), Vec::<&str>::new());
 }
 
@@ -322,15 +324,14 @@ fn estimates_of_gradients_are_those_of_coulomb_alone() {
     let (ks, hf) = (step(&gas, &["ks.grad.df"]), step(&of(None), &["hf.grad.df"]));
     println!("RESULT fitted {ks:?}, Hartree-Fock {hf:?}");
     assert!(ks.memory_bytes < hf.memory_bytes);
-    for id in routes_of(Theory::KohnSham, &[Kind::Gradient]) {
+    for id in routes_with(functional("pbe"), &[Kind::Gradient]) {
         let (gas, wet) = (step(&gas, &[id]), step(&in_water(gas.clone()), &[id]));
         assert!(wet.time_s > gas.time_s && wet.memory_bytes >= gas.memory_bytes, "{id}: {gas:?} {wet:?}");
     }
     assert!(planned(&gas, Accuracy::Spectroscopic, 1, &["ks.grad.df"]).is_err());
-    let mut hybrid = functional("pbe").clone();
-    hybrid.exact_exchange = 0.25;
-    let request = Request { functional: Some(Box::leak(Box::new(hybrid))), ..gas };
-    assert!(planned(&request, Accuracy::Chemical, 1, &[]).is_err());
+    let request = Request { functional: Some(functional("pbe0")), ..gas };
+    let why = planned(&request, Accuracy::Chemical, 1, &[]).unwrap_err();
+    assert!(why.contains("no algorithm makes Gradient of") && why.contains("hf = 0.25"), "{why}");
 }
 
 /// Times of what gradients are made of, against the estimates: `ARGO_KS_FILES` and `ARGO_KS_CORES` as for `ks_times`.

@@ -251,7 +251,11 @@ fn model(request: &Request, plans: Plans) -> Result<Model, String> {
     let mut later = first.clone();
     later.push((Kind::Density, density));
     let (mut best, mut why, mut unused) = (None, (false, String::new()), None);
-    for repulsion in [Repulsion::Exact, Repulsion::Fitted, Repulsion::Seminumerical] {
+    let hybrid = request.functional.is_some_and(|f| f.exact_exchange != 0.0);
+    let mut models = vec![Repulsion::Exact, Repulsion::Fitted, Repulsion::Seminumerical];
+    // (Only hybrids have edges of exact J with K on a grid.)
+    models.extend(hybrid.then_some(Repulsion::ExactSeminumerical));
+    for repulsion in models {
         let model = Model { functional: request.functional, repulsion };
         // (Not every plan has a use for every forced edge: a gradient of a state only those on the way.)
         let planner = plans()?.with_model(model).with_forced_where_possible();
@@ -411,7 +415,7 @@ impl Surface for Scf<'_, '_> {
     fn noise(&self) -> Noise {
         let conv = self.planner.accuracy().scf_gradient();
         match self.model.repulsion {
-            Repulsion::Seminumerical => match self.planner.accuracy() {
+            Repulsion::Seminumerical | Repulsion::ExactSeminumerical => match self.planner.accuracy() {
                 Accuracy::Screening => Noise { energy: 1e-4, gradient: 1e-4 },
                 _ => Noise { energy: 2e-5, gradient: 2e-5 },
             },

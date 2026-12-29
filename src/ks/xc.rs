@@ -69,6 +69,10 @@ impl Edge for Potential {
             return None;
         };
         let (channels, gradient, cores) = (occupied.len(), f.gradient(), ctx.cores());
+        if f.components.is_empty() {
+            let nothing = Estimate { time_s: 0.0, memory_bytes: 0, disk_bytes: 0 };
+            return (!self.orbitals).then_some((nothing, Shape::Xc { nbf: *nbf, channels }));
+        }
         let from_matrices = work.from_matrices(channels, gradient);
         let serial = if self.orbitals {
             let first = 1.0 / (*builds).max(1) as f64;
@@ -88,6 +92,10 @@ impl Edge for Potential {
         let [Value::Functional(f), Value::XcGrid(points), Value::Electrons(electrons)] = inputs else { unreachable!() };
         used(&[Paper::KohnSham1965, Paper::Pople1992]);
         let xc = match electrons {
+            // (Exact exchange alone.)
+            _ if f.components.is_empty() => {
+                Xc { energy: 0.0, electrons: Vec::new(), potentials: nothing(electrons.electrons()) }
+            }
             Held::Orbitals(c) if !self.orbitals => {
                 let d: Vec<_> = c.iter().map(|o| crate::hf::density_of(o, c.len())).collect();
                 points.energy(f, Electrons::Matrices(&d))
@@ -95,6 +103,28 @@ impl Edge for Potential {
             _ => points.energy(f, electrons.electrons()),
         };
         Ok(Value::Xc(xc))
+    }
+}
+
+/// Potentials of a functional without components.
+fn nothing(electrons: Electrons) -> Vec<Mat<f64>> {
+    let n = match electrons {
+        Electrons::Matrices(d) => d[0].nrows(),
+        Electrons::Orbitals(c) => c[0].nrows(),
+    };
+    vec![Mat::zeros(n, n); electrons.channels()]
+}
+
+/// Their changes.
+struct NoKernel;
+
+impl XcKernel for NoKernel {
+    fn of_matrices(&self, changes: &[Vec<Mat<f64>>]) -> Vec<Vec<Mat<f64>>> {
+        changes.iter().map(|d| nothing(Electrons::Matrices(d))).collect()
+    }
+
+    fn of_orbitals(&self, _: &[Mat<f64>], xs: &[Vec<Mat<f64>>]) -> Vec<Vec<Mat<f64>>> {
+        xs.iter().map(|x| x.iter().map(|x| Mat::zeros(x.nrows(), x.ncols())).collect()).collect()
     }
 }
 
@@ -212,7 +242,7 @@ impl Edge for Responses {
     fn run(&self, inputs: &[&Value], ctx: &mut RunCtx) -> Result<Value, String> {
         let [Value::Functional(f), grid, Value::Electrons(electrons)] = inputs else { unreachable!() };
         let on = OnGrid { functional: f, points: OnGrid::points(grid), memory: ctx.memory_bytes() };
-        Ok(Value::XcResponse(Arc::new(on.responses(electrons.electrons(), Change::Density, self.orbitals)?)))
+        Ok(Value::XcResponse(on.responses(electrons.electrons(), Change::Density, self.orbitals)?))
     }
 }
 
@@ -238,16 +268,19 @@ impl OnGrid {
     }
 
     /// The kernel, with products by way of the orbitals or of the density matrices where changes of orbitals are given.
-    fn responses(&self, electrons: Electrons, change: Change, orbitals: bool) -> Result<Kernel, String> {
+    fn responses(&self, electrons: Electrons, change: Change, orbitals: bool) -> Result<Arc<dyn XcKernel>, String> {
         if change == Change::Spin && electrons.channels() != 1 {
             return Err("planner bug: changes of the spin alone are those of a closed shell".into());
+        }
+        if self.functional.components.is_empty() {
+            return Ok(Arc::new(NoKernel));
         }
         used(&[Paper::KohnSham1965, Paper::Pople1992]);
         let points = self.points.grid.points as f64;
         let keep = kept(points, electrons.channels(), self.functional, self.memory);
         let electrons = Held::from(electrons);
         let kernel = Response::new(&self.points, self.functional, electrons.electrons(), change, keep).into_kept();
-        Ok(Kernel {
+        Ok(Arc::new(Kernel {
             functional: self.functional,
             points: self.points.clone(),
             electrons,
@@ -255,7 +288,7 @@ impl OnGrid {
             kernel,
             memory: self.memory,
             orbitals,
-        })
+        }))
     }
 }
 
@@ -265,7 +298,7 @@ impl XcField for OnGrid {
     }
 
     fn kernel(&self, electrons: Electrons, change: Change) -> Result<Arc<dyn XcKernel>, String> {
-        Ok(Arc::new(self.responses(electrons, change, true)?))
+        self.responses(electrons, change, true)
     }
 
     fn gradient(&self, electrons: Electrons) -> Result<Vec<f64>, String> {
@@ -347,6 +380,9 @@ pub(super) fn responses(
     memory: u64,
     cores: usize,
 ) -> Estimate {
+    if f.components.is_empty() {
+        return Estimate { time_s: 0.0, memory_bytes: 0, disk_bytes: 0 };
+    }
     let (channels, gradient) = (occupied.len(), f.gradient());
     let passes = products.div_ceil(count.max(1)) as f64;
     let density: f64 = occupied.iter().map(|&n| work.orbitals(n, gradient)).sum();

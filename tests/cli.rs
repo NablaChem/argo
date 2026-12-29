@@ -525,6 +525,32 @@ fn a_failed_optimization_reports_why_and_keeps_its_best_geometry() {
     assert_eq!(json!(numbers(&archive, "trajectory_energies").0[0]), summary["optimization"]["geometries"]);
 }
 
+/// Hybrids give energies, alone and in a solvent, and tell their share of exact exchange; that there is no algorithm for
+/// their forces yet is said.
+#[test]
+fn hybrids_give_energies_but_no_forces_yet() {
+    let ks = |functional: &str, sections: &str| {
+        input("ks", "sto-3g", sections, (0, 1), H2).replacen("basis", &format!("functional = {functional}\nbasis"), 1)
+    };
+    let energy = |summary: &serde_json::Value| summary["properties"]["energy"]["value"].as_f64().unwrap();
+    let (ok, named, _) = run("pbe0-energy", &ks("\"pbe0\"", ""));
+    assert!(ok, "{named}");
+    assert_eq!(named["input"]["exact_exchange"], json!(0.25));
+    let (ok, sum, _) = run("pbe0-sum", &ks("{ gga_x_pbe = 0.75, gga_c_pbe = 1.0, hf = 0.25 }", ""));
+    assert!(ok && (energy(&sum) - energy(&named)).abs() < 1e-9, "{sum}");
+    assert_eq!(sum["input"]["exact_exchange"], json!(0.25));
+    let wet = "properties.solvation_free_energy = true\nenvironment.solvent = \"water\"";
+    let (ok, summary, _) = run("pbe0-solvent", &ks("\"pbe0\"", wet));
+    assert!(ok && summary["properties"]["solvation_free_energy"]["value"].is_f64(), "{summary}");
+    for asked in ["properties.forces = true", "properties.ir_frequencies = true", "optimize = {}"] {
+        let (ok, summary, _) = run("pbe0-no", &ks("\"pbe0\"", asked));
+        assert!(
+            !ok && summary.to_string().contains("not available with density functionals yet"),
+            "{asked}: {summary}"
+        );
+    }
+}
+
 /// Energies, forces, optimizations and vibrations of functionals, alone and in a solvent; that there is no algorithm for
 /// their polarizabilities yet is said, by every command.
 #[test]

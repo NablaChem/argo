@@ -38,6 +38,12 @@ pub fn routes_of(theory: Theory, kinds: &[Kind]) -> Vec<&'static str> {
     crate::edges(theory).iter().filter(|e| kinds.contains(&e.output())).map(|e| e.id()).collect()
 }
 
+/// Those that energies with this functional can take.
+pub fn routes_with(functional: &crate::xc::Functional, kinds: &[Kind]) -> Vec<&'static str> {
+    let edges = crate::edges(Theory::KohnSham);
+    edges.iter().filter(|e| kinds.contains(&e.output()) && e.takes(functional)).map(|e| e.id()).collect()
+}
+
 /// What is wrong with a test meant to run each of `routes` (forced, so that no change of the estimates can take
 /// one out) that ran those of `used`: a route that never ran, except for those of `except`, which cannot in
 /// its cases, and an exception that did run.

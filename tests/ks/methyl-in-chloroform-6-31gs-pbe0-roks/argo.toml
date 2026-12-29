@@ -1,0 +1,19 @@
+method = "roks"
+functional = "pbe0"
+basis = "6-31g*"
+
+[properties]
+forces = true
+
+[environment]
+solvent = "chloroform"
+
+[molecule]
+charge = 0
+multiplicity = 2
+xyz = """
+C 0.000000 0.000000 0.050000
+H 0.000000 1.080000 0.000000
+H 0.935000 -0.540000 0.000000
+H -0.935000 -0.540000 0.000000
+"""

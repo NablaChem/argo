@@ -124,6 +124,12 @@ pub fn fitted_coulomb_tolerance(accuracy: crate::planner::Accuracy) -> f64 {
     if accuracy == crate::planner::Accuracy::Screening { 3e-4 } else { 1e-4 }
 }
 
+/// How much K on grids may change such an energy, per atom, times the share of exact exchange (as in
+/// `hf/snk_tests.rs`, for all of it).
+pub fn exchange_grid_tolerance(accuracy: crate::planner::Accuracy) -> f64 {
+    if accuracy == crate::planner::Accuracy::Screening { 1e-4 } else { 4e-5 }
+}
+
 /// The same for the elements of gradients (hartree/bohr) as [`functional_tolerance`], the change of the grid counted.
 pub fn functional_gradient_tolerance(accuracy: crate::planner::Accuracy) -> f64 {
     use crate::planner::Accuracy::*;
