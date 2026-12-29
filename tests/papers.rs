@@ -15,7 +15,7 @@ const EXPECTED: &[(&str, &[Paper])] = &[
     ("ints.eri.direct", &[ObaraSaika1986, HeadGordonPople1988]),
     ("ints.eri.df", FIT),
     ("ints.eri.df.direct", FIT),
-    ("ints.eri.df.grid", &[Neese2009, Laqua2020, IzsakNeese2011, TreutlerAhlrichs1995, Lebedev1976, Stratmann1996]),
+    ("ints.eri.df.grid", &[Neese2009, Laqua2020, IzsakNeese2011, TreutlerAhlrichs1995, Lebedev1976, Becke1988Cells]),
     ("hf.orth.canonical", &[Lowdin1970]),
     ("hf.guess.core", &[]),
     ("hf.guess.sad", &[VanLenthe2006, Almlof1982]),
