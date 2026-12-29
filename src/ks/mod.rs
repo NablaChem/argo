@@ -64,9 +64,9 @@ mod xc;
 /// Every edge of Kohn-Sham alone.
 pub fn edges() -> Vec<Box<dyn Edge>> {
     let mut edges: Vec<Box<dyn Edge>> = vec![
-        Box::new(Shared { id: "ks.orth.canonical", edge: &orthogonalize::Canonical }),
-        Box::new(Shared { id: "ks.guess.core", edge: &guess_core::CoreGuess }),
-        Box::new(Shared { id: "ks.guess.sad", edge: &guess_sad::SadGuess }),
+        Box::new(Shared { id: "ks.orth.canonical", edge: &orthogonalize::Canonical, hybrid: false }),
+        Box::new(Shared { id: "ks.guess.core", edge: &guess_core::CoreGuess, hybrid: false }),
+        Box::new(Shared { id: "ks.guess.sad", edge: &guess_sad::SadGuess, hybrid: false }),
         Box::new(integrals::Hermite),
         Box::new(integrals::Fitted),
         Box::new(coulomb::Exact),
@@ -85,10 +85,10 @@ pub fn edges() -> Vec<Box<dyn Edge>> {
         Box::new(xc::Responses { orbitals: true }),
         Box::new(hess::Hessian { fitted: false }),
         Box::new(hess::Hessian { fitted: true }),
-        Box::new(Shared { id: "ks.hybrid.jk.s8", edge: &jk_s8::S8Packed }),
-        Box::new(Shared { id: "ks.hybrid.jk.direct", edge: &jk_direct::JkDirect }),
-        Box::new(Shared { id: "ks.hybrid.jk.df", edge: &jk_df::JkDf }),
-        Box::new(Shared { id: "ks.hybrid.jk.df.direct", edge: &jk_df_direct::JkDfDirect }),
+        Box::new(Shared { id: "ks.hybrid.jk.s8", edge: &jk_s8::S8Packed, hybrid: true }),
+        Box::new(Shared { id: "ks.hybrid.jk.direct", edge: &jk_direct::JkDirect, hybrid: true }),
+        Box::new(Shared { id: "ks.hybrid.jk.df", edge: &jk_df::JkDf, hybrid: true }),
+        Box::new(Shared { id: "ks.hybrid.jk.df.direct", edge: &jk_df_direct::JkDfDirect, hybrid: true }),
         Box::new(exchange::Grid),
         Box::new(exchange::Seminumerical),
         Box::new(hybrid::Separate),
@@ -101,6 +101,8 @@ pub fn edges() -> Vec<Box<dyn Edge>> {
 struct Shared {
     id: &'static str,
     edge: &'static dyn Edge,
+    /// Whether it makes K: for functionals with exact exchange only.
+    hybrid: bool,
 }
 
 impl Edge for Shared {
@@ -114,6 +116,10 @@ impl Edge for Shared {
 
     fn output(&self) -> Kind {
         self.edge.output()
+    }
+
+    fn takes(&self, f: &Functional) -> bool {
+        !self.hybrid || f.exact_exchange != 0.0
     }
 
     fn estimate(&self, inputs: &[&Shape], ctx: &mut PlanCtx) -> Option<(Estimate, Shape)> {
