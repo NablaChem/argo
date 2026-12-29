@@ -120,6 +120,8 @@ const EXPECTED: &[(&str, &[Paper])] = &[
     ("ks.grad.df", &[Pulay1969, DupuisRysKing1976, KohnSham1965, Vahtras1993]),
     ("ks.xc.response.density", XC),
     ("ks.xc.response.orbitals", XC),
+    ("ks.xc.response.density.coarse", XC),
+    ("ks.xc.response.orbitals.coarse", XC),
     ("ks.hess.exact", &[GerrattMills1968, Pople1979, OLeary1980, Stiefel1955, KohnSham1965, AhmadiAlmlof1995]),
     ("ks.hess.df", &[GerrattMills1968, Pople1979, OLeary1980, Stiefel1955, KohnSham1965, Vahtras1993, Dunlap1979]),
     ("ks.hybrid.jk.s8", &[]),

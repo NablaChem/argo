@@ -10,7 +10,7 @@ use crate::integrals::SECONDS_PER_FLOP;
 use crate::papers::{Paper, used};
 use crate::planner::{Edge, Estimate, Kind, PlanCtx, RunCtx, Shape, Value};
 use crate::xc::Functional;
-use crate::xc::matrices::{Change, Electrons, Held, Points, Response, Xc, kernel_bytes};
+use crate::xc::matrices::{Change, Electrons, Held, Points, Response, Xc, forms_bytes, kernel_bytes};
 use crate::xc::plan::{self, COARSE, COARSE_CUTOFF, Work, cutoff, spec, wall_time};
 
 /// `ks.grid`: the grid of the accuracy level. `ks.grid.coarse`: with a coarse one besides, which takes over most
@@ -207,8 +207,17 @@ pub(super) fn second_derivatives(
 /// kept if it is a small part of the memory, else in every pass, and its products with changes of the occupied orbitals
 /// (as many as the electrons have `builds`, `together` of them at once): by way of the density matrices (points × functions near²) or not (points ×
 /// functions near × orbitals).
+///
+/// `ks.xc.response.density.coarse`, `ks.xc.response.orbitals.coarse`: the same with the kernel of the coarse grid, for
+/// problems whose solution makes something stationary, and what is missing then in the products of the solutions with each
+/// other ([`XcKernel::missing`]).
+///
+/// With κ the solution of A κ = b, the Hessian has κ·A κ − 2 κ·b. With A_c of the coarse grid, κ_c is off by A⁻¹(A − A_c) κ_c,
+/// and with A in this form at κ_c the Hessian is off by the square of that only. So the fine grid takes part once, whatever
+/// the number of iterations, and with half a pass: the changes of the density at its points are enough, no potential is made.
 pub struct Responses {
     pub orbitals: bool,
+    pub coarse: bool,
 }
 
 /// How many changes whose sums are `columns` columns over `n` functions, and that take as much themselves `with` times, are
@@ -220,7 +229,12 @@ fn together(n: usize, columns: usize, with: usize, memory: u64, cores: usize) ->
 
 impl Edge for Responses {
     fn id(&self) -> &'static str {
-        if self.orbitals { "ks.xc.response.orbitals" } else { "ks.xc.response.density" }
+        match (self.orbitals, self.coarse) {
+            (false, false) => "ks.xc.response.density",
+            (true, false) => "ks.xc.response.orbitals",
+            (false, true) => "ks.xc.response.density.coarse",
+            (true, true) => "ks.xc.response.orbitals.coarse",
+        }
     }
 
     fn inputs(&self) -> &'static [Kind] {
@@ -232,14 +246,25 @@ impl Edge for Responses {
     }
 
     fn estimate(&self, inputs: &[&Shape], ctx: &mut PlanCtx) -> Option<(Estimate, Shape)> {
-        let [Shape::Functional(f), Shape::XcGrid(work, _), Shape::Electrons { nbf, occupied, builds, together: most }] =
-            inputs
+        let [
+            Shape::Functional(f),
+            Shape::XcGrid(fine, coarse),
+            Shape::Electrons { nbf, occupied, builds, together: most },
+        ] = inputs
         else {
             return None;
         };
+        // (Fields come with the coordinates, in the place of the last atom.)
+        let builds = &if self.coarse { builds * most / most.saturating_sub(3).max(1) } else { *builds };
+        // (Without components there is nothing to save.)
+        let work = match coarse {
+            Some(coarse) if self.coarse && !f.components.is_empty() => coarse,
+            _ if self.coarse => return None,
+            _ => fine,
+        };
         let (n, channels, gradient, cores, memory) =
             (*nbf, occupied.len(), f.gradient(), ctx.cores(), ctx.memory_bytes());
-        let cost = if self.orbitals {
+        let mut cost = if self.orbitals {
             let columns = occupied.iter().sum();
             let count = together(n, columns, 0, memory, cores).min(*most);
             let keep = kept(work.points, channels, f, memory);
@@ -264,13 +289,28 @@ impl Edge for Responses {
             cost.memory_bytes += (8 * count * channels * n * n) as u64;
             cost
         };
+        if self.coarse {
+            let density: f64 = occupied.iter().map(|&n| fine.orbitals(n, gradient)).sum();
+            let serial = fine.kernel(channels, gradient, density, false)
+                + [fine, work].map(|w| w.forms(occupied, gradient, *most)).iter().sum::<f64>();
+            cost.time_s += wall_time(serial, (most * most) as f64, cores);
+            let own = if kept(work.points, channels, f, memory) { kernel_bytes(work.points, channels, f) } else { 0 };
+            let forms = own + fine.memory_bytes(n, 0, gradient, cores) + forms_bytes(channels, gradient, *most, cores);
+            cost.memory_bytes = cost.memory_bytes.max(forms + (8 * most * n * occupied.iter().sum::<usize>()) as u64);
+        }
         Some((cost, Shape::XcResponse))
     }
 
     fn run(&self, inputs: &[&Value], ctx: &mut RunCtx) -> Result<Value, String> {
         let [Value::Functional(f), grid, Value::Electrons(electrons)] = inputs else { unreachable!() };
-        let on = OnGrid { functional: f, points: OnGrid::points(grid), memory: ctx.memory_bytes() };
-        Ok(Value::XcResponse(on.responses(electrons.electrons(), Change::Density, self.orbitals)?))
+        let fine = OnGrid { functional: f, points: OnGrid::points(grid), memory: ctx.memory_bytes() };
+        let (electrons, change) = (electrons.electrons(), Change::Density);
+        if !self.coarse {
+            return Ok(Value::XcResponse(fine.answers(electrons, change, self.orbitals)?));
+        }
+        let points = fine.points.coarse.clone().ok_or("planner bug: no coarse grid")?;
+        let coarse = OnGrid { points, ..fine }.responses(electrons, change, self.orbitals)?;
+        Ok(Value::XcResponse(Arc::new(TwoGrids { coarse, fine: fine.points })))
     }
 }
 
@@ -296,19 +336,16 @@ impl OnGrid {
     }
 
     /// The kernel, with products by way of the orbitals or of the density matrices where changes of orbitals are given.
-    fn responses(&self, electrons: Electrons, change: Change, orbitals: bool) -> Result<Arc<dyn XcKernel>, String> {
+    fn responses(&self, electrons: Electrons, change: Change, orbitals: bool) -> Result<Kernel, String> {
         if change == Change::Spin && electrons.channels() != 1 {
             return Err("planner bug: changes of the spin alone are those of a closed shell".into());
-        }
-        if self.functional.components.is_empty() {
-            return Ok(Arc::new(NoKernel));
         }
         used(&[Paper::KohnSham1965, Paper::Pople1992]);
         let points = self.points.grid.points as f64;
         let keep = kept(points, electrons.channels(), self.functional, self.memory);
         let electrons = Held::from(electrons);
         let kernel = Response::new(&self.points, self.functional, electrons.electrons(), change, keep).into_kept();
-        Ok(Arc::new(Kernel {
+        Ok(Kernel {
             functional: self.functional,
             points: self.points.clone(),
             electrons,
@@ -316,7 +353,14 @@ impl OnGrid {
             kernel,
             memory: self.memory,
             orbitals,
-        }))
+        })
+    }
+    /// The same if there is anything to answer.
+    fn answers(&self, electrons: Electrons, change: Change, orbitals: bool) -> Result<Arc<dyn XcKernel>, String> {
+        if self.functional.components.is_empty() {
+            return Ok(Arc::new(NoKernel));
+        }
+        Ok(Arc::new(self.responses(electrons, change, orbitals)?))
     }
 }
 
@@ -326,7 +370,7 @@ impl XcField for OnGrid {
     }
 
     fn kernel(&self, electrons: Electrons, change: Change) -> Result<Arc<dyn XcKernel>, String> {
-        self.responses(electrons, change, true)
+        self.answers(electrons, change, true)
     }
 
     fn gradient(&self, electrons: Electrons) -> Result<Vec<f64>, String> {
@@ -395,6 +439,32 @@ impl XcKernel for Kernel {
             out.extend(v.iter().map(|v| v.iter().zip(c).map(|(v, c)| v * c).collect::<Vec<_>>()));
         }
         out
+    }
+}
+
+/// The kernel of the coarse grid, with what it lacks of that of the fine one in the products of solutions.
+struct TwoGrids {
+    coarse: Kernel,
+    fine: Arc<Points>,
+}
+
+impl XcKernel for TwoGrids {
+    fn of_matrices(&self, changes: &[Vec<Mat<f64>>]) -> Vec<Vec<Mat<f64>>> {
+        self.coarse.of_matrices(changes)
+    }
+
+    fn of_orbitals(&self, c: &[Mat<f64>], xs: &[Vec<Mat<f64>>]) -> Vec<Vec<Mat<f64>>> {
+        self.coarse.of_orbitals(c, xs)
+    }
+
+    fn missing(&self, c: &[Mat<f64>], xs: &[Vec<Mat<f64>>]) -> Option<Mat<f64>> {
+        let k = &self.coarse;
+        let fine = Response::new(&self.fine, k.functional, k.electrons.electrons(), k.change, false);
+        Some(fine.forms(c, xs) - k.response().forms(c, xs))
+    }
+
+    fn approximate(&self) -> bool {
+        true
     }
 }
 

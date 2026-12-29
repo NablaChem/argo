@@ -90,6 +90,15 @@ and K are made is argo's.
   about the same size, and dividing the one by the other would add noise to the Hessian. That share is below the
   residual at which the solver stops, so such a mode is never entered; a mode that a displacement really drives is, however
   soft. So the Hessian differs from the slope of the gradient by up to 1e-4 there, less than the grid is off by.
+- **The response is iterated with the kernel of the coarse grid** (`ks.xc.response.*.coarse`), where the SCF has one. The
+  Hessian is stationary in the solution κ_c of A_c κ = b if it is made with A of the fine grid, so it is off by the square of what
+  the grids differ by only: up to 1e-7 hartree/bohr² for water and OH⁺. That takes the products κ_c·(A − A_c) κ_c of all
+  solutions with each other, for which the changes of the density at the points of the fine grid are enough: half a pass,
+  whatever the number of iterations. Taking residuals with the fine kernel and iterating on would take one or two whole ones.
+- **The derivatives of the dipole are linear in the solution**, and off by the difference of the grids itself (2e-4 for
+  OH⁺). So the responses to three fields are solved for with the others, in the place of the last atom's: the same
+  products with these have what is missing. All this is in the solver for all displacements (`hf/cphf_block.rs`), for every
+  kernel that says that it is approximate, with or without exact exchange.
 
 ## Hybrids
 

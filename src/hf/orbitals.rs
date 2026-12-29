@@ -325,14 +325,32 @@ impl<'a> Orbitals<'a> {
         }
     }
 
+    /// X of the changes X Cᵀ + C Xᵀ of the densities with every U.
+    fn changes(&self, us: &[Vec<Mat<f64>>]) -> Vec<Vec<Mat<f64>>> {
+        let channels = self.channels();
+        let x = |u: &Vec<Mat<f64>>| u.iter().zip(&channels).map(|(u, (c, _))| *c * u * Scale(self.weight)).collect();
+        us.iter().map(x).collect()
+    }
+
     /// The functional's part of the columns of [`Self::response`] of every U; nothing without one.
     pub(crate) fn of_functional(&self, us: &[Vec<Mat<f64>>]) -> Vec<Vec<Mat<f64>>> {
         let Some(kernel) = &self.kernel else { return Vec::new() };
         let channels = self.channels();
-        let x = |u: &Vec<Mat<f64>>| u.iter().zip(&channels).map(|(u, (c, _))| *c * u * Scale(self.weight)).collect();
-        let xs: Vec<Vec<Mat<f64>>> = us.iter().map(x).collect();
+        let xs = self.changes(us);
         let columns = |v: Vec<Mat<f64>>| v.iter().zip(&channels).map(|(v, (c, _))| c.transpose() * v).collect();
         kernel.of_orbitals(&self.occupied(), &xs).into_iter().map(columns).collect()
+    }
+
+    /// What the functional's part lacks in the products w Σ_c 2 U_c · v_c[U'] of all U with each other, if its answers are
+    /// approximate.
+    pub(crate) fn missing(&self, us: &[Vec<Mat<f64>>]) -> Option<Mat<f64>> {
+        let kernel = self.kernel.as_ref().filter(|_| self.approximate())?;
+        kernel.missing(&self.occupied(), &self.changes(us))
+    }
+
+    /// Whether they are.
+    pub(crate) fn approximate(&self) -> bool {
+        self.kernel.as_ref().is_some_and(|k| k.approximate())
     }
 
     /// The part of solvent and functional in the products w Σ_c 2 U_c · v_c[U'] of all U with each other: for the

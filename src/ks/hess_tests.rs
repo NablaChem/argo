@@ -25,7 +25,12 @@ use crate::xc::Functional;
 use crate::xc::matrices::{Change, Electrons, Points, Response};
 
 /// How the functional answers in the response, by turns for the routes to a solution.
-const ANSWERS: [&str; 2] = ["ks.xc.response.density", "ks.xc.response.orbitals"];
+const ANSWERS: [&str; 4] = [
+    "ks.xc.response.density",
+    "ks.xc.response.orbitals",
+    "ks.xc.response.density.coarse",
+    "ks.xc.response.orbitals.coarse",
+];
 
 /// A route to a solution, and the ways to a Hessian from there.
 type Way = (&'static [&'static str], Vec<[&'static str; 2]>);
@@ -34,7 +39,7 @@ type Way = (&'static [&'static str], Vec<[&'static str; 2]>);
 fn ways(f: &Functional) -> Vec<Way> {
     if f.exact_exchange == 0.0 {
         let of = |r: &[&str]| if r[1] == "ks.j.exact" { "ks.hess.exact" } else { "ks.hess.df" };
-        return ROUTES.iter().enumerate().map(|(i, r)| (*r, vec![[of(r), ANSWERS[i % 2]]])).collect();
+        return ROUTES.iter().enumerate().map(|(i, r)| (*r, vec![[of(r), ANSWERS[i]]])).collect();
     }
     let of = |hessian| ANSWERS.map(|a| [hessian, a]).to_vec();
     vec![
@@ -260,6 +265,46 @@ fn hessians_of_exchange_on_one_grid_are_the_slopes_of_the_gradients() {
     assert_eq!(wrong, Vec::<String>::new());
 }
 
+/// With the kernel of the coarse grid on the way, Hessians and derivatives of the dipole are those of the fine one, by every
+/// solver and for all kinds of shells.
+#[test]
+fn the_coarse_grid_answers_for_the_fine_one() {
+    let pure: [[&str; 3]; 2] = [["ks.scf", "ks.j.df", "ks.hess.df"], ["ks.scf", "ks.j.exact", "ks.hess.exact"]];
+    let hybrid: [[&str; 3]; 3] = [
+        ["ks.hybrid.scf", "ks.hybrid.jk.direct", "ks.hybrid.hess.exact"],
+        ["ks.hybrid.scf", "ks.hybrid.jk.df", "ks.hybrid.hess.df"],
+        ["ks.hybrid.scf.snk", "ks.j.df", "ks.hybrid.hess.snk"],
+    ];
+    let cases = [
+        (request("rks", "\"pbe\"", "0 1", WATER), &pure[..], Accuracy::Chemical),
+        (request("uks", "\"svwn\"", "1 2", WATER), &pure[..1], Accuracy::Screening),
+        (request("roks", "\"pbe\"", "1 3", HYDROXYL), &pure[1..], Accuracy::Spectroscopic),
+        (request("rks", "\"pbe0\"", "0 1", WATER), &hybrid[1..], Accuracy::Chemical),
+        (request("uks", "\"pbe0\"", "1 2", WATER), &hybrid[..1], Accuracy::Spectroscopic),
+    ];
+    let mut wrong = Vec::new();
+    for (request, routes, accuracy) in cases {
+        for (route, answers) in routes.iter().flat_map(|r| [ANSWERS[0], ANSWERS[1]].map(|a| (r, a))) {
+            let of = |answers: &str| {
+                let force = [&route[..], &["ks.grid.coarse", answers]].concat();
+                hessian(&request, accuracy, &force, 4 << 30).expect("a route")
+            };
+            let (fine, coarse) = (of(answers), of(&format!("{answers}.coarse")));
+            let off = (&fine.hessian - &coarse.hessian).norm_max();
+            let dipole = (&fine.dipole - &coarse.dipole).norm_max();
+            let what = format!(
+                "{} {accuracy:?} {route:?} {answers}: off by {off:.1e}, dipole {dipole:.1e}",
+                request.molecule.reference.name(Theory::KohnSham)
+            );
+            println!("RESULT {what}");
+            if off > 0.1 * slope_tolerance(accuracy) || dipole > 0.1 * dipole_tolerance(accuracy) {
+                wrong.push(what);
+            }
+        }
+    }
+    assert_eq!(wrong, Vec::<String>::new());
+}
+
 /// Exact exchange alone has the Hessians of Hartree-Fock.
 #[test]
 fn exact_exchange_alone_has_the_hessian_of_hartree_fock() {
@@ -351,7 +396,9 @@ fn every_edge_of_the_response_gives_the_same_answers() {
         let matrix = |x: &Mat<f64>, c: &Mat<f64>| x * c.transpose() + c * x.transpose();
         let changes: Vec<Vec<Mat<f64>>> =
             xs.iter().map(|x| x.iter().zip(&orbitals).map(|(x, c)| matrix(x, c)).collect()).collect();
-        let points = std::sync::Arc::new(Points::new(mol, &basis, Accuracy::Chemical));
+        let mut points = Points::new(mol, &basis, Accuracy::Chemical);
+        points.coarse = Some(std::sync::Arc::new(Points::new(mol, &basis, Accuracy::Chemical)));
+        let points = std::sync::Arc::new(points);
         let kernel = Response::new(&points, f, electrons, Change::Density, true);
         let expected = kernel.of_matrices(&changes, 1 << 30);
         for id in routes_of(Theory::KohnSham, &[Kind::XcResponse]) {
@@ -532,6 +579,8 @@ fn every_hessian_algorithm_is_chosen_somewhere() {
         let ids = planned(&large(path, None), Accuracy::Chemical, 4, 47 << 30, &[]).unwrap().ids();
         assert!(ids.iter().all(|i| !i.starts_with("ks.")), "{ids:?}");
     }
+    // (The coarse grid answers for every functional that has something to answer: these are for those without components.)
+    chosen.extend([ANSWERS[0], ANSWERS[1]]);
     let ids = routes_of(Theory::KohnSham, &KINDS);
     assert_eq!(ids.into_iter().filter(|i| !chosen.contains(i)).collect::<Vec<_>>(), Vec::<&str>::new());
 }

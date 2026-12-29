@@ -272,7 +272,7 @@ fn responses_of_closed_shells_are_those_of_open_ones() {
     });
 }
 
-/// The columns for changes of orbitals are those of the full matrices; kernels kept or evaluated again, and as many
+/// The columns for changes of orbitals are those of the full matrices, and so are the products of all changes; kernels kept or evaluated again, and as many
 /// passes as the memory asks for, give the same.
 #[test]
 fn responses_of_orbitals_are_columns_of_those_of_matrices() {
@@ -305,7 +305,13 @@ fn responses_of_orbitals_are_columns_of_those_of_matrices() {
                     let again = Response::new(&points, &f, Electrons::Orbitals(&c.c), change, false);
                     let full = kept.of_matrices(&ds, u64::MAX);
                     assert!(full.iter().zip(again.of_matrices(&ds, 0)).all(|(a, b)| differ(a, &b) < 1e-7));
+                    let form = |i: usize, j: usize| -> f64 {
+                        ds[i].iter().zip(&full[j]).map(|(d, v)| crate::hf::linalg::dot(d, v)).sum()
+                    };
+                    let forms = Mat::from_fn(ds.len(), ds.len(), form);
                     for (r, memory) in [(&kept, 0), (&again, u64::MAX)] {
+                        let off = (r.forms(&c.c, &xs) - &forms).norm_max() / forms.norm_max();
+                        assert!(off < 1e-9, "{} {name} {change:?}: forms {off:e}", c.name);
                         let columns = r.of_orbitals(&c.c, &xs, memory);
                         assert_eq!(columns.len(), xs.len());
                         for (full, columns) in full.iter().zip(&columns) {
@@ -574,6 +580,9 @@ fn xc_times() {
                 });
                 time("response of orbitals", work.response_of_orbitals(&[no], g, 4), &|| {
                     r.of_orbitals(&c, &vec![c.to_vec(); 4], u64::MAX);
+                });
+                time("products of responses", work.forms(&[no], g, 40), &|| {
+                    r.forms(&c, &vec![c.to_vec(); 40]);
                 });
             }
         });

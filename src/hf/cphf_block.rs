@@ -69,12 +69,21 @@ fn solve(
     mut vresp: impl FnMut(&[Vec<Mat<f64>>], Quality) -> Result<Vec<Vec<Mat<f64>>>, String>,
     mut report: impl FnMut(f64),
 ) -> Result<Response, String> {
-    let nx = f1.len();
-    if nx == 0 {
+    let wanted = f1.len();
+    if wanted == 0 {
         return Ok(Response { hessian: Mat::zeros(0, 0), dipole: Mat::zeros(0, 3), builds: 0.0 });
     }
     used(&[Paper::GerrattMills1968, Paper::Pople1979, Paper::OLeary1980, Paper::Stiefel1955]);
     let tol = tol * o.weight;
+    // If the kernel is approximate, the responses to fields come with the others: they have in the products with these what
+    // is missing in the derivatives of the dipole.
+    let fields: &[Vec<Mat<f64>>] = if o.approximate() { moments } else { &[] };
+    let still: Vec<Mat<f64>> = s1[0].iter().map(|s| Mat::zeros(s.nrows(), s.ncols())).collect();
+    let nx = wanted + fields.len();
+    let perturbation = |x: usize| match x.checked_sub(wanted) {
+        None => (&f1[x], &s1[x]),
+        Some(k) => (&fields[k], &still),
+    };
     let mut made = 0;
     let mut response = |us: Vec<Vec<Mat<f64>>>, quality: Quality| -> Result<Vec<Vec<Mat<f64>>>, String> {
         made += us.len();
@@ -84,12 +93,13 @@ fn solve(
         }
         Ok(out)
     };
-    let ubar = |x: usize| -> Vec<Mat<f64>> { s1[x].iter().enumerate().map(|(s, s1)| o.ubar(s, s1)).collect() };
+    let ubar =
+        |x: usize| -> Vec<Mat<f64>> { perturbation(x).1.iter().enumerate().map(|(s, s1)| o.ubar(s, s1)).collect() };
     // The occupied columns of U = Ū + κ − κᵀ, and the residual for its response v.
     let columns = |x: usize, k: &[Mat<f64>]| axpy(&o.columns(&ubar(x)), 1.0, &o.rotation_columns(k));
     let residual = |x: usize, k: &[Mat<f64>], v: &[Mat<f64>]| -> Vec<Mat<f64>> {
         let u = ubar(x).into_iter().zip(k).map(|(u, k)| u + antisym(k));
-        u.enumerate().map(|(s, u)| -o.conditions(s, &u, v, Some(&f1[x]))).collect()
+        u.enumerate().map(|(s, u)| -o.conditions(s, &u, v, Some(perturbation(x).0))).collect()
     };
     let m = o.preconditioner();
     let root: Vec<Mat<f64>> = m.iter().map(|m| Mat::from_fn(m.nrows(), m.ncols(), |p, q| m[(p, q)].sqrt())).collect();
@@ -152,39 +162,47 @@ fn solve(
     }
     drop(before);
 
-    let dipole: Vec<[f64; 3]> = (0..nx)
+    let mut dipole: Vec<[f64; 3]> = (0..wanted)
         .map(|x| {
             // (Scaled as both are, the preconditioner's step is the residual itself.)
             let next = axpy(&unpack(&k, x, &of_k), 1.0, &unpack(&r, x, &of_k));
             dipole_derivs::contract(o, &columns(x, &over(&next, &root)), moments)
         })
         .collect();
-    let dipole = Mat::from_fn(nx, 3, |x, k| dipole[x][k]);
     let k: Vec<Vec<Mat<f64>>> = (0..nx).map(|x| over(&unpack(&k, x, &of_k), &root)).collect();
-    let u: Vec<Vec<Mat<f64>>> = (0..nx).map(|x| columns(x, &k[x])).collect();
-    let hessian = match last {
+    let mut u: Vec<Vec<Mat<f64>>> = (0..nx).map(|x| columns(x, &k[x])).collect();
+    let missing = o.missing(&u).map(|m| (&m + m.transpose()) * faer::Scale(0.5));
+    if let Some(m) = &missing {
+        dipole.iter_mut().enumerate().for_each(|(x, d)| (0..3).for_each(|k| d[k] += m[(x, wanted + k)]));
+    }
+    let dipole = Mat::from_fn(wanted, 3, |x, k| dipole[x][k]);
+    u.truncate(wanted);
+    let mut hessian = match last {
         Last::Kept => {
-            let v: Vec<_> = (0..nx).map(|x| unpack(&v, x, &of_v)).collect();
-            let r: Vec<_> = (0..nx).map(|x| super::orbitals::times(&unpack(&r, x, &of_k), &root)).collect();
+            let v: Vec<_> = (0..wanted).map(|x| unpack(&v, x, &of_v)).collect();
+            let r: Vec<_> = (0..wanted).map(|x| super::orbitals::times(&unpack(&r, x, &of_k), &root)).collect();
             second_order(o, f1, s1, &u, &k, &v, &r)
         }
         Last::Again => {
             drop((v, r));
             let v = response(u.clone(), Quality::Full)?;
-            let r: Vec<_> = (0..nx).map(|x| residual(x, &k[x], &v[x])).collect();
+            let r: Vec<_> = (0..wanted).map(|x| residual(x, &k[x], &v[x])).collect();
             second_order(o, f1, s1, &u, &k, &v, &r)
         }
         Last::Forms(forms) => {
             // v enters linearly, by the products alone.
             drop((v, r));
-            made += nx;
-            let r: Vec<_> = (0..nx).map(|x| residual(x, &k[x], &nothing)).collect();
-            let v = vec![nothing; nx];
+            made += wanted;
+            let r: Vec<_> = (0..wanted).map(|x| residual(x, &k[x], &nothing)).collect();
+            let v = vec![nothing; wanted];
             let forms = forms(&u)?;
             second_order(o, f1, s1, &u, &k, &v, &r) + (&forms + forms.transpose()) * faer::Scale(0.5)
         }
     };
-    Ok(Response { hessian, dipole, builds: made as f64 / nx as f64 })
+    if let Some(m) = missing {
+        hessian += m.submatrix(0, 0, wanted, wanted);
+    }
+    Ok(Response { hessian, dipole, builds: made as f64 / wanted as f64 })
 }
 
 /// Aᵀ B.

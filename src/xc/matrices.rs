@@ -649,6 +649,48 @@ impl Points {
     }
 }
 
+impl Scratch {
+    /// ψ and, for gradients, ∇ψ of the orbitals of every channel at the points of a batch, which serve all their changes.
+    /// (Nothing for a channel without orbitals.)
+    fn orbitals(&mut self, v: &Values, m: usize, c: &[Mat<f64>], gradient: bool) -> Vec<Vec<Vec<f64>>> {
+        let nf = v.functions.len();
+        let mut of_channel = |c: &Mat<f64>| {
+            gather(c, &v.functions, |_| true, &mut self.local);
+            let of = |x: &Vec<f64>| {
+                let mut out = Vec::new();
+                if !self.local.is_empty() {
+                    multiply(view(x, m), view(&self.local, nf), &mut out);
+                }
+                out
+            };
+            std::iter::once(&v.x).chain(v.dx.iter().filter(|_| gradient)).map(of).collect()
+        };
+        c.iter().map(&mut of_channel).collect()
+    }
+
+    /// The changes of the densities of all channels there with those `x` of the orbitals `psi`.
+    fn changes_of_orbitals(&mut self, v: &Values, m: usize, psi: &[Vec<Vec<f64>>], x: &[Mat<f64>], gradient: bool) {
+        self.changes.resize_with(psi.len(), Density::default);
+        self.fields.resize_with(psi.len(), Field::default);
+        for ((x, psi), out) in x.iter().zip(psi).zip(&mut self.changes) {
+            out.clear(m, gradient);
+            gather(x, &v.functions, |_| true, &mut self.local);
+            if self.local.is_empty() {
+                continue;
+            }
+            // δρ = 2 Σ ψ δψ, and of its gradient 2 Σ ∇ψ δψ + 2 Σ_μ ∇φ_μ Σ_i ψ_i X_μi.
+            let local = view(&self.local, v.functions.len());
+            multiply(view(&v.x, m), local, &mut self.y);
+            add_products(2.0, &psi[0], &self.y, &mut out.rho);
+            if gradient {
+                out.gradient.iter_mut().zip(&psi[1..]).for_each(|(g, d)| add_products(2.0, d, &self.y, g));
+                multiply(view(&psi[0], m), local.transpose(), &mut self.y);
+                out.slope(v, &self.y);
+            }
+        }
+    }
+}
+
 /// How the potentials of all channels change with the densities, to first order: the second derivatives of the
 /// functional at the density of `electrons`.
 pub struct Response<'a> {
@@ -663,6 +705,12 @@ pub struct Response<'a> {
 /// Bytes of a kept kernel.
 pub fn kernel_bytes(points: f64, channels: usize, functional: &Functional) -> u64 {
     points as u64 * kernel_values(channels, functional.gradient()) as u64 * 8
+}
+
+/// Bytes of [`Response::forms`] for so many changes, next to those of the values of the functions.
+pub fn forms_bytes(channels: usize, gradient: bool, count: usize, cores: usize) -> u64 {
+    let of_batch = 2 * crate::grid::BATCH * channels * if gradient { 4 } else { 1 };
+    (8 * count * (cores * of_batch + (cores + 1) * count)) as u64
 }
 
 impl<'a> Response<'a> {
@@ -779,6 +827,55 @@ impl<'a> Response<'a> {
         out.into_iter().map(|o| o.into_iter().map(mirrored).collect()).collect()
     }
 
+    /// tr δP_i v[δP_j], summed over the channels, for all pairs of the changes δP = X Cᵀ + C Xᵀ of [`Response::of_orbitals`]:
+    /// what these do at the points is enough for that, without the potentials' matrices. All changes of a batch are held
+    /// at once ([`forms_bytes`]).
+    pub fn forms(&self, c: &[Mat<f64>], xs: &[Vec<Mat<f64>>]) -> Mat<f64> {
+        let (channels, gradient, count) = (self.electrons.channels(), self.functional.gradient(), xs.len());
+        assert!(c.len() == channels && xs.iter().all(|x| x.len() == channels));
+        let (sum, _) = crate::par::accumulate(
+            self.points.grid.batches.len(),
+            || (vec![Mat::zeros(count, count)], (Scratch::default(), Vec::new(), Vec::new())),
+            |(sum, (w, changes, fields)), i| {
+                let mut v = std::mem::take(&mut w.values);
+                self.points.fill(&self.points.grid.batches[i], gradient, &mut v);
+                if !v.functions.is_empty() {
+                    let own = match &self.kept {
+                        Some(_) => Vec::new(),
+                        None => {
+                            self.evaluate(i, &v, w);
+                            std::mem::take(&mut w.kernel)
+                        }
+                    };
+                    let kernel = self.kept.as_ref().map_or(&own, |k| &k[i]);
+                    let m = kernel.len() / kernel_values(channels, gradient);
+                    let psi = w.orbitals(&v, m, c, gradient);
+                    changes.clear();
+                    fields.clear();
+                    for x in xs {
+                        w.changes_of_orbitals(&v, m, &psi, x, gradient);
+                        respond(kernel, &w.changes, &mut w.fields);
+                        for (d, f) in w.changes.iter().zip(&w.fields) {
+                            changes.extend_from_slice(&d.rho);
+                            fields.extend_from_slice(&f.a);
+                            if gradient {
+                                d.gradient.iter().for_each(|g| changes.extend_from_slice(g));
+                                f.b.iter().for_each(|b| fields.extend_from_slice(b));
+                            }
+                        }
+                    }
+                    let rows = m * channels * if gradient { 4 } else { 1 };
+                    let (a, b) = (view(changes, rows), view(fields, rows));
+                    matmul(sum[0].as_mut(), Accum::Add, a.transpose(), b, 1.0, Par::Seq);
+                    w.kernel = own;
+                }
+                w.values = v;
+            },
+            |a, b| add(&mut a.0, &b.0),
+        );
+        sum.into_iter().next().expect("one matrix")
+    }
+
     /// The same for the changes X Cᵀ + C Xᵀ, with the occupied orbitals `c` of every channel and an X of their shape
     /// per change and channel, and of the results V only V C: points × near functions × occupied orbitals.
     pub fn of_orbitals(&self, c: &[Mat<f64>], xs: &[Vec<Mat<f64>>], memory: u64) -> Vec<Vec<Mat<f64>>> {
@@ -788,40 +885,9 @@ impl<'a> Response<'a> {
         self.passes(xs.len(), &columns, memory, |w, v, kernel, range, sums| {
             let m = kernel.len() / kernel_values(channels, gradient);
             let nf = v.functions.len();
-            w.changes.resize_with(channels, Density::default);
-            w.fields.resize_with(channels, Field::default);
-            // ψ and ∇ψ, which serve all changes.
-            let psi: Vec<Vec<Vec<f64>>> = c
-                .iter()
-                .map(|c| {
-                    gather(c, &v.functions, |_| true, &mut w.local);
-                    let of = |x: &Vec<f64>| {
-                        let mut out = Vec::new();
-                        if !w.local.is_empty() {
-                            multiply(view(x, m), view(&w.local, nf), &mut out);
-                        }
-                        out
-                    };
-                    std::iter::once(&v.x).chain(v.dx.iter().filter(|_| gradient)).map(of).collect()
-                })
-                .collect();
+            let psi = w.orbitals(v, m, c, gradient);
             for (x, sums) in xs[range].iter().zip(sums.chunks_exact_mut(channels)) {
-                for ((x, psi), out) in x.iter().zip(&psi).zip(&mut w.changes) {
-                    out.clear(m, gradient);
-                    gather(x, &v.functions, |_| true, &mut w.local);
-                    if w.local.is_empty() {
-                        continue;
-                    }
-                    // δρ = 2 Σ ψ δψ, and of its gradient 2 Σ ∇ψ δψ + 2 Σ_μ ∇φ_μ Σ_i ψ_i X_μi.
-                    let local = view(&w.local, nf);
-                    multiply(view(&v.x, m), local, &mut w.y);
-                    add_products(2.0, &psi[0], &w.y, &mut out.rho);
-                    if gradient {
-                        out.gradient.iter_mut().zip(&psi[1..]).for_each(|(g, d)| add_products(2.0, d, &w.y, g));
-                        multiply(view(&psi[0], m), local.transpose(), &mut w.y);
-                        out.slope(v, &w.y);
-                    }
-                }
+                w.changes_of_orbitals(v, m, &psi, x, gradient);
                 respond(kernel, &w.changes, &mut w.fields);
                 for ((f, psi), sum) in w.fields.iter().zip(&psi).zip(sums) {
                     if psi[0].is_empty() {

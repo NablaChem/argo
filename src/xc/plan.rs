@@ -210,6 +210,17 @@ impl Work {
             + (count * occupied.len()) as f64 * self.pointwise(gradient)
     }
 
+    /// Seconds of what so many changes of occupied orbitals do at the points, and of their products with each other
+    /// (`Response::forms`).
+    pub fn forms(&self, occupied: &[usize], gradient: bool, count: usize) -> f64 {
+        let n: usize = occupied.iter().sum();
+        let (products, values) = if gradient { (4 + 2 * count, 4) } else { (1 + count, 1) };
+        let sums = self.points * (values * occupied.len() * count * count) as f64;
+        self.values(gradient)
+            + SECONDS_PER_FLOP * 2.0 * (self.near * (n * products) as f64 + sums)
+            + (count * occupied.len()) as f64 * 0.5 * self.pointwise(gradient)
+    }
+
     /// Seconds on one core of the gradient at fixed density matrices, from these: a product of all near functions with
     /// the density matrix, and for the slopes of densities a second one.
     pub fn gradient_from_matrices(&self, channels: usize, gradient: bool) -> f64 {

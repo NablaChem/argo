@@ -16,6 +16,7 @@
 //! | `ks.grad.exact.hermite` | the same                                   | Gradient        | `grad.rs`          |
 //! | `ks.grad.df`         | the same, AuxBasis                            | Gradient        | `grad.rs`          |
 //! | `ks.xc.response.density`, `ks.xc.response.orbitals` | Functional, XcGrid, Electrons | XcResponse | `xc.rs` |
+//! | `ks.xc.response.density.coarse`, `.orbitals.coarse` | the same               | XcResponse      | `xc.rs`            |
 //! | `ks.hess.exact`, `ks.hess.df` | Molecule, Basis, XcGrid, Functional, Scf, Eri | Hessian | `hess.rs`           |
 //! | `ks.free_energy`     | see `solvent/free_energy.rs`                  | SolvationFreeEnergy | |
 //!
@@ -98,8 +99,10 @@ pub fn edges() -> Vec<Box<dyn Edge>> {
         Box::new(grad::Gradient { coulomb: grad::Coulomb::Quartets, exchange: grad::Exchange::Nothing }),
         Box::new(grad::Gradient { coulomb: grad::Coulomb::Hermite, exchange: grad::Exchange::Nothing }),
         Box::new(grad::Gradient { coulomb: grad::Coulomb::Fitted, exchange: grad::Exchange::Nothing }),
-        Box::new(xc::Responses { orbitals: false }),
-        Box::new(xc::Responses { orbitals: true }),
+        Box::new(xc::Responses { orbitals: false, coarse: false }),
+        Box::new(xc::Responses { orbitals: true, coarse: false }),
+        Box::new(xc::Responses { orbitals: false, coarse: true }),
+        Box::new(xc::Responses { orbitals: true, coarse: true }),
         Box::new(hess::Hessian { fitted: false, hybrid: false }),
         Box::new(hess::Hessian { fitted: true, hybrid: false }),
         Box::new(hybrid_hess::Hessian { fitted: false }),
@@ -195,6 +198,17 @@ pub trait XcKernel: Send + Sync {
     /// The same for the changes X Cᵀ + C Xᵀ of the densities, with the occupied orbitals `c` of every channel and an X
     /// of their shape for each change and channel, and of the potentials V only V C.
     fn of_orbitals(&self, c: &[Mat<f64>], xs: &[Vec<Mat<f64>>]) -> Vec<Vec<Mat<f64>>>;
+
+    /// If the answers above are approximate, what they lack in tr δP_i v[δP_j], summed over the channels, for all pairs of
+    /// such changes.
+    fn missing(&self, _c: &[Mat<f64>], _xs: &[Vec<Mat<f64>>]) -> Option<Mat<f64>> {
+        None
+    }
+
+    /// Whether they are.
+    fn approximate(&self) -> bool {
+        false
+    }
 }
 
 /// Energy and potentials for the electrons of an SCF iteration, however the plan makes them.
