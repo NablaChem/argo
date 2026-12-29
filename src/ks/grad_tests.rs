@@ -4,6 +4,7 @@
 use std::collections::BTreeSet;
 
 use super::tests::{LEVELS, WATER, functional, request, routes};
+use crate::hf::jk_snk::TIGHT;
 use crate::hf::routes::{Route, routes_with, unused};
 use crate::hf::{Restart, ScfResult};
 use crate::input::{Request, Theory};
@@ -164,8 +165,9 @@ fn slopes_from(request: &Request, accuracy: Accuracy, used: &mut BTreeSet<&'stat
         let (potentials, first) = (["ks.xc.density", "ks.xc.orbitals"][i % 2], derivatives(i, route));
         let of_energy = [route, &[potentials]].concat();
         // (With two grids of K small changes of the density stay on the coarse one, and the energy differs by as much as
-        // the level allows.)
+        // the level allows. What K leaves out makes differences of energies noisy, by up to 2e-6 here.)
         SINGLE_GRID.set(on_grid(route));
+        TIGHT.set(on_grid(route));
         let Some((r, g, ids)) = gradient(request, accuracy, &[&of_energy[..], &first].concat()) else { continue };
         used.extend(ids);
         let near = follow.then(|| {
@@ -184,6 +186,7 @@ fn slopes_from(request: &Request, accuracy: Accuracy, used: &mut BTreeSet<&'stat
         let slope = (8.0 * (at(h) - at(-h)) - (at(2.0 * h) - at(-2.0 * h))) / (12.0 * h);
         let off = g.iter().zip(&step).map(|(g, s)| g * s).sum::<f64>() - slope;
         SINGLE_GRID.set(false);
+        TIGHT.set(false);
         let what = format!("{accuracy:?} {} {route:?} {first:?}", request.molecule.reference.name(Theory::KohnSham));
         println!("RESULT {what}: {slope:+.6}, off by {off:+.1e}, net force {:.1e}", net(&g));
         if off.abs() > slope_tolerance(accuracy) || net(&g) > 0.1 * slope_tolerance(accuracy) {
@@ -238,7 +241,9 @@ fn exact_exchange_alone_has_the_forces_of_hartree_fock() {
                 _ => unreachable!(),
             };
             let off = largest(&differences(&ours, &theirs));
-            assert!(off < 2e-6, "{method} {ids:?}: {off:e}");
+            // (The grids of K are divided in other ways: issue #69.)
+            let limit = if on_grid(&route) { exchange_grid_gradient_tolerance(Accuracy::Chemical) } else { 2e-6 };
+            assert!(off < limit, "{method} {ids:?}: {off:e}");
         }
     }
 }
