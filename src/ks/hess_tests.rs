@@ -9,10 +9,12 @@ use super::grad_tests::{HYDROXYL, in_water, large, largest};
 use super::tests::{LEVELS, ROUTES, WATER, functional, request};
 use crate::hf::grad::{DERIV_SCREEN, all_densities, of_solvent};
 use crate::hf::hess_snk::Exchange;
+use crate::hf::jk_snk::TIGHT;
 use crate::hf::routes::{Route, routes_of, routes_with, unused};
 use crate::hf::{Restart, ScfResult};
 use crate::input::{Molecule, Request, Theory};
 use crate::integrals::eri_grid::ExchangeGrid;
+use crate::integrals::eri_grid::SINGLE_GRID;
 use crate::integrals::{Basis, one_deriv};
 use crate::planner::{Accuracy, Kind, Plan, Planner, Repulsion, Steering, Value};
 use crate::prop::Property;
@@ -155,6 +157,18 @@ fn dipole_tolerance(accuracy: Accuracy) -> f64 {
 /// What is wrong with the Hessians of `request` on all routes at `accuracy`: compared with four-point differences of
 /// gradients and dipoles as all atoms move, each somewhere else.
 fn slopes(request: &Request, accuracy: Accuracy, used: &mut BTreeSet<&'static str>) -> Vec<String> {
+    // (An SCF with K on grids has K of its last changes from the coarse one, and leaves out what is below a threshold. The
+    // Hessian is that of the fine grid, up to 1e-5 off that way for all of exact exchange: issue #71.)
+    slopes_within(request, accuracy, used, slope_tolerance(accuracy).max(1e-5))
+}
+
+/// The same with this limit for K on grids.
+fn slopes_within(
+    request: &Request,
+    accuracy: Accuracy,
+    used: &mut BTreeSet<&'static str>,
+    of_grid: f64,
+) -> Vec<String> {
     let mut request = request.clone();
     // (The points on a cavity stand still.)
     request.molecule.frame = crate::solvent::orientation::Frame::Fixed;
@@ -198,9 +212,8 @@ fn slopes(request: &Request, accuracy: Accuracy, used: &mut BTreeSet<&'static st
                 request.molecule.reference.name(Theory::KohnSham)
             );
             println!("RESULT {what}");
-            // (Hartree-Fock's derivatives of K on a grid, which these take their share of, are off by up to 2.4e-5: #71.)
             let on_grid = way[0] == "ks.hybrid.hess.snk";
-            let limit = if on_grid { slope_tolerance(accuracy).max(1e-5) } else { slope_tolerance(accuracy) };
+            let limit = if on_grid { of_grid } else { slope_tolerance(accuracy) };
             if off > limit || dipole > dipole_tolerance(accuracy) || skew > 1e-9 || sum > 0.1 * limit {
                 wrong.push(what);
             }
@@ -232,6 +245,19 @@ fn hessians_of_hybrids_are_the_slopes_of_the_gradients() {
     assert_eq!(wrong, Vec::<String>::new());
     let edges = routes_with(functional("pbe0"), &KINDS).into_iter().filter(|e| !no_gradient(e)).collect::<Vec<_>>();
     assert_eq!(unused(&edges, &used, &[]), Vec::<String>::new());
+}
+
+/// The derivatives of K on a grid are complete: all of it, on one grid and with next to nothing left out, has the slopes of
+/// its gradients as exactly as other routes (issue #71).
+#[test]
+fn hessians_of_exchange_on_one_grid_are_the_slopes_of_the_gradients() {
+    SINGLE_GRID.set(true);
+    TIGHT.set(true);
+    let request = request("rks", "{ hf = 1.0 }", "-1 1", HYDROXYL);
+    let wrong = slopes_within(&request, Accuracy::Chemical, &mut BTreeSet::new(), slope_tolerance(Accuracy::Chemical));
+    SINGLE_GRID.set(false);
+    TIGHT.set(false);
+    assert_eq!(wrong, Vec::<String>::new());
 }
 
 /// Exact exchange alone has the Hessians of Hartree-Fock.

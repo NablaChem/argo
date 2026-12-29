@@ -241,9 +241,8 @@ fn exact_exchange_alone_has_the_forces_of_hartree_fock() {
                 _ => unreachable!(),
             };
             let off = largest(&differences(&ours, &theirs));
-            // (The grids of K are divided in other ways: issue #69.)
-            let limit = if on_grid(&route) { exchange_grid_gradient_tolerance(Accuracy::Chemical) } else { 2e-6 };
-            assert!(off < limit, "{method} {ids:?}: {off:e}");
+            println!("RESULT {method} {route:?}: {off:.1e}");
+            assert!(off < 2e-6, "{method} {ids:?}: {off:e}");
         }
     }
 }
