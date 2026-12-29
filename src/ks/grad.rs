@@ -1,20 +1,20 @@
-//! Gradients of the energies of functionals without exact exchange: the derivatives of J, exact or fitted as in the
-//! energy, and those of the functional on its grid, each by the algorithm that is planned for it, as in an SCF.
+//! Gradients of the energies of functionals: the derivatives of J and, with a share of exact exchange, of K, exact or fitted
+//! as in the energy, and those of the functional on its grid, by the algorithm that is planned for it, as in an SCF.
 //!
 //! Of the energy at a stationary density D, with W the energy-weighted one (`hf/grad.rs`):
 //!
-//!   E^x = tr D h^x − tr W S^x + ½ (D|D)^x + E_xc^x + nuclei and solvent
+//!   E^x = tr D h^x − tr W S^x + ½ (D|D)^x − ½ share Σ κ tr Dσ K[Dσ]^x + E_xc^x + nuclei and solvent
 //!
-//! Nothing here is as large as a matrix for every coordinate, and nothing is made per occupied orbital but W and, where
-//! that is chosen, the density at the points of the grid.
+//! Nothing here is as large as a matrix for every coordinate, and without exact exchange nothing is made per occupied
+//! orbital but W and, where that is chosen, the density at the points of the grid.
 
 use faer::Mat;
 
 use super::xc::matrices_time;
 use crate::hf::derivs::eri_gradient;
 use crate::hf::grad::{
-    DERIV_SCREEN, FIRST_FACTOR, SECONDS_SETUP, all_densities, cores_within, of_solvent, solvent_bytes, solvent_time,
-    work_bytes,
+    DERIV_SCREEN, EFFICIENCY, EFFICIENCY_FITTED, FIRST_FACTOR, SECONDS_SETUP, all_densities, cores_within, of_solvent,
+    solvent_bytes, solvent_time, work_bytes,
 };
 use crate::integrals::{DfDirect, SECONDS_PER_FLOP, SECONDS_PER_WORK2, SECONDS_PER_WORK3, fit_densities, one_deriv};
 use crate::papers::{Paper, used};
@@ -75,9 +75,11 @@ impl Edge for Functional {
 }
 
 /// `ks.grad.exact`, `ks.grad.df`: the gradient of an energy with exact J, whatever led to its density, and of one with
-/// fitted J.
+/// fitted J. `ks.hybrid.grad.exact`, `ks.hybrid.grad.df`: the same for exact and for fitted J and K, which one pass over
+/// the derivatives gives together.
 pub struct Gradient {
     pub fitted: bool,
+    pub hybrid: bool,
 }
 
 /// Of these the fitted one needs the last, too.
@@ -85,7 +87,12 @@ const INPUTS: &[Kind] = &[Kind::Molecule, Kind::Basis, Kind::XcGrid, Kind::Funct
 
 impl Edge for Gradient {
     fn id(&self) -> &'static str {
-        if self.fitted { "ks.grad.df" } else { "ks.grad.exact" }
+        match (self.hybrid, self.fitted) {
+            (false, false) => "ks.grad.exact",
+            (false, true) => "ks.grad.df",
+            (true, false) => "ks.hybrid.grad.exact",
+            (true, true) => "ks.hybrid.grad.df",
+        }
     }
 
     fn inputs(&self) -> &'static [Kind] {
@@ -102,7 +109,7 @@ impl Edge for Gradient {
     }
 
     fn takes(&self, f: &crate::xc::Functional) -> bool {
-        f.exact_exchange == 0.0
+        (f.exact_exchange != 0.0) == self.hybrid
     }
 
     fn inner(&self) -> &'static [Kind] {
@@ -133,7 +140,7 @@ impl Edge for Gradient {
         let given = [
             (Kind::Functional, Shape::Functional(f)),
             (Kind::XcGrid, Shape::XcGrid(*grid)),
-            (Kind::Electrons, Shape::Electrons { nbf: *nbf, occupied, builds: 1, together: 1 }),
+            (Kind::Electrons, Shape::Electrons { nbf: *nbf, occupied: occupied.clone(), builds: 1, together: 1 }),
         ];
         let xc = ctx.subplan(Kind::XcGradient, &given, 1)?;
         let (n2, field) = ((8 * nbf * nbf) as u64, field.as_ref());
@@ -144,13 +151,19 @@ impl Edge for Gradient {
         };
         // The metric, its factor and a copy; D, W and the densities of the spins stay, and are made with two helpers.
         let fit = aux.map_or(0, |(n, _)| 24 * (n * n) as u64);
-        let bytes = |c| 6 * n2 + (fit + work_bytes(*lmax, 1, c)).max(solvent_bytes(field)).max(xc.memory_bytes);
+        let exchange = if self.hybrid { aux.map(|(n, _)| FittedExchange::new(*nbf, n, &occupied)) } else { None };
+        let of_exchange = |c| exchange.as_ref().map_or(0, |k| k.bytes(c));
+        let bytes = |c| {
+            6 * n2 + (fit + of_exchange(c) + work_bytes(*lmax, 1, c)).max(solvent_bytes(field)).max(xc.memory_bytes)
+        };
         let (cores, memory_bytes) = cores_within(ctx, bytes);
+        let two = match &exchange {
+            Some(k) => k.time(*work, aux.expect("fitting functions").1, cores),
+            None if self.hybrid => exact_time(*work, cores),
+            None => coulomb_time(*work, aux, cores),
+        };
         let cost = Estimate {
-            time_s: coulomb_time(*work, aux, cores)
-                + one_electron_time(*work, *natm, cores)
-                + solvent_time(field, cores)
-                + xc.time_s,
+            time_s: two + one_electron_time(*work, *natm, cores) + solvent_time(field, cores) + xc.time_s,
             memory_bytes,
             disk_bytes: 0,
         };
@@ -169,7 +182,7 @@ impl Edge for Gradient {
         drop(electrons);
         ctx.progress(&format!("  derivatives of the functional {:.2} s", start.elapsed().as_secs_f64()));
         let start = std::time::Instant::now();
-        let (d, w, _) = all_densities(r);
+        let (d, w, spins) = all_densities(r);
         let mut add = |part: Vec<f64>| crate::par::add_into(&mut sum, &part);
         add(one_deriv::first_contracted(mol, basis, &d, &w));
         add(one_deriv::nuclear_repulsion_gradient(mol).concat());
@@ -179,17 +192,73 @@ impl Edge for Gradient {
         ctx.progress(&format!("  one-electron derivatives {:.2} s", start.elapsed().as_secs_f64()));
         let start = std::time::Instant::now();
         let threshold = ctx.accuracy().integral_threshold();
+        let share = r.model.exact_exchange();
         add(match aux {
-            [] => eri_gradient(basis, &d, None, 0.0, natm, DERIV_SCREEN * threshold),
+            [] => {
+                let spins = spins.as_ref().filter(|_| self.hybrid).map(|[a, b]| [a, b]);
+                eri_gradient(basis, &d, spins, share, natm, DERIV_SCREEN * threshold)
+            }
+            aux if self.hybrid => {
+                let fit = DfDirect::new(basis, aux[0].basis(), threshold);
+                let channels = r.channels();
+                let orbitals: Vec<&Mat<f64>> = channels.iter().map(|c| c.0).collect();
+                let fitted = fit.fitted(&channels, false, false, share);
+                fit.gradient(&fitted, &orbitals, &d, natm, DERIV_SCREEN * threshold)
+            }
             aux => {
                 let fit = DfDirect::new(basis, aux[0].basis(), threshold);
                 let c = fit_densities(&fit, &[&d]);
                 fit.coulomb_gradient(c.col_as_slice(0), &d, natm, DERIV_SCREEN * threshold)
             }
         });
-        ctx.progress(&format!("  Coulomb derivatives {:.2} s", start.elapsed().as_secs_f64()));
+        let what = if self.hybrid { "Coulomb and exchange" } else { "Coulomb" };
+        ctx.progress(&format!("  {what} derivatives {:.2} s", start.elapsed().as_secs_f64()));
         let gradient = sum.chunks_exact(3).map(|g| [g[0], g[1], g[2]]).collect();
         Ok(Value::Gradient { energy: r.energy, gradient, model: r.model })
+    }
+}
+
+/// Wall time of the derivatives of exact J and K, for so much work of the significant pairs.
+fn exact_time(work: f64, cores: usize) -> f64 {
+    let serial = FIRST_FACTOR * SECONDS_PER_WORK2 * work * work / 2.0;
+    SECONDS_SETUP[0] + crate::par::wall_time(serial, cores, EFFICIENCY)
+}
+
+/// What the derivatives of fitted J and K take: (P|ij) of the occupied orbitals of every channel and V⁻¹ (P|ij), and a pass
+/// over the derivatives with matrices of the functions for every fitting function.
+struct FittedExchange {
+    functions: f64,
+    fitting: f64,
+    /// Occupied orbitals of the channels, and the sum of their squares.
+    occupied: f64,
+    pairs: f64,
+}
+
+impl FittedExchange {
+    fn new(functions: usize, fitting: usize, occupied: &[usize]) -> FittedExchange {
+        FittedExchange {
+            functions: functions as f64,
+            fitting: fitting as f64,
+            occupied: occupied.iter().sum::<usize>() as f64,
+            pairs: occupied.iter().map(|n| (n * n) as f64).sum(),
+        }
+    }
+
+    /// Next to the metric and its factor. A core has the integrals and the densities of a shell of up to 9 fitting functions.
+    fn bytes(&self, cores: usize) -> u64 {
+        let own = cores as f64 * 18.0 * self.functions * self.functions;
+        (8.0 * (2.0 * self.fitting * self.pairs + own)) as u64
+    }
+
+    /// Wall time for so much work of the significant pairs and of the fitting functions.
+    fn time(&self, work: f64, of_aux: f64, cores: usize) -> f64 {
+        let (n, p) = (self.functions, self.fitting);
+        let integrals = (FIRST_FACTOR + 1.0) * SECONDS_PER_WORK3 * of_aux * (work + of_aux / 2.0);
+        // Halves of the products C^T M C and C Z C^T; two solves, Z Z^T, and the factor of the metric.
+        let products = 4.0 * p * n * (n * self.occupied + self.pairs);
+        let algebra = p * p * (4.0 * self.pairs + p / 3.0);
+        let serial = integrals + SECONDS_PER_FLOP * (products + algebra);
+        SECONDS_SETUP[0] + crate::par::wall_time(serial, cores, EFFICIENCY_FITTED)
     }
 }
 

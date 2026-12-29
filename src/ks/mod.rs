@@ -18,7 +18,7 @@
 //! | `ks.hess.exact`, `ks.hess.df` | Molecule, Basis, XcGrid, Functional, Scf, Eri | Hessian | `hess.rs`           |
 //! | `ks.free_energy`     | see `solvent/free_energy.rs`                  | SolvationFreeEnergy | |
 //!
-//! The SCFs, gradients and Hessians above are for functionals without exact exchange, J, the grid and the potentials of the
+//! The SCFs, `ks.grad.*` and Hessians above are for functionals without exact exchange, J, the grid and the potentials of the
 //! functional for all. With exact exchange there are:
 //!
 //! | edge                 | inputs                                        | output          | file               |
@@ -29,6 +29,7 @@
 //! | `ks.hybrid.scf`      | XcGrid, those of `hf.scf`, Functional         | Scf             | `hybrid.rs`        |
 //! | `ks.hybrid.scf.df_refined`, `.df_refined.grid`, `.grid_refined` | the same of `hf.scf.*` | Scf | `hybrid.rs` |
 //! | `ks.hybrid.scf.snk`  | those of `ks.scf`, ExchangeGrid               | Scf             | `hybrid.rs`        |
+//! | `ks.hybrid.grad.exact` | Molecule, Basis, XcGrid, Functional, Scf    | Gradient        | `grad.rs`          |
 //! | `ks.hybrid.free_energy` | see `solvent/free_energy.rs`               | SolvationFreeEnergy | |
 //!
 //! In a solvent the SCFs take the ReactionField, too.
@@ -79,8 +80,8 @@ pub fn edges() -> Vec<Box<dyn Edge>> {
         Box::new(scf::DfRefined),
         Box::new(grad::Functional { orbitals: false }),
         Box::new(grad::Functional { orbitals: true }),
-        Box::new(grad::Gradient { fitted: false }),
-        Box::new(grad::Gradient { fitted: true }),
+        Box::new(grad::Gradient { fitted: false, hybrid: false }),
+        Box::new(grad::Gradient { fitted: true, hybrid: false }),
         Box::new(xc::Responses { orbitals: false }),
         Box::new(xc::Responses { orbitals: true }),
         Box::new(hess::Hessian { fitted: false }),
@@ -92,6 +93,7 @@ pub fn edges() -> Vec<Box<dyn Edge>> {
         Box::new(exchange::Grid),
         Box::new(exchange::Seminumerical),
         Box::new(hybrid::Separate),
+        Box::new(grad::Gradient { fitted: false, hybrid: true }),
     ];
     edges.extend(hybrid::SCFS.map(|e| Box::new(e) as Box<dyn Edge>));
     edges

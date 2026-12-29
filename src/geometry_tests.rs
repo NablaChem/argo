@@ -491,14 +491,25 @@ fn distances(x: &[f64]) -> Vec<f64> {
 #[test]
 #[cfg_attr(not(feature = "slow-tests"), ignore = "slow")]
 fn every_route_of_a_functional_optimizes_a_small_molecule() {
-    let kinds = [Kind::Scf, Kind::Coulomb, Kind::Xc, Kind::Gradient, Kind::XcGradient];
+    let kinds = [
+        Kind::Scf,
+        Kind::Coulomb,
+        Kind::Jk,
+        Kind::Exchange,
+        Kind::ExchangeGrid,
+        Kind::Xc,
+        Kind::Gradient,
+        Kind::XcGradient,
+    ];
     let atoms = "O 0 0.05 0.10\nH 0 0.85 -0.45\nH 0.05 -0.70 -0.50";
     let mut wrong = Vec::new();
     for (method, functional, state) in [("rks", "pbe", "0 1"), ("uks", "svwn", "1 2"), ("roks", "pbe", "1 2")] {
         let request = of_functional(method, functional, "6-31g", state, atoms);
         let of = |accuracy| Request { accuracy, ..request.clone() };
-        let exact = minimum(of(Accuracy::Spectroscopic), &["ks.grad.exact"]).unwrap().unwrap();
-        for id in crate::hf::routes::routes_with(request.functional.unwrap(), &kinds) {
+        let exact = minimum(of(Accuracy::Spectroscopic), &[]).unwrap().unwrap();
+        // (Refinements of fitted J and K are for closed shells.)
+        let applies = |id: &&str| state == "0 1" || !id.starts_with("ks.hybrid.scf.df_refined");
+        for id in crate::hf::routes::routes_with(request.functional.unwrap(), &kinds).into_iter().filter(applies) {
             for accuracy in [Accuracy::Chemical, Accuracy::Screening] {
                 let found = minimum(of(accuracy), &[id]);
                 let line = format!("{id} {method} {accuracy:?}: {found:?}");

@@ -96,3 +96,10 @@ and K are made is argo's.
   likelihood of an analysis that estimates count with.
 - **The grid of the functional and those of K are separate**: the energy of the functional is only as good as its grid, while
   K needs far fewer points, as its error is of second order and a coarser grid serves for small changes of the density.
+
+## Gradients of hybrids
+
+- **They are those of pure functionals with K added** (`ks.hybrid.grad.exact`): the functional, the one-electron part and
+  the solvent are the same code. J and K are differentiated in one pass over the quartets, as neither is cheaper alone once
+  the other is made, and J comes from the density of all electrons, whatever the reference.
+- **A refined SCF ends at exact J and K**, so its forces are those of the exact ones, at every level.

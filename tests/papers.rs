@@ -134,6 +134,7 @@ const EXPECTED: &[(&str, &[Paper])] = &[
         &[KohnSham1965, Neese2009, WhiteHeadGordon1996, McMurchieDavidson1978, Vahtras1993],
     ),
     ("ks.hybrid.scf.grid_refined", &[KohnSham1965, Neese2009, WhiteHeadGordon1996, McMurchieDavidson1978]),
+    ("ks.hybrid.grad.exact", &[Pulay1969, DupuisRysKing1976, GolubWelsch1969, KohnSham1965]),
     ("ks.hybrid.free_energy", SOLVENT),
     ("ks.free_energy", SOLVENT),
     ("ks.free_energy.df", SOLVENT),
