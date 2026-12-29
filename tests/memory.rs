@@ -79,6 +79,9 @@ impl Edge for Measured {
     fn output(&self) -> Kind {
         self.0.output()
     }
+    fn takes(&self, f: &argo::xc::Functional) -> bool {
+        self.0.takes(f)
+    }
     fn inner(&self) -> &'static [Kind] {
         self.0.inner()
     }
@@ -272,22 +275,56 @@ fn no_derivative_route_takes_more_memory_than_planned() {
     assert!(failures.is_empty(), "{} failures:\n{}", failures.len(), failures.join("\n"));
 }
 
+/// A functional, and a closed and an open shell to try it on.
+fn with_functional(name: &str) -> (&'static argo::xc::Functional, [(&'static str, Request); 2]) {
+    let f = argo::xc::Functional::new(&argo::xc::Mix::Shorthand(name.into())).unwrap();
+    let f = &*Box::leak(Box::new(f));
+    let of = |r| Request { functional: Some(f), ..r };
+    (
+        f,
+        [
+            ("closed shell", of(alkane(4, "cc-pvdz", "rhf", false))),
+            ("open shell", of(alkane(3, "cc-pvdz", "uhf", true))),
+        ],
+    )
+}
+
+/// The SCFs of functionals with exact exchange, with every way to J and K.
+#[test]
+#[cfg_attr(not(feature = "slow-tests"), ignore = "slow")]
+fn no_scf_of_a_hybrid_takes_more_memory_than_planned() {
+    let _alone = ALONE.lock().unwrap_or_else(|e| e.into_inner());
+    let mut failures = Vec::new();
+    let (functional, cases) = with_functional("pbe0");
+    let exact = ["ks.hybrid.jk.s8", "ks.hybrid.jk.direct"];
+    let every = [exact[0], exact[1], "ks.hybrid.jk.df", "ks.hybrid.jk.df.direct"];
+    let edges = argo::edges(argo::input::Theory::KohnSham);
+    for scf in edges.iter().filter(|e| e.output() == Kind::Scf && e.takes(functional)) {
+        let parts: &[&str] = match scf.id() {
+            "ks.hybrid.scf" => &every,
+            "ks.hybrid.scf.snk" => &["ks.j.exact", "ks.j.df", "ks.j.df.direct"],
+            _ => &exact,
+        };
+        for part in parts {
+            check(&[scf.id(), part], [Kind::Scf; 2], &cases, &mut failures);
+        }
+    }
+    assert!(failures.is_empty(), "{} failures:\n{}", failures.len(), failures.join("\n"));
+}
+
 /// The gradients of functionals, with either way to the density at the points.
 #[test]
 #[cfg_attr(not(feature = "slow-tests"), ignore = "slow")]
 fn no_gradient_of_a_functional_takes_more_memory_than_planned() {
     let _alone = ALONE.lock().unwrap_or_else(|e| e.into_inner());
     let mut failures = Vec::new();
-    let pbe = argo::xc::Functional::new(&argo::xc::Mix::Shorthand("pbe".into())).unwrap();
-    let functional = Some(&*Box::leak(Box::new(pbe)));
-    let cases = [
-        ("closed shell", Request { functional, ..alkane(4, "cc-pvdz", "rhf", false) }),
-        ("open shell", Request { functional, ..alkane(3, "cc-pvdz", "uhf", true) }),
-    ];
     let ids = |kind| argo::edges(argo::input::Theory::KohnSham).into_iter().filter(move |e| e.output() == kind);
-    for edge in ids(Kind::Gradient) {
-        for points in ids(Kind::XcGradient) {
-            check(&[edge.id(), points.id()], [Kind::Gradient; 2], &cases, &mut failures);
+    for name in ["pbe", "pbe0"] {
+        let (functional, cases) = with_functional(name);
+        for edge in ids(Kind::Gradient).filter(|e| e.takes(functional)) {
+            for points in ids(Kind::XcGradient) {
+                check(&[edge.id(), points.id()], [Kind::Gradient; 2], &cases, &mut failures);
+            }
         }
     }
     assert!(failures.is_empty(), "{} failures:\n{}", failures.len(), failures.join("\n"));
