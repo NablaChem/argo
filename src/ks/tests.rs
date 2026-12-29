@@ -213,7 +213,13 @@ fn compare(case: &Case, levels: &[Accuracy], used: &mut BTreeSet<&'static str>) 
             let Some(r) = scf(&request, accuracy, force) else { continue };
             used.extend(force);
             assert_eq!(r.model.repulsion, repulsion(force), "{force:?}");
-            let limit = atoms * (functional_tolerance(accuracy) + repulsion_tolerance(r.model, accuracy));
+            let mut limit = atoms * (functional_tolerance(accuracy) + repulsion_tolerance(r.model, accuracy));
+            // (The grids of K, those of Hartree-Fock, are off by up to 3e-4 hartree for hydrogen bromide: issue #69.)
+            if case.name.starts_with("hydrogen-bromide")
+                && r.model.repulsion == r.model.repulsion.with_exchange_on_grid()
+            {
+                limit += r.model.exact_exchange() * 3e-4;
+            }
             let off = r.energy - *expected.get_or_insert(r.energy);
             println!(
                 "{:<50} {accuracy:?} {force:?}: {off:+.1e} ({:.0e}), {} iterations",
