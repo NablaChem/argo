@@ -96,6 +96,10 @@ and K are made is argo's.
   likelihood of an analysis that estimates count with.
 - **The grid of the functional and those of K are separate**: the energy of the functional is only as good as its grid, while
   K needs far fewer points, as its error is of second order and a coarser grid serves for small changes of the density.
+- **The grids of K have atom-sized cells** (`Cells::Sized`, a property of `ExchangeGrid` that derivatives take over with the
+  weights), as that of the functional, not the equal ones of Hartree-Fock's. Their 30 radial points are too few for a
+  boundary half-way to hydrogen: HBr was off by up to 2.9e-4 hartree, with a sign that depends on the distance, whatever the
+  directions, and is by 1.3e-5 at every distance (issue #69). It takes 3 to 8% more points.
 
 ## Gradients of hybrids
 

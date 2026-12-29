@@ -126,6 +126,17 @@ pub struct Grid {
     cells: Neighbours,
 }
 
+/// Which cells the partition of space gives to atoms.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Cells {
+    /// Boundaries half-way between atoms, by Stratmann's polynomial.
+    Equal,
+    /// Larger cells for larger atoms, as by Treutler and Ahlrichs: next to hydrogen the grid of a heavy atom ends where
+    /// its density does, not half-way. With as many points errors for HCl and HBr are ten times smaller and more
+    /// (measured for functionals of the density and for exchange). Their boundaries are Becke's, see [`Boundary`].
+    Sized,
+}
+
 /// Position and weight of a point, and its atom.
 type Point = ([f64; 4], u32);
 
@@ -148,20 +159,21 @@ impl Grid {
 
     /// The grid whose atoms' radial points extend at least to the distances `reach` (bohr).
     pub fn reaching(mol: &Molecule, spec: Spec, reach: &[f64]) -> Grid {
-        Grid::around(&mol.coords_bohr, &mol.charges(), spec, reach)
+        Grid::around(&mol.coords_bohr, &mol.charges(), Cells::Equal, spec, reach)
     }
 
-    /// The same for nuclei of `charges` at `atoms`.
-    pub fn around(atoms: &[[f64; 3]], charges: &[u32], spec: Spec, reach: &[f64]) -> Grid {
-        Grid::of_cells(Neighbours::new(atoms), charges, spec, reach)
+    /// The same for nuclei of `charges` at `atoms`, divided into these `cells`.
+    pub fn around(atoms: &[[f64; 3]], charges: &[u32], cells: Cells, spec: Spec, reach: &[f64]) -> Grid {
+        let near = match cells {
+            Cells::Equal => Neighbours::new(atoms),
+            Cells::Sized => Neighbours::sized(atoms, charges),
+        };
+        Grid::of_cells(near, charges, spec, reach)
     }
 
-    /// The same with larger cells for larger atoms, as by Treutler and Ahlrichs: next to hydrogen the grid of a heavy
-    /// atom ends where its density does, not half-way. With as many points errors for HCl and HBr are ten times
-    /// smaller (measured for functionals of the density). Their boundaries are Becke's, see [`Boundary`].
+    /// The same with [`Cells::Sized`].
     pub fn sized(mol: &Molecule, spec: Spec, reach: &[f64]) -> Grid {
-        let charges = mol.charges();
-        Grid::of_cells(Neighbours::sized(&mol.coords_bohr, &charges), &charges, spec, reach)
+        Grid::around(&mol.coords_bohr, &mol.charges(), Cells::Sized, spec, reach)
     }
 
     fn of_cells(near: Neighbours, charges: &[u32], spec: Spec, reach: &[f64]) -> Grid {
@@ -642,7 +654,7 @@ mod tests {
     /// not lose them.
     #[test]
     fn fine_grids_keep_tight_functions() {
-        let grid = Grid::around(&[[0.0; 3]], &[35], Spec { radial: 200, angular: [590; 5] }, &[0.0]);
+        let grid = Grid::around(&[[0.0; 3]], &[35], Cells::Equal, Spec { radial: 200, angular: [590; 5] }, &[0.0]);
         for a in [1e3, 1e5, 1e7] {
             let value = |b: &Batch, i: usize| b.w[i] * (-a * (0..3).map(|k| b.x[k][i].powi(2)).sum::<f64>()).exp();
             let sum: f64 = grid.batches.iter().flat_map(|b| (0..b.len()).map(move |i| value(b, i))).sum();

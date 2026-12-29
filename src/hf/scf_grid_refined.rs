@@ -37,6 +37,7 @@ use super::reference::Occupation;
 use super::scf::Analysis;
 use super::second_order::{Integrals, Start};
 use super::{ScfResult, jk_snk, scf, scf_df_refined, second_order};
+use crate::grid::Cells;
 use crate::input::Reference;
 use crate::integrals::coulomb::{self, Coulomb};
 use crate::integrals::eri_grid::{self, ExchangeGrid};
@@ -116,8 +117,13 @@ pub(crate) struct CoulombGrid {
     k: ExchangeGrid,
 }
 
-fn grids(mol: &crate::input::Molecule, basis: &crate::integrals::Basis) -> Result<CoulombGrid, String> {
-    Ok(CoulombGrid { j: Coulomb::new(basis), k: ExchangeGrid::new(mol, basis, GRID, true, false)? })
+/// The cells of the grids of K, with a functional or without: those of Hartree-Fock are as they were (issue #69).
+fn cells(functional: bool) -> Cells {
+    if functional { crate::ks::CELLS } else { Cells::Equal }
+}
+
+fn grids(mol: &crate::input::Molecule, basis: &crate::integrals::Basis, cells: Cells) -> Result<CoulombGrid, String> {
+    Ok(CoulombGrid { j: Coulomb::new(basis), k: ExchangeGrid::new(mol, basis, cells, GRID, true, false)? })
 }
 
 /// Time of K with [`CORRECTION_SCREEN`] against that with the threshold of [`GRID`].
@@ -218,7 +224,7 @@ impl DfGridRefined {
     /// The SCF, with the functional `xc` if there is one among the inputs.
     pub(crate) fn run_with(inputs: &[&Value], ctx: &mut RunCtx, xc: Option<KohnSham>) -> Result<Value, String> {
         // A grid that does not fit the basis set leaves all builds to the four-index integrals.
-        let t = grids(inputs[0].molecule(), inputs[1].basis())
+        let t = grids(inputs[0].molecule(), inputs[1].basis(), cells(xc.is_some()))
             .map_err(|e| ctx.warn(&format!("no corrections on grids: {e}")))
             .ok();
         scf_df_refined::refine(inputs, ctx, t.as_ref(), xc)
@@ -385,7 +391,7 @@ fn on_grids(
     eri: &Value,
     ctx: &mut RunCtx,
 ) -> Result<ScfResult, String> {
-    let t = grids(given.mol, basis)?;
+    let t = grids(given.mol, basis, cells(given.around.functional().is_some()))?;
     let conv = ctx.scf_gradient();
     let occupation = Occupation::of(given.mol);
     let det = Determinant::new(given.mol, given.around, &occupation.nocc);
@@ -517,7 +523,7 @@ mod tests {
                         start.elapsed().as_secs_f64()
                     };
                     let mut t = None;
-                    let setup = timed(&mut || t = Some(grids(mol, &basis).unwrap()));
+                    let setup = timed(&mut || t = Some(grids(mol, &basis, Cells::Equal).unwrap()));
                     let t = t.unwrap();
                     let j = timed(&mut || drop(t.j.build(&d, 1e-13)));
                     let k = [(true, 1e-6), (false, 1e-6), (false, CORRECTION_SCREEN)]
@@ -545,8 +551,10 @@ mod tests {
         request.basis = file.display().to_string();
         request.molecule.basis = request.basis.clone();
         let basis = request.given().unwrap().into_iter().find(|(k, _)| *k == Kind::Basis).unwrap().1.basis().clone();
-        let fits =
-            rayon::ThreadPoolBuilder::new().build().unwrap().install(|| grids(&request.molecule, &basis).is_ok());
+        let fits = rayon::ThreadPoolBuilder::new()
+            .build()
+            .unwrap()
+            .install(|| grids(&request.molecule, &basis, Cells::Equal).is_ok());
         assert!(!fits, "the grid fits: another case is needed");
         let exact = solve(&request, "hf.jk.direct").unwrap().energy;
         let mut routes = 0;

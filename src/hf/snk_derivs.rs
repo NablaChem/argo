@@ -453,7 +453,7 @@ pub(super) fn add_functions(basis: &Basis, b: &Batch, v: &Values, u: &[f64], gra
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
-    use crate::grid::Spec;
+    use crate::grid::{Cells, Spec};
     use crate::input::Molecule;
     use crate::integrals::one_deriv;
 
@@ -482,7 +482,7 @@ pub(super) mod tests {
 
     pub fn grid_of(mol: Molecule) -> (Molecule, ExchangeGrid) {
         let b = Basis::new(&mol, &mol.basis).unwrap();
-        let t = ExchangeGrid::on(&mol, &b, &[SPEC], 1e-13).unwrap();
+        let t = ExchangeGrid::on(&mol, &b, Cells::Equal, &[SPEC], 1e-13).unwrap();
         (mol, t)
     }
 
@@ -520,7 +520,7 @@ pub(super) mod tests {
             in_pool(|| {
                 let b = Basis::new(&mol, basis).unwrap();
                 let run = |radial, angular| {
-                    let t = ExchangeGrid::on(&mol, &b, &[Spec { radial, angular }], 1e-9).unwrap();
+                    let t = ExchangeGrid::on(&mol, &b, Cells::Equal, &[Spec { radial, angular }], 1e-9).unwrap();
                     let start = std::time::Instant::now();
                     let g = full_gradient(&mol, &t, &r.channels());
                     (energy(&t, &r.channels()), g, t.points()[1], start.elapsed().as_secs_f64())

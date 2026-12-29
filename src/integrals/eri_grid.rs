@@ -10,7 +10,7 @@ use faer::{Mat, Scale, Side};
 use super::ao_values::{COUNT, Extents, Work as AoWork, derivatives, values};
 use super::potential::Pair;
 use super::{Basis, DfDirect, SECONDS_PER_FLOP, SECONDS_PER_WORK3};
-use crate::grid::{Batch, Grid, Spec};
+use crate::grid::{Batch, Cells, Grid, Spec};
 use crate::planner::{
     Accuracy, Edge, Eri, EriLayout, EriShape, Estimate, ExchangeGridShape, Kind, PlanCtx, RunCtx, Shape, Value,
 };
@@ -134,6 +134,8 @@ pub struct ExchangeGrid {
     pub partners: Vec<Vec<(f64, u32, u32)>>,
     /// Coarse and fine, or a single one for every build.
     pub grids: Vec<Fitted>,
+    /// How the grids divide space.
+    pub cells: Cells,
     /// Largest change of a density element that builds may put on the coarse grid within the
     /// level's error budget; infinite with a single grid.
     pub change: f64,
@@ -157,7 +159,7 @@ impl DfGrid {
         derivatives: bool,
     ) -> Result<DfGrid, String> {
         let df = DfDirect::new(basis, aux, accuracy.integral_threshold());
-        let k = ExchangeGrid::new(mol, basis, accuracy, two_grids, derivatives)?;
+        let k = ExchangeGrid::new(mol, basis, Cells::Equal, accuracy, two_grids, derivatives)?;
         let mut t = DfGrid { df, k };
         t.df.store(store_values);
         Ok(t)
@@ -168,12 +170,13 @@ impl ExchangeGrid {
     pub fn new(
         mol: &crate::input::Molecule,
         basis: &Basis,
+        cells: Cells,
         accuracy: Accuracy,
         two_grids: bool,
         derivatives: bool,
     ) -> Result<ExchangeGrid, String> {
         let specs = &specs(accuracy, derivatives)[if two_grids { 0 } else { 1 }..];
-        let mut t = ExchangeGrid::on(mol, basis, specs, value_cutoff(accuracy))?;
+        let mut t = ExchangeGrid::on(mol, basis, cells, specs, value_cutoff(accuracy))?;
         t.derivatives = derivatives;
         if two_grids {
             t.change = error_budget(accuracy) / if heavy(&mol.charges()) { COARSE_ERROR_HEAVY } else { COARSE_ERROR };
@@ -184,6 +187,7 @@ impl ExchangeGrid {
     pub(crate) fn on(
         mol: &crate::input::Molecule,
         basis: &Basis,
+        cells: Cells,
         specs: &[Spec],
         cutoff: f64,
     ) -> Result<ExchangeGrid, String> {
@@ -211,7 +215,7 @@ impl ExchangeGrid {
         let (atoms, charges) = (&mol.coords_bohr, mol.charges());
         let grids = specs
             .iter()
-            .map(|&spec| fit_or_refine(atoms, &charges, spec, basis, &extents, &x)?.corrected(&s, &x))
+            .map(|&spec| fit_or_refine((atoms, &charges, cells), spec, basis, &extents, &x)?.corrected(&s, &x))
             .collect::<Result<_, _>>()?;
         let fine_builds = fine_builds(&charges);
         Ok(ExchangeGrid {
@@ -220,6 +224,7 @@ impl ExchangeGrid {
             pairs,
             partners,
             grids,
+            cells,
             change: f64::INFINITY,
             fine_builds,
             derivatives: false,
@@ -241,7 +246,8 @@ impl ExchangeGrid {
         let s = super::overlap(&self.basis);
         let x = super::independent(&s);
         let [_, spec] = specs(accuracy, false);
-        let fitted = fit_or_refine(&mol.coords_bohr, &mol.charges(), spec, &self.basis, &self.extents, &x).ok()?;
+        let fitted =
+            fit_or_refine((&mol.coords_bohr, &mol.charges(), self.cells), spec, &self.basis, &self.extents, &x).ok()?;
         if fitted.grid.points >= self.points()[1] {
             return None;
         }
@@ -317,15 +323,14 @@ struct Fitting {
 /// dependent functions enlarge the error of the few directions of the coarse grid (rings in
 /// def2-TZVPP: 0.4, and 0.02 with the next rules; issue #19).
 fn fit_or_refine(
-    atoms: &[[f64; 3]],
-    charges: &[u32],
+    (atoms, charges, cells): (&[[f64; 3]], &[u32], Cells),
     spec: Spec,
     basis: &Basis,
     extents: &Extents,
     x: &Mat<f64>,
 ) -> Result<Fitting, String> {
     let reach = basis.reach();
-    let fit = |spec| fit(Grid::around(atoms, charges, spec, &reach), basis, extents, x);
+    let fit = |spec| fit(Grid::around(atoms, charges, cells, spec, &reach), basis, extents, x);
     let mut spec = spec;
     let mut fitted = fit(spec);
     for _ in 0..REFINEMENTS {

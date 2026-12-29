@@ -62,6 +62,8 @@ mod scf;
 mod tests;
 mod xc;
 
+pub(crate) use exchange::CELLS;
+
 /// Every edge of Kohn-Sham alone.
 pub fn edges() -> Vec<Box<dyn Edge>> {
     let mut edges: Vec<Box<dyn Edge>> = vec![

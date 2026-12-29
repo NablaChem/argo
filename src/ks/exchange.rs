@@ -1,10 +1,16 @@
 //! K by itself, on grids of its own (seminumerical exchange, `hf/jk_snk.rs`), for hybrids: what makes J is chosen apart
 //! from it, exact or fitted. (Where one pass over the integrals gives both, J and K are edges together: those of `hf`.)
 
+use crate::grid::Cells;
 use crate::hf::jk_snk;
 use crate::integrals::eri_grid::{Choice, ExchangeGrid, choices, fine_builds, grid_time};
 use crate::planner::{Accuracy, Edge, Estimate, ExchangeGridShape, Kind, PlanCtx, Repulsion, RunCtx, Shape, Value};
 use crate::xc::Functional;
+
+/// Its grids are divided as that of the functional. With 30 radial points those of atoms next to hydrogen are too coarse
+/// for the equal cells of Hartree-Fock's: exact exchange of HBr was off by up to 2.9e-4 hartree either way, depending
+/// on the distance, and is by 1.2e-5 to 1.4e-5 at all of them (issue #69).
+pub(crate) const CELLS: Cells = Cells::Sized;
 
 /// `ks.hybrid.grid`: the grids, with the pairs of shells that potential integrals are made of.
 pub struct Grid;
@@ -63,7 +69,7 @@ impl Edge for Grid {
     fn run(&self, inputs: &[&Value], ctx: &mut RunCtx) -> Result<Value, String> {
         let Shape::ExchangeGrid(ExchangeGridShape { points, derivatives, .. }) = *ctx.shape() else { unreachable!() };
         let (mol, basis) = (inputs[0].molecule(), inputs[1].basis());
-        let grid = ExchangeGrid::new(mol, basis, ctx.accuracy(), points[0] != points[1], derivatives)?;
+        let grid = ExchangeGrid::new(mol, basis, CELLS, ctx.accuracy(), points[0] != points[1], derivatives)?;
         ctx.progress(&format!("  K on {} and {} points", grid.points()[0], grid.points()[1]));
         Ok(Value::ExchangeGrid(Box::new(grid)))
     }

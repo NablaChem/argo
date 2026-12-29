@@ -264,7 +264,7 @@ mod tests {
     use super::super::snk_derivs;
     use super::super::snk_derivs::tests::{in_pool, molecule, orbitals};
     use super::*;
-    use crate::grid::Spec;
+    use crate::grid::{Cells, Spec};
     use crate::integrals::{Basis, one_deriv};
 
     /// On a large grid the same as the derivatives of the grid's energy with everything that moves, from sums and
@@ -277,7 +277,7 @@ mod tests {
                 let mol = molecule(basis, None);
                 let b = Basis::new(&mol, &mol.basis).unwrap();
                 let spec = Spec { radial: 60, angular: [26, 110, 194, 302, 194] };
-                let t = ExchangeGrid::on(&mol, &b, &[spec], 1e-10).unwrap();
+                let t = ExchangeGrid::on(&mol, &b, Cells::Equal, &[spec], 1e-10).unwrap();
                 let c = orbitals(&mol, &t.basis);
                 // The occupied orbitals, and changes of very different size to first and second order.
                 let of_channel = |(s, &no): (usize, &usize)| -> Vec<Mat<f64>> {

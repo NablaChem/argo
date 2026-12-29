@@ -53,9 +53,9 @@ fn exact_exchange_alone_is_hartree_fock() {
             let Some(r) = scf(&ks, CHEMICAL, force) else { continue };
             routes += 1;
             let (expected, limit) = match (force[0], force[1]) {
-                // (J of Hartree-Fock is fitted there. The grid is off by some 1e-6 hartree per atom.)
+                // (J of Hartree-Fock is fitted there, and its grids are others. Both are off by some 1e-6 hartree per atom.)
                 ("ks.hybrid.scf.snk", "ks.j.exact") => (exact, 3e-5),
-                ("ks.hybrid.scf.snk", _) => (grid, 1e-6),
+                ("ks.hybrid.scf.snk", _) => (grid, 3e-5),
                 (_, "ks.hybrid.jk.df" | "ks.hybrid.jk.df.direct") => (fitted, 2e-8),
                 _ => (exact, 2e-8),
             };
@@ -66,6 +66,30 @@ fn exact_exchange_alone_is_hartree_fock() {
         }
         assert!(routes == HYBRID_ROUTES.len() - if state == "0 1" { 0 } else { 4 }, "{method}: {routes} routes");
     }
+}
+
+/// A bond of any length to hydrogen leaves K on grids as good as it is for the atoms: the cells of heavy atoms end where
+/// their density does (issue #69, by 2.9e-4 with cells that end half-way). All of exact exchange, coarse and fine grids.
+#[test]
+fn exchange_on_grids_is_exact_next_to_hydrogen() {
+    let diatomic = |a: &str, r: f64| (format!("{a}H {r}"), format!("{a} 0 0 0\nH 0 0 {r}\n"));
+    let mut cases: Vec<_> = [1.3, 1.42, 1.5, 1.6, 2.0].map(|r| diatomic("Br", r)).into();
+    cases.extend([1.2, 1.275, 1.4].map(|r| diatomic("Cl", r)));
+    cases.push(("ZnH2".into(), "Zn 0 0 0\nH 0 0 1.53\nH 0 0 -1.53\n".into()));
+    cases.push(("H2O2".into(), "O 0 0.73 -0.05\nO 0 -0.73 -0.05\nH 0.8 0.9 0.4\nH -0.8 -0.9 0.4\n".into()));
+    let mut failures = Vec::new();
+    for (name, atoms) in cases {
+        let mut request = request("rks", "{ hf = 1.0 }", "0 1", &atoms);
+        request.basis = "def2-svp".into();
+        request.molecule.basis = "def2-svp".into();
+        let exact = energy(&request, &["ks.hybrid.scf", "ks.hybrid.jk.s8"]);
+        let off = energy(&request, &["ks.hybrid.scf.snk", "ks.j.exact"]) - exact;
+        println!("{name}: {off:+.1e}");
+        if off.abs() > 5e-5 {
+            failures.push(format!("{name}: {off:+.1e}"));
+        }
+    }
+    assert_eq!(failures, Vec::<String>::new());
 }
 
 /// The solution does not depend on where the SCF starts, nor on which algorithm evaluates the functional.
