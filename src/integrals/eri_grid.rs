@@ -433,7 +433,7 @@ pub fn weighted(x: &[f64], w: &[f64], out: &mut Vec<f64>) {
 /// Seconds on one core of setting up grids of `points` in all, for `n` functions on `natm` atoms.
 pub fn grid_time(points: usize, n: f64, natm: f64) -> f64 {
     let (points, local) = (points as f64, n * near(natm) / natm);
-    let cells = SECONDS_PER_SHARE * points * steps(natm);
+    let cells = CELLS_SHARE * SECONDS_PER_SHARE * points * steps(natm);
     SECONDS_PER_FLOP * (6.0 * n * n * n + 2.0 * points * local * local) + SECONDS_PER_VALUE * points * local + cells
 }
 
@@ -473,8 +473,12 @@ pub struct EriDfGrid;
 /// Shares of the plan's memory the three-index integrals may use (one variant each).
 const BUDGET_SHARES: [f64; 4] = [0.6, 0.3, 0.1, 0.0];
 
-/// Seconds per point and function near it of setting up a grid (Ryzen 5 3600).
-const SECONDS_PER_VALUE: f64 = 2.5e-8;
+/// Seconds per point and function near it of setting up a grid: fitted to water/def2-TZVP, benzene/def2-TZVP and
+/// decane/def2-SVP (the three within 10%).
+const SECONDS_PER_VALUE: f64 = 4.4e-9;
+
+/// Share of the points whose cells are divided: those of the coarse grid are the fine grid's.
+const CELLS_SHARE: f64 = 0.85;
 
 /// Share of the points of the atomic grids that is left after the partition: 0.85 to 0.98, the more
 /// the smaller the molecule.

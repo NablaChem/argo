@@ -56,6 +56,8 @@ use crate::xc::matrices::{Change, Electrons, Xc};
 mod coarse;
 #[cfg(test)]
 mod coarse_tests;
+#[cfg(test)]
+mod calibration_tests;
 mod coulomb;
 mod exchange;
 mod fitted_second;

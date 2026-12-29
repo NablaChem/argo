@@ -335,12 +335,10 @@ pub fn atoms_together(functions: usize, atoms: usize, channels: usize, memory: u
     ((memory / one.max(1)) as usize).clamp(1, atoms.max(1))
 }
 
-// PROVISIONAL: calibrated for energies and first responses of four molecules (water/cc-pVQZ, hexane and Gly4/cc-pVDZ,
-// benzene/cc-pVTZ) on 1 and 6 cores, by `ks::tests::ks_times`: within 30%, and a factor of two for water. Open shells and
-// large molecules are not in that, nor is anything of second derivatives: those constants are orders of magnitude, from
-// single runs on a busy machine. Gradients of closed shells are, for these four and naphthalene/cc-pVDZ on 1 and 5 cores,
-// by `ks::grad_tests::gradient_times`: within 30% for GGAs, while the estimates of LDAs are up to 1.5 times the measured
-// times, and up to 1.7 times for water, where all of it is less than 0.1 s.
+// Calibrated on forced runs of every route (`ks::calibration_tests::route_times`): water to icosane (62 atoms) and Gly4, with
+// def2-SVP and def2-TZVP, svwn/pbe/pbe0, closed and open shells, 1 and 8 cores: the estimates of the steps of energies
+// and gradients are within 30% for most (median 1.1 times the measured time, a little too much rather than too little);
+// second derivatives were run up to 14 atoms.
 
 /// Share of every further core a pass puts to use.
 const EFFICIENCY: f64 = 0.76;

@@ -99,7 +99,9 @@ pub(super) fn expected_builds(natm: usize, layout: crate::planner::EriLayout, ex
 /// and Gly₁₆ are not), which the planner does not see, but it also shrinks with size: of 200 QM9
 /// molecules (cc-pVDZ, 14 atoms on average) 25 were checked; of 12 larger ones (acenes, alkanes,
 /// glycine peptides, penicillin V, pheophytin a; 18–138 atoms) 6. The curve n²/(n² + 37²) gives
-/// 12% at 14 atoms and 6.3 of these 12. That is Hartree-Fock's; with other shares of exact exchange PROVISIONAL.
+/// 12% at 14 atoms and 6.3 of these 12. That is Hartree-Fock's; for other shares of exact exchange the half-way size is interpolated between that and the one of pure
+/// functionals. Of 7 closed shells of 3 to 62 atoms with PBE0 (def2-SVP, cc-pVDZ) one was checked (anthracene: 24 atoms, 1.8%
+/// expected), so it takes 2 to 4 times the estimate: what the gap is, the planner does not see (issue filed).
 pub(crate) fn likelihood(natm: usize, exchange: f64) -> f64 {
     let half = HALF_CHECKED_PURE * (HALF_CHECKED / HALF_CHECKED_PURE).powf(exchange.clamp(0.0, 1.0));
     let n2 = (natm * natm) as f64;
