@@ -42,7 +42,8 @@ fn route_times() {
                 let method = if open { "uks" } else { "rks" };
                 let toml = crate::input::text_of(&format!("{method}/{basis}"), state.trim(), atoms);
                 let request = crate::input::parse(&format!("functional = \"{func}\"\n{toml}")).unwrap();
-                let (natm, nbf) = (request.molecule.natm(), crate::integrals::Basis::new(&request.molecule, &basis).unwrap().nbf);
+                let (natm, nbf) =
+                    (request.molecule.natm(), crate::integrals::Basis::new(&request.molecule, &basis).unwrap().nbf);
                 let f = functional(&func);
                 for kind in list("ARGO_CAL_KINDS", "scf") {
                     let (target, of) = match kind.as_str() {
@@ -60,7 +61,9 @@ fn route_times() {
                             }
                             let edges = crate::edges(request.theory());
                             let steering = Steering { force: vec![id.to_string()], forbid: vec![] };
-                            let Ok(planner) = Planner::new(&edges, Accuracy::Chemical, 40 << 30, &steering) else { continue };
+                            let Ok(planner) = Planner::new(&edges, Accuracy::Chemical, 40 << 30, &steering) else {
+                                continue;
+                            };
                             let planner = planner.with_cores(cores);
                             let given = request.given().unwrap();
                             let shapes: Vec<_> = given.iter().map(|(k, v)| (*k, v.shape())).collect();
@@ -88,7 +91,8 @@ fn route_times() {
                                 writeln!(file, "{key}FAILED\t{e}").unwrap();
                                 continue;
                             }
-                            writeln!(file, "{key}TOTAL\t{:.4}\t{wall:.4}\t{natm}\t{nbf}\t{load}", plan.cost().time_s).unwrap();
+                            writeln!(file, "{key}TOTAL\t{:.4}\t{wall:.4}\t{natm}\t{nbf}\t{load}", plan.cost().time_s)
+                                .unwrap();
                             for (p, est) in steps {
                                 let runs: Vec<f64> = timings.iter().filter(|(q, _)| *q == p).map(|(_, t)| *t).collect();
                                 let name = p.join("/");
@@ -223,8 +227,14 @@ fn lost_by() {
             let open = !state.trim().ends_with('1');
             for basis in ["sto-3g", "def2-svp", "def2-tzvp", "cc-pvqz"] {
                 for func in ["svwn", "pbe", "pbe0"] {
-                    let toml = crate::input::text_of(&format!("{}/{basis}", if open { "uks" } else { "rks" }), state.trim(), atoms);
-                    let Ok(request) = crate::input::parse(&format!("functional = \"{func}\"\n{toml}")) else { continue };
+                    let toml = crate::input::text_of(
+                        &format!("{}/{basis}", if open { "uks" } else { "rks" }),
+                        state.trim(),
+                        atoms,
+                    );
+                    let Ok(request) = crate::input::parse(&format!("functional = \"{func}\"\n{toml}")) else {
+                        continue;
+                    };
                     if crate::integrals::Basis::new(&request.molecule, basis).is_err() {
                         continue;
                     }

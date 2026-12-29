@@ -53,11 +53,11 @@ use crate::planner::{Edge, Estimate, Kind, PlanCtx, RunCtx, Shape, Value};
 use crate::xc::Functional;
 use crate::xc::matrices::{Change, Electrons, Xc};
 
+#[cfg(test)]
+mod calibration_tests;
 mod coarse;
 #[cfg(test)]
 mod coarse_tests;
-#[cfg(test)]
-mod calibration_tests;
 mod coulomb;
 mod exchange;
 mod fitted_second;
