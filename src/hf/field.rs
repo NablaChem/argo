@@ -33,6 +33,7 @@ use super::orbitals::{Orbitals, antisym, dot};
 use super::second_order::{self, Integrals};
 use super::{ScfResult, dipole_derivs, jk_df, jk_direct};
 use crate::input::Reference;
+use crate::integrals::eri_grid::FINE_BUILDS;
 use crate::integrals::moments;
 use crate::planner::{
     Accuracy, Edge, Eri, EriLayout, Estimate, FieldExtent, Kind, Model, PlanCtx, RunCtx, Shape, Value,
@@ -392,7 +393,7 @@ impl Edge for FieldJk {
         let counts = [0, 1, 2].map(|w| ((builds[w] + last[w]) * densities as f64).round());
         // On grids only the builds of full quality are on the fine one, about the same share in all ways: that of an
         // SCF of this many iterations.
-        let scf_iterations = (eri.fine_builds as f64 * (builds[0] + last[0]) / last[0].max(1.0)).round().max(1.0);
+        let scf_iterations = (FINE_BUILDS as f64 * (builds[0] + last[0]) / last[0].max(1.0)).round().max(1.0);
         let density =
             Shape::Density { nbf: z.nbf, nocc: z.nocc, rank: z.nocc, scf_iterations: scf_iterations as usize };
         let given = [(Kind::Eri, Shape::Eri(eri.clone())), (Kind::Density, density)];

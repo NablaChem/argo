@@ -93,6 +93,12 @@ pub(super) fn expected_builds(natm: usize, layout: crate::planner::EriLayout, ex
     (builds as f64 * likelihood(natm, exchange)).round() as usize
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Estimates of this thread leave out the analysis of closed shells, to see what it adds.
+    pub(super) static NEVER_ANALYSED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 /// How likely the gap of a closed shell of `natm` atoms is below [`closed_gap`].
 ///
 /// The gap is not known when planning. It depends on the bonding (naphthalene is checked, decane
@@ -103,6 +109,10 @@ pub(super) fn expected_builds(natm: usize, layout: crate::planner::EriLayout, ex
 /// functionals. Of 7 closed shells of 3 to 62 atoms with PBE0 (def2-SVP, cc-pVDZ) one was checked (anthracene: 24 atoms, 1.8%
 /// expected), so it takes 2 to 4 times the estimate: what the gap is, the planner does not see (issue filed).
 pub(crate) fn likelihood(natm: usize, exchange: f64) -> f64 {
+    #[cfg(test)]
+    if NEVER_ANALYSED.get() {
+        return 0.0;
+    }
     let half = HALF_CHECKED_PURE * (HALF_CHECKED / HALF_CHECKED_PURE).powf(exchange.clamp(0.0, 1.0));
     let n2 = (natm * natm) as f64;
     n2 / (n2 + half * half)

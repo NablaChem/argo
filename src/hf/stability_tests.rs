@@ -8,7 +8,7 @@
 use std::collections::BTreeSet;
 
 use super::routes::{Route, routes_to, unused};
-use crate::planner::{Accuracy, Kind, Planner, Shape, Steering, Value};
+use crate::planner::{Accuracy, Kind, Planner, Steering, Value};
 
 /// Method and basis, charge and multiplicity, element, bond length (Å). Chosen because the analysis
 /// missed the mode in 25–65% of trials with random signs of the orbitals.
@@ -319,11 +319,8 @@ fn hessians_with_a_zero_mode_agree_on_every_route() {
     }
 }
 
-/// Issue #8: the estimate of a closed shell counts its stability analysis on every route. Whether
-/// there is one depends on the gap, which is not known when planning but shrinks with size: more
-/// atoms (only the shape says so, the basis stays the same) make the analysis more likely, along a
-/// curve that levels off: the estimate at 50 atoms lies above the line through those at 3 and 97.
-/// Everything else is constant in the atoms, or lies below that line (the points of a grid).
+/// Issue #8: the estimate of a closed shell counts its stability analysis on every route: it is above the one of the same
+/// calculation if no closed shell were ever analysed.
 #[test]
 fn estimates_count_the_analysis_of_closed_shells_on_every_route() {
     // Naphthalene: in a small molecule, making the integrals hides the cost of the builds.
@@ -336,7 +333,8 @@ fn estimates_count_the_analysis_of_closed_shells_on_every_route() {
         let aux = crate::integrals::Basis::new(&request.molecule, crate::integrals::JKFIT).unwrap();
         given.push((Kind::AuxBasis, Value::Basis(aux)));
     }
-    let time = |edge: &str, accuracy: Accuracy, atoms: usize| -> Option<f64> {
+    let time = |edge: &str, accuracy: Accuracy, analysed: bool| -> Option<f64> {
+        super::second_order::NEVER_ANALYSED.set(!analysed);
         // The J/K routes in the plain SCF, whatever the planner would choose.
         let mut force = vec![edge.to_string()];
         if edge.starts_with("hf.jk.") {
@@ -344,16 +342,7 @@ fn estimates_count_the_analysis_of_closed_shells_on_every_route() {
         }
         let steering = Steering { force, ..Steering::default() };
         let planner = Planner::new(&edges, accuracy, 4 << 30, &steering).unwrap().with_cores(1);
-        let shapes: Vec<_> = given
-            .iter()
-            .map(|(k, v)| {
-                let mut shape = v.shape();
-                if let Shape::Molecule { natm, .. } = &mut shape {
-                    *natm = atoms;
-                }
-                (*k, shape)
-            })
-            .collect();
+        let shapes: Vec<_> = given.iter().map(|(k, v)| (*k, v.shape())).collect();
         let plan = planner.solve(&shapes, &[Kind::Scf]).ok()?;
         Some(plan.steps.iter().find(|s| s.kind == Kind::Scf).unwrap().estimate.time_s)
     };
@@ -361,15 +350,13 @@ fn estimates_count_the_analysis_of_closed_shells_on_every_route() {
     for edge in edges.iter().filter(|e| [Kind::Jk, Kind::Scf].contains(&e.output())) {
         let mut applies = false;
         for accuracy in [Accuracy::Spectroscopic, Accuracy::Chemical] {
-            let [Some(a), Some(b), Some(c)] = [3, 50, 97].map(|atoms| time(edge.id(), accuracy, atoms)) else {
+            let [Some(without), Some(with)] = [false, true].map(|analysed| time(edge.id(), accuracy, analysed)) else {
                 continue;
             };
             applies = true;
-            let off = (b - 0.5 * (a + c)) / b;
-            let line = format!("{} {accuracy:?}: {a:.2e}, {b:.2e}, {c:.2e} s, {off:.1e} off a line", edge.id());
+            let line = format!("{} {accuracy:?}: {with:.3e} s, {without:.3e} s without the analysis", edge.id());
             println!("RESULT {line}");
-            // Little where the rest takes long (corrections on grids), but never without the analysis.
-            if off < 0.001 {
+            if with < 1.001 * without {
                 failures.push(line);
             }
         }
@@ -378,4 +365,30 @@ fn estimates_count_the_analysis_of_closed_shells_on_every_route() {
         }
     }
     assert!(failures.is_empty(), "{} failures:\n{}", failures.len(), failures.join("\n"));
+}
+
+/// Issue #71: the builds after second-order steps start from what each route may start from: fitted ones, which need a
+/// density and no difference of two, from nothing. The hole of SH can turn, and the SCF ends with such steps in a solvent.
+#[test]
+fn builds_after_second_order_steps_are_whole_on_every_route() {
+    let mut wrong = Vec::new();
+    let mut used = BTreeSet::new();
+    let mut request = crate::input::request_of("uhf/6-31g", "0 2", "S 0 0 0\nH 0 0 1.34");
+    request.solvent = crate::solvent::named("water");
+    let accuracy = Accuracy::Screening;
+    let exact = Route { force: &["hf.scf", "hf.jk.s8"], ..Route::at(accuracy) }.scf(&request).0.energy;
+    for route in routes_to(&[Kind::Jk, Kind::Scf]) {
+        let steps = Route { force: &[route], fitting: true, ..Route::at(accuracy) };
+        let Some(solution) = steps.solve(&request, Kind::Scf) else { continue };
+        used.insert(route);
+        let Value::Scf(r) = solution.unwrap().value else { panic!("not an SCF result") };
+        let line = format!("{route} {accuracy:?}: {:+.1e}", r.energy - exact);
+        println!("RESULT {line}");
+        // Fitting changes the energy by about 1e-4.
+        if (r.energy - exact).abs() > 3e-4 {
+            wrong.push(line);
+        }
+    }
+    wrong.extend(unused(&routes_to(&[Kind::Jk, Kind::Scf]), &used, CLOSED_SHELL));
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }

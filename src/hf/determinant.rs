@@ -53,7 +53,8 @@ pub(crate) struct Known {
     pub jk: Jks,
     /// Energy and potentials of the functional at these densities, if there is one.
     pub xc: Option<Xc>,
-    /// The exact ones that these differ from by changes built on grids, if they do ([`Determinant::energy`]).
+    /// The exact ones, or those of the fine grid, that these differ from by changes built on a coarser one, if they do
+    /// ([`Determinant::energy`]).
     pub exact: Option<Arc<Known>>,
 }
 
@@ -65,7 +66,7 @@ impl Known {
         Known { d: (0..channels).map(|_| zero()).collect(), jk, xc: None, exact: None }
     }
 
-    /// What changes on grids start from: these exact J and K.
+    /// What changes on a coarser grid start from: these J and K.
     pub fn from_exact(exact: &Arc<Known>) -> Known {
         Known { exact: Some(exact.clone()), ..Known::clone(exact) }
     }
@@ -250,7 +251,7 @@ impl<'a> Determinant<'a> {
     }
 
     /// h + J − K, with the share of exact exchange.
-    fn without_functional(&self, jks: &Jks) -> Vec<Mat<f64>> {
+    pub fn without_functional(&self, jks: &Jks) -> Vec<Mat<f64>> {
         let mut hj = self.around.h.as_ref().clone();
         for j in jks.channels.iter().map(|(j, _)| j).chain(&jks.solvent) {
             hj += j;
@@ -265,7 +266,7 @@ impl<'a> Determinant<'a> {
 
     /// The energy of `known` with its Fock matrices `f`.
     ///
-    /// If it differs from exact J and K, G₀ = F₀ − h of the density D₀, by a change δ built on a grid, G = G₀ + G'[δ],
+    /// If it differs from exact J and K (or those of a fine grid), G₀ = F₀ − h of the density D₀, by a change δ built on a grid, G = G₀ + G'[δ],
     /// then ½ tr D G has the grid's error in first order, from ½ tr D₀ G'[δ]. The exact G is symmetric, so the latter
     /// is ½ tr δ G₀, which is known. With that in its place, E₂ = ½ tr D₀ G₀ + tr δ G₀ + ½ tr δ G'[δ]: the error is of
     /// second order, and h + G is the gradient of this energy.

@@ -190,12 +190,12 @@ fn grid_terms() {
         let (mol, b) = (&request.molecule, crate::integrals::Basis::new(&request.molecule, basis).unwrap());
         let acc = Accuracy::Chemical;
         let (ms, bs) = (Value::Molecule(mol.clone()).shape(), Value::Basis(b.clone()).shape());
-        let ([_, _], setup) = eri_grid::expected_points(acc, false, &ms, &bs).unwrap();
+        let ([_, _], setup) = eri_grid::expected_points(acc, &ms, &bs).unwrap();
         let (n, natm) = (b.nbf as f64, mol.natm() as f64);
         let local = n * eri_grid::near(natm) / natm;
         let t = std::time::Instant::now();
         let pool = rayon::ThreadPoolBuilder::new().num_threads(1).build().unwrap();
-        let g = pool.install(|| eri_grid::ExchangeGrid::new(mol, &b, acc, true, false).unwrap());
+        let g = pool.install(|| eri_grid::ExchangeGrid::new(mol, &b, acc, true).unwrap());
         let took = t.elapsed().as_secs_f64();
         let p = setup as f64;
         println!(

@@ -76,6 +76,8 @@ pub(crate) mod field;
 #[cfg(test)]
 mod functional_tests;
 pub(crate) mod grad;
+#[cfg(test)]
+mod grid_tests;
 pub(crate) mod guess_core;
 pub(crate) mod guess_sad;
 pub(crate) mod hess_cphf;
@@ -578,7 +580,7 @@ impl Scf {
             }
             Value::Eri(Eri::DfDirect(_)) => second_order::Integrals::FittedDirect,
             Value::Eri(Eri::DfGrid(t)) => second_order::Integrals::Seminumerical {
-                change: t.k.change,
+                change: t.k.change(ctx.scf_gradient()),
                 fine: false,
                 whole: ctx.scf_gradient(),
                 start: second_order::Start::Nothing,

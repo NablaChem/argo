@@ -205,8 +205,8 @@ impl Edge for Hessian {
 
     fn estimate(&self, inputs: &[&Shape], ctx: &mut PlanCtx) -> Option<(Estimate, Shape)> {
         let [
-            molecule @ Shape::Molecule { natm, nelec, .. },
-            basis @ Shape::Basis { nbf, lmax, screened_pair_work: work, screened_pair_functions: pairs, .. },
+            Shape::Molecule { natm, nelec, .. },
+            Shape::Basis { nbf, lmax, screened_pair_work: work, screened_pair_functions: pairs, .. },
             grid @ Shape::XcGrid(points, _),
             Shape::Functional(f),
             Shape::Scf { nmo, nocc, model, reference, field, .. },
@@ -230,8 +230,7 @@ impl Edge for Hessian {
         if !suits || model.repulsion != repulsion || model.functional != Some(*f) || !self.takes(f) {
             return None;
         }
-        // (The grid of energies is too coarse for derivatives.)
-        if on_grid.is_some_and(|g| !g.derivatives) || on_grid.is_none() && self.hybrid {
+        if on_grid.is_none() && self.hybrid {
             return None;
         }
         if (self.fitted || self.hybrid) && ctx.accuracy() == Accuracy::Spectroscopic {
@@ -273,7 +272,7 @@ impl Edge for Hessian {
             Some(g) => {
                 let (passes, together) = (natm.div_ceil(l.exchange_atoms), l.densities + 3 >= nx);
                 let counts = [iterations, solved];
-                hess_snk::exchange_time([molecule, basis], g, occupied.len(), passes, counts, together, ctx)?
+                hess_snk::exchange_time(g, occupied.len(), passes, counts, together, ctx)?
             }
             None => 0.0,
         };
@@ -334,7 +333,7 @@ impl Edge for Hessian {
         let o = Orbitals::unanswered(r);
         let fixed = hess_solvent::at_fixed_density(r, &o, &d)?;
         ctx.progress(&format!("  derivatives of the functional {:.2} s", start.elapsed().as_secs_f64()));
-        let mut exchange = match exchange {
+        let exchange = match exchange {
             [Value::ExchangeGrid(t)] => Some(hess_snk::Exchange::new(t, f.exact_exchange, ctx.accuracy())),
             _ => None,
         };
@@ -398,7 +397,7 @@ impl Edge for Hessian {
             Eri::Hermite(t) => t.build_many(ds, threshold),
             _ => unreachable!(),
         };
-        let two_grids = exchange.as_mut().is_some_and(|k| k.before_response(mol, ctx.accuracy()));
+        let two_grids = exchange.as_ref().is_some_and(|k| k.two_grids());
         // The occupied columns of J of all electrons, for every channel.
         let of_coulomb = |us: &[Vec<Mat<f64>>]| -> Vec<Vec<Mat<f64>>> {
             let total = |u: &Vec<Mat<f64>>| {

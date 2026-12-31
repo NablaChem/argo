@@ -300,10 +300,6 @@ pub struct EriShape {
     pub aux_work: f64,
     /// Points of the coarse and the fine grid, the same for a single one (layout DfGrid), else 0.
     pub points: [usize; 2],
-    /// Builds of an SCF on the fine grid (layout DfGrid), else 0.
-    pub fine_builds: usize,
-    /// The fine grid is good enough for derivatives of the energy (layout DfGrid), else false.
-    pub derivatives: bool,
     /// Atoms of the molecule (layout DfGrid), else 0.
     pub natm: usize,
     /// Work of exact J (layout Hermite, `PairSums::hermite`), else 0.
@@ -318,10 +314,6 @@ pub struct ExchangeGridShape {
     pub screened_pair_work: f64,
     /// Points of the coarse and the fine grid, the same for a single one.
     pub points: [usize; 2],
-    /// Builds of an SCF on the fine grid.
-    pub fine_builds: usize,
-    /// The fine grid is good enough for derivatives of the energy.
-    pub derivatives: bool,
 }
 
 /// What an SCF keeps, besides kept fitted integrals, for the many products of the orbital Hessian
@@ -737,8 +729,6 @@ impl Value {
                     disk_values: 0,
                     aux_work: 0.0,
                     points: [0; 2],
-                    fine_builds: 0,
-                    derivatives: false,
                     natm: 0,
                     hermite_work: 0.0,
                 })
@@ -753,8 +743,6 @@ impl Value {
                 disk_values: 0,
                 aux_work: 0.0,
                 points: [0; 2],
-                fine_builds: 0,
-                derivatives: false,
                 natm: 0,
                 hermite_work: 0.0,
             }),
@@ -762,8 +750,6 @@ impl Value {
                 layout: EriLayout::DfGrid,
                 values: t.df.stored_values() + t.df.naux * t.df.naux + 2 * t.df.basis.nbf * t.df.basis.nbf,
                 points: t.k.points(),
-                fine_builds: t.k.fine_builds,
-                derivatives: t.k.derivatives,
                 ..crate::integrals::eri_df_direct_shape(t.df.basis.nbf, t.df.naux, 0.0, 0.0)
             }),
             Value::Eri(Eri::Hermite(t)) => Shape::Eri(crate::ks::integrals::hermite_shape(t.functions(), 0.0, 0.0)),

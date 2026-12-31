@@ -15,9 +15,9 @@
 //! The functions that do not move are corrected for the overlap's error on the grid, q = φᵀ Pᵀ C with P = S S_g⁻¹
 //! (Izsák, Neese, J. Chem. Phys. 135, 144105 (2011)): as the one that moves is left as it is, by all of P, not half.
 //!
-//! All of this is linear in changes of the density, whose core is that of the atoms: the grid of energies will do.
+//! All of this is linear in changes of the density, whose core is that of the atoms: a coarser grid would do.
 //! Against a large grid and all derivatives (water, diglycine, allyl, benzene; cc-pVDZ and cc-pVTZ; chemical accuracy)
-//! it is off by at most 1.3e-3 a.u. of 5 to 12, no more than on the grid of derivatives, which has twice the points.
+//! it is off by at most 1.3e-3 a.u. of 5 to 12, no more than with twice the points.
 
 use faer::{Mat, Scale};
 

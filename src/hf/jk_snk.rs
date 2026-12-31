@@ -14,7 +14,7 @@
 use faer::linalg::matmul::matmul;
 use faer::{Accum, Mat, MatMut, MatRef, Par, Scale};
 
-use crate::integrals::eri_grid::{ExchangeGrid, Fitted, Values, near, weighted};
+use crate::integrals::eri_grid::{ExchangeGrid, FINE_BUILDS, Fitted, Values, near, weighted};
 use crate::integrals::fitted_coulomb::coulomb;
 use crate::integrals::potential::{BlockWork, Lanes, NOWHERE, Work, from_primitives, lanes, primitives, to_primitives};
 use crate::integrals::{Basis, SECONDS_PER_FLOP, SECONDS_PER_WORK3};
@@ -41,13 +41,15 @@ pub(crate) fn tightly<T>(run: impl FnOnce() -> T) -> T {
 }
 
 /// Contributions of a shell pair to K on a batch bounded by this are left out. Measured (penicillin
-/// V, def2-SVP): 1e-5 costs 5e-6 hartree per atom, 1e-6 2e-7.
+/// V, def2-SVP): 1e-5 costs 5e-6 hartree per atom, 1e-6 2e-7. That would do for energies; but what is left out
+/// differs between K, its derivatives and the responses, and with 1e-6 the Hessian was off by up to 3e-6 that way,
+/// with 1e-7 by 3e-7 (H₂O₂, issue #71).
 pub fn threshold(accuracy: Accuracy) -> f64 {
     #[cfg(test)]
     if TIGHT.get() {
         return 1e-9;
     }
-    if accuracy == Accuracy::Screening { 1e-5 } else { 1e-6 }
+    if accuracy == Accuracy::Screening { 1e-6 } else { 1e-7 }
 }
 
 /// Seconds of the potential integrals, per unit of the molecule's pair work, atom within reach and
@@ -90,7 +92,7 @@ impl Edge for JkSnk {
             return None;
         }
         let (n, na) = (*nbf as f64, eri.aux as f64);
-        let k = build_time(eri.points, eri.fine_builds, *scf_iterations, n, eri.natm as f64, eri.screened_pair_work);
+        let k = build_time(eri.points, *scf_iterations, n, eri.natm as f64, eri.screened_pair_work);
         let kept = (eri.values as f64 - na * na - 2.0 * n * n).max(0.0);
         let j = 2.0 * PASS * SECONDS_PER_WORK3 * eri.screened_pair_work * eri.aux_work * (1.0 - eri.cached_fraction)
             + SECONDS_PER_FLOP * 2.0 * na * na;
@@ -118,16 +120,9 @@ impl Edge for JkSnk {
 
 /// Seconds on one core of an SCF's builds of K, in the mean of so many `builds`: a few are on the fine grid, the others on
 /// the coarse one.
-pub fn build_time(
-    points: [usize; 2],
-    fine_builds: usize,
-    builds: usize,
-    n: f64,
-    natm: f64,
-    screened_pair_work: f64,
-) -> f64 {
+pub fn build_time(points: [usize; 2], builds: usize, n: f64, natm: f64, screened_pair_work: f64) -> f64 {
     let [coarse, fine] = points.map(|p| exchange_time(p as f64, n, natm, screened_pair_work));
-    coarse + (fine - coarse) * (fine_builds as f64 / builds as f64).min(1.0)
+    coarse + (fine - coarse) * (FINE_BUILDS as f64 / builds as f64).min(1.0)
 }
 
 /// Seconds on one core of K on `points` grid points, for `n` functions on `natm` atoms with shell pairs
@@ -254,6 +249,7 @@ fn corrected(t: &ExchangeGrid, grid: &Fitted, d: &Mat<f64>, threshold: f64) -> M
 /// K̃ = Σ_g w φ Gᵀ, K before the correction Q of φ and before it is made symmetric.
 pub(super) fn one_sided(t: &ExchangeGrid, grid: &Fitted, d: &Mat<f64>, threshold: f64) -> Mat<f64> {
     let basis = &t.basis;
+    let threshold = threshold * grid.loose;
     let n = basis.nbf;
     let par = faer::get_global_parallelism();
     let mut dq = Mat::<f64>::zeros(n, n);
@@ -584,6 +580,7 @@ pub fn exchange_columns(
     threshold: f64,
 ) -> Vec<Mat<f64>> {
     let (basis, n, no) = (&t.basis, t.basis.nbf, c.ncols());
+    let threshold = threshold * grid.loose;
     if no == 0 {
         return xs.iter().map(|_| Mat::zeros(n, 0)).collect();
     }
@@ -768,14 +765,14 @@ mod tests {
                 let [coarse, fine] = rayon::ThreadPoolBuilder::new()
                     .build()
                     .unwrap()
-                    .install(|| ExchangeGrid::new(&mol, &basis, accuracy, true, false).unwrap().points());
+                    .install(|| ExchangeGrid::new(&mol, &basis, accuracy, true).unwrap().points());
                 assert!(coarse < fine, "{name} {accuracy:?}: {coarse} {fine}");
             }
         }
     }
 
     /// The planner expects about the points the grids have, with heavy atoms (more radial points) and where
-    /// the coarse grid is refined, and more builds on the fine grid with heavy atoms (issue #21).
+    /// the coarse grid is refined (issue #21).
     #[test]
     fn planned_grids_are_those_built() {
         use crate::planner::{Planner, Steering};
@@ -794,17 +791,17 @@ mod tests {
             })
             .collect();
         let edges = crate::edges(crate::input::Theory::HartreeFock);
-        for (name, xyz, basis, fine_builds) in [
-            ("water", WATER.to_string(), "cc-pvdz", 1),
-            ("benzene", acene("benzene"), "def2-tzvpp", 1),
-            ("turned benzene", turned.join("\n"), "def2-tzvpp", 1),
-            ("benzene", acene("benzene"), "cc-pvtz", 1),
-            ("naphthalene", acene("naphthalene"), "def2-tzvpp", 1),
-            ("anthracene", acene("anthracene"), "def2-tzvpp", 1),
-            ("benzene", acene("benzene"), "aug-cc-pvdz", 1),
-            ("HBr", "Br 0 0 0\nH 0 0 1.414".into(), "def2-svp", 2),
-            ("Br2", "Br 0 0 0\nBr 0 0 2.28".into(), "def2-tzvp", 2),
-            ("ZnCl2", "Zn 0 0 0\nCl 0 0 2.07\nCl 0 0 -2.07".into(), "def2-svp", 2),
+        for (name, xyz, basis) in [
+            ("water", WATER.to_string(), "cc-pvdz"),
+            ("benzene", acene("benzene"), "def2-tzvpp"),
+            ("turned benzene", turned.join("\n"), "def2-tzvpp"),
+            ("benzene", acene("benzene"), "cc-pvtz"),
+            ("naphthalene", acene("naphthalene"), "def2-tzvpp"),
+            ("anthracene", acene("anthracene"), "def2-tzvpp"),
+            ("benzene", acene("benzene"), "aug-cc-pvdz"),
+            ("HBr", "Br 0 0 0\nH 0 0 1.414".into(), "def2-svp"),
+            ("Br2", "Br 0 0 0\nBr 0 0 2.28".into(), "def2-tzvp"),
+            ("ZnCl2", "Zn 0 0 0\nCl 0 0 2.07\nCl 0 0 -2.07".into(), "def2-svp"),
         ] {
             let request = crate::input::request_of(&format!("hf/{basis}"), "0 1", &xyz);
             for accuracy in [Accuracy::Chemical, Accuracy::Screening] {
@@ -814,12 +811,11 @@ mod tests {
                 let plan = planner.solve(&shapes, &[Kind::Scf]).unwrap();
                 let step = plan.steps.iter().find(|s| s.kind == Kind::Eri).unwrap();
                 let Shape::Eri(eri) = &step.shape else { panic!() };
-                assert_eq!(eri.fine_builds, fine_builds, "{name}");
                 let two_grids = eri.points[0] != eri.points[1];
                 let b = Basis::new(&request.molecule, basis).unwrap();
                 let pool = rayon::ThreadPoolBuilder::new().build().unwrap();
-                let built = pool
-                    .install(|| ExchangeGrid::new(&request.molecule, &b, accuracy, two_grids, false).unwrap().points());
+                let built =
+                    pool.install(|| ExchangeGrid::new(&request.molecule, &b, accuracy, two_grids).unwrap().points());
                 for (planned, built) in eri.points.iter().zip(built) {
                     let ratio = *planned as f64 / built as f64;
                     assert!((0.85..1.15).contains(&ratio), "{name} {accuracy:?}: planned {planned}, built {built}");
@@ -859,55 +855,12 @@ mod tests {
         }
     }
 
-    /// Second-order energies of response densities on the energy's fine grid are those on the finer one of the
-    /// derivatives, far within the error of the Hessian (about 1e-4), at about half the points or fewer.
-    #[test]
-    fn response_on_the_grid_of_energies_is_that_on_the_grid_of_derivatives() {
-        let in_pool = |f: &(dyn Fn() + Sync)| rayon::ThreadPoolBuilder::new().build().unwrap().install(f);
-        in_pool(&|| {
-            for name in ["cc-pvdz", "cc-pvtz"] {
-                let (mol, basis, ..) = case(WATER, name);
-                let x = crate::integrals::independent(&crate::integrals::overlap(&basis));
-                let h = x.transpose() * crate::integrals::hcore(&mol, &basis) * &x;
-                let c = &x * h.self_adjoint_eigen(faer::Side::Lower).unwrap().U();
-                let co = c.subcols(0, 5).to_owned();
-                // Rotations of the occupied orbitals into the lowest others, of norm 1.
-                let rotation = |x: usize| {
-                    let u = Mat::from_fn(8, 5, |i, j| ((3 * i + 7 * j + x * (i + 1)) as f64).sin());
-                    c.subcols(5, 8) * &u * Scale(1.0 / u.norm_l2())
-                };
-                let xs: Vec<Mat<f64>> = (0..6).map(rotation).collect();
-                for (accuracy, points) in [(Accuracy::Chemical, 0.5), (Accuracy::Screening, 0.8)] {
-                    let t = ExchangeGrid::new(&mol, &basis, accuracy, true, true).unwrap();
-                    let grid = t.of_energies(&mol, accuracy).expect("a smaller grid");
-                    assert!((grid.grid.points as f64) < points * t.points()[1] as f64, "{name} {accuracy:?}");
-                    // Largest difference from the grid of the derivatives.
-                    let fine = exchange_columns(&t, t.grid(false), &co, &xs, threshold(accuracy));
-                    let off = |g: &Fitted| {
-                        let ks = exchange_columns(&t, g, &co, &xs, threshold(accuracy));
-                        let of = |x: &Mat<f64>| {
-                            let off =
-                                |(k, fine): (&Mat<f64>, &Mat<f64>)| super::super::linalg::dot(x, &(k - fine)).abs();
-                            ks.iter().zip(&fine).map(off).fold(0.0, f64::max)
-                        };
-                        xs.iter().map(of).fold(0.0, f64::max)
-                    };
-                    let (energies, coarse) = (off(&grid), off(t.grid(true)));
-                    assert!(energies < 2e-5 && energies < 0.1 * coarse, "{name} {accuracy:?}: {energies:e} {coarse:e}");
-                    // The grid of energies alone has no other.
-                    let t = ExchangeGrid::new(&mol, &basis, accuracy, true, false).unwrap();
-                    assert!(t.of_energies(&mol, accuracy).is_none());
-                }
-            }
-        });
-    }
-
     /// K of a change of the density is as many times smaller as the change, however small it is.
     #[test]
     fn exchange_of_a_change_is_linear_in_it() {
         let (mol, basis, d, _) = case(WATER, "cc-pvdz");
         for accuracy in [Accuracy::Chemical, Accuracy::Screening] {
-            let t = on_grids(&mol, &basis, &specs(accuracy, false), value_cutoff(accuracy));
+            let t = on_grids(&mol, &basis, &specs(accuracy), value_cutoff(accuracy));
             let d = &d * Scale(1.0 / super::super::linalg::max_abs(&d));
             let k = |d: &Mat<f64>| exchange(&t, &t.grids[0], d, threshold(accuracy) * share(d));
             let whole = k(&d);
@@ -926,7 +879,7 @@ mod tests {
         for name in ["cc-pvdz", "cc-pvtz"] {
             let (mol, basis, d, exact) = case(WATER, name);
             for (accuracy, budget) in [(Accuracy::Chemical, 1e-5), (Accuracy::Screening, 1e-4)] {
-                let t = on_grids(&mol, &basis, &specs(accuracy, false), value_cutoff(accuracy));
+                let t = on_grids(&mol, &basis, &specs(accuracy), value_cutoff(accuracy));
                 let e = [0, 1].map(|g| error(&exchange(&t, &t.grids[g], &d, threshold(accuracy)), &exact, &d) / 3.0);
                 assert!(e[1].abs() < budget, "{name} {accuracy:?}: {e:?}");
                 assert!(e[0].abs() < 1e-3, "{name} {accuracy:?}: {e:?}");
@@ -941,7 +894,7 @@ mod tests {
         let aux = Basis::new(&mol, JKFIT).unwrap();
         let (exact, _) = super::super::jk_df_direct::jk_df_direct(&DfDirect::new(&basis, &aux, 1e-11), &d, 1 << 30);
         for store in [0, 20_000, usize::MAX] {
-            let t = DfGrid::new(&mol, &basis, &aux, Accuracy::Chemical, store, false, false).unwrap();
+            let t = DfGrid::new(&mol, &basis, &aux, Accuracy::Chemical, store, false).unwrap();
             assert!(super::super::linalg::max_abs(&(coulomb(&t.df, &d) - &exact)) < 1e-8, "{store}");
         }
     }
@@ -978,8 +931,7 @@ mod tests {
                 start.elapsed().as_secs_f64()
             };
             let mut t = None;
-            let setup =
-                timed(&mut || t = Some(DfGrid::new(&mol, &basis, &aux, Accuracy::Chemical, 0, true, false).unwrap()));
+            let setup = timed(&mut || t = Some(DfGrid::new(&mol, &basis, &aux, Accuracy::Chemical, 0, true).unwrap()));
             let t = t.unwrap();
             let mut e = [0.0; 2];
             let k = [0, 1].map(|g| {
@@ -1008,7 +960,7 @@ mod tests {
             drop(t);
             let mut t = None;
             let kept = timed(&mut || {
-                t = Some(DfGrid::new(&mol, &basis, &aux, Accuracy::Chemical, 2_500_000_000, true, false).unwrap())
+                t = Some(DfGrid::new(&mol, &basis, &aux, Accuracy::Chemical, 2_500_000_000, true).unwrap())
             }) - setup;
             let t = t.unwrap();
             let j2 = timed(&mut || drop(coulomb(&t.df, &d)));

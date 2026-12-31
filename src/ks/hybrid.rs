@@ -204,7 +204,7 @@ impl Edge for Separate {
         let s = Setting::of(others, ctx);
         let first = First::of(s.guess);
         let conv = ctx.scf_gradient();
-        let ints = Integrals::Seminumerical { change: t.change, fine: false, whole: conv, start: Start::Nothing };
+        let ints = Integrals::Seminumerical { change: t.change(conv), fine: false, whole: conv, start: Start::Nothing };
         // J of all channels goes with the first.
         let jk = |ctx: &mut RunCtx, ds: &[&Mat<f64>]| -> Result<Vec<Jk>, String> {
             let Some((first, others)) = ds.split_first() else { return Ok(Vec::new()) };

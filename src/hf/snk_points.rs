@@ -226,7 +226,16 @@ impl<'a> Densities<'a> {
         let x = crate::par::map(no, |i| side_by_side(xs, n, &|mu| (mu, i)));
         let qx = crate::par::map(n, |mu| side_by_side(&qxs, no, &|i| (mu, i)));
         let xmax = xs.iter().map(|x| largest_rows(&t.basis, x)).collect();
-        Densities { t, threshold, c, qc: q_times(c), x, qx, cmax: largest_rows(&t.basis, c), xmax }
+        Densities {
+            t,
+            threshold: threshold * grid.loose,
+            c,
+            qc: q_times(c),
+            x,
+            qx,
+            cmax: largest_rows(&t.basis, c),
+            xmax,
+        }
     }
 
     /// Makes F = X q + C r on a batch, over the shells for which it matters, and returns within what G is
@@ -449,7 +458,7 @@ mod tests {
         let mol = crate::input::request_of("hf/cc-pvdz", "0 1", water).molecule;
         let basis = Basis::new(&mol, "cc-pvdz").unwrap();
         let aux = Basis::new(&mol, JKFIT).unwrap();
-        let t = DfGrid::new(&mol, &basis, &aux, Accuracy::Chemical, 0, true, false).unwrap();
+        let t = DfGrid::new(&mol, &basis, &aux, Accuracy::Chemical, 0, true).unwrap();
         let c = Mat::from_fn(basis.nbf, 5, |i, j| ((5 * i + 3 * j + i * j) as f64).cos());
         let xs: Vec<Mat<f64>> =
             (0..26).map(|x| Mat::from_fn(basis.nbf, 5, |i, j| ((3 * i + 7 * j + x * (i + 1)) as f64).sin())).collect();

@@ -28,7 +28,6 @@ use super::field::{FieldResponse, PAIRS, SecondOrder};
 use super::grad::{self, DERIV_SCREEN, SECONDS_SETUP, cores_within, one_electron_bytes, work_bytes};
 use super::linalg::{dot, max_abs};
 use crate::input::Molecule;
-use crate::integrals::eri_grid::{expected_points, grid_time};
 use crate::integrals::{Basis, SECONDS_PER_FLOP, SECONDS_PER_WORK2, SECONDS_PER_WORK3, moments, one_deriv};
 use crate::papers::{Paper, used};
 use crate::planner::{Edge, Eri, EriLayout, Estimate, FieldExtent, Kind, Model, PlanCtx, RunCtx, Shape, Value};
@@ -362,8 +361,8 @@ impl Edge for Seminumerical {
 
     fn estimate(&self, inputs: &[&Shape], ctx: &mut PlanCtx) -> Option<(Estimate, Shape)> {
         let [
-            molecule @ Shape::Molecule { natm, .. },
-            basis @ Shape::Basis { screened_pair_work: w, .. },
+            Shape::Molecule { natm, .. },
+            Shape::Basis { screened_pair_work: w, .. },
             Shape::Scf { model: Model::HF_SEMINUMERICAL, field, .. },
             Shape::Eri(e),
             response,
@@ -371,18 +370,13 @@ impl Edge for Seminumerical {
         else {
             return None;
         };
-        // (The potentials need no grid that is good enough for derivatives of the energy.)
-        if e.layout != EriLayout::DfGrid || !(e.derivatives || self.potential) {
+        if e.layout != EriLayout::DfGrid {
             return None;
         }
         let (n, nocc, channels) = sizes(response)?;
         let time = |points: usize| super::jk_snk::exchange_time(points as f64, n as f64, *natm as f64, *w);
         let k = if self.potential {
-            // On the grid of energies, which is set up for it.
-            let ([_, points], _) = expected_points(ctx.accuracy(), false, molecule, basis)?;
-            let (points, setup) =
-                if e.derivatives && points < e.points[1] { (points, points) } else { (e.points[1], 0) };
-            FACTOR_POTENTIAL * channels as f64 * time(points) + grid_time(setup, n as f64, *natm as f64)
+            FACTOR_POTENTIAL * channels as f64 * time(e.points[1])
         } else {
             FACTOR_GRID * (channels * FORMS) as f64 * time(e.points[1])
         };
@@ -427,8 +421,7 @@ impl Edge for Seminumerical {
         let start = std::time::Instant::now();
         let threshold = super::jk_snk::threshold(ctx.accuracy());
         if self.potential {
-            let of_energies = t.k.of_energies(mol, ctx.accuracy());
-            let grid = of_energies.as_ref().unwrap_or(t.k.grid(false));
+            let grid = t.k.grid(false);
             let ks =
                 super::snk_field::gradient_in_field(&t.k, grid, &d.orbitals, &d.channels, d.weight, natm, threshold);
             add(&mut two, &ks);

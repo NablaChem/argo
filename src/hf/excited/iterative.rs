@@ -34,6 +34,7 @@ use crate::hf::second_order::changes_on_grid;
 use crate::hf::{ScfResult, jk_df};
 use crate::input::{Molecule, Reference};
 use crate::integrals::eri_df::Real;
+use crate::integrals::eri_grid::FINE_BUILDS;
 use crate::integrals::{Basis, DfTensor, Direct, SECONDS_PER_FLOP};
 use crate::papers::{Paper, used};
 use crate::planner::{
@@ -521,8 +522,8 @@ pub(super) fn estimate_builds(inputs: &[&Shape], ctx: &mut PlanCtx) -> Option<(E
     let rank = if eri.layout == EriLayout::DfDirect { nocc } else { 2 * nocc };
     let iterations = match z.task {
         // (All of them are on the fine grid.)
-        Task::Light(_) | Task::Magnetic => eri.fine_builds.max(1),
-        Task::States(_) => (eri.fine_builds as f64 * (products + fine) / fine.max(1.0)).round().max(1.0) as usize,
+        Task::Light(_) | Task::Magnetic => FINE_BUILDS,
+        Task::States(_) => (FINE_BUILDS as f64 * (products + fine) / fine.max(1.0)).round().max(1.0) as usize,
     };
     let density = Shape::Density { nbf: eri.nbf, nocc, rank, scf_iterations: iterations };
     let given = [(Kind::Eri, Shape::Eri(eri.clone())), (Kind::Density, density)];

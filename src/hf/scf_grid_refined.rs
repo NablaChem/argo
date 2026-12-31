@@ -46,13 +46,6 @@ use crate::planner::{Accuracy, Edge, Estimate, Kept, Kind, PlanCtx, RunCtx, Shap
 /// The grids used, whatever the accuracy: they only see changes of the density.
 pub(super) const GRID: Accuracy = Accuracy::Chemical;
 
-/// Largest element of the error of K on the coarse grid per largest element of the density change.
-const COARSE_ERROR: f64 = 4e-4;
-
-fn coarse_change(conv: f64) -> f64 {
-    0.2 * conv / COARSE_ERROR
-}
-
 /// Error of K on the fine grid relative to its difference between the two grids. Measured in the
 /// commutator (benzene, naphthalene, decane, glycine oligomers; cc-pVDZ, cc-pVTZ, aug-cc-pVDZ): 4e-3
 /// to 1.3e-2.
@@ -117,7 +110,7 @@ pub(crate) struct CoulombGrid {
 }
 
 fn grids(mol: &crate::input::Molecule, basis: &crate::integrals::Basis) -> Result<CoulombGrid, String> {
-    Ok(CoulombGrid { j: Coulomb::new(basis), k: ExchangeGrid::new(mol, basis, GRID, true, false)? })
+    Ok(CoulombGrid { j: Coulomb::new(basis), k: ExchangeGrid::new(mol, basis, GRID, true)? })
 }
 
 /// Time of K with [`CORRECTION_SCREEN`] against that with the threshold of [`GRID`].
@@ -135,7 +128,8 @@ struct Costs {
     memory_bytes: u64,
 }
 
-fn costs(molecule: &Shape, basis: &Shape, cores: usize) -> Option<Costs> {
+/// By the number of cores. (The points are counted once for all of them.)
+fn costs(molecule: &Shape, basis: &Shape) -> Option<impl Fn(usize) -> Costs + use<>> {
     let (Shape::Molecule { natm, .. }, Shape::Basis { nbf, lmax, screened_pair_work, hermite_work, .. }) =
         (molecule, basis)
     else {
@@ -149,18 +143,21 @@ fn costs(molecule: &Shape, basis: &Shape, cores: usize) -> Option<Costs> {
     let near = n * eri_grid::near(natm) / natm;
     let batch = (8.0 * crate::grid::BATCH as f64 * near * 6.0) as u64 + 1_000_000;
     let (hermite, values) = coulomb::setup(*screened_pair_work);
-    let (points, setup) = eri_grid::expected_points(GRID, false, molecule, basis)?;
-    let [coarse, fine] = points.map(|p| {
-        crate::par::wall_time(jk_snk::exchange_time(p as f64, n, natm, *screened_pair_work), cores, EFFICIENCY)
-    });
-    Some(Costs {
-        setup: hermite + crate::par::wall_time(eri_grid::grid_time(setup, n, natm), cores, 0.7),
-        j: coulomb::build_time(*hermite_work, cores),
-        coarse,
-        fine,
-        // J adds up in Hermite functions, at most twice as many as the pair work, per core; K has the values of a batch.
-        memory_bytes: 8 * ((cores as f64 + 8.0) * n * n + 2.0 * cores as f64 * screened_pair_work + values) as u64
-            + cores as u64 * batch,
+    let (points, setup) = eri_grid::expected_points(GRID, molecule, basis)?;
+    let (pair_work, hermite_work) = (*screened_pair_work, *hermite_work);
+    Some(move |cores: usize| {
+        let [coarse, fine] = points
+            .map(|p| crate::par::wall_time(jk_snk::exchange_time(p as f64, n, natm, pair_work), cores, EFFICIENCY));
+        Costs {
+            setup: hermite + crate::par::wall_time(eri_grid::grid_time(setup, n, natm), cores, 0.7),
+            j: coulomb::build_time(hermite_work, cores),
+            coarse,
+            fine,
+            // J adds up in Hermite functions, at most twice as many as the pair work, per core; K has the values of a batch.
+            memory_bytes: 8 * ((cores as f64 + 8.0) * n * n + 2.0 * cores as f64 * pair_work + values) as u64
+                + cores as u64 * batch
+                + eri_grid::points_bytes(points),
+        }
     })
 }
 
@@ -196,12 +193,9 @@ impl Edge for DfGridRefined {
     }
 
     fn variants(&self, inputs: &[&Shape], ctx: &mut PlanCtx) -> Vec<(Estimate, Shape)> {
-        let on = |cores: usize| costs(inputs[0], inputs[1], cores);
-        if on(1).is_none() {
-            return Vec::new();
-        }
+        let Some(on) = costs(inputs[0], inputs[1]) else { return Vec::new() };
         let corrections = |cores: usize| {
-            let c = on(cores).unwrap();
+            let c = on(cores);
             // Every correction with the estimate of its error.
             let time_s = c.setup + CORRECTIONS * (c.j + (1.0 + TIGHT) * c.fine + c.coarse);
             Estimate { disk_bytes: 0, time_s, memory_bytes: c.memory_bytes }
@@ -317,10 +311,9 @@ impl Edge for GridRefined {
                 + builds * super::dense_time(*nbf, cores)
                 + super::solvent_time(field, builds, likely, cores)
         };
-        let on = |cores: usize| costs(inputs[0], inputs[1], cores);
-        let (cores, time_s) =
-            crate::par::best_cores(ctx.cores(), |cores| on(cores).map_or(f64::INFINITY, |c| time(&c, cores)));
-        let c = on(cores)?;
+        let on = costs(inputs[0], inputs[1])?;
+        let (cores, time_s) = crate::par::best_cores(ctx.cores(), |cores| time(&on(cores), cores));
+        let c = on(cores);
         ctx.use_cores(cores);
         cost.time_s += time_s;
         cost.memory_bytes += c.memory_bytes + scf::matrices_bytes(*nbf, spins);
@@ -411,7 +404,9 @@ fn on_grids(
         // above `conv` (1e-7 for stretched N₂, ROHF), and second-order steps would follow it without
         // end. They leave it: to the next refinement, if there is more of it than `conv`, whose exact J and K have no such slope.
         let whole = if refinement == 0 { rough } else { conv };
-        let ints = Integrals::Seminumerical { change: coarse_change(conv), fine: false, whole, start };
+        // Stricter than where the grid defines the energy: with all of `conv`, O₂ (ROHF, from the atoms' density) ended 1e-7 to
+        // 1e-6 hartree above the exact energy.
+        let ints = Integrals::Seminumerical { change: t.k.change(0.1 * conv), fine: false, whole, start };
         let analysis = match refinement {
             0 => given.first.analysis(given.around.functional()),
             _ if soft => Analysis::Soft(r.energy),

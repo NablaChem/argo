@@ -162,10 +162,9 @@ fn dipole_tolerance(accuracy: Accuracy) -> f64 {
 /// What is wrong with the Hessians of `request` on all routes at `accuracy`: compared with four-point differences of
 /// gradients and dipoles as all atoms move, each somewhere else.
 fn slopes(request: &Request, accuracy: Accuracy, used: &mut BTreeSet<&'static str>) -> Vec<String> {
-    // (An SCF with K on grids has K of its last changes from the coarse one, and leaves out what is below a threshold. The
-    // Hessian is that of the fine grid, up to 1e-5 off that way for all of exact exchange: issue #71. The noise of both in
-    // the gradients is not to be in their slopes: those have one grid and all of K.)
-    slopes_within(request, accuracy, used, slope_tolerance(accuracy).max(1e-5))
+    // (What K leaves out makes differences of gradients noisy: those have one grid and all of K. That a Hessian with two and
+    // the usual thresholds is the slope of these is what is tested, issue #71.)
+    slopes_within(request, accuracy, used, slope_tolerance(accuracy))
 }
 
 /// The same with this limit for K on grids.

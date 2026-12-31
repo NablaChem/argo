@@ -190,8 +190,6 @@ pub fn shape(nbf: usize, naux: usize, screened_pair_work: f64, aux_work: f64) ->
         disk_values: 0,
         aux_work,
         points: [0; 2],
-        fine_builds: 0,
-        derivatives: false,
         natm: 0,
         hermite_work: 0.0,
     }

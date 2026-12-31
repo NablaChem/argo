@@ -5,6 +5,8 @@
 //! [`Control`] decides from these numbers: extrapolate (DIIS), go on with second-order steps, check
 //! the stability of a converged solution, converge a soft one further, or stop.
 
+use std::sync::Arc;
+
 use crate::papers::{Paper, used};
 use faer::Mat;
 
@@ -55,6 +57,8 @@ struct Build {
     tolerance: f64,
     /// Accurate enough to accept convergence at the threshold asked about.
     accurate: bool,
+    /// The builds so far were on the coarse grid, and this one is on the fine one.
+    replaces: bool,
 }
 
 /// Which builds an SCF makes from full densities, and how accurately:
@@ -63,8 +67,8 @@ struct Build {
 /// - fitted integrals: full builds, less accurate far from convergence (J/K errors well below the
 ///   current commutator do not slow convergence; such builds are not accumulated);
 /// - seminumerical K: changes of the density, on the coarse grid as long as what they add up to
-///   since the last full build on the fine grid is within the error budget (`change`). That full
-///   build is made as soon as the density's last step was that small, so the rest of the way is
+///   since the last full build on the fine grid leaves no more in the commutator than its threshold allows
+///   (`change`). That full build is made as soon as the density's last step was that small, so the rest of the way is
 ///   likely to stay within it, and again if it did not. With a single grid it is the first.
 struct Builds {
     kind: BuildKind,
@@ -103,10 +107,12 @@ impl Builds {
     /// The build of `d` (per spin) in iteration `iter`, after a commutator of `err`.
     fn next(&mut self, iter: usize, err: f64, conv: f64, d: &[Mat<f64>]) -> Build {
         match self.kind {
-            BuildKind::Exact => Build { full: (iter - 1) % REBUILD == 0, tolerance: 0.0, accurate: true },
+            BuildKind::Exact => {
+                Build { full: (iter - 1) % REBUILD == 0, tolerance: 0.0, accurate: true, replaces: false }
+            }
             BuildKind::Fitted => {
                 let tolerance = (TOLERANCE_SHARE * err).min(1.0);
-                Build { full: true, tolerance, accurate: tolerance < 0.1 * conv }
+                Build { full: true, tolerance, accurate: tolerance < 0.1 * conv, replaces: false }
             }
             BuildKind::Seminumerical { change } => {
                 let within = |from: &Option<Vec<Mat<f64>>>| match from {
@@ -115,12 +121,13 @@ impl Builds {
                 };
                 let near = self.fine.is_some() && within(&self.fine);
                 let refine = !near && within(&self.previous);
+                let replaces = refine && self.previous.is_some();
                 self.previous = Some(d.to_vec());
                 if refine {
                     self.fine = Some(d.to_vec());
                 }
                 let tolerance = if refine { 0.0 } else { jk_snk::COARSE_TOLERANCE };
-                Build { full: refine, tolerance, accurate: near || refine }
+                Build { full: refine, tolerance, accurate: near || refine, replaces }
             }
         }
     }
@@ -308,6 +315,8 @@ pub(crate) fn iterate(
     // What builds of the whole density start from.
     let start = || ints.known().map(Known::from_exact).unwrap_or_else(|| Known::nothing(s.nrows(), nocc.len()));
     let mut built = start();
+    // With K on grids: those of the last build on the fine one.
+    let mut on_fine: Option<Arc<Known>> = None;
     let mut d = match ints.known() {
         Some(known) => known.d.clone(),
         None => first.densities(nocc.len()),
@@ -341,14 +350,51 @@ pub(crate) fn iterate(
         let t_iter = std::time::Instant::now();
         let build = builds.next(iter, err_max, control.conv, &d);
         let mut refuses = false;
+        // J and K of `d` from those of another density.
+        let mut follow = |ctx: &mut RunCtx, built: &mut Known, tolerance: f64| -> Result<(), String> {
+            ctx.set_tolerance(tolerance);
+            let change = det.build(&minus(&d, &built.d), |d| jk(ctx, d))?;
+            ctx.set_tolerance(0.0);
+            built.advance(d.clone(), change, None);
+            Ok(())
+        };
+        // What `more` in the Fock matrices adds to the commutators of the densities `d`, side by side.
+        let error_of = |more: &[Mat<f64>], d: &Mat<f64>| {
+            let of = |(f, d): (&Mat<f64>, &Mat<f64>)| commutator(f, d, s, x);
+            side_by_side(&more.iter().zip(&split(d, more.len())).map(of).collect::<Vec<_>>())
+        };
+        // On the coarse grid once more, for what the fine one gives differently for the same density.
+        let on_coarse = match build.replaces {
+            true => {
+                follow(ctx, &mut built, jk_snk::COARSE_TOLERANCE)?;
+                Some(det.without_functional(&built.jk))
+            }
+            false => None,
+        };
         if build.full {
-            built = start();
+            // (On grids from the last build on the fine one. What is left out of a change is as small as the change, but two
+            // builds of whole densities leave out different pairs: 5e-4 in the commutator, benzene in def2-TZVP.)
+            built = on_fine.as_ref().map(|k| Known::clone(k)).unwrap_or_else(start);
         }
-        ctx.set_tolerance(build.tolerance);
-        let change = det.build(&minus(&d, &built.d), |d| jk(ctx, d))?;
-        ctx.set_tolerance(0.0);
+        follow(ctx, &mut built, build.tolerance)?;
+        if build.full && matches!(ints, Integrals::Seminumerical { .. }) {
+            built.exact = ints.known().cloned();
+            let known = Arc::new(built.clone());
+            // (The energy's error is of second order in the changes on the coarse grid that way.)
+            if built.exact.is_none() {
+                built = Known::from_exact(&known);
+            }
+            on_fine = Some(known);
+        }
+        if let Some(coarse) = on_coarse {
+            // The earlier Fock matrices get what this one does: they are then those of the way from here on.
+            let more = minus(&det.without_functional(&built.jk), &coarse);
+            let error = max_abs(&error_of(&more, &side_by_side(&d)));
+            diis.shift(&side_by_side(&more), |d| error_of(&more, d));
+            ctx.progress(&format!("  K on the fine grid: the coarse one was off by {error:.1e}"));
+        }
         let (xc, mut fine) = det.functional_on_the_way(ctx, orbitals.as_deref(), &d)?;
-        built.advance(d.clone(), change, xc);
+        built.xc = xc;
 
         // A second time at the same density if the functional's fine grid is to be asked.
         let (f, e, effective, err) = loop {
@@ -381,11 +427,7 @@ pub(crate) fn iterate(
             // The earlier Fock matrices get what this one does: they are then those of the way from here on.
             if let (Some(new), Some(old)) = (&xc, &built.xc) {
                 let more = minus(&new.potentials, &old.potentials);
-                let error = |d: &Mat<f64>| {
-                    let of = |(f, d): (&Mat<f64>, &Mat<f64>)| commutator(f, d, s, x);
-                    side_by_side(&more.iter().zip(&split(d, more.len())).map(of).collect::<Vec<_>>())
-                };
-                diis.shift(&side_by_side(&more), error);
+                diis.shift(&side_by_side(&more), |d| error_of(&more, d));
             }
             built.xc = xc;
             (fine, refuses) = (true, ends);
@@ -495,6 +537,10 @@ pub(crate) fn iterate(
             let (c, known) = second_order::newton(ctx, &det, ints, cs, goal, &mut jk)?;
             if let Some(known) = known {
                 builds.resume(&known.d);
+                // (Whole builds of exact integrals start from nothing, and fitted ones take no change of a density.)
+                if matches!(ints, Integrals::Seminumerical { .. }) {
+                    on_fine = Some(Arc::new(known.clone()));
+                }
                 (built, settled) = (known, goal < control.conv);
             }
             // The next build is of a converged solution: exact, not at the precision the

@@ -3,7 +3,7 @@
 
 use crate::hf::grad::{EFFICIENCY_GRID, FIRST_FACTOR_FUSED, FIRST_FACTOR_GRID, cores_within};
 use crate::hf::{jk_snk, snk_derivs, snk_fused};
-use crate::integrals::eri_grid::{Choice, ExchangeGrid, choices, fine_builds, grid_time};
+use crate::integrals::eri_grid::{Choice, ExchangeGrid, choices, grid_time};
 use crate::planner::{Accuracy, Edge, Estimate, ExchangeGridShape, Kind, PlanCtx, Repulsion, RunCtx, Shape, Value};
 use crate::xc::Functional;
 use crate::xc::matrices::Held;
@@ -33,8 +33,7 @@ impl Edge for Grid {
     }
 
     fn variants(&self, inputs: &[&Shape], ctx: &mut PlanCtx) -> Vec<(Estimate, Shape)> {
-        let [molecule @ Shape::Molecule { natm, charges, .. }, basis @ Shape::Basis { nbf, screened_pair_work, .. }] =
-            inputs
+        let [molecule @ Shape::Molecule { natm, .. }, basis @ Shape::Basis { nbf, screened_pair_work, .. }] = inputs
         else {
             return Vec::new();
         };
@@ -42,14 +41,12 @@ impl Edge for Grid {
             return Vec::new();
         }
         let n = *nbf as f64;
-        let variant = |Choice { points, setup, derivatives }: Choice| {
+        let variant = |Choice { points, setup }: Choice| {
             let shape = Shape::ExchangeGrid(ExchangeGridShape {
                 nbf: *nbf,
                 natm: *natm,
                 screened_pair_work: *screened_pair_work,
                 points,
-                fine_builds: fine_builds(charges),
-                derivatives,
             });
             let cost = Estimate {
                 time_s: crate::par::wall_time(grid_time(setup, n, *natm as f64), ctx.cores(), 0.7),
@@ -63,9 +60,9 @@ impl Edge for Grid {
     }
 
     fn run(&self, inputs: &[&Value], ctx: &mut RunCtx) -> Result<Value, String> {
-        let Shape::ExchangeGrid(ExchangeGridShape { points, derivatives, .. }) = *ctx.shape() else { unreachable!() };
+        let Shape::ExchangeGrid(ExchangeGridShape { points, .. }) = *ctx.shape() else { unreachable!() };
         let (mol, basis) = (inputs[0].molecule(), inputs[1].basis());
-        let grid = ExchangeGrid::new(mol, basis, ctx.accuracy(), points[0] != points[1], derivatives)?;
+        let grid = ExchangeGrid::new(mol, basis, ctx.accuracy(), points[0] != points[1])?;
         ctx.progress(&format!("  K on {} and {} points", grid.points()[0], grid.points()[1]));
         Ok(Value::ExchangeGrid(Box::new(grid)))
     }
@@ -97,7 +94,7 @@ impl Edge for Seminumerical {
             return None;
         }
         let (n, natm, cores) = (*nbf as f64, g.natm as f64, ctx.cores());
-        let serial = jk_snk::build_time(g.points, g.fine_builds, *scf_iterations, n, natm, g.screened_pair_work);
+        let serial = jk_snk::build_time(g.points, *scf_iterations, n, natm, g.screened_pair_work);
         let cost = Estimate {
             time_s: crate::par::wall_time(serial, cores, jk_snk::EFFICIENCY),
             memory_bytes: ((cores as f64 + 4.0) * n * n * 8.0) as u64,
@@ -137,8 +134,7 @@ impl Edge for Derivatives {
 
     fn estimate(&self, inputs: &[&Shape], ctx: &mut PlanCtx) -> Option<(Estimate, Shape)> {
         let [Shape::ExchangeGrid(g), Shape::Electrons { nbf, occupied, .. }] = inputs else { return None };
-        // (The grids of energies alone are too coarse.)
-        if !g.derivatives || ctx.accuracy() == Accuracy::Spectroscopic {
+        if ctx.accuracy() == Accuracy::Spectroscopic {
             return None;
         }
         let (channels, n2) = (occupied.len() as u64, (8 * nbf * nbf) as u64);

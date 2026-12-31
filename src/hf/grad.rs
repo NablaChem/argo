@@ -462,7 +462,7 @@ impl Edge for GradSnk {
         else {
             return None;
         };
-        if model.repulsion != Repulsion::Seminumerical || e.layout != EriLayout::DfGrid || !e.derivatives {
+        if model.repulsion != Repulsion::Seminumerical || e.layout != EriLayout::DfGrid {
             return None;
         }
         let channels = if *reference == Reference::Restricted { 1 } else { 2 };

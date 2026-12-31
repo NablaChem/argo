@@ -5,9 +5,7 @@
 //! weights moving (`snk_second.rs`). The orbital response is solved iteratively (`cphf.rs`), each
 //! iteration a J and K build per coordinate as in the SCF, of many densities in a pass over the
 //! three-index integrals and over the coarse grid. The response of the
-//! solution is made on the fine grid of energies, which leaves an error quadratic in the difference of the two.
-//! (It is not differentiated along with the grid, so the finer grid of the derivatives, with more than twice the
-//! points, changes the Hessian by only 5e-6: glycine and diglycine, cc-pVDZ.) Nothing
+//! solution is made on the fine grid, which leaves an error quadratic in the difference of the two. Nothing
 //! larger than functions × occupied orbitals is kept per coordinate, apart from the overlap's
 //! derivatives; the passes are as large as the memory allows.
 //!
@@ -30,8 +28,8 @@ use super::jk_snk;
 use super::orbitals::Orbitals;
 use super::snk_second::Second;
 use super::{snk_derivs, snk_fused, snk_fused_second, snk_points};
-use crate::input::{Molecule, Reference};
-use crate::integrals::eri_grid::{ExchangeGrid, Fitted, expected_points, grid_time, near};
+use crate::input::Reference;
+use crate::integrals::eri_grid::{ExchangeGrid, near};
 use crate::integrals::one_deriv;
 use crate::planner::{
     Accuracy, Edge, Eri, EriLayout, Estimate, ExchangeGridShape, Kind, PlanCtx, Repulsion, RunCtx, Shape, Value,
@@ -161,15 +159,15 @@ impl Edge for HessSnk {
 
     fn estimate(&self, inputs: &[&Shape], ctx: &mut PlanCtx) -> Option<(Estimate, Shape)> {
         let [
-            molecule @ Shape::Molecule { natm, .. },
-            basis @ Shape::Basis { nbf, screened_pair_work: w, .. },
+            Shape::Molecule { natm, .. },
+            Shape::Basis { nbf, screened_pair_work: w, .. },
             Shape::Scf { nmo, nocc, model, reference, field, .. },
             eri @ Shape::Eri(e),
         ] = inputs
         else {
             return None;
         };
-        if model.repulsion != Repulsion::Seminumerical || e.layout != EriLayout::DfGrid || !e.derivatives {
+        if model.repulsion != Repulsion::Seminumerical || e.layout != EriLayout::DfGrid {
             return None;
         }
         let ch = channels(*reference);
@@ -209,19 +207,13 @@ impl Edge for HessSnk {
         };
         let jpasses = (3 * natm).div_ceil(l.coordinates) as f64;
         let build = 2.0 * jpasses * w3 * (1.0 - e.cached_fraction);
-        let (last, setup) = if e.points[0] == e.points[1] {
-            (fine, 0.0)
-        } else {
-            let ([_, points], _) = expected_points(ctx.accuracy(), false, molecule, basis)?;
-            (jk_snk::exchange_time(points as f64, n, atoms, *w), grid_time(points, n, atoms))
-        };
         let [columns, of_last] = match (self.block, l.coordinates >= solved as usize) {
             (true, true) => BLOCK,
             (true, false) => [BLOCK[0]; 2],
             _ => [RESPONSE_FACTOR; 2],
         };
         let response =
-            solved * ch as f64 * (iterations * columns * coarse + of_last * last) + (iterations + 1.0) * build + setup;
+            solved * ch as f64 * (iterations * columns * coarse + of_last * fine) + (iterations + 1.0) * build;
         let cost = Estimate {
             time_s: crate::par::wall_time(k + response, ctx.cores(), EFFICIENCY)
                 + crate::par::wall_time(j, ctx.cores(), super::grad::EFFICIENCY_FITTED)
@@ -324,8 +316,7 @@ impl Edge for HessSnk {
 
         let start = std::time::Instant::now();
         let two_grids = t.k.grids.len() > 1;
-        let of_energies = if two_grids { t.k.of_energies(mol, ctx.accuracy()) } else { None };
-        let last = of_energies.as_ref().unwrap_or(t.k.grid(false));
+        let last = t.k.grid(false);
         let vresp = |us: &[Vec<Mat<f64>>], quality: Quality| -> Result<Vec<Vec<Mat<f64>>>, String> {
             let grid = if quality == Quality::Iteration { t.k.grid(true) } else { last };
             let ds: Vec<Vec<Option<Mat<f64>>>> = us.iter().map(|u| o.densities(u)).collect();
@@ -407,15 +398,13 @@ impl Edge for HessSnk {
 /// `hf.hess.snk.block`, scaled by a `share`.
 pub(crate) struct Exchange<'a> {
     grids: &'a ExchangeGrid,
-    /// For the response of the solution, unless that is the fine grid.
-    of_energies: Option<Fitted>,
     threshold: f64,
     share: f64,
 }
 
 impl<'a> Exchange<'a> {
     pub fn new(grids: &'a ExchangeGrid, share: f64, accuracy: Accuracy) -> Self {
-        Exchange { grids, of_energies: None, threshold: jk_snk::threshold(accuracy), share }
+        Exchange { grids, threshold: jk_snk::threshold(accuracy), share }
     }
 
     /// Derivatives at fixed orbitals, from those of the overlap between functions: what comes to the Hessian and to W, and
@@ -440,20 +429,14 @@ impl<'a> Exchange<'a> {
         (k.gradient.iter().map(|g| self.share * g).collect(), k.energy_weighted * Scale(self.share))
     }
 
-    /// Set up the grid for the response of the solution. Whether that is another than the iterations'.
-    pub fn before_response(&mut self, mol: &Molecule, accuracy: Accuracy) -> bool {
-        let two = self.grids.grids.len() > 1;
-        self.of_energies = if two { self.grids.of_energies(mol, accuracy) } else { None };
-        two
-    }
-
-    fn last(&self) -> &Fitted {
-        self.of_energies.as_ref().unwrap_or(self.grids.grid(false))
+    /// Whether the response of the solution is made on another grid than the iterations'.
+    pub fn two_grids(&self) -> bool {
+        self.grids.grids.len() > 1
     }
 
     /// Add the response to changes `us` of the orbitals to `out`.
     pub fn add_response(&self, o: &Orbitals, us: &[Vec<Mat<f64>>], quality: Quality, out: &mut [Vec<Mat<f64>>]) {
-        let grid = if quality == Quality::Iteration { self.grids.grid(true) } else { self.last() };
+        let grid = if quality == Quality::Iteration { self.grids.grid(true) } else { self.grids.grid(false) };
         for (ic, (c, no)) in o.channels().into_iter().enumerate() {
             let xs: Vec<Mat<f64>> = us.iter().map(|u| c * &u[ic]).collect();
             let ks = snk_points::exchange_columns(self.grids, grid, &c.subcols(0, no).to_owned(), &xs, self.threshold);
@@ -467,7 +450,7 @@ impl<'a> Exchange<'a> {
         for (ic, (c, no)) in o.channels().into_iter().enumerate() {
             let xs: Vec<Mat<f64>> = us.iter().map(|u| c * &u[ic]).collect();
             let co = c.subcols(0, no).to_owned();
-            let forms = snk_points::exchange_forms(self.grids, self.last(), &co, &xs, self.threshold);
+            let forms = snk_points::exchange_forms(self.grids, self.grids.grid(false), &co, &xs, self.threshold);
             out -= forms * Scale(o.weight * self.share);
         }
         out
@@ -504,7 +487,6 @@ impl Room {
 /// Wall time of [`Exchange`]: at fixed orbitals in `passes` over the atoms, and for `builds` densities of a response in
 /// iterations and `solved` of the solution, whose products are made if `together`.
 pub(crate) fn exchange_time(
-    [molecule, basis]: [&Shape; 2],
     grids: &ExchangeGridShape,
     channels: usize,
     passes: usize,
@@ -516,14 +498,10 @@ pub(crate) fn exchange_time(
     let build = |points: usize| jk_snk::exchange_time(points as f64, n, natm, grids.screened_pair_work);
     let [second, pass, coordinate] = FUSED;
     let fixed = build(grids.points[1]) * (second + pass * (passes as f64 - 1.0) + coordinate * 3.0 * near(natm));
-    let (last, setup) = if grids.points[0] == grids.points[1] {
-        (0.0, 0.0)
-    } else {
-        let ([_, points], _) = expected_points(ctx.accuracy(), false, molecule, basis)?;
-        (BLOCK[together as usize] * build(points), grid_time(points, n, natm))
-    };
+    let two_grids = grids.points[0] != grids.points[1];
+    let last = if two_grids { BLOCK[together as usize] * build(grids.points[1]) } else { 0.0 };
     let response = builds * BLOCK[0] * build(grids.points[0]) + solved * last;
-    Some(crate::par::wall_time(channels as f64 * (fixed + response) + setup, ctx.cores(), EFFICIENCY))
+    Some(crate::par::wall_time(channels as f64 * (fixed + response), ctx.cores(), EFFICIENCY))
 }
 
 #[cfg(test)]

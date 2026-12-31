@@ -31,6 +31,7 @@ use crate::hf::grad::{
 use crate::hf::jk_direct::{Symmetry, jk_direct_mixed};
 use crate::hf::{ScfResult, derivs, jk_snk, snk_derivs, snk_fused};
 use crate::input::Reference as Orbitals;
+use crate::integrals::eri_grid::FINE_BUILDS;
 use crate::integrals::{SECONDS_PER_FLOP, SECONDS_PER_WORK2, SECONDS_PER_WORK3, one_deriv};
 use crate::par::wall_time;
 use crate::planner::{Edge, Eri, EriLayout, Estimate, Kind, Model, PlanCtx, RunCtx, Shape, Value};
@@ -185,7 +186,7 @@ impl Edge for RelaxedEdge {
         let builds = z.channels * (4.0 + products) * if is_fitted { 2.0 } else { 1.0 };
         let nocc = z.nocc as usize;
         // (On grids all are made on the fine one.)
-        let iterations = e.fine_builds.max(1);
+        let iterations = FINE_BUILDS;
         let density = Shape::Density { nbf: e.nbf, nocc, rank: 3 * nocc, scf_iterations: iterations.max(4) };
         let density = match (density, is_fitted) {
             (Shape::Density { nbf, nocc, rank, .. }, false) => {
@@ -377,7 +378,7 @@ impl Edge for StateGradient {
                 )
             }
             (Integrals::Seminumerical { fused }, Some(Shape::Eri(e))) => {
-                if e.layout != EriLayout::DfGrid || !e.derivatives {
+                if e.layout != EriLayout::DfGrid {
                     return None;
                 }
                 let factor = if fused { grad::FIRST_FACTOR_FUSED } else { grad::FIRST_FACTOR_GRID };
