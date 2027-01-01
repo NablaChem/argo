@@ -22,7 +22,11 @@ use super::solvent::Around;
 use super::{Method, Spin, State};
 use crate::hf::jk_direct::Symmetry;
 use crate::hf::linalg::side_by_side;
+use crate::input::Molecule;
+use crate::integrals::Basis;
+use crate::integrals::moments::gradient_and_rotation;
 use crate::papers::{Paper, used};
+use crate::prop::vibrations::Rotor;
 
 /// The densities of a channel, of both electrons of its orbitals.
 pub struct ChannelDensities {
@@ -166,14 +170,95 @@ pub(super) fn plus_from(space: &Space, spin: Spin, b: &Mat<f64>, build: &mut Bui
 /// Largest residual of Z relative to the right-hand side: the energy is stationary in it, gradients are linear.
 const RESIDUAL: f64 = 1e-2;
 const MAX_ITERATIONS: usize = 60;
-/// Size of an eigenvalue of A + B up to which a direction is one the orbitals turn in for nothing, but for what the points
-/// of a solvent's surface do to it (`dense::zero`: up to 2e-6), and the largest residual that may be left in it.
-const FREE: f64 = 1e-5;
-const FREE_RESIDUAL: f64 = 1e-2;
+
+/// Rotations of the electrons that leave the nuclei where they are, one per column: κ_ai = ⟨a|((r − C) × ∇)·n|i⟩ for the
+/// axis n of a linear molecule, or any of an atom.
+///
+/// They cost nothing, so (A + B) κ = 0, and change no energy, so κ·∂ω/∂κ = 0. What is left of both (the SCF's and the
+/// state's convergence, the points of a solvent's surface) is noise, and its ratio would be the part of Z along κ. With
+/// κ κᵀ added to A + B, Z is the same where the symmetry is exact, and has no such part where it is not. Nothing has to be
+/// told from noise for that: of a density that is round about the axis κ is zero, and so is what it adds.
+pub(super) fn turns(space: &Space, molecule: &Molecule, basis: &Basis) -> Mat<f64> {
+    let rotor = Rotor::new(molecule, &molecule.masses());
+    let axes = rotor.free_axes();
+    let mut out = Mat::zeros(space.gaps.len(), axes.len());
+    if axes.is_empty() {
+        return out;
+    }
+    // (The centre of mass is on the axis.)
+    let centre = std::array::from_fn(|k| molecule.coords_bohr[0][k] - rotor.positions[0][k]);
+    let [_, about] = gradient_and_rotation(basis, centre);
+    for (k, n) in axes.iter().enumerate() {
+        let r = &about[0] * Scale(n[0]) + &about[1] * Scale(n[1]) + &about[2] * Scale(n[2]);
+        for (s, &(c, no)) in space.channels.iter().enumerate() {
+            let (co, cv) = (c.subcols(0, no), c.subcols(no, c.ncols() - no));
+            space.part_mut(&mut out, k, s).copy_from(cv.transpose() * (&r * co));
+        }
+    }
+    out
+}
+
+/// Solves A z = `r` for a symmetric A until the residual is below `goal`, by minimum residuals (Paige, Saunders, SIAM J.
+/// Numer. Anal. 12, 617 (1975)) with a positive definite preconditioner.
+///
+/// Unlike with conjugate gradients A may have eigenvalues of either sign, and the residual never grows. Electrons that can
+/// turn almost freely make that necessary: whether the solution is a little above or below the minimum in such a direction
+/// is left to the convergence of the SCF and to the points of a solvent's surface. (That a solution is no minimum at all
+/// is for the search for its states to find.)
+fn minimum_residual(
+    mut r: Mat<f64>,
+    goal: f64,
+    precondition: impl Fn(&Mat<f64>) -> Mat<f64>,
+    mut apply: impl FnMut(&Mat<f64>) -> Result<Mat<f64>, String>,
+) -> Result<Mat<f64>, String> {
+    used(&[Paper::PaigeSaunders1975]);
+    let product = crate::hf::linalg::dot;
+    let zeros = || Mat::<f64>::zeros(r.nrows(), 1);
+    // Lanczos vectors: the last two before the preconditioner (times their norms β), and the last after it.
+    let (mut before, mut last) = (zeros(), r.clone());
+    let mut y = precondition(&last);
+    let (mut beta_before, mut beta) = (1.0, product(&last, &y).sqrt());
+    // The QR decomposition of the tridiagonal matrix by rotations (c, s), and the last two directions of z.
+    let (mut c, mut s, mut bar, mut epsilon, mut phi) = (-1.0, 0.0, 0.0, 0.0, beta);
+    let (mut w_before, mut w, mut z) = (zeros(), zeros(), zeros());
+    let mut iterations = 0;
+    // (Written so that numbers that are none do not pass.)
+    while !(r.norm_l2() <= goal) {
+        iterations += 1;
+        if iterations > MAX_ITERATIONS {
+            return Err(format!(
+                "the response of the orbitals to the excitation did not converge in {MAX_ITERATIONS} iterations"
+            ));
+        }
+        let v = &y * Scale(1.0 / beta);
+        let mut next = apply(&v)?;
+        next -= &before * Scale(beta / beta_before);
+        let alpha = product(&v, &next);
+        next -= &last * Scale(alpha / beta);
+        before = std::mem::replace(&mut last, next);
+        y = precondition(&last);
+        beta_before = beta;
+        beta = product(&last, &y).sqrt();
+
+        let above = epsilon;
+        let delta = c * bar + s * alpha;
+        let gamma_bar = s * bar - c * alpha;
+        epsilon = s * beta;
+        bar = -c * beta;
+        let gamma = gamma_bar.hypot(beta);
+        (c, s) = (gamma_bar / gamma, beta / gamma);
+        let direction = (&v - &w_before * Scale(above) - &w * Scale(delta)) * Scale(1.0 / gamma);
+        w_before = std::mem::replace(&mut w, direction);
+        z += &w * Scale(c * phi);
+        r = &r * Scale(s * s) - &last * Scale(c * phi / gamma);
+        phi *= s;
+    }
+    Ok(z)
+}
 
 /// The densities of `state`. `build` makes J and K of pairs; `plus` the two-electron part of (A + B) b for
 /// singlets (or unrestricted orbitals), whose `model` it is solved with; to the residual `tol`. What the solvent `around`
-/// adds is not in these.
+/// adds is not in these. `turns`: see [`turns`].
 #[allow(clippy::too_many_arguments)]
 pub(super) fn relax(
     space: &Space,
@@ -182,6 +267,7 @@ pub(super) fn relax(
     model: &Solved,
     tol: f64,
     around: Option<&Around>,
+    turns: &Mat<f64>,
     build: &mut Build,
     plus: &mut dyn FnMut(&Mat<f64>) -> Result<Mat<f64>, String>,
 ) -> Result<Relaxed, String> {
@@ -271,7 +357,7 @@ pub(super) fn relax(
         }
     }
 
-    // (A + B) Z = −∂ω/∂κ, by conjugate gradients.
+    // (A + B + κ κᵀ) Z = −∂ω/∂κ.
     let m = space.gaps.len();
     let mut r = Mat::<f64>::zeros(m, 1);
     for (s, l) in lambda.iter().enumerate() {
@@ -287,42 +373,17 @@ pub(super) fn relax(
         let x = model.divide(r.col_as_slice(0), &space.gaps, 0.0);
         Mat::from_fn(m, 1, |i, _| x[i])
     };
-    let product = |a: &Mat<f64>, b: &Mat<f64>| crate::hf::linalg::dot(a, b);
     let goal = (RESIDUAL * tol).max(1e-10);
-    let mut z = Mat::<f64>::zeros(m, 1);
-    let mut d = precondition(&r);
-    let mut rd = product(&r, &d);
-    let mut iterations = 0;
-    while r.norm_l2() > goal {
-        iterations += 1;
-        if iterations > MAX_ITERATIONS {
-            return Err(format!(
-                "the response of the orbitals to the excitation did not converge in {MAX_ITERATIONS} iterations"
-            ));
-        }
-        let mut ad = plus(&d)?;
+    let apply = |d: &Mat<f64>| {
+        let mut ad = plus(d)?;
         if let Some(around) = around {
-            around.add_to_products(space, Method::Tdhf, response_spin(state), &d, &mut ad);
+            around.add_to_products(space, Method::Tdhf, response_spin(state), d, &mut ad);
         }
         (0..m).for_each(|i| ad[(i, 0)] += space.gaps[i] * d[(i, 0)]);
-        let curvature = product(&d, &ad);
-        // A hole that can turn among orbitals of the same energy: where the surface makes that a little downhill, within the
-        // convergence of the SCF, the hole stays where it is. (Uphill the response has it, as the solution has.)
-        let free = around.is_some() && curvature > -FREE * product(&d, &d) && r.norm_l2() < FREE_RESIDUAL;
-        if curvature <= 0.0 && free {
-            break;
-        }
-        if curvature <= 0.0 {
-            return Err(super::dense::NO_MINIMUM.to_string());
-        }
-        let step = rd / curvature;
-        z += &d * Scale(step);
-        r -= &ad * Scale(step);
-        let next = precondition(&r);
-        let new = product(&r, &next);
-        d = &next + &d * Scale(new / rd);
-        rd = new;
-    }
+        ad += turns * (turns.transpose() * d);
+        Ok(ad)
+    };
+    let z = minimum_residual(r, goal, precondition, apply)?;
 
     // Z's part of P and Λ.
     let half: Vec<Mat<f64>> = space.split(&z, 0).into_iter().map(|z| z * Scale(0.5)).collect();
@@ -363,4 +424,46 @@ pub(super) fn relax(
 /// The spin of the response to a state: that of the ground state's own orbitals.
 pub fn response_spin(state: &State) -> Spin {
     if state.spin == Spin::Mixed { Spin::Mixed } else { Spin::Singlet }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Eigenvalues almost zero of either sign, and right-hand sides with and without a part along them: the residual gets
+    /// below the goal, and where there is nothing along them, nothing is added.
+    #[test]
+    fn minimum_residuals_are_found_with_curvatures_of_either_sign() {
+        let n = 12;
+        // A reflection turns the eigenvectors away from the axes.
+        let u = Mat::from_fn(n, 1, |i, _| (1.0 + i as f64).sqrt());
+        let turn = Mat::<f64>::identity(n, n) - &u * u.transpose() * Scale(2.0 / u.squared_norm_l2());
+        for small in [1e-9, 1e-7, 1e-5, 1e-3, 1e-1] {
+            for sign in [1.0, -1.0] {
+                for part in [0.0, 1.0] {
+                    let value = |i: usize| if i == 0 { sign * small } else { 0.2 + 0.1 * i as f64 };
+                    let a = &turn * Mat::from_fn(n, n, |i, j| if i == j { value(i) } else { 0.0 }) * &turn;
+                    let want = &turn * Mat::from_fn(n, 1, |i, _| if i == 0 { part } else { 1.0 / (1.0 + i as f64) });
+                    let rhs = &a * &want;
+                    let precondition = |r: &Mat<f64>| Mat::from_fn(n, 1, |i, _| r[(i, 0)] / (0.5 + 0.1 * i as f64));
+                    let goal = 1e-11;
+                    let z = minimum_residual(rhs.clone(), goal, precondition, |d| Ok(&a * d)).unwrap();
+                    let left = (&a * &z - &rhs).norm_l2();
+                    let error = (&z - &want).norm_l2();
+                    println!("RESULT {:e} {part}: residual {left:.1e}, error {error:.1e}", sign * small);
+                    assert!(left < 10.0 * goal && error < 20.0 * goal / small, "{:e} {part}", sign * small);
+                }
+            }
+        }
+    }
+
+    /// No right-hand side, nothing to solve; and a matrix of nonsense is an error.
+    #[test]
+    fn minimum_residuals_of_nothing_and_of_nonsense() {
+        let same = |r: &Mat<f64>| r.clone();
+        let z = minimum_residual(Mat::zeros(3, 1), 1e-10, same, |_| unreachable!()).unwrap();
+        assert!(z.norm_l2() == 0.0);
+        let one = Mat::from_fn(3, 1, |_, _| 1.0);
+        assert!(minimum_residual(one, 1e-10, same, |d| Ok(d * Scale(f64::NAN))).is_err());
+    }
 }

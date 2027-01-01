@@ -88,6 +88,19 @@ impl Rotor {
         };
         Rotor { positions, moments, kind }
     }
+
+    /// The axes about which a rotation leaves the nuclei where they are: of a linear molecule one, of an atom all.
+    pub fn free_axes(&self) -> Vec<[f64; 3]> {
+        let square = |r: &[f64; 3]| r.iter().map(|x| x * x).sum::<f64>();
+        match self.kind {
+            RotorKind::Atom => vec![[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+            RotorKind::Linear => {
+                let far = self.positions.iter().max_by(|a, b| square(a).total_cmp(&square(b))).expect("atoms");
+                vec![far.map(|x| x / square(far).sqrt())]
+            }
+            RotorKind::Nonlinear => Vec::new(),
+        }
+    }
 }
 
 /// An orthonormal basis of the translations and rotations over mass-weighted displacements, one per column.

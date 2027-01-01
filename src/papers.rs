@@ -135,6 +135,7 @@ papers! {
     Pople1979 = "10.1002/qua.560160825", "analytic second derivatives, iterative response equations";
     HestenesStiefel1952 = "10.6028/jres.049.044", "conjugate gradients";
     Stiefel1955 = "10.1007/bf02564277", "conjugate residuals";
+    PaigeSaunders1975 = "10.1137/0712047", "minimum residuals for indefinite equations";
     OLeary1980 = "10.1016/0024-3795(80)90247-5", "block methods for many right-hand sides";
 
     // Properties.

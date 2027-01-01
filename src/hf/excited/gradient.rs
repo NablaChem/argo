@@ -20,7 +20,7 @@ use faer::{Mat, Scale};
 
 use super::follow::{Chosen, Reference};
 use super::iterative::{Space, fitted, inner_jk, single};
-use super::relaxed::{Pair, Relaxed, plus_from, relax, response_spin};
+use super::relaxed::{Pair, Relaxed, plus_from, relax, response_spin, turns};
 use super::solvent::{self, Around};
 use super::{Excited, Method, Spin, davidson, model};
 use crate::hf::df_derivs::Fitting;
@@ -242,6 +242,7 @@ impl Edge for RelaxedEdge {
         let spin = response_spin(&chosen.state);
         let solved = model::Model::new(mol, basis, &space)?.solve(spin);
         let tol = davidson::residual(ctx.accuracy());
+        let turns = turns(&space, mol, basis);
         let state = &chosen.state;
         let mut products = 0;
         let relaxed = match (self.0, eri) {
@@ -261,7 +262,7 @@ impl Edge for RelaxedEdge {
                     products += 1;
                     plus_from(&space, spin, b, &mut { build })
                 };
-                relax(&space, &energies, state, &solved, tol, around, &mut { build }, &mut plus)?
+                relax(&space, &energies, state, &solved, tol, around, &turns, &mut { build }, &mut plus)?
             }
             (Source::Kept, Value::Eri(Eri::Df(t))) => {
                 let low = single(ctx.accuracy());
@@ -275,7 +276,7 @@ impl Edge for RelaxedEdge {
                     Ok(plus)
                 };
                 let mut build = |pairs: &[Pair]| inner_all(ctx, eri, pairs);
-                relax(&space, &energies, state, &solved, tol, around, &mut build, &mut plus)?
+                relax(&space, &energies, state, &solved, tol, around, &turns, &mut build, &mut plus)?
             }
             (Source::Builds, _) => {
                 let ctx = std::cell::RefCell::new(&mut *ctx);
@@ -284,7 +285,7 @@ impl Edge for RelaxedEdge {
                     products += 1;
                     plus_from(&space, spin, b, &mut { build })
                 };
-                relax(&space, &energies, state, &solved, tol, around, &mut { build }, &mut plus)?
+                relax(&space, &energies, state, &solved, tol, around, &turns, &mut { build }, &mut plus)?
             }
             _ => unreachable!("not estimated"),
         };

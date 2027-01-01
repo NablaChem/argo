@@ -173,53 +173,110 @@ fn estimates_of_gradients_of_states_count_the_solvent() {
     }
 }
 
-/// A radical whose hole can turn among two orbitals of the same energy: the solution has a rotation that costs nothing in
-/// equilibrium but for what the points of the surface do, of either sign (ω² up to 2e-7). It is no state, and no reason to
-/// refuse a gradient: the lowest state is the same one whatever the orientation, with a force along the bond.
+/// Atoms on a line: where along it (Å).
+type Line = &'static [(&'static str, f64)];
+
+/// Linear molecules whose electrons can turn about the axis: holes in one of two orbitals of the same energy, and a bond so
+/// long that the density is no longer round. Charge and multiplicity.
+const TURNING: [(&str, Line); 8] = [
+    ("0 2", &[("O", 0.0), ("H", 0.97)]),
+    ("0 2", &[("S", 0.0), ("H", 1.34)]),
+    ("0 2", &[("C", 0.0), ("H", 1.12)]),
+    ("0 2", &[("N", 0.0), ("O", 1.15)]),
+    ("0 3", &[("N", 0.0), ("N", 1.6)]),
+    ("0 2", &[("Cl", 0.0), ("O", 1.57)]),
+    ("1 2", &[("O", -1.18), ("C", 0.0), ("O", 1.18)]),
+    ("1 2", &[("H", -1.68), ("C", -0.61), ("C", 0.61), ("H", 1.68)]),
+];
+
+/// The solution has a rotation that costs nothing in equilibrium but for what the points of the surface do, of either sign.
+/// It is no state, and nothing that the orbitals answer with: the lowest state is the same one whatever the orientation,
+/// with forces along the axis. Whether noise gets into the answer depends on the order in which threads add up (issue #62:
+/// in up to a third of the runs), so all is done several times.
 #[test]
 #[cfg_attr(not(feature = "slow-tests"), ignore = "slow")]
-fn a_hole_that_can_turn_is_no_state() {
-    let not_converged = format!("second-order SCF did not converge in {} steps", crate::hf::second_order::NEWTON_STEPS);
-    let (mut wrong, mut without, mut used) = (Vec::new(), 0, BTreeSet::new());
-    let (water, hexane) = (("water", Accuracy::Screening), ("n-hexane", Accuracy::Spectroscopic));
-    let cases = [("O", 0.97, water), ("S", 1.34, water), ("C", 1.12, water), ("O", 0.97, hexane), ("C", 1.12, hexane)];
-    for (heavy, length, (solvent, accuracy)) in cases {
-        let mut found: Vec<(f64, f64)> = Vec::new();
-        for k in 0..8 {
-            let (t, f) = (0.13 + 0.26 * k as f64, 0.7 * k as f64);
-            let axis = [t.sin() * f.cos(), t.sin() * f.sin(), t.cos()];
-            let [x, y, z] = axis.map(|x| length * x);
-            let atoms = format!("{heavy} 0 0 0\nH {x} {y} {z}");
-            let request = request(&("uhf", "0 2", &atoms, solvent, Method::Tdhf, Spins::Mixed));
-            let ground = crate::hf::Route { memory: 4 << 30, ..crate::hf::Route::at(accuracy) };
-            let ground = ground.scf(&request).0.energy;
-            for relaxed in ids(Kind::RelaxedState) {
-                let got = match try_state_gradient(&request, 1, accuracy, &[relaxed]) {
-                    // (Fitted integrals are refused at the highest level.)
-                    None => continue,
-                    Some(Ok(got)) => got,
-                    // (https://github.com/NablaChem/argo/issues/54. All are counted before the test fails.)
-                    Some(Err(why)) if why == not_converged => {
-                        println!("RESULT {heavy}H {solvent} {k} {relaxed}: {why}");
-                        without += 1;
-                        continue;
-                    }
-                    Some(Err(why)) => panic!("{why}"),
+fn electrons_that_can_turn_about_the_axis_are_no_state_and_no_response() {
+    let (mut wrong, mut used) = (Vec::new(), BTreeSet::new());
+    let solvents = [("water", Accuracy::Screening, 6), ("n-hexane", Accuracy::Spectroscopic, 1)];
+    for (state, line) in TURNING {
+        let name: String = line.iter().map(|(element, _)| *element).collect();
+        for (solvent, accuracy, repeats) in solvents {
+            let mut first: Option<(f64, Vec<f64>)> = None;
+            for k in 0..8 {
+                let (t, f) = (0.13 + 0.26 * k as f64, 0.7 * k as f64);
+                let axis = [t.sin() * f.cos(), t.sin() * f.sin(), t.cos()];
+                let place = |(element, at): &(&str, f64)| {
+                    let [x, y, z] = axis.map(|x| at * x);
+                    format!("{element} {x} {y} {z}\n")
                 };
-                used.insert(relaxed);
-                let along: f64 = (0..3).map(|x| axis[x] * got.gradient[3 + x]).sum();
-                let across = (0..3).fold(0.0f64, |m, x| m.max((got.gradient[3 + x] - along * axis[x]).abs()));
-                let energy = got.energy - ground;
-                println!("RESULT {heavy}H {solvent} {k} {relaxed}: {energy:.6} {along:.5} {across:.1e}");
-                found.push((energy, along));
-                let (e, g) = found[0];
-                if (energy - e).abs() > 1e-4 || (along - g).abs() > 1e-4 || across > 1e-6 {
-                    wrong.push(format!("{heavy}H {solvent} {k} {relaxed}: {energy} {along} {across}"));
+                let atoms: String = line.iter().map(place).collect();
+                let request = request(&("uhf", state, &atoms, solvent, Method::Tdhf, Spins::Mixed));
+                for relaxed in ids(Kind::RelaxedState) {
+                    for _ in 0..repeats {
+                        let label = format!("{name} {solvent} {k} {relaxed}");
+                        let got = match try_state_gradient(&request, 1, accuracy, &[relaxed]) {
+                            // (Fitted integrals are refused at the highest level.)
+                            None => break,
+                            Some(Ok(got)) => got,
+                            // (All are counted before the test fails.)
+                            Some(Err(why)) => {
+                                println!("RESULT {label}: {why}");
+                                wrong.push(format!("{label}: {why}"));
+                                continue;
+                            }
+                        };
+                        used.insert(relaxed);
+                        let forces = got.gradient.chunks(3);
+                        let along: Vec<f64> = forces.clone().map(|g| (0..3).map(|x| axis[x] * g[x]).sum()).collect();
+                        let of = |(g, a): (&[f64], &f64)| (0..3).fold(0.0f64, |m, x| m.max((g[x] - a * axis[x]).abs()));
+                        let across = forces.zip(&along).map(of).fold(0.0, f64::max);
+                        println!("RESULT {label}: {:.6} {along:.5?} {across:.1e}", got.energy);
+                        let (energy, slopes) = first.get_or_insert_with(|| (got.energy, along.clone()));
+                        let change = along.iter().zip(slopes.iter()).fold(0.0f64, |m, (a, b)| m.max((a - b).abs()));
+                        if (got.energy - *energy).abs() > 1e-4 || change > 1e-4 || across > 1e-6 {
+                            wrong.push(format!("{label}: {} {along:?} {across:.1e}", got.energy));
+                        }
+                    }
                 }
             }
         }
     }
     wrong.extend(unused(&ids(Kind::RelaxedState), &used, &[]));
-    assert!(without == 0, "{without} have no solution");
-    assert!(wrong.is_empty(), "{wrong:#?}");
+    assert!(wrong.is_empty(), "{} failures:\n{}", wrong.len(), wrong.join("\n"));
+}
+
+/// Helium off the axis of stretched N₂: no rotation costs nothing exactly, but one of the electrons almost, with a curvature
+/// of noise below zero. The response is there all the same, and the same one on every route and every time. (The SCF ends
+/// with the electrons turned a little differently from run to run, which the energy of the state shows, by up to 4e-5:
+/// runs that ended alike are compared.)
+#[test]
+#[cfg_attr(not(feature = "slow-tests"), ignore = "slow")]
+fn electrons_that_can_almost_turn_have_a_response() {
+    let mut wrong = Vec::new();
+    for angle in [1e-4, 1e-2, 0.1, 0.3] {
+        let (x, z) = (3.0 * f64::sin(angle), 1.6 + 3.0 * f64::cos(angle));
+        let atoms = format!("N 0 0 0\nN 0 0 1.6\nHe {x} 0 {z}");
+        let request = request(&("uhf", "0 3", &atoms, "water", Method::Tdhf, Spins::Mixed));
+        let mut before: Vec<(f64, Vec<f64>)> = Vec::new();
+        for relaxed in ids(Kind::RelaxedState) {
+            for _ in 0..8 {
+                let label = format!("{angle} {relaxed}");
+                let got = try_state_gradient(&request, 1, Accuracy::Screening, &[relaxed]).expect("a plan");
+                match got {
+                    Err(why) => wrong.push(format!("{label}: {why}")),
+                    Ok(got) => {
+                        let alike = before.iter().filter(|(energy, _)| (energy - got.energy).abs() < 1e-6);
+                        let off = alike.flat_map(|(_, g)| g.iter().zip(&got.gradient));
+                        let worst = off.fold(0.0f64, |m, (a, b)| m.max((a - b).abs()));
+                        println!("RESULT {label}: {:.6} {worst:.1e}", got.energy);
+                        if !(worst < 1e-4) {
+                            wrong.push(format!("{label}: {worst:.1e}"));
+                        }
+                        before.push((got.energy, got.gradient));
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{} failures:\n{}", wrong.len(), wrong.join("\n"));
 }
