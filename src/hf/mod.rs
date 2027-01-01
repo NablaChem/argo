@@ -97,6 +97,7 @@ mod magnetic_solvent_tests;
 mod mo_ints;
 pub(crate) mod orbitals;
 pub(crate) mod orthogonalize;
+mod pair_repulsion;
 mod polarizability_derivs;
 mod reference;
 #[cfg(test)]
@@ -460,12 +461,13 @@ impl Edge for Scf {
     }
 
     fn inputs(&self) -> &'static [Kind] {
-        &[Kind::Molecule, Kind::Overlap, Kind::Hcore, Kind::Eri, Kind::Orthogonalizer, Kind::Density]
+        &[Kind::Molecule, Kind::Basis, Kind::Overlap, Kind::Hcore, Kind::Eri, Kind::Orthogonalizer, Kind::Density]
     }
 
     fn inputs_in_solvent(&self) -> Option<&'static [Kind]> {
         Some(&[
             Kind::Molecule,
+            Kind::Basis,
             Kind::Overlap,
             Kind::Hcore,
             Kind::Eri,
@@ -503,6 +505,7 @@ impl Scf {
         let (inputs, field, functional) = split_field(inputs);
         let [
             Shape::Molecule { reference, natm, .. },
+            _,
             _,
             _,
             Shape::Eri(eri),
@@ -566,7 +569,7 @@ impl Scf {
     pub(crate) fn run_with(inputs: &[&Value], ctx: &mut RunCtx, xc: Option<KohnSham>) -> Result<Value, String> {
         let (inputs, field, functional) = split_reaction(inputs);
         same_functional(functional, xc.as_ref());
-        let [mol, s, h, eri, x, d0] = inputs else { unreachable!() };
+        let [mol, basis, s, h, eri, x, d0] = inputs else { unreachable!() };
         let x = x.mat();
         if x.ncols() < x.nrows() {
             ctx.warn(&format!("removed {} near-linearly dependent functions", x.nrows() - x.ncols()));
@@ -599,7 +602,7 @@ impl Scf {
         let mol = mol.molecule();
         let first = scf::First::of(d0);
         let analysis = first.analysis(around.functional());
-        let mut r = scf::iterate(ctx, mol, s.mat(), &around, x, &first, conv, ints, analysis, jk)?;
+        let mut r = scf::iterate(ctx, mol, basis.basis(), s.mat(), &around, x, &first, conv, ints, analysis, jk)?;
         let Shape::Eri(shape) = eri.shape() else { unreachable!() };
         r.model.repulsion = shape.layout.repulsion();
         Ok(Value::Scf(Box::new(r)))

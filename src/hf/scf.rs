@@ -14,11 +14,13 @@ use super::determinant::{Determinant, Jk, Known, Surroundings, minus};
 use super::diis::Diis;
 use super::linalg::{eigh, max_abs, side_by_side, split};
 use super::orbitals::{Orbitals, weight};
+use super::pair_repulsion::Centers;
 use super::reference::Occupation;
 use super::restart::Guess;
 use super::second_order::{self, Curvature, Integrals};
 use super::{ScfResult, jk_snk};
 use crate::input::{Molecule, Reference};
+use crate::integrals::Basis;
 use crate::planner::{RunCtx, Value};
 use crate::xc::Functional;
 
@@ -289,6 +291,7 @@ impl<'a> First<'a> {
 pub(crate) fn iterate(
     ctx: &mut RunCtx,
     mol: &Molecule,
+    basis: &Basis,
     s: &Mat<f64>,
     around: &Surroundings,
     x: &Mat<f64>,
@@ -309,6 +312,7 @@ pub(crate) fn iterate(
         return Err(format!("{} occupied orbitals but only {} functions", nocc[0], x.ncols()));
     }
     let det = Determinant::new(mol, around, nocc);
+    let centers = Centers::new(basis, s);
     let mut control = Control::new(conv, second_order::closed_gap(around.exchange()), analysis);
     let mut builds = Builds::new(ints);
     let mut diis = Diis::new(DIIS_SPACE);
@@ -452,7 +456,7 @@ pub(crate) fn iterate(
                 control.checks += 1;
                 let sets: Vec<&Mat<f64>> = solved.iter().map(|(_, c)| c).collect();
                 let o = det.respond(Orbitals::new(sets.clone(), nocc, &f))?;
-                let Curvature { lowest, down, soft } = second_order::instability(ctx, &o, ints, &mut jk)?;
+                let Curvature { lowest, down, soft } = second_order::instability(ctx, &o, &centers, ints, &mut jk)?;
                 match down {
                     None => {
                         if !control.left_before(e) {
@@ -522,7 +526,7 @@ pub(crate) fn iterate(
                         control.checks += 1;
                         let o = det.respond(Orbitals::new(sets.clone(), nocc, &f))?;
                         if let Curvature { lowest, down: Some(k), .. } =
-                            second_order::instability(ctx, &o, ints, &mut jk)?
+                            second_order::instability(ctx, &o, &centers, ints, &mut jk)?
                             && lowest < -second_order::SOFT
                         {
                             control.unstable(e, lowest);

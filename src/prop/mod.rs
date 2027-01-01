@@ -32,7 +32,7 @@ mod hirshfeld;
 pub(crate) mod infrared;
 mod multipoles;
 mod polarizabilities;
-mod populations;
+pub(crate) mod populations;
 mod potentials;
 mod raman;
 mod rotation;

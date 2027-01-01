@@ -431,6 +431,11 @@ impl<'a> Orbitals<'a> {
         self.weight * self.of_set(s).filter(changes).map(x).sum::<f64>()
     }
 
+    /// The electrons that a rotation of a free pair moves.
+    pub(crate) fn moved(&self, s: usize, p: usize, q: usize) -> f64 {
+        self.over_change(s, p, q, |_| 1.0)
+    }
+
     /// The preconditioner of the equations: [`Self::diagonal`] kept positive, 1 off the free pairs.
     pub(crate) fn preconditioner(&self) -> Vec<Mat<f64>> {
         let mut m = self.diagonal();

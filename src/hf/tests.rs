@@ -47,8 +47,10 @@ fn h2_sto3g_through_the_planner() {
     let h = Mat::from_fn(2, 2, |i, j| if i == j { -1.1204 } else { -0.9584 });
     // Packed order (00|00) (10|00) (10|10) (11|00) (11|10) (11|11).
     let eri = vec![0.7746, 0.4441, 0.2970, 0.5697, 0.4441, 0.7746];
+    let basis = crate::integrals::Basis::new(&mol, "sto-3g").unwrap();
     let given = vec![
         (Kind::Molecule, Value::Molecule(mol)),
+        (Kind::Basis, Value::Basis(basis)),
         (Kind::Overlap, Value::Mat(s)),
         (Kind::Hcore, Value::Mat(h)),
         (Kind::Eri, Value::Eri(Eri::S8Packed(eri))),
@@ -56,7 +58,8 @@ fn h2_sto3g_through_the_planner() {
     let shapes: Vec<_> = given.iter().map(|(k, v)| (*k, v.shape())).collect();
 
     let edges = super::edges();
-    let planner = Planner::new(&edges, Accuracy::Chemical, u64::MAX, &Steering::default()).unwrap();
+    let steering = Steering { forbid: vec!["hf.guess.sad".into()], ..Steering::default() };
+    let planner = Planner::new(&edges, Accuracy::Chemical, u64::MAX, &steering).unwrap();
     let plan = planner.solve(&shapes, &[Kind::Scf]).unwrap();
     assert_eq!(plan.ids(), ["hf.orth.canonical", "hf.guess.core", "hf.scf", "hf.jk.s8"]);
 

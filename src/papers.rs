@@ -91,6 +91,8 @@ papers! {
     GarzaScuseria2012 = "10.1063/1.4740249", "ADIIS and DIIS mixed by the size of the error";
     DongLiu2026 = "10.1021/acs.jctc.6c00928", "turns of the energy as sign of a failing SCF";
     SeegerPople1977 = "10.1063/1.434318", "stability of a Hartree-Fock solution";
+    Grimme2013 = "10.1063/1.4811331", "two-electron integrals of orbital pairs from atomic charges";
+    Ohno1964 = "10.1007/bf00528281", "repulsion of charges on atoms";
     Davidson1975 = "10.1016/0021-9991(75)90065-0", "lowest eigenpairs of a large matrix";
     Bacskay1981 = "10.1016/0301-0104(81)85156-7", "second-order SCF";
     Steihaug1983 = "10.1137/0720042", "conjugate gradients within a trust radius";

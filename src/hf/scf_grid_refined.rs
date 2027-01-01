@@ -336,7 +336,14 @@ impl GridRefined {
         super::same_functional(functional, xc.as_ref());
         let [mol, basis, s, h, eri, x, d0] = inputs else { unreachable!() };
         let around = Surroundings::new(h.mat(), field, xc);
-        let given = Given { mol: mol.molecule(), s: s.mat(), around: &around, x: x.mat(), first: scf::First::of(d0) };
+        let given = Given {
+            mol: mol.molecule(),
+            basis: basis.basis(),
+            s: s.mat(),
+            around: &around,
+            x: x.mat(),
+            first: scf::First::of(d0),
+        };
         let r = on_grids(&given, basis.basis(), eri, ctx).or_else(|e| {
             // The grid does not fit the basis set, or its noise keeps a flat minimum from converging
             // (stretched N₂).
@@ -353,6 +360,7 @@ impl GridRefined {
 /// What the SCF iteration starts from.
 struct Given<'a> {
     mol: &'a crate::input::Molecule,
+    basis: &'a crate::integrals::Basis,
     s: &'a Mat<f64>,
     around: &'a Surroundings<'a>,
     x: &'a Mat<f64>,
@@ -368,7 +376,19 @@ impl Given<'_> {
         analysis: Analysis,
         jk: impl FnMut(&mut RunCtx, &Mat<f64>) -> Result<Jk, String>,
     ) -> Result<ScfResult, String> {
-        scf::iterate(ctx, self.mol, self.s, self.around, self.x, &self.first, conv, ints, analysis, each(jk))
+        scf::iterate(
+            ctx,
+            self.mol,
+            self.basis,
+            self.s,
+            self.around,
+            self.x,
+            &self.first,
+            conv,
+            ints,
+            analysis,
+            each(jk),
+        )
     }
 }
 

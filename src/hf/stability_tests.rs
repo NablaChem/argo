@@ -7,8 +7,13 @@
 
 use std::collections::BTreeSet;
 
+use faer::Mat;
+
+use super::orbitals::Orbitals;
+use super::pair_repulsion::Centers;
 use super::routes::{Route, routes_to, unused};
-use crate::planner::{Accuracy, Kind, Planner, Steering, Value};
+use super::second_order::{self, Integrals};
+use crate::planner::{Accuracy, Edge, Estimate, Kind, PlanCtx, Planner, RunCtx, Shape, Steering, Value};
 
 /// Method and basis, charge and multiplicity, element, bond length (Å). Chosen because the analysis
 /// missed the mode in 25–65% of trials with random signs of the orbitals.
@@ -391,4 +396,79 @@ fn builds_after_second_order_steps_are_whole_on_every_route() {
     }
     wrong.extend(unused(&routes_to(&[Kind::Jk, Kind::Scf]), &used, CLOSED_SHELL));
     assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// The stability analysis of an SCF solution with the signs of its orbitals, which mean nothing, changed at random
+/// (but the same on every run). The result is a dummy.
+struct Signs {
+    patterns: u64,
+}
+
+impl Edge for Signs {
+    fn id(&self) -> &'static str {
+        "test.signs"
+    }
+
+    fn inputs(&self) -> &'static [Kind] {
+        &[Kind::Basis, Kind::Overlap, Kind::Eri, Kind::Scf]
+    }
+
+    fn output(&self) -> Kind {
+        Kind::Dipole
+    }
+
+    fn inner(&self) -> &'static [Kind] {
+        &[Kind::Jk]
+    }
+
+    fn estimate(&self, inputs: &[&Shape], ctx: &mut PlanCtx) -> Option<(Estimate, Shape)> {
+        let Shape::Scf { nbf, nocc, .. } = *inputs[3] else { return None };
+        let density = Shape::Density { nbf, nocc, rank: nocc, scf_iterations: 1 };
+        let jk = ctx.subplan(Kind::Jk, &[(Kind::Eri, inputs[2].clone()), (Kind::Density, density)], 1)?;
+        Some((jk, Shape::Mat { n: 1 }))
+    }
+
+    fn run(&self, inputs: &[&Value], ctx: &mut RunCtx) -> Result<Value, String> {
+        let [basis, s, eri, Value::Scf(r)] = inputs else { unreachable!() };
+        let centers = Centers::new(basis.basis(), s.mat());
+        let nocc: Vec<usize> = r.channels().iter().map(|c| c.1).collect();
+        let focks = r.focks.as_ref().expect("an open shell");
+        let (mut missed, mut products) = (Vec::new(), 0);
+        for pattern in 0..self.patterns {
+            let sign = |p: usize| {
+                let h = (pattern * 1009 + p as u64 + 1).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+                if (h ^ (h >> 29)).wrapping_mul(0xbf58_476d_1ce4_e5b9) >> 63 == 0 { 1.0 } else { -1.0 }
+            };
+            let c = &r.mo_coeff;
+            let c = Mat::from_fn(c.nrows(), c.ncols(), |m, p| sign(p) * c[(m, p)]);
+            let o = Orbitals::new(vec![&c], &nocc, focks).surrounded(None, None)?;
+            let mut jk = super::determinant::each(|ctx, d| {
+                products += 1;
+                let v = ctx.run_sub(Kind::Jk, &[(Kind::Eri, *eri), (Kind::Density, &Value::Mat(d.clone()))])?;
+                Ok((v.jk().0.clone(), Some(v.jk().1.clone())))
+            });
+            let found = second_order::instability(ctx, &o, &centers, Integrals::Exact, &mut jk)?;
+            if found.lowest > second_order::SOFT {
+                missed.push(format!("{pattern}: {:.1e}", found.lowest));
+            }
+        }
+        println!("RESULT missed by {} of {}, {products} builds", missed.len(), self.patterns);
+        if missed.is_empty() { Ok(Value::Mat(Mat::zeros(1, 1))) } else { Err(missed.join(", ")) }
+    }
+}
+
+/// Issue #80: the zero mode of stretched triplet N₂ is almost one rotation, whose curvature the energies of the
+/// orbitals put at 1 hartree. The analysis found it or not by the signs of the orbitals: a saddle point can hide so, too.
+#[test]
+fn a_mode_hidden_by_the_orbital_energies_is_found_with_any_signs() {
+    let mut edges = crate::edges(crate::input::Theory::HartreeFock);
+    edges.push(Box::new(Signs { patterns: 400 }));
+    let request = request(("rohf/def2-svp", "0 3", "N", 2.15), [1.0 / 3.0f64.sqrt(); 3]);
+    let steering = Steering { force: vec!["hf.jk.s8".into()], ..Steering::default() };
+    let planner = Planner::new(&edges, Accuracy::Chemical, 4 << 30, &steering).unwrap();
+    let given = request.given().unwrap();
+    let shapes: Vec<_> = given.iter().map(|(k, v)| (*k, v.shape())).collect();
+    let plan = planner.solve(&shapes, &[Kind::Dipole]).unwrap();
+    println!("RESULT {:?}", plan.ids());
+    planner.execute(&plan, given).unwrap();
 }

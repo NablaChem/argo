@@ -28,6 +28,7 @@ pub struct Scf;
 
 pub(super) const INPUTS: &[Kind] = &[
     Kind::Molecule,
+    Kind::Basis,
     Kind::Overlap,
     Kind::Hcore,
     Kind::Eri,
@@ -38,11 +39,11 @@ pub(super) const INPUTS: &[Kind] = &[
     Kind::ReactionField,
 ];
 
-/// The same with the two basis sets of a fit in front.
+/// The same with the basis set of a fit in front.
 const REFINED: &[Kind] = &[
-    Kind::Basis,
     Kind::AuxBasis,
     Kind::Molecule,
+    Kind::Basis,
     Kind::Overlap,
     Kind::Hcore,
     Kind::Eri,
@@ -160,7 +161,8 @@ impl Edge for DfRefined {
     }
 
     fn estimate(&self, inputs: &[&Shape], ctx: &mut PlanCtx) -> Option<(Estimate, Shape)> {
-        let [basis, aux, others @ ..] = inputs else { return None };
+        let [aux, others @ ..] = inputs else { return None };
+        let basis = others.get(1)?;
         let p = Problem::of(others)?;
         if p.eri.layout.repulsion() != Repulsion::Exact {
             return None;
@@ -189,10 +191,10 @@ impl Edge for DfRefined {
     }
 
     fn run(&self, inputs: &[&Value], ctx: &mut RunCtx) -> Result<Value, String> {
-        let [basis, aux, others @ ..] = inputs else { unreachable!() };
+        let [aux, others @ ..] = inputs else { unreachable!() };
         let s = Setting::of(others, ctx);
         let stored = (MEMORY_SHARE * ctx.memory_bytes() as f64 / 8.0) as usize;
-        let t = fitted(basis.basis(), aux.basis(), stored, ctx);
+        let t = fitted(s.basis, aux.basis(), stored, ctx);
         s.with_functional(|xc| DfRefined::refine(&s, ctx, &t, xc))
     }
 }
@@ -323,6 +325,7 @@ impl<'a> Problem<'a> {
             Shape::Molecule { natm, nelec, reference, .. },
             _,
             _,
+            _,
             Shape::Eri(eri),
             Shape::XcGrid(work, coarse),
             Shape::Orthogonalizer { nbf, nmo },
@@ -428,6 +431,7 @@ const TOGETHER: usize = 3;
 /// What an SCF is run for.
 pub(super) struct Setting<'a> {
     pub mol: &'a Molecule,
+    pub basis: &'a crate::integrals::Basis,
     pub s: &'a Mat<f64>,
     pub h: &'a Mat<f64>,
     pub eri: &'a Value,
@@ -442,13 +446,14 @@ pub(super) struct Setting<'a> {
 impl<'a> Setting<'a> {
     pub fn of(inputs: &[&'a Value], ctx: &mut RunCtx) -> Setting<'a> {
         let (inputs, field, functional) = split_reaction(inputs);
-        let [mol, s, h, eri, grid, x, guess] = inputs else { unreachable!() };
+        let [mol, basis, s, h, eri, grid, x, guess] = inputs else { unreachable!() };
         let (x, functional) = (x.mat(), functional.expect("a functional"));
         if x.ncols() < x.nrows() {
             ctx.warn(&format!("removed {} near-linearly dependent functions", x.nrows() - x.ncols()));
         }
         Setting {
             mol: mol.molecule(),
+            basis: basis.basis(),
             s: s.mat(),
             h: h.mat(),
             eri,
@@ -495,7 +500,7 @@ impl<'a> Setting<'a> {
             Ok((if none { d.clone() } else { j(ctx, d)? }, None))
         });
         let around = Surroundings::new(self.h, self.field, Some(xc));
-        iterate(ctx, self.mol, self.s, &around, self.x, first, conv, ints, analysis, jk)
+        iterate(ctx, self.mol, self.basis, self.s, &around, self.x, first, conv, ints, analysis, jk)
     }
 }
 

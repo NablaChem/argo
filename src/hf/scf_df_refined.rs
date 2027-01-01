@@ -215,7 +215,7 @@ pub(crate) fn refine(
             let (jf, kf) = jk_df(&t, d, ctx.tolerance() >= jk_df::SINGLE_TOLERANCE)?;
             Ok((jf + &dj, dk.as_ref().map(|dk| kf + dk)))
         });
-        let r = iterate(ctx, mol, s, &around, x, first, inner, Integrals::Fitted { t: &t, kept }, analysis, jk)?;
+        let r = iterate(ctx, mol, basis, s, &around, x, first, inner, Integrals::Fitted { t: &t, kept }, analysis, jk)?;
         soft |= r.soft;
         d = density(&r.mo_coeff, r.nocc, 2.0);
 

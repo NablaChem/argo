@@ -144,6 +144,7 @@ pub struct Separate;
 const KINDS: &[Kind] = &[
     Kind::ExchangeGrid,
     Kind::Molecule,
+    Kind::Basis,
     Kind::Overlap,
     Kind::Hcore,
     Kind::Eri,
@@ -220,7 +221,7 @@ impl Edge for Separate {
         let analysis = first.analysis(Some(s.functional));
         let mut r = s.with_functional(|xc| {
             let around = Surroundings::new(s.h, s.field, Some(xc));
-            iterate(ctx, s.mol, s.s, &around, s.x, &first, conv, ints, analysis, jk)
+            iterate(ctx, s.mol, s.basis, s.s, &around, s.x, &first, conv, ints, analysis, jk)
         })?;
         r.model.repulsion = repulsion(s.eri.repulsion().expect("integrals"));
         Ok(Value::Scf(Box::new(r)))

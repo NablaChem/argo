@@ -38,6 +38,7 @@ use faer::Mat;
 use super::determinant::{Determinant, Jk, Known, minus};
 use super::linalg::{eigh, max_abs};
 use super::orbitals::{Orbitals, axpy, dot, largest, over, scaled, times};
+use super::pair_repulsion::{Centers, Pair};
 use crate::planner::{Kept, RunCtx};
 
 /// Eigenvalues of the half orbital Hessian below this are an instability (hartree). Davidson
@@ -515,11 +516,12 @@ fn mo_tensor(o: &Orbitals, ints: Integrals) -> Result<Option<super::jk_df::MoTen
     }
 }
 
-/// [`PROBES`] directions among the pairs of the lowest diagonals (`pairs`, sorted) that the space
+/// [`PROBES`] directions among the pairs of the lowest diagonals (`pairs`, sorted, with their two-electron
+/// part: without it they missed the zero mode of triplet N₂, issue #80) that the space
 /// `b` covers least, where an eigenvector it has missed is most likely to be: the largest
 /// eigenvectors of w (1 − b bᵀ) w over these pairs, w the inverse square root of the diagonal.
 /// Orthonormal to `b`; they cost no product to find.
-fn probes(o: &Orbitals, pairs: &[(f64, usize, usize, usize)], b: &[Vec<Mat<f64>>]) -> Vec<Vec<Mat<f64>>> {
+fn probes(o: &Orbitals, pairs: &[Pair], b: &[Vec<Mat<f64>>]) -> Vec<Vec<Mat<f64>>> {
     let pairs = &pairs[..pairs.len().min(PROBE_PAIRS)];
     let w: Vec<f64> = pairs.iter().map(|p| p.0.max(1e-2).sqrt().recip()).collect();
     let covered = Mat::from_fn(pairs.len(), b.len(), |i, k| b[k][pairs[i].1][(pairs[i].2, pairs[i].3)]);
@@ -549,11 +551,17 @@ pub(super) struct Curvature {
 }
 
 /// The stability analysis of the orbitals `o`.
-pub(super) fn instability(ctx: &mut RunCtx, o: &Orbitals, ints: Integrals, jk: &mut JkFn) -> Result<Curvature, String> {
+pub(super) fn instability(
+    ctx: &mut RunCtx,
+    o: &Orbitals,
+    centers: &Centers,
+    ints: Integrals,
+    jk: &mut JkFn,
+) -> Result<Curvature, String> {
     let t = std::time::Instant::now();
     let nsets = o.sets.len();
     let diag = o.diagonal();
-    let mut pairs: Vec<(f64, usize, usize, usize)> = (0..nsets)
+    let mut pairs: Vec<Pair> = (0..nsets)
         .flat_map(|s| o.pairs(s).map(move |(p, q)| (s, p, q)))
         .map(|(s, p, q)| (diag[s][(p, q)], s, p, q))
         .collect();
@@ -632,12 +640,13 @@ pub(super) fn instability(ctx: &mut RunCtx, o: &Orbitals, ints: Integrals, jk: &
         // An instability is followed only once its vector has converged like the other roots: a
         // Ritz vector at the first θ below the threshold (residual 2e-1 for stretched water,
         // 6-31G) points somewhere different on every run, and a rotation along it ends in either
-        // of two minima 1e-2 apart.
+        // of two minima 1e-2 apart. (To follow any converged root, not the lowest one, saves products but takes as
+        // many iterations more.)
         let leave = theta < UNSTABLE && rn < RESIDUAL.max(RELATIVE * theta.abs());
         // Stable so far: look for a lower eigenvector once more before saying so.
         if new.is_empty() && !leave && limit == RELATIVE {
             limit = CONFIRMED;
-            new = probes(o, &pairs, &b);
+            new = probes(o, &centers.lowest(o, &pairs), &b);
         }
         if leave || new.is_empty() || it == MAX_ITERATIONS {
             ctx.progress(&format!(

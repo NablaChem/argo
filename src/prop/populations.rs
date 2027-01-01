@@ -35,7 +35,7 @@ fn estimate(inputs: &[&Shape], numbers: usize, matrices: u64, ctx: &PlanCtx) -> 
 }
 
 /// The atom of every basis function.
-fn atoms(basis: &Basis) -> Vec<usize> {
+pub(crate) fn atoms(basis: &Basis) -> Vec<usize> {
     let mut of = vec![0; basis.nbf];
     basis.shells.iter().for_each(|s| of[s.start..s.start + s.nfunc()].fill(s.atom));
     of
@@ -131,7 +131,7 @@ impl Edge for BondOrders {
 }
 
 /// S^½.
-fn root(s: &Mat<f64>) -> Mat<f64> {
+pub(crate) fn root(s: &Mat<f64>) -> Mat<f64> {
     let evd = s.self_adjoint_eigen(Side::Lower).expect("symmetric eigensolver failed");
     let (w, u) = (evd.S().column_vector(), evd.U());
     let scaled = Mat::from_fn(s.nrows(), s.nrows(), |i, k| u[(i, k)] * w[k].max(0.0).sqrt());
