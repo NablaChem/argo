@@ -1,7 +1,7 @@
 //! SCF solutions in a solvent, on every route of the planner: energies against PySCF, agreement of the routes,
 //! stationary solutions, unstable ones left, and estimates that count the solvent.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use faer::Mat;
 
@@ -888,4 +888,115 @@ fn estimates_of_responses_to_fields_count_the_solvent() {
             before = more;
         }
     }
+}
+
+type Turning = (&'static str, &'static str, &'static [(&'static str, f64)], &'static str);
+
+/// Linear molecules (method, state, atoms and their places on the axis in Å, solvent) with a rotation of the orbitals that
+/// costs nothing but for what the points of the surface do: holes in one of two orbitals of the same energy, of light and
+/// heavy atoms, polar and not, charged and with several atoms, and solutions without a hole that break the symmetry about
+/// the axis. (Lengths as in no other test, see `steps_made`.)
+const TURNING: [Turning; 10] = [
+    ("uhf/6-31g", "0 2", &[("O", 0.0), ("H", 0.9713)], "n-hexane"),
+    ("rohf/6-31g", "0 2", &[("O", 0.0), ("H", 0.9717)], "water"),
+    ("uhf/6-31g", "0 2", &[("S", 0.0), ("H", 1.3413)], "toluene"),
+    ("uhf/6-31g", "0 2", &[("C", 0.0), ("H", 1.1213)], "acetonitrile"),
+    ("uhf/6-31g", "0 2", &[("N", 0.0), ("O", 1.1513)], "n-hexane"),
+    ("uhf/def2-svp", "0 2", &[("Si", 0.0), ("H", 1.5213)], "water"),
+    ("uhf/6-31g", "0 2", &[("N", 0.0), ("C", 1.2213), ("O", 2.4013)], "water"),
+    ("uhf/6-31g", "1 2", &[("H", 0.0), ("C", 1.0813), ("C", 2.3213), ("H", 3.4026)], "n-hexane"),
+    ("rhf/6-31g", "0 1", &[("N", 0.0), ("N", 2.0013)], "n-hexane"),
+    ("rohf/6-31g", "0 3", &[("O", 0.0), ("O", 1.8013)], "toluene"),
+];
+
+/// Axis `k` of some without symmetry.
+fn axis(k: usize) -> [f64; 3] {
+    let (t, f) = (0.13 + 0.26 * k as f64, 0.7 * k as f64);
+    [t.sin() * f.cos(), t.sin() * f.sin(), t.cos()]
+}
+
+fn turned((method, state, atoms, solvent): Turning, axis: [f64; 3]) -> Request {
+    let line = |(x, r): &(&str, f64)| format!("{x} {} {} {}", r * axis[0], r * axis[1], r * axis[2]);
+    wet(method, state, &atoms.iter().map(line).collect::<Vec<_>>().join("\n"), solvent)
+}
+
+/// Issue #78: the second-order steps of an SCF find their way along rotations that cost next to nothing, whatever the
+/// molecule, solvent, orientation and accuracy: they do not run out, and end at one energy. Returns the Hessian products
+/// by each of `ids` in all cases together.
+fn along_zero_modes(cases: &[Turning], ids: &[&'static str], orientations: usize) -> BTreeMap<&'static str, usize> {
+    let (mut wrong, mut products) = (Vec::new(), BTreeMap::new());
+    for &case in cases {
+        let (method, state, atoms, solvent) = case;
+        let name: String = atoms.iter().map(|a| a.0).collect();
+        for accuracy in [Accuracy::Screening, Accuracy::Chemical, Accuracy::Spectroscopic] {
+            for id in ids {
+                let mut first = None;
+                for k in 0..orientations {
+                    let request = turned(case, axis(k));
+                    let enuc = request.molecule.nuclear_repulsion();
+                    second_order::tests::steps_made(enuc);
+                    let route = Route { force: &[id], fitting: true, memory: 4 << 30, ..Route::at(accuracy) };
+                    let Some(found) = route.solve(&request, Kind::Scf) else { break };
+                    let (steps, made) = second_order::tests::steps_made(enuc);
+                    *products.entry(*id).or_insert(0) += made;
+                    let (ok, text) = match found.map(|s| s.value) {
+                        Ok(Value::Scf(r)) => {
+                            let off = r.energy - *first.get_or_insert(r.energy);
+                            // (The grids for exchange do not turn with the molecule.)
+                            let allowed = match accuracy {
+                                _ if r.model != Model::HF_EXACT => 1.5e-4,
+                                // (https://github.com/NablaChem/argo/issues/77)
+                                Accuracy::Spectroscopic if *id == "hf.scf.grid_refined" => 5e-7,
+                                Accuracy::Screening => 3e-6,
+                                Accuracy::Chemical => 1e-6,
+                                Accuracy::Spectroscopic => 1e-8,
+                            };
+                            (off.abs() < allowed, format!("{off:+.1e}, commutator {:.1e}", r.commutator))
+                        }
+                        Ok(_) => unreachable!(),
+                        Err(why) => (false, why),
+                    };
+                    let line = format!(
+                        "{name} {method} {state} {solvent} {accuracy:?} {k} {id}: {steps} steps, {made} products, {text}"
+                    );
+                    println!("RESULT {line}");
+                    if !ok {
+                        wrong.push(line);
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{} wrong:\n{}", wrong.len(), wrong.join("\n"));
+    products
+}
+
+/// Integrals made again and again are as good for the second-order steps as kept ones: these do not go astray for what
+/// is screened out, which took three times the products.
+fn direct_integrals_are_as_good(cases: &[Turning]) {
+    let products = along_zero_modes(cases, &["hf.jk.direct", "hf.jk.s8"], 2);
+    println!("RESULT {products:?}");
+    assert!(products["hf.jk.direct"] < 2 * products["hf.jk.s8"], "{products:?}");
+}
+
+#[test]
+fn second_order_steps_along_zero_modes_take_direct_integrals() {
+    direct_integrals_are_as_good(&TURNING[..3]);
+}
+
+#[test]
+#[cfg_attr(not(feature = "slow-tests"), ignore = "slow")]
+fn second_order_steps_along_all_zero_modes_take_direct_integrals() {
+    direct_integrals_are_as_good(&TURNING[3..]);
+}
+
+#[test]
+#[cfg_attr(not(feature = "slow-tests"), ignore = "slow")]
+fn second_order_steps_find_their_way_along_zero_modes_on_every_route() {
+    let mut products = along_zero_modes(&TURNING[..4], &routes(), 2);
+    // Some are for closed shells only: N₂.
+    let others: Vec<_> = routes().into_iter().filter(|id| !products.contains_key(id)).collect();
+    products.extend(along_zero_modes(&TURNING[8..9], &others, 2));
+    println!("RESULT {products:?}");
+    assert!(unused(&routes(), &products.keys().copied().collect(), &[]).is_empty(), "{products:?}");
 }

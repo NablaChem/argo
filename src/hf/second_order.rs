@@ -1027,7 +1027,7 @@ pub(super) fn newton(
         let f_new = det.focks(&new);
         let de = det.change(&dd, (&built, &f), (&new, &f_new));
         // The quadratic model predicts ΔE = 2 (g·κ + ½ κ·Aκ).
-        let ratio = de / (2.0 * model);
+        let ratio = quality(de, 2.0 * model);
         ctx.progress(&format!(
             "  newton {step:>3}  E={:.12}  dE={de:+.2e}  grad={gmax:.2e}  ratio={ratio:.2}  radius={radius:.2e}  cg={iterations}  {:.2} s",
             e + de,
@@ -1038,7 +1038,7 @@ pub(super) fn newton(
         let length = norm(&kappa, &precond);
         // The second step of a pair is judged with the first, by the model of the first.
         if let Some(start) = watch.take() {
-            let ratio = (start.de + de) / start.model;
+            let ratio = quality(start.de + de, start.model);
             if start.de + de < 0.0 {
                 (cs, built, f, e) = (trial, new, f_new, e + de);
             } else {
@@ -1083,6 +1083,12 @@ pub(super) fn newton(
     #[cfg(test)]
     tests::UNCONVERGED.lock().unwrap().push(det.enuc.to_bits());
     Err(format!("second-order SCF did not converge in {NEWTON_STEPS} steps"))
+}
+
+/// How well a model that predicts the change `model` of the energy does where it is `de`: 1 is best. One that predicts no
+/// descent is no good, however much the energy rises.
+fn quality(de: f64, model: f64) -> f64 {
+    if model < 0.0 { de / model } else { f64::NEG_INFINITY }
 }
 
 /// Where a step of [`newton`] with a poor model started, while a second one goes on from it.
@@ -1220,9 +1226,10 @@ fn steihaug(
     // would start again from nothing at the next step.
     let most = (0..o.sets.len()).map(|s| o.pairs(s).count()).sum::<usize>().max(1);
     for it in 1..=most {
-        // Exact integrals are screened by absolute contributions: products of small d are not linear in it, and the
-        // residual stays above `enough`. So those of the last steps are of a d of size one.
-        let size = if enough > 0.0 { largest(&d) } else { 1.0 };
+        // Exact integrals are screened by absolute contributions: products of small d are not linear in it, so that the
+        // residual stays above `enough`, and along a zero mode the model is noise, which steps then follow without end
+        // (issue #78). So near convergence they are of a d of size one.
+        let size = if single { 1.0 } else { largest(&d) };
         let ad = hessian(ctx, o, &[scaled(&d, 1.0 / size)], ints, single, jk)?.pop().expect("one");
         let ad = scaled(&ad, size);
         let dad = dot(&d, &ad) + shift * dot(&d, &d);
