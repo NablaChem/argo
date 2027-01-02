@@ -12,7 +12,7 @@ use super::ScfResult;
 use super::routes::{Route, routes_to, unused};
 
 use crate::input::Request;
-use crate::integrals::{Basis, DfDirect, Direct, JKFIT};
+use crate::integrals::{Basis, DfDirect, Direct, JKFIT, aux_name};
 use crate::planner::{Accuracy, Kind, Model, Value};
 
 /// Nearly dependent, very diffuse functions: on a grid that ends too early, or with an overlap fit
@@ -51,7 +51,7 @@ fn solve(request: &Request, accuracy: Accuracy, memory: u64) -> Result<ScfResult
 fn fit_error(request: &Request, r: &ScfResult) -> f64 {
     let d = r.densities().into_iter().reduce(|a, b| a + b).unwrap();
     let basis = Basis::new(&request.molecule, &request.basis).unwrap();
-    let aux = Basis::new(&request.molecule, JKFIT).unwrap();
+    let aux = Basis::new(&request.molecule, &aux_name(&request.basis)).unwrap();
     // Parallel loops run inside a pool, as those of a plan do.
     rayon::ThreadPoolBuilder::new().build().unwrap().install(|| {
         let (exact, _) = super::jk_direct::jk_direct(&Direct::new(&basis), &d, 1e-13);
@@ -80,9 +80,7 @@ impl Errors {
     /// The error against the `exact` energy without the part of the fit of J.
     fn check_grid(&mut self, name: &str, request: &Request, exact: f64, accuracy: Accuracy) {
         let error = solve(request, accuracy, u64::MAX).map(|r| r.energy - exact - fit_error(request, &r));
-        // Two Ne 1 Å apart: 5e-5 is left with any grid (issue #75).
-        let tolerance = if name.starts_with("zora-ne2") { 6e-5 } else { grid_tolerance(accuracy) };
-        self.judge(name, request, accuracy, tolerance, error);
+        self.judge(name, request, accuracy, grid_tolerance(accuracy), error);
     }
 
     fn judge(&mut self, name: &str, request: &Request, accuracy: Accuracy, tolerance: f64, error: Result<f64, String>) {
@@ -225,6 +223,25 @@ fn hydride(element: &str, multiplicity: u32, basis: &str) -> Request {
         &format!("0 {multiplicity}"),
         &format!("{element} 0 0 0\nH 0 0 1.75"),
     )
+}
+
+/// Atoms squeezed together, with Cartesian functions: what the fit of J leaves is that of the Cartesian auxiliary basis
+/// that the route takes, and the rest is the error of the grid, as small as elsewhere (issue #75).
+#[test]
+fn squeezed_pairs_match_exact_integrals() {
+    let mut errors = Errors::default();
+    for (model, atoms) in [
+        ("hf/3-21g:cart", "Ne 0 0 0\nNe 0 0 1.0"),
+        ("hf/3-21g:cart", "Ar 0 0 0\nNe 0 0 1.2"),
+        ("hf/6-31g*:cart", "Ne 0 0 0\nHe 0 0 0.9"),
+        ("hf/6-31g*:cart", "N 0 0 0\nN 0 0 0.8"),
+        ("hf/6-31g*", "N 0 0 0\nN 0 0 0.8"),
+    ] {
+        let request = crate::input::request_of(model, "0 1", atoms);
+        let exact = by_route(&request, "hf.jk.s8", Accuracy::Spectroscopic).unwrap().unwrap().energy;
+        errors.check_grid(&format!("{model} {}", atoms.replace('\n', " ")), &request, exact, Accuracy::Chemical);
+    }
+    errors.finish();
 }
 
 /// Core functions of the fourth period need more radial points, their diffuse functions more
