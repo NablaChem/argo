@@ -317,6 +317,61 @@ fn unstable_solutions_are_left_on_every_route() {
     assert!(never.is_empty(), "{never:?}");
 }
 
+/// The solution of `request` at chemical accuracy from `r` by four-index integrals alone.
+fn on_from(request: &Request, r: &ScfResult) -> ScfResult {
+    let guess = super::Guess { densities: r.densities(), nocc: r.nocc, functional: None, analysed: true, soft: r.soft };
+    let route = Route { force: &["hf.scf", "hf.jk.s8"], ..Route::at(Accuracy::Chemical) };
+    let known = vec![(Kind::Density, Value::Guess(guess))];
+    let Value::Scf(r) = route.solve_with(request, &[Kind::Scf], known).unwrap().unwrap().1.remove(0).1 else {
+        unreachable!()
+    };
+    *r
+}
+
+/// Stretched bonds whose solutions are not round about the bond: they can be turned about it. In the gas phase that changes
+/// nothing. The points of a solvent's surface are not round, either, so there they have minima of their own, up to a few 1e-6
+/// hartree apart, and routes may end at different ones. But whatever a route to the exact solution ends at, four-index
+/// integrals have to leave there (issue #63).
+fn refined_solutions_are_those_of_four_index_integrals(cases: &[(&str, &str, &str)]) {
+    let mut wrong = Vec::new();
+    for (model, state, atoms) in cases {
+        for solvent in [None, Some("n-hexane")] {
+            let request =
+                Request { solvent: solvent.and_then(crate::solvent::named), ..request_of(model, state, atoms) };
+            let exact = solve(&request, Accuracy::Chemical, "hf.scf").unwrap().energy;
+            let mut used = 0;
+            for id in routes().into_iter().filter(|id| id.ends_with("_refined") || id.ends_with("_refined.grid")) {
+                let Some(r) = solve(&request, Accuracy::Chemical, id) else { continue };
+                used += 1;
+                let [moved, off] = [on_from(&request, &r).energy - r.energy, r.energy - exact];
+                let line = format!("{model} {atoms:?} {solvent:?} {id}: {moved:+.1e} from there, {off:+.1e} in all");
+                println!("RESULT {line}");
+                if moved.abs() > 1e-8 || (solvent.is_none() && off.abs() > 1e-8) {
+                    wrong.push(line);
+                }
+            }
+            assert!(used > 1, "{model} {atoms:?}: {used} routes");
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[test]
+fn a_refined_solution_is_that_of_four_index_integrals() {
+    refined_solutions_are_those_of_four_index_integrals(&[("rhf/6-31g", "0 1", "N 0 0 0\nN 0 0 2.0003")]);
+}
+
+#[test]
+#[cfg_attr(not(feature = "slow-tests"), ignore = "slow")]
+fn more_refined_solutions_are_those_of_four_index_integrals() {
+    refined_solutions_are_those_of_four_index_integrals(&[
+        ("rhf/def2-svp", "0 1", "N 0 0 0\nN 0 1.2 1.6"),
+        ("rhf/6-31g", "0 1", "P 0 0 0\nP 0 0 2.6"),
+        ("rhf/6-31g", "1 1", "N 0 0 0\nO 0 0 1.9"),
+        ("rhf/6-31g", "0 1", "B 0 0 0\nN 0 0 2.0"),
+    ]);
+}
+
 /// The estimate of every SCF route counts the solvent's response in every iteration, and the solution's shape its
 /// memory.
 #[test]
