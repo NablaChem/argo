@@ -68,7 +68,7 @@ H   0.000000  -0.757200  -0.469200
 
 `accuracy`:
 
-- `"screening"`: to rank many candidates quickly
+- `"screening"`: to rank many candidates quickly by their energies; other properties may be rougher
 - `"chemical"`: for reaction and conformer energies
 - `"spectroscopic"`: tight, for frequencies and spectra
 

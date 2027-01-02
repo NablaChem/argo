@@ -204,8 +204,9 @@ either of them: states that move much charge are described less well.
 - The surface is made of points, 110, 302 or 590 per atom by accuracy. That leaves up to 0.2 kcal/mol in the energies of ions (0.8 of doubly charged ones) at
   `screening`, less for neutral molecules, and moves bends by a few cm⁻¹, up to 20 cm⁻¹ in the cation of water. So compare
   energies of the same accuracy only. The points turn with the molecule, and no result depends on how it stands in space. The
-  grids for exchange, which some routes use for large molecules, do not turn, with or without a solvent
-  ([issue 55](https://github.com/NablaChem/argo/issues/55)).
+  grids for exchange, which some routes use for large molecules, do not turn, with or without a solvent: harmonic frequencies
+  change by up to 0.7 cm⁻¹ with the orientation at `chemical` and by up to 5 cm⁻¹ at `screening` (five small molecules,
+  def2-SVP).
 - CDS takes the areas from such points, too, not from the exact formulas of the original program: a difference of about 0.02 kcal/mol.
 - Energies, forces, vibrations, polarizabilities and excitation energies are compared with PySCF. For Raman
   activities, optical rotation, NMR shieldings and gradients of excited states in SMD there is no other program to compare

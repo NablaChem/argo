@@ -215,7 +215,8 @@ fn check(cases: &[Case], accuracies: &[Accuracy], wanted: impl Fn(Kind, Kind, &s
                         let off = change(a, b, &r);
                         let mut limit = allowed(a.name, accuracy);
                         if a.name == "gradient" && id.starts_with("hf.exc.grad.snk") {
-                            // 2.3e-6 for hydroxide in a solvent with any grid (issue #76).
+                            // 2.3e-6 for hydroxide in a solvent with any grid: what the residual of the excitation vector
+                            // leaves. Far below the error of K on the grid in the same gradient, 7e-5 (issue #76).
                             limit = limit.max(3e-6);
                         }
                         if off > limit && a.name != "solvation" {

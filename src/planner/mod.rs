@@ -939,7 +939,8 @@ pub enum Accuracy {
     Spectroscopic,
     /// Chemical accuracy: reaction and conformer energies.
     Chemical,
-    /// Screening: ranking many candidates quickly.
+    /// Screening: ranking many candidates quickly, by their energies. Only these are held to it; what else is computed
+    /// (frequencies, for example) may be rougher.
     Screening,
 }
 

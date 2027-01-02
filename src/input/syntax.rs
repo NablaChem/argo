@@ -264,7 +264,11 @@ impl Named for Method {
 
 impl Named for Accuracy {
     const NAMES: &'static [(&'static str, Option<Self>, &'static str)] = &[
-        ("screening", Some(Accuracy::Screening), "to rank many candidates quickly"),
+        (
+            "screening",
+            Some(Accuracy::Screening),
+            "to rank many candidates quickly by their energies; other properties may be rougher",
+        ),
         ("chemical", Some(Accuracy::Chemical), "for reaction and conformer energies"),
         ("spectroscopic", Some(Accuracy::Spectroscopic), "tight, for frequencies and spectra"),
     ];
