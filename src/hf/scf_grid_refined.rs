@@ -411,16 +411,17 @@ fn on_grids(
     ctx.progress("  draft on grids");
     let rough = CONV_DRAFT.max(conv);
     let draft = Integrals::Seminumerical { change: DRAFT_CHANGE, fine: false, whole: rough, start: Start::Nothing };
-    let mut r = solve(ctx, rough, draft, Analysis::Skip)?;
-    let (mut iterations, mut soft) = (r.iterations, false);
-    // From the first refinement on at an analysed solution, unless it is a soft one.
+    // Analysed already, for the four-index build to be made at a minimum: from a saddle point the first refinement goes far,
+    // and the error of the grid in the energy is of second order in that change (5e-8 hartree for N₂, ROHF; issue #81).
+    let mut r = solve(ctx, rough, draft, given.first.analysis(given.around.functional()))?;
+    let (mut iterations, mut soft) = (r.iterations, r.soft);
     for refinement in 0..MAX_REFINEMENTS {
         let d = r.densities();
         ctx.progress("  four-index build");
         let jk = det.build(&d, |ds| ds.iter().map(|d| four_index(ctx, eri, (*d).clone())).collect())?;
         let known = Arc::new(Known { d, jk, xc: None, exact: None });
         let start = Start::Exact(&known);
-        // The first refinement can go far, to another minimum. There the grid gives a zero mode a slope
+        // The first refinement can still go far, to another minimum (from a soft draft). There the grid gives a zero mode a slope
         // above `conv` (1e-7 for stretched N₂, ROHF), and second-order steps would follow it without
         // end. They leave it: to the next refinement, if there is more of it than `conv`, whose exact J and K have no such slope.
         let whole = if refinement == 0 { rough } else { conv };
@@ -428,7 +429,8 @@ fn on_grids(
         // 1e-6 hartree above the exact energy.
         let ints = Integrals::Seminumerical { change: t.k.change(0.1 * conv), fine: false, whole, start };
         let analysis = match refinement {
-            0 => given.first.analysis(given.around.functional()),
+            // Whether almost no curvature is a minimum's or a saddle point's, the exact Fock matrices say.
+            0 if soft => Analysis::Run,
             _ if soft => Analysis::Soft(r.energy),
             _ => Analysis::Skip,
         };

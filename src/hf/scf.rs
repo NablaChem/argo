@@ -337,7 +337,9 @@ pub(crate) fn iterate(
     }
     // Near a solution that may be this one already.
     let near = matches!(ints, Integrals::Changes(_));
-    if let (true, Reference::RestrictedOpen) = (near, mol.reference) {
+    // The effective matrix needs the orbitals of a known density: the mean of the Fock matrices does not commute with the
+    // density of a solution (issue #67).
+    if let (true, Reference::RestrictedOpen) = (ints.known().is_some(), mol.reference) {
         orbitals = Some(vec![natural_orbitals(&(&d[0] + &d[1]), s, x)]);
     }
     // The orbitals of a density that is (almost) a solution. Hartree-Fock's are the lowest ones of its Fock matrices.

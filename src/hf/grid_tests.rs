@@ -210,3 +210,55 @@ fn energies_bear_no_trace_of_the_coarse_grid_on_every_route() {
     ];
     coarse_grids_leave_no_trace(&cases, &[Accuracy::Spectroscopic, Accuracy::Chemical, Accuracy::Screening], |_| true);
 }
+
+/// Issue #81: drafts that end far from the solution, at a saddle point, leave no error of the fine grid in the energy, which
+/// is of second order in the change from the four-index build.
+#[test]
+fn energies_bear_no_trace_of_a_draft_at_a_saddle_point() {
+    let refined = |route: &str| route.ends_with("hf.scf.grid_refined");
+    coarse_grids_leave_no_trace(&[of("", "rohf", "0 3", "N 0 0 0\nN 0 0 2.0\n")], &[Accuracy::Chemical], refined);
+}
+
+#[test]
+#[cfg_attr(not(feature = "slow-tests"), ignore = "slow")]
+fn energies_bear_no_trace_of_drafts_at_more_saddle_points() {
+    let refined = |route: &str| route.contains("_refined");
+    let levels = [Accuracy::Chemical, Accuracy::Screening];
+    let cases = [
+        of("", "rohf", "0 3", "N 0 0 0\nN 0 0 2.0\n"),
+        of("", "rohf", "0 3", "B 0 0 0\nB 0 0 1.6\n"),
+        of("", "rohf", "0 3", "C 0 0 0\nO 0 0 1.8\n"),
+        of("", "uhf", "0 3", "N 0 0 0\nN 0 0.4 1.7\n"),
+        of("", "hf", "0 1", "O 0 0 0\nO 0 1.08 0.68\nO 0 -1.08 0.68\n"),
+        of("", "hf", "0 1", "F 0 0 0\nF 0 0 1.9\n"),
+    ];
+    coarse_grids_leave_no_trace(&cases, &levels, refined);
+}
+
+/// Issue #67: a restricted open shell goes on from the four-index build of its solution as an unrestricted one does, and
+/// does not look for it again.
+#[test]
+fn restricted_open_shells_go_on_from_the_four_index_build() {
+    let (mut wrong, mut used) = (Vec::new(), std::collections::BTreeSet::new());
+    for (state, atoms) in [("1 2", WATER), ("0 2", "S 0 0 0\nH 0 0 1.34\n")] {
+        let requests = ["uhf", "rohf"].map(|method| of("", method, state, atoms));
+        for route in routes_of(requests[0].theory(), &[Kind::Scf]).into_iter().filter(|r| r.contains("_refined")) {
+            let iterations = requests.each_ref().map(|request| {
+                let way = Route { force: &[route], memory: 8 << 30, ..Route::at(Accuracy::Chemical) };
+                match way.solve(request, Kind::Scf)?.unwrap().value {
+                    Value::Scf(r) => Some(r.iterations),
+                    _ => unreachable!(),
+                }
+            });
+            let [Some(unrestricted), Some(restricted)] = iterations else { continue };
+            used.insert(route);
+            let line = format!("{:?} {route}: {restricted} iterations, {unrestricted}", requests[0].molecule.symbols);
+            println!("RESULT {line} unrestricted");
+            if restricted > unrestricted + 3 {
+                wrong.push(line);
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    assert!(used.iter().any(|r| r.ends_with(".grid_refined")), "{used:?}");
+}
