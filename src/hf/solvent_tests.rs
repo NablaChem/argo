@@ -945,8 +945,6 @@ fn along_zero_modes(cases: &[Turning], ids: &[&'static str], orientations: usize
                             // (The grids for exchange do not turn with the molecule.)
                             let allowed = match accuracy {
                                 _ if r.model != Model::HF_EXACT => 1.5e-4,
-                                // (https://github.com/NablaChem/argo/issues/77)
-                                Accuracy::Spectroscopic if *id == "hf.scf.grid_refined" => 5e-7,
                                 Accuracy::Screening => 3e-6,
                                 Accuracy::Chemical => 1e-6,
                                 Accuracy::Spectroscopic => 1e-8,

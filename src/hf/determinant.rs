@@ -53,8 +53,8 @@ pub(crate) struct Known {
     pub jk: Jks,
     /// Energy and potentials of the functional at these densities, if there is one.
     pub xc: Option<Xc>,
-    /// The exact ones, or those of the fine grid, that these differ from by changes built on a coarser one, if they do
-    /// ([`Determinant::energy`]).
+    /// The exact ones, or those of the fine grid, that these differ from by changes built on a coarser one, if they do;
+    /// those of the fine grid may in turn differ from exact ones ([`Determinant::energy`]).
     pub exact: Option<Arc<Known>>,
 }
 
@@ -271,6 +271,10 @@ impl<'a> Determinant<'a> {
     /// is ½ tr δ G₀, which is known. With that in its place, E₂ = ½ tr D₀ G₀ + tr δ G₀ + ½ tr δ G'[δ]: the error is of
     /// second order, and h + G is the gradient of this energy.
     ///
+    /// G₀ may itself differ from exact ones by a change on a finer grid. Then E₂ starts from that of D₀, found the same way:
+    /// E₂[D] = E₂[D₀] + ½ tr δ (G₀ + G). With δ from the exact density at once, the error of the coarser grid would be of
+    /// first order in the change built on it, times the one on the finer grid (1e-7 for O₂, ROHF; issue #77).
+    ///
     /// The functional has no part in this: its energy is that of the densities themselves.
     pub fn energy(&self, known: &Known, f: &[Mat<f64>]) -> Energy {
         let h = self.around.h.as_ref();
@@ -286,13 +290,19 @@ impl<'a> Determinant<'a> {
             None => f,
         };
         let one = known.d.iter().map(|d| dot(d, h)).sum::<f64>();
-        let mut two = 0.5 * known.d.iter().zip(f).map(|(d, f)| dot(d, &(f - h))).sum::<f64>();
-        if let Some(exact) = &known.exact {
-            for (((d, d0), f), f0) in known.d.iter().zip(&exact.d).zip(f).zip(self.without_functional(&exact.jk)) {
-                two += 0.5 * (dot(&(d - d0), &(&f0 - h)) - dot(d0, &(f - &f0)));
-            }
-        }
-        Energy { one, two, xc: xc.map_or(0.0, |xc| xc.energy) }
+        Energy { one, two: self.two(known, f), xc: xc.map_or(0.0, |xc| xc.energy) }
+    }
+
+    /// The two-electron part of `energy`; `f` without the functional's potentials.
+    fn two(&self, known: &Known, f: &[Mat<f64>]) -> f64 {
+        let h = self.around.h.as_ref();
+        let Some(exact) = &known.exact else {
+            return 0.5 * known.d.iter().zip(f).map(|(d, f)| dot(d, &(f - h))).sum::<f64>();
+        };
+        let f0 = self.without_functional(&exact.jk);
+        let changes = known.d.iter().zip(&exact.d).zip(f.iter().zip(&f0));
+        let change = changes.map(|((d, d0), (f, f0))| dot(&(d - d0), &(&(f - h) + &(f0 - h)))).sum::<f64>();
+        self.two(exact, &f0) + 0.5 * change
     }
 
     /// How much the energy changes by a change `change` of the densities, from `from` to `to` with their Fock matrices.

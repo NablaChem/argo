@@ -411,13 +411,12 @@ fn exact_energy_of_more_molecules_from_every_guess() {
 }
 
 /// The draft on grids ends at a saddle point 2.4e-4 hartree above the minimum: the change from the density of the
-/// four-index build is large, and so is what the grid's error leaves in second order (6e-8 at most).
+/// four-index build is large. What the coarse grid does to the last small changes must not be multiplied by it (issue #77).
 #[test]
 #[cfg_attr(not(feature = "slow-tests"), ignore = "slow")]
 fn exact_energy_far_from_the_draft() {
     let oxygen = crate::input::request_of("rohf/6-31g*", "0 3", "O 0 0 0\nO 0 0 1.21");
-    // Its ROHF energy is nearly flat along one mode (eigenvalue 2e-5): a slope below the threshold moves it by 1e-7.
-    exact_from_every_guess("oxygen", &oxygen, |accuracy| converged(accuracy).max(2e-7));
+    exact_from_every_guess("oxygen", &oxygen, converged);
 }
 
 #[test]

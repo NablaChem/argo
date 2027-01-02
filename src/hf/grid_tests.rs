@@ -6,7 +6,7 @@ use faer::Mat;
 use super::routes::{Route, routes_of, unused};
 use crate::input::{Request, Theory, parse, text_of};
 use crate::integrals::eri_grid::SINGLE_GRID;
-use crate::planner::{Accuracy, Kind, Value};
+use crate::planner::{Accuracy, Kind, Repulsion, Value};
 
 const WATER: &str = "O 0 0.02 0.1173\nH 0 0.7572 -0.4692\nH 0.1 -0.7572 -0.4692\n";
 const PEROXIDE: &str = "O 0 0.73 -0.05\nO 0 -0.73 -0.05\nH 0.8 0.9 0.4\nH -0.8 -0.9 0.4\n";
@@ -130,4 +130,83 @@ fn hessian_of_chlorine_fluoride_is_that_of_exact_integrals() {
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// Issue #77: the coarse grid only leads to the solution. What it adds to the energy is of second order in the last
+/// changes, also after large ones on the fine grid and after second-order steps. By every route: those to the exact
+/// energy against four-index integrals, others against the fine grid alone (with next to nothing left out: that differs with
+/// the way to the solution), which allow larger last changes.
+fn coarse_grids_leave_no_trace(cases: &[Request], levels: &[Accuracy], with: impl Fn(&str) -> bool) {
+    let (mut wrong, mut used) = (Vec::new(), std::collections::BTreeSet::new());
+    for request in cases {
+        let four_index = match request.theory() {
+            Theory::HartreeFock => ["hf.scf", "hf.jk.s8"],
+            Theory::KohnSham => ["ks.hybrid.scf", "ks.hybrid.jk.s8"],
+        };
+        for &accuracy in levels {
+            let (exact, seminumerical) = match accuracy {
+                Accuracy::Spectroscopic => (1e-10, 1e-8),
+                Accuracy::Chemical => (1e-9, 2e-8),
+                Accuracy::Screening => (1e-8, 1e-6),
+            };
+            let of = |force: &[&str]| {
+                let route = Route { force, fitting: true, memory: 8 << 30, ..Route::at(accuracy) };
+                match super::jk_snk::tightly(|| route.solve(request, Kind::Scf))?.unwrap().value {
+                    Value::Scf(r) => Some(r),
+                    _ => unreachable!(),
+                }
+            };
+            let reference = of(&four_index).unwrap().energy;
+            for route in routes_of(request.theory(), &[Kind::Scf, Kind::Jk]).into_iter().filter(|r| with(r)) {
+                let Some(r) = of(&[route]) else { continue };
+                used.insert(route);
+                let (expected, limit) = if r.model.repulsion == Repulsion::Exact {
+                    (reference, exact)
+                } else {
+                    SINGLE_GRID.set(true);
+                    let fine = of(&[route]).unwrap().energy;
+                    SINGLE_GRID.set(false);
+                    (fine, seminumerical)
+                };
+                let line = format!(
+                    "{:?} {} {route} {accuracy:?}: {:+.1e}, {} iterations",
+                    request.molecule.symbols,
+                    request.molecule.reference.name(request.theory()),
+                    r.energy - expected,
+                    r.iterations
+                );
+                println!("RESULT {line}");
+                if (r.energy - expected).abs() > limit {
+                    wrong.push(line);
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    assert!(used.iter().any(|r| r.ends_with(".grid_refined")), "{used:?}");
+}
+
+const OXYGEN: &str = "O 0 0 0\nO 0 0 1.21\n";
+const CARBON: &str = "C 0 0 0\nC 0 0 1.24\n";
+
+#[test]
+fn energies_bear_no_trace_of_the_coarse_grid() {
+    let refined = |route: &str| route.ends_with(".grid_refined");
+    coarse_grids_leave_no_trace(&[of("", "rohf", "0 3", OXYGEN)], &[Accuracy::Chemical], refined);
+}
+
+#[test]
+#[cfg_attr(not(feature = "slow-tests"), ignore = "slow")]
+fn energies_bear_no_trace_of_the_coarse_grid_on_every_route() {
+    let cases = [
+        of("", "rohf", "0 3", OXYGEN),
+        of("", "uhf", "0 2", "S 0 0 0\nH 0 0 1.34\n"),
+        of("", "hf", "0 1", CARBON),
+        of("", "hf", "0 1", PEROXIDE),
+        of("functional = \"pbe0\"", "rks", "0 1", CARBON),
+        of("functional = { hf = 1.0 }", "rks", "0 1", CARBON),
+        of("functional = { hf = 1.0 }", "uks", "0 3", OXYGEN),
+        of("functional = \"pbe0\"", "uks", "1 2", WATER),
+    ];
+    coarse_grids_leave_no_trace(&cases, &[Accuracy::Spectroscopic, Accuracy::Chemical, Accuracy::Screening], |_| true);
 }

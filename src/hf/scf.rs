@@ -382,12 +382,9 @@ pub(crate) fn iterate(
         }
         follow(ctx, &mut built, build.tolerance)?;
         if build.full && matches!(ints, Integrals::Seminumerical { .. }) {
-            built.exact = ints.known().cloned();
-            let known = Arc::new(built.clone());
             // (The energy's error is of second order in the changes on the coarse grid that way.)
-            if built.exact.is_none() {
-                built = Known::from_exact(&known);
-            }
+            let known = Arc::new(built);
+            built = Known::from_exact(&known);
             on_fine = Some(known);
         }
         if let Some(coarse) = on_coarse {
@@ -542,10 +539,15 @@ pub(crate) fn iterate(
             if let Some(known) = known {
                 builds.resume(&known.d);
                 // (Whole builds of exact integrals start from nothing, and fitted ones take no change of a density.)
-                if matches!(ints, Integrals::Seminumerical { .. }) {
-                    on_fine = Some(Arc::new(known.clone()));
-                }
-                (built, settled) = (known, goal < control.conv);
+                built = if matches!(ints, Integrals::Seminumerical { .. }) {
+                    let known = Arc::new(known);
+                    let built = Known::from_exact(&known);
+                    on_fine = Some(known);
+                    built
+                } else {
+                    known
+                };
+                settled = goal < control.conv;
             }
             // The next build is of a converged solution: exact, not at the precision the
             // error before the second-order steps allowed (in single precision the
